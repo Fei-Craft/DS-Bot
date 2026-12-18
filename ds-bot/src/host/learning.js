@@ -15,7 +15,7 @@ import { splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
-import { clipAgentsMarkdown, readAgentsContext, readAgentsFileStatus } from './agents-context.js'
+import { clipAgentsMarkdown, readAgentsFileBounded, readAgentsFileStatus } from './agents-context.js'
 import { fenceQuotedText } from '../shared/quoted-text-fence.js'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
 
@@ -169,8 +169,8 @@ export function skillSystem() {
 // attached to this Bot that it may retire/detach from itself even though it cannot edit them.
 // `learnedCount`: total learned skills counting toward `limit`.
 // `library`: every other skill on the team, by name and description. `declined`: proposals turned down.
-// `agentsMd`, `pendingAgentsEdits`, `instructions`, and `memoryLines`: already-loaded rules that a skill must not duplicate.
-export function skillRequest({ bot, lines, learned = [], retireable = [], learnedCount = learned.length + retireable.length, teamLearnedCount, teamLimit = LEARNING.teamLearnedMax, library = [], declined = [], agentsMd, pendingAgentsEdits = [], instructions, memoryLines = [], language, limit = LEARNING.learnedMax }) {
+// `agentsMd`, `pendingAgentsEdits`, `queuedAgentsLines`, `instructions`, and `memoryLines`: already-loaded rules that a skill must not duplicate.
+export function skillRequest({ bot, lines, learned = [], retireable = [], learnedCount = learned.length + retireable.length, teamLearnedCount, teamLimit = LEARNING.teamLearnedMax, library = [], declined = [], agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], language, limit = LEARNING.learnedMax }) {
   const parts = [`The Bot: ${bot.name}${bot.role ? `, ${bot.role}` : ''}.`]
   const atBotLimit = learnedCount >= limit
   const atTeamLimit = typeof teamLearnedCount === 'number' && typeof teamLimit === 'number' && teamLearnedCount >= teamLimit
@@ -197,6 +197,10 @@ export function skillRequest({ bot, lines, learned = [], retireable = [], learne
   if (Array.isArray(pendingAgentsEdits) && pendingAgentsEdits.length > 0) {
     const summary = pendingAgentsEdits.map(edit => `- ${edit.op}: ${clip(edit.text || edit.old || '', 200)}`).join('\n')
     parts.push(`Pending AGENTS.md edits already proposed for this project (do not duplicate into a skill):\n${fenceQuotedText(summary, 'pending-agents-edits')}`)
+  }
+  if (Array.isArray(queuedAgentsLines) && queuedAgentsLines.length > 0) {
+    const queued = queuedAgentsLines.map(line => `- ${clip(line, 240)}`).join('\n')
+    parts.push(`Project work already queued for AGENTS.md review (waiting on an open AGENTS.md card or retry — do not turn project rules from these lines into a per-Bot skill):\n${fenceQuotedText(clip(queued, 2_000), 'queued-agents-work')}`)
   }
   if (Array.isArray(memoryLines) && memoryLines.length > 0) {
     const joined = memoryLines.map(entry => `- ${entry}`).join('\n')
@@ -457,11 +461,17 @@ const stripFencedLines = (text) => {
   const out = []
   let fenceMarker = ''
   for (const rawLine of String(text ?? '').split(/\r?\n/)) {
-    const fence = /^\s*(`{3,}|~{3,})/.exec(rawLine)?.[1]
+    const trimmed = rawLine.trimEnd()
+    const fence = /^\s*(`{3,}|~{3,})/.exec(trimmed)?.[1]
     if (fence) {
-      if (fenceMarker === '') fenceMarker = fence[0]
-      else if (fence[0] === fenceMarker) fenceMarker = ''
-      continue
+      if (fenceMarker === '') {
+        fenceMarker = fence
+        continue
+      }
+      if (/^\s*(`{3,}|~{3,})\s*$/.test(trimmed) && fence[0] === fenceMarker[0] && fence.length >= fenceMarker.length) {
+        fenceMarker = ''
+        continue
+      }
     }
     if (fenceMarker === '') out.push(rawLine)
   }
@@ -729,6 +739,43 @@ export function install(rt) {
     }
     return count
   }
+  const VAULT_SKIPPED = Symbol('learning vault skipped')
+  const CARRY_TEXT_MAX = 4_000
+  const isPrivateOrArchivedPrivate = (botId) => {
+    if (typeof botId !== 'string' || botId === '') return false
+    if (rt.isPrivate?.(botId) === true) return true
+    return Array.isArray(state.privateArchives) && state.privateArchives.some(entry => entry?.id === botId)
+  }
+  const agentsQueueKey = (folder, botId, botIsPrivate) => (botIsPrivate ? `private:${botId}:${folder}` : folder)
+  const agentsQueueFolder = (key, group) => {
+    if (typeof group?.folder === 'string' && group.folder !== '') return group.folder
+    const privMatch = /^private:[^:]+:(.+)$/.exec(key)
+    return privMatch ? privMatch[1] : key
+  }
+  const isPrivateAgentsQueue = (key, group) => (
+    group?.private === true
+    || key.startsWith('private:')
+    || isPrivateOrArchivedPrivate(group?.botId)
+  )
+  const packCarryRecords = (existing, incoming) => {
+    const combined = [...existing, ...incoming].filter(item => item && typeof item.text === 'string' && item.text !== '')
+    let size = combined.reduce((sum, item) => sum + item.text.length, 0)
+    if (size <= CARRY_TEXT_MAX) return combined
+    const removed = new Set()
+    for (const item of combined) {
+      if (size <= CARRY_TEXT_MAX) break
+      if (isOwnerRecord(item)) continue
+      removed.add(item)
+      size -= item.text.length
+    }
+    for (const item of combined) {
+      if (size <= CARRY_TEXT_MAX) break
+      if (!isOwnerRecord(item)) continue
+      removed.add(item)
+      size -= item.text.length
+    }
+    return combined.filter(item => !removed.has(item))
+  }
   const waitingFor = botId => Object.values(data().proposals).filter(entry => entry.botId === botId)
   const pruneOrphanProposals = (store) => {
     if (Object.keys(state.bots ?? {}).length === 0) return false
@@ -745,11 +792,17 @@ export function install(rt) {
         pruned = true
       }
     }
+    for (const [qKey, queue] of Object.entries(store.agentsPending ?? {})) {
+      if (isPrivateAgentsQueue(qKey, queue) && rt.botOf(queue?.botId) === undefined) {
+        delete store.agentsPending[qKey]
+        pruned = true
+      }
+    }
     return pruned
   }
   const botStillActive = (botId) => rt.botOf(botId) !== undefined
 
-  async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], instructions, memoryLines = [], signal } = {}) {
+  async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
     const learned = learnedOf(bot)
     const teamLearnedCount = teamLearnedCountOf(skills)
@@ -782,6 +835,7 @@ export function install(rt) {
       declined: data().declined.filter(entry => entry.kind !== 'agents'),
       agentsMd,
       pendingAgentsEdits,
+      queuedAgentsLines,
       instructions,
       memoryLines,
       language: writtenIn(ownerBodies(records), rt.uiLanguage?.()),
@@ -825,7 +879,7 @@ export function install(rt) {
 
   async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [] } = {}) {
     await rt.loadSecrets?.()
-    if (rt.groupVaultUnavailable?.() === true) return undefined
+    if (rt.groupVaultUnavailable?.() === true) return VAULT_SKIPPED
     if (typeof current === 'string' && current !== '' && scrubReference(current) !== current) {
       rt.warn('ds-bot: skipped AGENTS.md review of %s because the file contains a saved or detected secret', folder)
       return undefined
@@ -912,21 +966,56 @@ export function install(rt) {
       current = parent
     }
     const ordered = foundGitRoot ? chain.reverse() : [realStart]
-    const parts = []
+    const loaded = []
     const folders = []
     const seen = new Set()
     for (const dir of ordered) {
       const realDir = await rt.real(dir).catch(() => dir)
       if (seen.has(realDir) || !await canAccessProjectFolder(realDir, botId)) continue
       seen.add(realDir)
-      const text = await readAgentsContext(realDir, { maxChars: settings.skillAgentsContextMax, scrub: scrubReference, rt, botId })
-      if (text !== undefined && text.trim() !== '') {
-        parts.push(text.trim())
-        folders.push(realDir)
+      folders.push(realDir)
+      const raw = await readAgentsFileBounded(realDir, { scrub: scrubReference, rt, botId })
+      if (raw !== undefined && raw.trim() !== '') {
+        loaded.push({ folder: realDir, text: raw.trim() })
       }
     }
-    if (parts.length === 0) return undefined
-    return { text: clipAgentsMarkdown(parts.join('\n\n'), settings.skillAgentsContextMax), folders }
+    if (loaded.length === 0) return folders.length > 0 ? { text: undefined, folders } : undefined
+    // Match DSH instruction rendering priority (suffix-first / leaf-first):
+    // allocate the character budget from the most-specific leaf upward so a large
+    // root AGENTS.md never crowds out closer subdirectory rules.
+    const budget = settings.skillAgentsContextMax
+    const markerReserve = loaded.length > 1 ? 80 : 0
+    const keptReversed = []
+    let remaining = Math.max(0, budget - markerReserve)
+    let omittedBroader = 0
+    for (let idx = loaded.length - 1; idx >= 0; idx -= 1) {
+      const entry = loaded[idx]
+      const sepCost = keptReversed.length > 0 ? 2 : 0
+      if (remaining <= sepCost) {
+        omittedBroader += 1
+        continue
+      }
+      const available = remaining - sepCost
+      if (entry.text.length <= available) {
+        keptReversed.push(entry.text)
+        remaining -= entry.text.length + sepCost
+      } else if (keptReversed.length === 0 || available >= 600) {
+        const clipped = clipAgentsMarkdown(entry.text, available)
+        if (clipped !== '') {
+          keptReversed.push(clipped)
+          remaining = Math.max(0, available - clipped.length)
+        } else {
+          omittedBroader += 1
+        }
+      } else {
+        omittedBroader += 1
+      }
+    }
+    const kept = keptReversed.reverse()
+    if (omittedBroader > 0) {
+      kept.unshift(`[${omittedBroader} broader ancestor AGENTS.md file(s) omitted for budget]`)
+    }
+    return { text: kept.join('\n\n'), folders }
   }
 
   async function ownAgentsInstructions(bot) {
@@ -938,17 +1027,33 @@ export function install(rt) {
   function queueAgentsWork(folder, bot, records) {
     if (records.length === 0) return
     const botIsPrivate = rt.isPrivate?.(bot.id) === true
-    const existing = data().agentsPending[folder]
-    if (existing !== undefined) {
-      const ownerIsPrivate = rt.isPrivate?.(existing.botId) === true
-      // Never mix a private Bot's transcript into another Bot's shared AGENTS.md queue.
-      if ((botIsPrivate || ownerIsPrivate) && existing.botId !== bot.id) return
+    const queueKey = agentsQueueKey(folder, bot.id, botIsPrivate)
+    if (!botIsPrivate) {
+      // Never inherit a deleted/archived private Bot's legacy unpartitioned queue into a public Bot.
+      const legacy = data().agentsPending[queueKey]
+      if (legacy !== undefined && isPrivateAgentsQueue(queueKey, legacy)) {
+        delete data().agentsPending[queueKey]
+      }
     }
-    const queue = data().agentsPending[folder] ??= { botId: bot.id, records: [] }
-    if (rt.botOf(queue.botId) === undefined) queue.botId = bot.id
+    const queue = data().agentsPending[queueKey] ??= { folder, botId: bot.id, ...(botIsPrivate ? { private: true } : {}), records: [] }
+    queue.folder = folder
+    if (botIsPrivate) queue.private = true
     queue.records ??= []
+    if (!botIsPrivate) {
+      queue.records = queue.records.filter(item => item.private !== true && !isPrivateOrArchivedPrivate(item.botId))
+      if (rt.botOf(queue.botId) === undefined || isPrivateOrArchivedPrivate(queue.botId)) queue.botId = bot.id
+    }
     let order = queue.records.reduce((max, item) => Math.max(max, item.order ?? 0), -1) + 1
-    for (const item of records) queue.records.push({ botId: bot.id, text: item.text, owner: item.owner === true, time: item.time, order: order++ })
+    for (const item of records) {
+      queue.records.push({
+        botId: bot.id,
+        ...(botIsPrivate ? { private: true } : {}),
+        text: item.text,
+        owner: item.owner === true,
+        time: item.time,
+        order: order++,
+      })
+    }
     const max = settings.textMax + settings.userTextMax
     let size = queue.records.reduce((sum, item) => sum + item.text.length, 0)
     const removed = new Set()
@@ -966,7 +1071,7 @@ export function install(rt) {
       size -= item.text.length
     }
     if (removed.size > 0) queue.records = queue.records.filter(item => !removed.has(item))
-    if (queue.records.length === 0) delete data().agentsPending[folder]
+    if (queue.records.length === 0) delete data().agentsPending[queueKey]
   }
 
   async function privateWorkRoot(botId) {
@@ -1082,6 +1187,9 @@ export function install(rt) {
     running = (async () => {
       const store = data()
       if (!active() || stuck !== undefined) return 0
+      await rt.loadSecrets?.()
+      if (stopped) return 0
+      if (!active() || rt.groupVaultUnavailable?.() === true) return 0
       const beforeSnapshot = JSON.stringify(store)
       pruneOrphanProposals(store)
       let made = 0
@@ -1122,14 +1230,29 @@ export function install(rt) {
           const carryNow = Date.now()
           const carryEntry = store.signalCarry[botId]
           const carryWindowMs = Math.max(settings.agentsHygieneIntervalMs || 0, 7 * 24 * 60 * 60_000)
-          const priorSubstantive = carryEntry && typeof carryEntry.at === 'number' && carryNow - carryEntry.at < carryWindowMs
-            ? (Number(carryEntry.count) || 0)
-            : 0
+          const priorValid = carryEntry && typeof carryEntry.at === 'number' && carryNow - carryEntry.at < carryWindowMs
+          const priorSubstantive = priorValid ? (Number(carryEntry.count) || 0) : 0
+          const priorCarryRecords = priorValid && Array.isArray(carryEntry.records)
+            ? carryEntry.records.filter(item => item && typeof item.text === 'string' && item.text !== '')
+            : []
           const signalPassed = settings.requireSignal === false || hasLearningSignal(records, { priorSubstantive })
           if (!ownerSpoke || !signalPassed) {
             if (ownerSpoke && settings.requireSignal !== false) {
               const added = countSubstantiveOwnerTurns(records)
-              if (added > 0) store.signalCarry[botId] = { count: Math.min(2, priorSubstantive + added), at: carryNow }
+              if (added > 0) {
+                const taggedIncoming = read.flatMap(entry => (entry.work ?? []).map(item => ({
+                  text: item.text,
+                  owner: item.owner === true,
+                  time: item.time,
+                  seq: item.seq,
+                  sessionId: entry.sessionId,
+                })))
+                store.signalCarry[botId] = {
+                  count: Math.min(2, priorSubstantive + added),
+                  at: carryNow,
+                  records: packCarryRecords(priorCarryRecords, taggedIncoming),
+                }
+              }
             }
             finishPendingBot(botId, read, notedAtStart)
             continue
@@ -1138,14 +1261,18 @@ export function install(rt) {
           // Best-effort project folder lookup shared by AGENTS.md queuing and skill
           // deduplication; a folder lookup failure must never block skill review.
           const resolvedFolders = new Map()
+          const sessionIdsToResolve = new Set([
+            ...read.map(entry => entry.sessionId),
+            ...priorCarryRecords.map(item => item.sessionId).filter(id => typeof id === 'string' && id !== ''),
+          ])
           if (!skipSkill || config.agentsMd !== false) {
-            for (const entry of read) {
+            for (const sessionId of sessionIdsToResolve) {
               try {
-                const folder = await resolveProjectFolder(entry.sessionId, bot.id)
-                if (folder !== undefined) resolvedFolders.set(entry.sessionId, folder)
+                const folder = await resolveProjectFolder(sessionId, bot.id)
+                if (folder !== undefined) resolvedFolders.set(sessionId, folder)
               } catch (error) {
                 if (config.agentsMd !== false) {
-                  rt.warn('ds-bot: the AGENTS.md folder lookup for %s failed: %s', entry.sessionId, error?.message ?? error)
+                  rt.warn('ds-bot: the AGENTS.md folder lookup for %s failed: %s', sessionId, error?.message ?? error)
                 }
               }
             }
@@ -1153,6 +1280,17 @@ export function install(rt) {
           if (stopped) return made
           if (!active()) break
           if (config.agentsMd !== false) {
+            const carryByFolder = new Map()
+            for (const item of priorCarryRecords) {
+              const folder = resolvedFolders.get(item.sessionId)
+              if (folder === undefined) continue
+              const aCur = store.agentsCursors[item.sessionId]
+              if (aCur !== undefined && item.seq !== undefined && item.seq <= aCur) continue
+              const list = carryByFolder.get(folder) ?? []
+              list.push(item)
+              carryByFolder.set(folder, list)
+            }
+            const queuedCarryFolders = new Set()
             for (const entry of read) {
               const folder = resolvedFolders.get(entry.sessionId)
               if (folder === undefined) continue
@@ -1162,14 +1300,32 @@ export function install(rt) {
               const freshWork = prevCursor === undefined
                 ? (entry.work ?? [])
                 : (entry.work ?? []).filter(item => item.seq === undefined || item.seq > prevCursor)
-              if (hasOwnerRecord(freshWork)) queueAgentsWork(folder, bot, freshWork)
+              const carryPrefix = queuedCarryFolders.has(folder) ? [] : (carryByFolder.get(folder) ?? [])
+              const toQueue = [...carryPrefix, ...freshWork]
+              if (hasOwnerRecord(toQueue)) {
+                queueAgentsWork(folder, bot, toQueue)
+                if (carryPrefix.length > 0) queuedCarryFolders.add(folder)
+              }
               if (entry.through !== undefined) store.agentsCursors[entry.sessionId] = entry.through
             }
+            for (const [folder, carryItems] of carryByFolder) {
+              if (queuedCarryFolders.has(folder)) continue
+              if (hasOwnerRecord(carryItems)) {
+                queueAgentsWork(folder, bot, carryItems)
+                for (const item of carryItems) {
+                  if (item.sessionId && item.seq !== undefined) {
+                    const prev = store.agentsCursors[item.sessionId]
+                    if (prev === undefined || item.seq > prev) store.agentsCursors[item.sessionId] = item.seq
+                  }
+                }
+              }
+            }
           }
+          const combinedRecords = priorCarryRecords.length > 0 ? [...priorCarryRecords, ...records] : records
           if (skipSkill) {
             finishPendingBot(botId, read, notedAtStart, { clearCarry: true })
           } else {
-            skillCandidates.push({ bot, botId, read, records, resolvedFolders, notedAtStart })
+            skillCandidates.push({ bot, botId, read, records: combinedRecords, resolvedFolders, notedAtStart })
           }
         } catch (error) {
           if (!active()) break
@@ -1182,95 +1338,125 @@ export function install(rt) {
       // Phase 2: Review project AGENTS.md FIRST so project-wide rules land in the
       // single source of truth before per-Bot skill review runs.
       if (config.agentsMd !== false && active()) {
-        for (const [folder, group] of Object.entries(store.agentsPending)) {
-          if (!active()) break
-          let bot = rt.botOf(group.botId)
-          if (bot === undefined) {
-            const contributor = group.records.find(item => {
-              const b = rt.botOf(item.botId)
-              return b !== undefined && rt.isPrivate?.(b.id) !== true
-            }) ?? group.records.find(item => rt.botOf(item.botId) !== undefined)
-            if (contributor === undefined) {
-              delete store.agentsPending[folder]
-              continue
-            }
-            group.botId = contributor.botId
-            bot = rt.botOf(group.botId)
-          }
-          if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) {
-            blockedByApproval = true
-            continue
-          }
-          try {
-            const reviewRecords = [...group.records]
-            const reviewedOrders = reviewRecords.map(item => item.order)
-            // Never dispatch a private Bot's transcript under another Bot's model route.
-            const scopedRecords = reviewRecords.filter(item => item.botId === bot.id || rt.isPrivate?.(item.botId) !== true)
-            const fileState = await agentsFileStatus(folder, bot.id)
-            if (stopped) return made
+        await rt.loadSecrets?.()
+        if (stopped) return made
+        if (active() && rt.groupVaultUnavailable?.() !== true) {
+          for (const [queueKey, group] of Object.entries(store.agentsPending)) {
             if (!active()) break
-            if (fileState.status === 'oversized') {
+            const folder = agentsQueueFolder(queueKey, group)
+            const queueIsPrivate = isPrivateAgentsQueue(queueKey, group)
+            let bot = rt.botOf(group.botId)
+            if (queueIsPrivate) {
+              // Never hand a private Bot's queued transcript to another Bot after deletion.
+              if (bot === undefined) {
+                delete store.agentsPending[queueKey]
+                continue
+              }
+            } else if (bot === undefined || isPrivateOrArchivedPrivate(bot.id)) {
+              const contributor = (group.records ?? []).find(item => {
+                const b = rt.botOf(item.botId)
+                return b !== undefined && item.private !== true && !isPrivateOrArchivedPrivate(b.id)
+              })
+              if (contributor === undefined) {
+                delete store.agentsPending[queueKey]
+                continue
+              }
+              group.botId = contributor.botId
+              bot = rt.botOf(group.botId)
+            }
+            if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) {
               blockedByApproval = true
               continue
             }
-            if (fileState.status === 'blocked') {
-              delete store.agentsPending[folder]
-              continue
-            }
-            const current = fileState.status === 'ok' ? fileState.text : undefined
-            const selected = []
-            let used = 0
-            let userUsed = 0
-            let overBudget = false
-            for (const item of scopedRecords.sort((a, b) => (a.time ?? 0) - (b.time ?? 0) || a.order - b.order)) {
-              if (!overBudget && used + item.text.length <= settings.textMax) {
-                selected.push(item)
-                used += item.text.length
+            try {
+              const reviewRecords = [...(group.records ?? [])]
+              const reviewedOrders = reviewRecords.map(item => item.order)
+              // Re-verify a private Bot's current workDir boundary before consuming a
+              // previously queued folder (e.g. if the Bot turned private or moved workDir).
+              if (rt.isPrivate?.(bot.id) === true) {
+                const privRoot = await privateWorkRoot(bot.id)
+                const realFolder = await rt.real(folder).catch(() => undefined)
+                if (privRoot === null || realFolder === undefined || (privRoot !== undefined && !within(realFolder, privRoot))) {
+                  delete store.agentsPending[queueKey]
+                  continue
+                }
+              }
+              // Never dispatch a private (or archived-private) Bot's transcript under another Bot's route.
+              const scopedRecords = reviewRecords.filter(item =>
+                item.botId === bot.id
+                || (item.private !== true && !isPrivateOrArchivedPrivate(item.botId)),
+              )
+              const fileState = await agentsFileStatus(folder, bot.id)
+              if (stopped) return made
+              if (!active()) break
+              if (fileState.status === 'oversized') {
+                blockedByApproval = true
                 continue
               }
-              overBudget = true
-              if (isOwnerRecord(item) && userUsed + item.text.length <= settings.userTextMax) {
-                selected.push(item)
-                userUsed += item.text.length
+              if (fileState.status === 'blocked') {
+                delete store.agentsPending[queueKey]
+                continue
               }
-            }
-            if (!hasOwnerRecord(selected)) {
-              const queue = store.agentsPending[folder]
+              const current = fileState.status === 'ok' ? fileState.text : undefined
+              const selected = []
+              let used = 0
+              let userUsed = 0
+              let overBudget = false
+              for (const item of scopedRecords.sort((a, b) => (a.time ?? 0) - (b.time ?? 0) || a.order - b.order)) {
+                if (!overBudget && used + item.text.length <= settings.textMax) {
+                  selected.push(item)
+                  used += item.text.length
+                  continue
+                }
+                overBudget = true
+                if (isOwnerRecord(item) && userUsed + item.text.length <= settings.userTextMax) {
+                  selected.push(item)
+                  userUsed += item.text.length
+                }
+              }
+              if (!hasOwnerRecord(selected)) {
+                const queue = store.agentsPending[queueKey]
+                if (queue) {
+                  queue.records = withoutReviewedAgentsRecords(queue.records ?? [], reviewedOrders)
+                  if (queue.records.length === 0) delete store.agentsPending[queueKey]
+                }
+                continue
+              }
+              const instructions = await ownAgentsInstructions(bot)
+              if (stopped) return made
+              if (!active()) break
+              const proposal = await reviewAgents(bot, folder, current, selected, { signal, instructions })
+              if (stopped) return made
+              if (!active()) break
+              if (proposal === VAULT_SKIPPED) break
+              succeeded += 1
+              if (proposal !== undefined && botStillActive(bot.id)) {
+                store.proposals[proposal.id] = proposal
+                rt.inboxChanged?.()
+                made += 1
+              }
+              const queue = store.agentsPending[queueKey]
               if (queue) {
                 queue.records = withoutReviewedAgentsRecords(queue.records ?? [], reviewedOrders)
-                if (queue.records.length === 0) delete store.agentsPending[folder]
+                if (queue.records.length === 0) delete store.agentsPending[queueKey]
               }
-              continue
+            } catch (error) {
+              if (!active()) break
+              failed += 1
+              rt.warn('ds-bot: the AGENTS.md review of %s failed: %s', folder, error?.message ?? error)
             }
-            const instructions = await ownAgentsInstructions(bot)
-            if (stopped) return made
-            if (!active()) break
-            const proposal = await reviewAgents(bot, folder, current, selected, { signal, instructions })
-            if (stopped) return made
-            if (!active()) break
-            succeeded += 1
-            if (proposal !== undefined && botStillActive(bot.id)) {
-              store.proposals[proposal.id] = proposal
-              rt.inboxChanged?.()
-              made += 1
-            }
-            const queue = store.agentsPending[folder]
-            if (queue) {
-              queue.records = withoutReviewedAgentsRecords(queue.records ?? [], reviewedOrders)
-              if (queue.records.length === 0) delete store.agentsPending[folder]
-            }
-          } catch (error) {
-            if (!active()) break
-            failed += 1
-            rt.warn('ds-bot: the AGENTS.md review of %s failed: %s', folder, error?.message ?? error)
           }
         }
       }
 
       // Phase 3: Review skills SECOND, seeing full AGENTS.md, any open/just-proposed
-      // AGENTS.md edits for this project, Bot instructions, and saved memory.
+      // AGENTS.md edits (and queued work waiting on an open card) across authorized
+      // root-to-leaf project folders, Bot instructions, and saved memory.
       for (const candidate of skillCandidates) {
         if (!active()) break
+        await rt.loadSecrets?.()
+        if (stopped) return made
+        if (!active() || rt.groupVaultUnavailable?.() === true) break
         const { botId, read, records, resolvedFolders, notedAtStart } = candidate
         const bot = rt.botOf(botId)
         if (bot === undefined) {
@@ -1296,17 +1482,15 @@ export function install(rt) {
           // full authorized root-to-leaf AGENTS.md chain like DSH — and re-verify folder privacy
           // right before dispatching to the model so tightening privacy mid-flight cannot leak.
           let agentsMd
-          let agentsMdFolders = []
+          const agentsMdFolders = []
           const candidateFolders = []
           for (const folder of new Set(resolvedFolders.values())) {
             if (!await canAccessProjectFolder(folder, bot.id)) continue
             candidateFolders.push(folder)
-            if (agentsMd === undefined) {
-              const chain = await agentsChainPreview(folder, bot.id)
-              if (chain !== undefined) {
-                agentsMd = chain.text
-                agentsMdFolders = chain.folders
-              }
+            const chain = await agentsChainPreview(folder, bot.id)
+            if (chain !== undefined) {
+              if (agentsMd === undefined && chain.text !== undefined) agentsMd = chain.text
+              for (const chainFolder of chain.folders) agentsMdFolders.push(chainFolder)
             }
           }
           if (stopped) return made
@@ -1316,29 +1500,51 @@ export function install(rt) {
             if (await canAccessProjectFolder(folder, bot.id)) authorizedFolders.add(folder)
           }
           if (agentsMdFolders.length > 0) {
-            for (const folder of agentsMdFolders) {
-              if (!await canAccessProjectFolder(folder, bot.id)) {
-                agentsMd = undefined
-                break
-              }
+            let chainOk = true
+            for (const folder of new Set(agentsMdFolders)) {
+              if (await canAccessProjectFolder(folder, bot.id)) authorizedFolders.add(folder)
+              else chainOk = false
             }
+            if (!chainOk) agentsMd = undefined
           }
           if (stopped) return made
           if (!active()) break
-          const pendingAgentsEdits = rt.groupVaultUnavailable?.() === true
-            ? []
-            : Object.values(store.proposals)
-                .filter(entry => entry.kind === 'agents' && authorizedFolders.has(entry.folder))
-                .flatMap(entry => entry.edits ?? [])
+          await rt.loadSecrets?.()
+          if (stopped) return made
+          if (!active() || rt.groupVaultUnavailable?.() === true) break
+          const pendingAgentsEdits = Object.values(store.proposals)
+            .filter(entry => entry.kind === 'agents'
+              && authorizedFolders.has(entry.folder)
+              && (entry.botId === bot.id || !isPrivateOrArchivedPrivate(entry.botId)))
+            .flatMap(entry => (entry.edits ?? []).map(edit => ({
+              ...edit,
+              text: scrubReference(edit.text ?? ''),
+              old: scrubReference(edit.old ?? ''),
+            })))
+          const queuedAgentsLines = Object.entries(store.agentsPending)
+            .filter(([qKey, q]) => {
+              const qFolder = agentsQueueFolder(qKey, q)
+              if (!authorizedFolders.has(qFolder)) return false
+              return !isPrivateAgentsQueue(qKey, q) || q?.botId === bot.id
+            })
+            .flatMap(([, q]) => (q?.records ?? []).filter(item =>
+              isOwnerRecord(item)
+              && (item.botId === bot.id || (item.private !== true && !isPrivateOrArchivedPrivate(item.botId))),
+            ))
+            .map(item => scrubReference(item.text).trim())
+            .filter(Boolean)
+            .slice(-12)
           const proposal = await reviewSkill(bot, records, {
             agentsMd,
             pendingAgentsEdits,
+            queuedAgentsLines,
             instructions,
             memoryLines,
             signal,
           })
           if (stopped) return made
           if (!active()) break
+          if (!botStillActive(bot.id)) continue
           succeeded += 1
           if (proposal !== undefined) {
             store.proposals[proposal.id] = proposal
@@ -1429,6 +1635,7 @@ export function install(rt) {
             const proposal = await reviewAgents(bot, folder, current, [], { signal, trimOnly: true, hygiene, instructions })
             if (stopped) return made
             if (!active()) break
+            if (proposal === VAULT_SKIPPED) break
             succeeded += 1
             markHygieneChecked(store, rawDir, folder, now)
             if (proposal !== undefined && botStillActive(bot.id)) {
@@ -1466,7 +1673,7 @@ export function install(rt) {
   }
 
   const due = () => {
-    if (!enabled() || stopped || stuck !== undefined) return false
+    if (!enabled() || stopped || stuck !== undefined || rt.groupVaultUnavailable?.() === true) return false
     const now = Date.now()
     if (now < failedRunUntil) return false
     const store = data()
@@ -1737,6 +1944,32 @@ export function install(rt) {
     if (Object.hasOwn(store.learned, botId)) {
       delete store.learned[botId]
       changed = true
+    }
+    if (Object.hasOwn(store.signalCarry, botId)) {
+      delete store.signalCarry[botId]
+      changed = true
+    }
+    const deletedIsPrivate = isPrivateOrArchivedPrivate(botId)
+    for (const [qKey, queue] of Object.entries(store.agentsPending)) {
+      if (isPrivateAgentsQueue(qKey, queue) && queue?.botId === botId) {
+        delete store.agentsPending[qKey]
+        changed = true
+        continue
+      }
+      if (deletedIsPrivate && Array.isArray(queue?.records)) {
+        const beforeLen = queue.records.length
+        queue.records = queue.records.filter(item => item.botId !== botId && item.private !== true)
+        if (queue.records.length !== beforeLen) {
+          changed = true
+          if (queue.records.length === 0) {
+            delete store.agentsPending[qKey]
+          } else if (queue.botId === botId) {
+            const nextOwner = queue.records.find(item => rt.botOf(item.botId) !== undefined && !isPrivateOrArchivedPrivate(item.botId))
+            if (nextOwner !== undefined) queue.botId = nextOwner.botId
+            else delete store.agentsPending[qKey]
+          }
+        }
+      }
     }
     for (const sessionId of sessions) {
       if (Object.hasOwn(store.cursors, sessionId)) {

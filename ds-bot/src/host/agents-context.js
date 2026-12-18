@@ -217,8 +217,8 @@ async function ancestorChainToProjectRoot(startFolder) {
   return foundGitRoot ? chain : [realStart]
 }
 
-export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
-  if (!bot) return undefined
+async function candidateBotAgentsFolders(rt, bot, { sessionId } = {}) {
+  if (!bot) return []
   // If an already-live session has an explicit working directory, treat that
   // session's workspace (walking up to its `.git` project root like DSH) as the
   // sole source — never mix in a different project from `bot.workDir` or `teamFolder`.
@@ -243,6 +243,7 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
     }
   }
 
+  const folders = []
   const seen = new Set()
   for (const base of bases) {
     const chain = await ancestorChainToProjectRoot(base)
@@ -269,18 +270,32 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
           continue
         }
       }
-      if ((await resolveSafeAgentsTarget(folder, rt, bot.id)).status === 'ok') return folder
+      folders.push(folder)
     }
+  }
+  return folders
+}
+
+export async function resolveBotAgentsFolder(rt, bot, { sessionId, maxReadBytes = DEFAULT_MAX_READ_BYTES, maxFileBytes = DSH_AGENTS_FILE_MAX_BYTES } = {}) {
+  const candidates = await candidateBotAgentsFolders(rt, bot, { sessionId })
+  for (const folder of candidates) {
+    // Match DSH instruction loading: skip empty or > maxFileBytes child files
+    // and continue walking upward to the `.git` project root's active AGENTS.md.
+    const status = await readAgentsFileStatus(folder, { maxReadBytes, maxFileBytes, rt, botId: bot.id })
+    if (status.status === 'ok' && status.text.trim() !== '') return folder
   }
   return undefined
 }
 
 export async function resolveBotAgentsContext(rt, bot, { sessionId, maxChars = 10_000, maxReadBytes = DEFAULT_MAX_READ_BYTES, maxFileBytes = DSH_AGENTS_FILE_MAX_BYTES, scrub } = {}) {
-  const folder = await resolveBotAgentsFolder(rt, bot, { sessionId })
-  if (folder === undefined) return undefined
-  const raw = await readAgentsFileBounded(folder, { maxReadBytes, maxFileBytes, scrub, rt, botId: bot.id })
-  if (raw === undefined || raw.trim() === '') return undefined
-  const text = clipAgentsMarkdown(raw, maxChars)
-  const hash = createHash('sha256').update(raw).digest('hex').slice(0, 16)
-  return { folder, text, hash }
+  const candidates = await candidateBotAgentsFolders(rt, bot, { sessionId })
+  for (const folder of candidates) {
+    const status = await readAgentsFileStatus(folder, { maxReadBytes, maxFileBytes, scrub, rt, botId: bot.id })
+    if (status.status !== 'ok' || status.text.trim() === '') continue
+    const text = clipAgentsMarkdown(status.text, maxChars)
+    if (text === '') continue
+    const hash = createHash('sha256').update(status.text).digest('hex').slice(0, 16)
+    return { folder, text, hash }
+  }
+  return undefined
 }

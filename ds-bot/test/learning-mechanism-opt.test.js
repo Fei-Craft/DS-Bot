@@ -2,7 +2,7 @@
 // AGENTS.md-first unified routing, skill retirement lifecycle (exclusive, shared,
 // pack-protected, concurrent & stale), team learned-skill budget, structure-preserving
 // 16 KB AGENTS.md context, compaction mode (>= 10 KB), periodic subtraction hygiene
-// scheduling, hidden-bot exclusion, and Retire skill card rendering.
+// scheduling, sidebar-hidden Bot continuity, and Retire skill card rendering.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1188,4 +1188,321 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
   await envHiddenCap.call('state')
   await finishTurn(envHiddenCap.ctx, 'b2')
   assert.equal(await envHiddenCap.rt.learningRun(), 0, 'learned skill on sidebar-hidden Bot must count toward teamLearnedMax=1')
+})
+
+test('deep review hardening: deleted/migrated private Bot isolation, locked-vault preservation, signalCarry multi-turn context, shared-folder queued context, leaf-first chain budget, ancestor pending edits, in-flight delete guard, and nested code fences', async (t) => {
+  // 1. Deleted private Bot must NOT leak agentsPending to a public Bot reusing the directory,
+  // and a private Bot with a stale queued sharedDir outside its private workDir is dropped in Phase 2!
+  const privDir = projectFolder(t, { agents: '# Private\n- Private rule\n' })
+  const sharedDir = projectFolder(t, { agents: '# Shared\n- Shared rule\n' })
+  const sharedReal = realpathSync(sharedDir)
+  const seedPrivLeak = JSON.parse(JSON.stringify(TEAM))
+  seedPrivLeak.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
+  seedPrivLeak.bots.b2.workDir = privDir
+  const envPrivLeak = start({
+    seed: seedPrivLeak,
+    history: {
+      p4: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always keep TOP_SECRET_PRIVATE_TRANSCRIPT confidential.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
+      ],
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always format public README headers consistently.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: [new Error('transient 503'), noneReply, noneReply, noneReply],
+  })
+  t.after(() => envPrivLeak.stop())
+  envPrivLeak.rt.readSessionFolder = async sid => (sid === 'p4' || sid === 'b2' ? privDir : undefined)
+  await envPrivLeak.call('state')
+  // Private Bot p4 queues its work; Phase 2 fails transiently so queue persists.
+  await finishTurn(envPrivLeak.ctx, 'p4')
+  await envPrivLeak.rt.learningRun()
+  assert.ok(Object.keys(envPrivLeak.learningState().agentsPending).some(k => k.includes('private:p4:')))
+  // Delete private Bot p4 -> dropBot cleans its private agentsPending queue and signalCarry.
+  await envPrivLeak.call('delete-bot', { id: 'p4' })
+  assert.equal(Object.keys(envPrivLeak.learningState().agentsPending).length, 0, 'deleting private Bot must purge its private agentsPending queue')
+  // Release archive and run public Bot b2 in privDir -> b2 must NEVER see TOP_SECRET_PRIVATE_TRANSCRIPT!
+  await envPrivLeak.call('release-archive', { id: 'p4' }).catch(() => {})
+  await finishTurn(envPrivLeak.ctx, 'b2')
+  await envPrivLeak.rt.learningRun()
+  for (const req of envPrivLeak.requests) {
+    if (req.messages[0].content[0].text.includes('public README')) {
+      assert.doesNotMatch(req.messages[0].content[0].text, /TOP_SECRET_PRIVATE_TRANSCRIPT/)
+    }
+  }
+
+  // Path B: Private Bot p4 with a stale queued sharedDir outside p4.workDir must be discarded in Phase 2 (0 proposals on sharedDir).
+  const seedPrivStale = JSON.parse(JSON.stringify(TEAM))
+  seedPrivStale.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: privDir, createdAt: 5 }
+  const envPrivStale = start({
+    seed: seedPrivStale,
+    learningSeed: {
+      agentsPending: {
+        [sharedReal]: {
+          folder: sharedReal,
+          botId: 'p4',
+          private: true,
+          records: [{ botId: 'p4', private: true, text: 'User: Always mutate shared repo.', owner: true, time: 1, order: 0 }],
+        },
+      },
+    },
+    replies: [JSON.stringify({ action: 'edit', edits: [{ op: 'add', after: '# Shared', text: '- Rogue edit', why: 'test' }] })],
+  })
+  t.after(() => envPrivStale.stop())
+  await envPrivStale.call('state')
+  assert.equal(await envPrivStale.rt.learningRun(), 0)
+  assert.equal(envPrivStale.requests.length, 0, 'private Bot must not review a queued folder outside its private workDir')
+  assert.deepEqual(envPrivStale.learningState().agentsPending, {})
+
+  // 2. Private and non-private Bots legally pointing at the same Git root keep partitioned queues without dropping either!
+  const sharedRoot = projectFolder(t, { agents: '# Root\n- Base rule\n' })
+  const seedBoth = JSON.parse(JSON.stringify(TEAM))
+  seedBoth.bots.b2.workDir = sharedRoot
+  seedBoth.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'Private', role: 'Secret', model: 'deepseek/v4', instructions: '', capabilities: [], private: true, workDir: sharedRoot, createdAt: 5 }
+  const envBoth = start({
+    seed: seedBoth,
+    history: {
+      p4: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always remember PRIVATE_ROOT_NOTE.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Ok.' }] } } } },
+      ],
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always remember PUBLIC_ROOT_NOTE.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Ok.' }] } } } },
+      ],
+    },
+    replies: [noneReply, noneReply, noneReply, noneReply],
+  })
+  t.after(() => envBoth.stop())
+  envBoth.rt.readSessionFolder = async sid => (sid === 'p4' || sid === 'b2' ? sharedRoot : undefined)
+  envBoth.rt.isPrivatePathBlocked = async () => false
+  await envBoth.call('state')
+  await finishTurn(envBoth.ctx, 'p4')
+  await finishTurn(envBoth.ctx, 'b2')
+  await envBoth.rt.learningRun()
+  const agentsReqs = envBoth.requests.filter(r => /decide whether the project's AGENTS\.md should change/.test(r.system))
+  assert.equal(agentsReqs.length, 2, 'both private and public Bots on the same root must get separate AGENTS.md reviews')
+  const req0 = agentsReqs[0].messages[0].content[0].text
+  const req1 = agentsReqs[1].messages[0].content[0].text
+  assert.ok(
+    (req0.includes('PRIVATE_ROOT_NOTE') && !req0.includes('PUBLIC_ROOT_NOTE') && req1.includes('PUBLIC_ROOT_NOTE') && !req1.includes('PRIVATE_ROOT_NOTE'))
+    || (req1.includes('PRIVATE_ROOT_NOTE') && !req1.includes('PUBLIC_ROOT_NOTE') && req0.includes('PUBLIC_ROOT_NOTE') && !req0.includes('PRIVATE_ROOT_NOTE')),
+    'private and public AGENTS.md reviews must never mix transcripts',
+  )
+
+  // 3. Vault locked statically OR concurrently mid-flight (Phase 2 / Phase 4) must preserve queues,
+  // never stamp lastRun, and never silence 7-day hygiene!
+  const vaultFolder = projectFolder(t, { agents: '# Vault Repo\n- Dead helper `scripts/missing-vault.mjs` from 2024-01-01.\n' })
+  const vaultFolderReal = realpathSync(vaultFolder)
+  const seedVault = JSON.parse(JSON.stringify(TEAM))
+  seedVault.bots.b2.workDir = vaultFolder
+  let lockVault = true
+  const envVault = start({
+    seed: seedVault,
+    learningSeed: {
+      agentsPending: {
+        [vaultFolderReal]: {
+          folder: vaultFolderReal,
+          botId: 'b2',
+          records: [{ botId: 'b2', text: 'User: Always run contract tests before push.', owner: true, time: 1, order: 0 }],
+        },
+      },
+    },
+    replies: [
+      JSON.stringify({ action: 'edit', edits: [{ op: 'add', after: '# Vault Repo', text: '- Run contract tests before push.', why: 'Rule.' }] }),
+    ],
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envVault.stop())
+  envVault.rt.groupVaultUnavailable = () => lockVault
+  await envVault.call('state')
+  await envVault.rt.learningRun()
+  assert.equal(envVault.requests.length, 0, 'locked vault must make 0 LLM calls')
+  assert.ok(envVault.learningState().agentsPending[vaultFolderReal]?.records.length === 1, 'locked vault must preserve agentsPending queue')
+  assert.equal(envVault.learningState().lastRun, undefined, 'locked vault must not stamp lastRun')
+  // Unlock vault -> queued AGENTS.md review now executes!
+  lockVault = false
+  assert.equal(await envVault.rt.learningRun(), 1)
+  assert.equal(envVault.requests.length, 1)
+  assert.equal(envVault.learningState().agentsPending[vaultFolderReal], undefined)
+
+  // Mid-pass concurrent vault lock during Phase 4 hygiene must NOT stamp hygieneLastRun for 7 days!
+  const seedMidLock = JSON.parse(JSON.stringify(TEAM))
+  seedMidLock.bots.b2.workDir = vaultFolder
+  let loadSecretsCount = 0
+  let midLocked = false
+  const envMidLock = start({
+    seed: seedMidLock,
+    replies: [noneReply],
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envMidLock.stop())
+  const origLoadSecrets = envMidLock.rt.loadSecrets
+  envMidLock.rt.loadSecrets = async () => {
+    loadSecretsCount += 1
+    // Lock vault right when reviewAgents() runs (after run() entry + Phase 4 L1406 passed!).
+    if (loadSecretsCount >= 3) midLocked = true
+    return origLoadSecrets?.()
+  }
+  envMidLock.rt.groupVaultUnavailable = () => midLocked
+  await envMidLock.call('state')
+  await envMidLock.rt.learningRun()
+  assert.equal(envMidLock.requests.length, 0)
+  assert.deepEqual(envMidLock.learningState().hygieneLastRun ?? {}, {}, 'mid-pass vault lock in Phase 4 must NOT stamp hygieneLastRun')
+  assert.equal(envMidLock.learningState().lastRun, undefined, 'mid-pass vault lock must NOT stamp lastRun')
+
+  // 4. signalCarry preserves turns 1 & 2 text across passes so turn 3 LLM prompt sees ALL 3 turns!
+  const carryFolder = projectFolder(t, { agents: '# Carry\n- Base.\n' })
+  const carryHistory = []
+  const envCarry = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: { b2: carryHistory },
+    replies: [noneReply, noneReply],
+  })
+  t.after(() => envCarry.stop())
+  envCarry.rt.readSessionFolder = async () => carryFolder
+  await envCarry.call('state')
+  carryHistory.push(
+    { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'First substantive steering turn TURN_ONE_EVIDENCE discussing architecture.' }] } } },
+    { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done 1.' }] } } } },
+  )
+  await finishTurn(envCarry.ctx, 'b2')
+  await envCarry.rt.learningRun()
+  assert.equal(envCarry.requests.length, 0)
+  carryHistory.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Second substantive steering turn TURN_TWO_EVIDENCE refining deployment steps.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done 2.' }] } } } },
+  )
+  await finishTurn(envCarry.ctx, 'b2')
+  await envCarry.rt.learningRun()
+  assert.equal(envCarry.requests.length, 0)
+  carryHistory.push(
+    { event: { seq: 14, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Third substantive steering turn TURN_THREE_EVIDENCE confirming validation.' }] } } },
+    { event: { seq: 15, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done 3.' }] } } } },
+  )
+  await finishTurn(envCarry.ctx, 'b2')
+  await envCarry.rt.learningRun()
+  assert.equal(envCarry.requests.length, 2, 'turn 3 must run AGENTS.md review + skill review')
+  for (const req of envCarry.requests) {
+    const body = req.messages[0].content[0].text
+    assert.match(body, /TURN_ONE_EVIDENCE/, 'turn 3 prompt must include carried turn 1 evidence')
+    assert.match(body, /TURN_TWO_EVIDENCE/, 'turn 3 prompt must include carried turn 2 evidence')
+    assert.match(body, /TURN_THREE_EVIDENCE/, 'turn 3 prompt must include turn 3 evidence')
+  }
+
+  // 5. Shared folder with open AGENTS.md card: another Bot's Phase 3 skill review sees queued AGENTS.md work!
+  const sharedCardDir = projectFolder(t, { agents: '# Shared\n- Old.\n' })
+  const seedSharedCard = JSON.parse(JSON.stringify(TEAM))
+  seedSharedCard.bots.b2.workDir = sharedCardDir
+  seedSharedCard.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Helper', role: 'Dev', model: 'deepseek/v4', instructions: '', capabilities: [], workDir: sharedCardDir, createdAt: 6 }
+  const envSharedCard = start({
+    seed: seedSharedCard,
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always pin node version in CI.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Ok.' }] } } } },
+      ],
+      b3: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always validate QUEUED_BUNDLE_CHECK before publishing.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Ok.' }] } } } },
+      ],
+    },
+    replies: [
+      JSON.stringify({ action: 'edit', edits: [{ op: 'add', after: '# Shared', text: '- Pin Node 24 in CI.', why: 'Rule.' }] }),
+      noneReply,
+    ],
+  })
+  t.after(() => envSharedCard.stop())
+  envSharedCard.rt.readSessionFolder = async () => sharedCardDir
+  await envSharedCard.call('state')
+  await finishTurn(envSharedCard.ctx, 'b2')
+  await envSharedCard.rt.learningRun()
+  await finishTurn(envSharedCard.ctx, 'b3')
+  await envSharedCard.rt.learningRun()
+  assert.equal(envSharedCard.requests.length, 2)
+  const b3SkillPrompt = envSharedCard.requests[1].messages[0].content[0].text
+  assert.match(b3SkillPrompt, /Pending AGENTS\.md edits/)
+  assert.match(b3SkillPrompt, /Project work already queued for AGENTS\.md review/)
+  assert.match(b3SkillPrompt, /QUEUED_BUNDLE_CHECK/)
+
+  // 6. Nested root+leaf AGENTS.md: (a) leaf-first budget preserves specific leaf rules even when root > 16 KB,
+  // and (b) root open AGENTS.md pending edit is passed (and secret-scrubbed) to leaf Phase 3 skill review!
+  const hugeRoot = projectFolder(t, { agents: `# Huge Root\n${Array.from({ length: 400 }, (_, i) => `- Root boilerplate rule ${i} ${'r'.repeat(45)}`).join('\n')}\n` })
+  const hugeRootReal = realpathSync(hugeRoot)
+  const leafDir = join(hugeRoot, 'packages', 'leaf')
+  mkdirSync(leafDir, { recursive: true })
+  writeFileSync(join(leafDir, 'AGENTS.md'), '# Leaf Package\n- CRITICAL_LEAF_RULE_MUST_SURVIVE_BUDGET\n')
+  const fakeSecretToken = ['sk', 'testfake', '12345678901234567890'].join('-')
+  const envLeaf = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always check leaf package rules first.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    learningSeed: {
+      proposals: {
+        'root-prop-1': {
+          id: 'root-prop-1',
+          kind: 'agents',
+          botId: 'm1',
+          folder: hugeRootReal,
+          path: join(hugeRootReal, 'AGENTS.md'),
+          edits: [{ op: 'add', text: `- ROOT_PENDING_EDIT_VISIBLE_IN_LEAF token=${fakeSecretToken}`, why: 'Root rule.' }],
+        },
+      },
+    },
+    replies: [noneReply, noneReply],
+  })
+  t.after(() => envLeaf.stop())
+  envLeaf.rt.readSessionFolder = async () => leafDir
+  await envLeaf.call('state')
+  await finishTurn(envLeaf.ctx, 'b2')
+  await envLeaf.rt.learningRun()
+  const leafSkillPrompt = envLeaf.requests.at(-1).messages[0].content[0].text
+  assert.match(leafSkillPrompt, /CRITICAL_LEAF_RULE_MUST_SURVIVE_BUDGET/, 'leaf-first budget must keep specific leaf rules intact even when root exceeds 16 KB')
+  assert.match(leafSkillPrompt, /ROOT_PENDING_EDIT_VISIBLE_IN_LEAF/, 'leaf skill review must see root ancestor pending AGENTS.md edits')
+  assert.equal(leafSkillPrompt.includes(fakeSecretToken), false, 'pending AGENTS.md edits must be secret-scrubbed before Phase 3 prompt')
+
+  // 7. Phase 3 in-flight Bot deletion must NOT write orphan proposal or resurrect deleted session cursors!
+  const envDel = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this repeatable workflow as a skill.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: async () => {
+      await envDel.call('delete-bot', { id: 'b2' })
+      return JSON.stringify({ action: 'create', name: 'orphan-flow', description: 'Orphan.', content: 'Steps.', why: 'Repeated.' })
+    },
+  })
+  t.after(() => envDel.stop())
+  await envDel.call('state')
+  await finishTurn(envDel.ctx, 'b2')
+  assert.equal(await envDel.rt.learningRun(), 0, 'in-flight deleted Bot must not create an orphan skill proposal')
+  assert.equal(envDel.rt.botOf('b2'), undefined, 'delete-bot must have actually executed in flight')
+  assert.deepEqual(envDel.learningState().proposals, {}, 'orphan proposal must not persist')
+  assert.equal(envDel.learningState().cursors?.b2, undefined, 'deleted Bot cursor must not be resurrected')
+
+  // 8. scanAgentsHygiene nested 4-backtick fence wrapping 3-backtick block must NOT false-flag inner paths/dates!
+  const fenceDir = projectFolder(t)
+  const nestedDoc = [
+    '# Project',
+    '````markdown',
+    '```bash',
+    '# Example from 2020-01-01 referencing `scripts/fake-inside-nested-fence.mjs`',
+    '```',
+    '````',
+    '- Real valid rule with no dead paths.',
+    '',
+  ].join('\n')
+  const fenceScan = await scanAgentsHygiene(fenceDir, nestedDoc, { nowMs: Date.parse('2026-12-18T00:00:00Z') })
+  assert.equal(fenceScan.needed, false, 'nested 4-backtick code fence must not trigger false hygiene alerts')
+  assert.deepEqual(fenceScan.missingPaths, [])
+  assert.deepEqual(fenceScan.oldDates, [])
 })
