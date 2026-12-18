@@ -48,7 +48,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Update DS Bot on the computer to send files larger than 2.8 MB': '请更新电脑端 DS Bot 以发送超过 2.8 MB 的文件',
   'This file is too large to send (max 3 MB)': '文件太大，无法发送（最大 3 MB）',
   'You can send up to 20 files per message': '每条消息最多可发送 20 个文件',
-  'Not sent. Tap to retry': '未发出，点按重试', 'Latest messages': '最新消息', 'Forget {name}?': '忘记 {name}？', 'Clear diagnostics?': '清空诊断记录？',
+  'Not sent. Tap to retry': '未发出，点按重试', 'Latest messages': '最新消息', 'Forget {name}?': '忘记 {name}？', 'Use Full access?': '使用完全权限？', 'Turn off shared permissions?': '关闭全员统一权限？', 'Turn off': '关闭', 'Members with Full access can edit files and run commands without asking.': '拥有完全权限的成员将可直接修改文件并执行命令，无需再确认。', 'Clear diagnostics?': '清空诊断记录？',
   'Pick at least two Bots. The admin leads the group.': '至少选两个 Bot，管理员带领这个群。', 'Reconnecting…': '正在重新连接…',
   'A photo did not arrive. Send it again.': '有张照片没传到，请重新发送。', 'This is not a photo DS Bot can send': '这不是 DS Bot 能发送的照片',
   'The computer did not accept this phone. Show a new QR code on the computer and scan it again.': '电脑没有接受这台手机。在电脑上出示新的二维码，再扫一次。',

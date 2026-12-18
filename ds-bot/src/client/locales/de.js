@@ -2542,6 +2542,7 @@ export const DE = {
   'Loading the provider…': 'Anbieter wird geladen…',
   'Could not load the provider': 'Anbieter konnte nicht geladen werden',
   'The provider package is not installed': 'Das Anbieterpaket ist nicht installiert',
+  'Built-in computer use is turned off': 'Die integrierte Computersteuerung ist ausgeschaltet',
   'Install it in this DSH': 'In diesem DSH installieren',
   'Run {command}, then restart DSH.': 'Führe {command} aus und starte danach DSH neu.',
   'Copy command': 'Befehl kopieren',

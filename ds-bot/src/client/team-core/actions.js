@@ -813,6 +813,7 @@ export function createNavigationActions({
 
   return {
     bumpNavSeq,
+    navSeq: () => seq,
     actions: {
       navSeq: () => seq,
       retryOpening: (target) => {
@@ -971,6 +972,7 @@ export function createUpdateController({
 export function createBrowserController({
   call,
   store,
+  shown = null,
   bridge = (globalThis.dshDesktop?.protocolVersion === 1 ? globalThis.dshDesktop.browser : globalThis.dsBotApp?.browser) ?? null,
   resolveOwner = null,
   extraRetainIds = () => [],
@@ -979,7 +981,7 @@ export function createBrowserController({
   reconcileUi = null,
   onClosePanel = null,
 }) {
-  const { roster, ui } = store
+  const { roster, ui, surface } = store
   const hasBrowser = Boolean(bridge)
   const browserHolds = createSource({})
   const browserPages = createSource({})
@@ -988,6 +990,17 @@ export function createBrowserController({
   let detachMirrors = null
   let activeRun = 0
   let activeStop = null
+  let pendingOpenSeq = 0
+  let pendingOpen = null
+
+  const clearPendingOpen = () => {
+    pendingOpenSeq += 1
+    if (pendingOpen !== null) {
+      const cleanup = pendingOpen.cleanup
+      pendingOpen = null
+      cleanup?.()
+    }
+  }
 
   const detachCurrent = () => {
     detachMirrors?.()
@@ -1019,69 +1032,149 @@ export function createBrowserController({
 
   const actions = {}
   if (hasBrowser) {
-    Object.assign(actions, {
-      openBrowser: (id) => {
-        const target = ownerOf(id)
-        const inst = ensureBrowsers()
-        if (!target || !inst) return
-        inst.ensureTabs(target.ownerId)
-        if (inst.tabs.getSnapshot()[target.ownerId]?.active == null) inst.openTab(target.ownerId)
+    // Wait until the browser controller has a readable active tab before committing
+    // `view: 'browser'`, and cancel if the user closed the panel, toggled back, or
+    // navigated to another target/session while the lazy browser chunk was loading.
+    const openBrowserWhenReady = (id, prepareTabs) => {
+      const target = ownerOf(id)
+      const inst = ensureBrowsers()
+      if (!target || !inst) return null
+      clearPendingOpen()
+      const seq = pendingOpenSeq
+      const uiAtRequest = ui.getSnapshot()
+      const surfaceAtRequest = surface?.getSnapshot?.()?.mode
+      const shownChat = (snap, sid) => chatOfSession(snap, sid)?.id ?? sid ?? null
+      const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null
+
+      const stillValid = () => {
+        if (pendingOpenSeq !== seq || currentBrowsers !== inst) return false
+        const snap = roster.getSnapshot()
+        if (snap.browser === false) return false
+        if (surface && surface.getSnapshot?.()?.mode !== surfaceAtRequest) return false
+        if (shown && shownChat(snap, shown.getSnapshot?.()) !== shownAtRequest) return false
+        const currentTarget = ownerOf(id)
+        if (!currentTarget || currentTarget.ownerId !== target.ownerId || currentTarget.isClassic !== target.isClassic) return false
+        return true
+      }
+
+      const commit = (browsers) => {
+        if (!stillValid()) return null
+        const result = prepareTabs(browsers)
+        const tabState = browsers.tabs.getSnapshot()[target.ownerId]
+        const hasActiveTab = Boolean(tabState && tabState.active != null && tabState.ids.includes(tabState.active))
+        clearPendingOpen()
+        if (!hasActiveTab) return result
+        const currentTarget = ownerOf(id) ?? target
         ui.set(state => ({
           ...state,
           inbox: false,
-          details: target.detailsId,
+          details: currentTarget.detailsId,
           view: 'browser',
           renaming: false,
           tab: null,
           panelYield: yieldBrowser(state),
         }))
+        return result
+      }
+
+      if (typeof inst.whenReady === 'function') {
+        let syncSettled = false
+        let syncResult = null
+        let cleanup = null
+        pendingOpen = {
+          seq,
+          ownerId: target.ownerId,
+          detailsId: target.detailsId,
+          isClassic: target.isClassic,
+          cleanup: () => { cleanup?.() },
+        }
+        inst.whenReady(
+          (browsers) => {
+            syncResult = commit(browsers)
+            syncSettled = true
+          },
+          () => {
+            if (pendingOpen?.seq === seq) clearPendingOpen()
+          },
+        )
+        if (!syncSettled && pendingOpen?.seq === seq) {
+          const offs = [
+            ui.subscribe(() => {
+              const nextUi = ui.getSnapshot()
+              if (
+                nextUi.details !== uiAtRequest.details
+                || nextUi.view !== uiAtRequest.view
+                || nextUi.inbox !== uiAtRequest.inbox
+                || nextUi.settings !== uiAtRequest.settings
+                || nextUi.rightPanel !== uiAtRequest.rightPanel
+                || nextUi.side !== uiAtRequest.side
+                || nextUi.task !== uiAtRequest.task
+                || nextUi.fileTab !== uiAtRequest.fileTab
+                || nextUi.tab !== uiAtRequest.tab
+                || nextUi.memory !== uiAtRequest.memory
+              ) {
+                clearPendingOpen()
+              }
+            }),
+          ]
+          if (typeof surface?.subscribe === 'function') {
+            offs.push(surface.subscribe(() => {
+              if (surface.getSnapshot?.()?.mode !== surfaceAtRequest) clearPendingOpen()
+            }))
+          }
+          if (typeof shown?.subscribe === 'function') {
+            offs.push(shown.subscribe(() => {
+              if (shownChat(roster.getSnapshot(), shown.getSnapshot?.()) !== shownAtRequest) clearPendingOpen()
+            }))
+          }
+          cleanup = () => { for (const off of offs) off() }
+        }
+        return syncResult
+      }
+      return commit(inst)
+    }
+
+    Object.assign(actions, {
+      openBrowser: (id) => {
+        openBrowserWhenReady(id, (browsers) => {
+          const target = ownerOf(id)
+          if (!target) return
+          browsers.ensureTabs(target.ownerId)
+          if (browsers.tabs.getSnapshot()[target.ownerId]?.active == null) browsers.openTab(target.ownerId)
+        })
       },
       toggleBrowser: (id) => {
         const snap = roster.getSnapshot()
         if (snap.browser === false) return
         const target = ownerOf(id)
         if (!target) return
+        if (pendingOpen !== null && pendingOpen.ownerId === target.ownerId && pendingOpen.isClassic === target.isClassic) {
+          clearPendingOpen()
+          return
+        }
         const state = ui.getSnapshot()
         const sameOwner = target.isClassic
           ? (!snap.byId?.[state.details] && !snap.roomsById?.[state.details])
           : ((snap.byId?.[state.details]?.id ?? state.details) === target.ownerId)
         if (state.details && state.view === 'browser' && sameOwner) {
+          clearPendingOpen()
           onClosePanel?.()
           return
         }
         actions.openBrowser(target.toggleId ?? target.ownerId)
       },
-      browserNewTab: (id) => {
+      browserNewTab: (id) => openBrowserWhenReady(id, (browsers) => {
         const target = ownerOf(id)
-        const inst = ensureBrowsers()
-        if (!target || !inst) return null
-        inst.ensureTabs(target.ownerId)
-        const tabId = inst.openTab(target.ownerId)
-        ui.set(state => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: 'browser',
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state),
-        }))
-        return tabId
-      },
+        if (!target) return null
+        browsers.ensureTabs(target.ownerId)
+        return browsers.openTab(target.ownerId)
+      }),
       browserPick: (id, tabId) => {
-        const target = ownerOf(id)
-        const inst = ensureBrowsers()
-        if (!target || !inst) return
-        inst.activate(target.ownerId, tabId)
-        ui.set(state => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: 'browser',
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state),
-        }))
+        openBrowserWhenReady(id, (browsers) => {
+          const target = ownerOf(id)
+          if (!target) return
+          browsers.activate(target.ownerId, tabId)
+        })
       },
       browserEnsure: botId => ensureBrowsers()?.ensureTabs(botId),
       browserCloseTab: onTabsEmptied
@@ -1146,31 +1239,60 @@ export function createBrowserController({
     const inst = ensureBrowsers()
     if (!inst || typeof botId !== 'string' || botId === '') return { ok: false, error: 'This Bot has no browser panel here.' }
     // Callers may hold a Session id (a chat row) rather than the Bot id.
-    const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
+    const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
+    const target = resolveTarget()
     if (!target) return { ok: false, error: 'This Bot has no browser panel here.' }
     const resolved = browserAddress(url)
     if (resolved === null || blockedAddress(resolved)) {
       return { ok: false, error: resolved === null ? 'Only http and https addresses open here.' : 'Cloud metadata addresses do not open here.' }
     }
-    inst.ensureTabs(target.ownerId)
-    const prevActive = inst.tabs.getSnapshot()[target.ownerId]?.active ?? null
-    const tabId = inst.openTab(target.ownerId)
+    const surfaceAtRequest = surface?.getSnapshot?.()?.mode
+    // The chat the user looks at, not its Session id: an automatic segment switch of the
+    // same Bot keeps the request current.
+    const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null
+    const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null
+    // Loading the browser chunk or the page takes time: the Bot may be deleted and the
+    // controller stopped meanwhile, which must neither open a tab nor pull the panel back.
+    const targetHolds = () => {
+      if (currentBrowsers !== inst) return false
+      const now = resolveTarget()
+      return Boolean(now && now.ownerId === target.ownerId && now.isClassic === target.isClassic)
+    }
+    // The right panel only follows while the user still looks where the request came from.
+    const panelIntentHolds = () => targetHolds()
+      && (!surface || surface.getSnapshot?.()?.mode === surfaceAtRequest)
+      && (!shown || shownChat(roster.getSnapshot(), shown.getSnapshot?.()) === shownAtRequest)
+    let browsers = inst
+    if (typeof inst.ready === 'function') {
+      try {
+        browsers = await inst.ready()
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    if (!browsers || !targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+    browsers.ensureTabs(target.ownerId)
+    const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null
+    const tabId = browsers.openTab(target.ownerId)
     if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
     let opened = false
     let navError
     try {
-      opened = (await inst.navigate(tabId, resolved)) === true
-      if (!opened) navError = inst.pages.getSnapshot()[tabId]?.error
+      opened = (await browsers.navigate(tabId, resolved)) === true
+      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error)
     }
     if (!opened) {
-      await inst.closeTab(target.ownerId, tabId).catch(() => {})
-      if (prevActive && inst.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
-        inst.activate(target.ownerId, prevActive)
+      await browsers.closeTab(target.ownerId, tabId).catch(() => {})
+      if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+        browsers.activate(target.ownerId, prevActive)
       }
       return { ok: false, error: navError || 'Could not open that page.' }
     }
+    if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+    if (!panelIntentHolds()) return { ok: true }
+    clearPendingOpen()
     ui.set(state => ({
       ...state,
       inbox: false,
@@ -1210,6 +1332,7 @@ export function createBrowserController({
     const stop = () => {
       if (stopped) return
       stopped = true
+      clearPendingOpen()
       offRoster()
       stopReads?.()
       stopReads = null
@@ -1232,6 +1355,7 @@ export function createBrowserController({
     browserHolds,
     browserPages,
     browserTabs,
+    cancelPendingOpen: clearPendingOpen,
     actions,
     start,
   }
@@ -1441,10 +1565,12 @@ export function assembleTeamActions({
     ...browserCtrl.actions,
 
     closePanel: () => {
+      browserCtrl.cancelPendingOpen?.()
       baseActions.closePanel()
       host.afterClosePanel?.()
     },
     closeOverlay: () => {
+      browserCtrl.cancelPendingOpen?.()
       if (ui.getSnapshot().groupActivity) {
         actions.closeGroupActivity()
         return
@@ -1454,8 +1580,13 @@ export function assembleTeamActions({
       if (!hadDialog) host.afterCloseOverlay?.()
     },
     toggleDetails: (id, force) => {
+      browserCtrl.cancelPendingOpen?.()
       baseActions.toggleDetails(id, force)
       host.afterToggleDetails?.()
+    },
+    setPanelView: (view) => {
+      browserCtrl.cancelPendingOpen?.()
+      baseActions.setPanelView(view)
     },
     ...(typeof host.afterPluginsChange === 'function'
       ? Object.fromEntries(
@@ -1498,14 +1629,21 @@ export function assembleTeamActions({
 
     isAgentSession: id => Boolean(host.isAgentSession?.(id)),
     openSession: (id, message) => {
+      browserCtrl.cancelPendingOpen?.()
       if (host.isAgentSession?.(id)) return actions.openAgentSession(id)
       nav.bumpNavSeq()
       const target = partFor(id)
       const fromInbox = ui.getSnapshot().inbox === true
       return host.openTeamSession?.({ id, target, fromInbox, message, actions })
     },
-    openAgentSession: sessionId => host.openAgentSession?.(sessionId, { nav, actions }),
-    setSurface: mode => host.setSurface?.(mode, { actions }),
+    openAgentSession: (sessionId) => {
+      browserCtrl.cancelPendingOpen?.()
+      return host.openAgentSession?.(sessionId, { nav, actions })
+    },
+    setSurface: (mode) => {
+      browserCtrl.cancelPendingOpen?.()
+      return host.setSurface?.(mode, { actions })
+    },
 
     addAgent: (...args) => host.agent?.addAgent?.(...args),
     openAgent: (...args) => host.agent?.openAgent?.(...args),
