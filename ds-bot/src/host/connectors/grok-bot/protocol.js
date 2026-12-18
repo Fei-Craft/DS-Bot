@@ -68,6 +68,7 @@ function isPrivateOrReservedIpv4(ip) {
   if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
   if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24
   if (a === 192 && b === 0 && c === 2) return true // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 88 && c === 99) return true // 192.88.99.0/24 6to4 relay anycast
   if (a === 192 && b === 168) return true // 192.168.0.0/16
   if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15 benchmark
   if (a === 198 && b === 51 && c === 100) return true // 198.51.100.0/24 TEST-NET-2
@@ -128,13 +129,20 @@ export function isPrivateOrReservedIp(rawIp) {
   if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
     return isPrivateOrReservedIpv4(groupsToIpv4(g[6], g[7]))
   }
+  // IPv4-translated SIIT ::ffff:0:0:0/96
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return isPrivateOrReservedIpv4(groupsToIpv4(g[6], g[7]))
+  }
   // IPv4-compatible ::/96
   if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
     return true
   }
-  // NAT64 64:ff9b::/96
+  // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
     return isPrivateOrReservedIpv4(groupsToIpv4(g[6], g[7]))
+  }
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) {
+    return true
   }
   // 6to4 2002::/16 (embeds IPv4 in groups 1 and 2)
   if (g[0] === 0x2002) {
@@ -856,10 +864,10 @@ export async function sendGrokWebhook({
   }
 
   if (!ok) {
-    const detail = safeSnippet ? `: ${safeSnippet.slice(0, 200)}` : ''
+    // Do not echo raw untrusted remote response body text into unisolated tool errors.
     const isUncertain = status === 429 || status >= 500
     throw Object.assign(
-      new Error(`Grok Bot webhook returned HTTP ${status}${detail}`),
+      new Error(`Grok Bot webhook returned HTTP ${status}`),
       {
         code: isUncertain ? 'grok-bot/uncertain' : 'grok-bot/rejected',
         status,

@@ -140,16 +140,23 @@ export function createDeliveryManager({
           logicalAddress: roomMemberAddress(record.roomId, record.botId),
         }
         : {}
-      await rt.deliver({
+      const deliveredId = await rt.deliver({
         toId: record.botId,
         ...roomTarget,
-        role: 'connector',
-        senderName: `Grok Bot (${record.targetName})`,
+        role: 'connector-callback',
+        fromName: `Grok Bot (${record.targetName})`,
         text: deliveryText,
         wake: true,
         idempotencyKey: `grok-bot:cb:${record.id}`,
       })
       if (isDisposed() || myEpoch !== getLifecycleEpoch()) return false
+      if (deliveredId === undefined) {
+        record.deliveryState = 'abandoned'
+        record.deliveryError = 'Target session or group room is no longer active'
+        await store.persistNow()
+        rt.notifyLive?.()
+        return false
+      }
       record.deliveryState = 'delivered'
       delete record.deliveryError
       await store.persistNow()

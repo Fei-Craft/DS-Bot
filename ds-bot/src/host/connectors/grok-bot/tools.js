@@ -345,7 +345,8 @@ export function createGrokBotTools({
           const replyToken = canCallback ? generateReplyToken() : ''
           const replyTokenExpiresAt = canCallback ? now + REPLY_TOKEN_TTL_MS : undefined
           const { callbackUrl } = resolvedCallbackEndpoints(requestId)
-          const roomId = rt.groupOwners?.get?.(agentId)
+          const groupOwner = rt.groupOwners?.get?.(agentId)
+          const roomId = typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId
 
           const shouldWait = wait && canCallback
           const sendLease = rt.teamWriteLease?.()
@@ -454,7 +455,17 @@ export function createGrokBotTools({
               if (record.status === 'completed' || record.status === 'failed') {
                 return { settled: true, text: formatStatus(record) }
               }
-              if (dispatchState === 'rejected' || dispatchState === 'not_dispatched') {
+              if (dispatchState === 'not_dispatched') {
+                // Request never left the host (DNS/SSRF failure, pre-send abort, or
+                // lock loss): remove the placeholder so the caller can safely retry
+                // with the same idempotency_key.
+                store.requests.delete(requestId)
+                await store.persistNow()
+                wakeWaiters(requestId, { settled: false, aborted: true })
+                rt.notifyLive?.()
+                return { rejected: true, error: safeErr }
+              }
+              if (dispatchState === 'rejected') {
                 if (record.status === 'pending') {
                   record.status = 'failed'
                   record.completedAt = Date.now()

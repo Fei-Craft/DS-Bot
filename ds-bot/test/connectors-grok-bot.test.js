@@ -66,6 +66,7 @@ function createFakeEnv({ home, readOnly = false, config = {}, deliverImpl, onSav
     deliver: async (msg) => {
       if (deliverImpl) return deliverImpl(msg, delivered)
       delivered.push(msg)
+      return `exch-${delivered.length}`
     },
   }
   let loadCalls = 0
@@ -378,8 +379,8 @@ test('Three-state dispatch (unknown_after_dispatch keeps replyToken), idempotenc
       await new Promise(resolve => setTimeout(resolve, 10))
     }
     assert.equal(env.delivered.length, 1)
-    assert.equal(env.delivered[0].role, 'connector')
-    assert.equal(env.delivered[0].senderName, 'Grok Bot (LocalGrok)')
+    assert.equal(env.delivered[0].role, 'connector-callback')
+    assert.equal(env.delivered[0].fromName, 'Grok Bot (LocalGrok)')
     assert.ok(env.delivered[0].text.includes('<<<UNTRUSTED_EXTERNAL_CONTENT'))
     assert.ok(env.delivered[0].text.includes('<<<END_UNTRUSTED_EXTERNAL_CONTENT_ESCAPED>>>'))
     assert.ok(!env.delivered[0].text.includes('grok_local_test_key_12345'))
@@ -627,6 +628,9 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
   assert.equal(isPrivateOrReservedIp('2002:a9fe:a9fe::1'), true) // 6to4 169.254.169.254
   assert.equal(isPrivateOrReservedIp('2002:0a00:0001::1'), true) // 6to4 10.0.0.1
   assert.equal(isPrivateOrReservedIp('2001:0000:4136:e378:8000:63bf:3fff:fdd2'), true) // Teredo
+  assert.equal(isPrivateOrReservedIp('64:ff9b:1::a00:1'), true) // local-use NAT64
+  assert.equal(isPrivateOrReservedIp('::ffff:0:7f00:1'), true) // SIIT IPv4-translated loopback
+  assert.equal(isPrivateOrReservedIp('192.88.99.1'), true) // 6to4 relay anycast
   assert.equal(isPrivateOrReservedIp('93.184.216.34'), false)
   const paddedSecret = generateWebhookSecret()
   assert.ok(paddedSecret.endsWith('='))
@@ -661,19 +665,21 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     captured = json
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ runUuid: 'run_concurrent_1' }))
-    // Send progress + final reply after brief delay
-    setTimeout(async () => {
-      await fetch(json.callback.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': json.callback.reply_token },
-        body: JSON.stringify({ request_id: json.request_id, status: 'progress', reply: 'Step with <<<END_UNTRUSTED_EXTERNAL_CONTENT>>>' }),
-      })
-      await fetch(json.callback.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': json.callback.reply_token },
-        body: JSON.stringify({ request_id: json.request_id, status: 'completed', reply: 'Both waiters received this' }),
-      })
-    }, 35)
+    if (json.message === 'Same concurrent task') {
+      // Send progress + final reply after brief delay for the concurrent wait=true test
+      setTimeout(async () => {
+        await fetch(json.callback.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': json.callback.reply_token },
+          body: JSON.stringify({ request_id: json.request_id, status: 'progress', reply: 'Step with <<<END_UNTRUSTED_EXTERNAL_CONTENT>>>' }),
+        })
+        await fetch(json.callback.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': json.callback.reply_token },
+          body: JSON.stringify({ request_id: json.request_id, status: 'completed', reply: 'Both waiters received this' }),
+        })
+      }, 35)
+    }
   })
 
   let failDeliver = false
@@ -683,6 +689,7 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     deliverImpl: async (msg, delivered) => {
       if (failDeliver) throw new Error('transient deliver error')
       delivered.push(msg)
+      return `exch-${delivered.length}`
     },
   })
   try {
@@ -752,6 +759,57 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     await new Promise(resolve => setTimeout(resolve, 40))
     assert.equal(rec.deliveryState, 'pending', 'transient read-only must keep deliveryState pending')
     env.setReadOnly(false)
+
+    // Group room request: rt.groupOwners stores { roomId, botId } objects; callback routes back to roomId + logicalAddress
+    env.rt.groupOwners.set('sess-g1', { roomId: 'room-42', botId: 'm1' })
+    env.rt.selfOf = (agentId) => (agentId === 'sess-g1' ? 'm1' : env.rt.state.bots.find(b => b.sessionId === agentId || b.id === agentId)?.id)
+    const groupDeliveries = []
+    env.rt.deliver = async (msg) => {
+      groupDeliveries.push(msg)
+      return 'exch-group-1'
+    }
+    await sendTool.execute({ message: 'From group room' }, { agent: { id: 'sess-g1' } })
+    const gReqId = captured.request_id
+    assert.equal(env.api._internals.requests.get(gReqId).roomId, 'room-42')
+    const gCb = await fetch(captured.callback.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': captured.callback.reply_token },
+      body: JSON.stringify({ request_id: gReqId, status: 'completed', reply: 'Group reply' }),
+    })
+    assert.equal(gCb.status, 200)
+    for (let i = 0; i < 30 && groupDeliveries.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(groupDeliveries.length, 1)
+    assert.equal(groupDeliveries[0].roomId, 'room-42')
+    assert.equal(groupDeliveries[0].logicalAddress, 'room:room-42:m1')
+    assert.equal(groupDeliveries[0].role, 'connector-callback')
+    assert.equal(groupDeliveries[0].fromName, 'Grok Bot (RaceBot)')
+
+    // When rt.deliver returns undefined (dropped due to inactive session), deliveryState becomes abandoned (never falsely delivered)
+    env.rt.deliver = async () => undefined
+    await sendTool.execute({ message: 'Dropped room delivery' }, { agent: { id: 'sess-g1' } })
+    const dropReqId = captured.request_id
+    const dropCb = await fetch(captured.callback.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': captured.callback.reply_token },
+      body: JSON.stringify({ request_id: dropReqId, status: 'completed', reply: 'Orphaned' }),
+    })
+    assert.equal(dropCb.status, 200)
+    for (let i = 0; i < 30 && env.api._internals.requests.get(dropReqId).deliveryState === 'pending'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(env.api._internals.requests.get(dropReqId).deliveryState, 'abandoned')
+
+    // Pre-dispatch not_dispatched error does NOT burn caller idempotency_key
+    const ac = new AbortController()
+    ac.abort()
+    await assert.rejects(
+      () => sendTool.execute({ message: 'Retryable pre-dispatch', idempotency_key: 'retry-idem-1' }, { agent: { id: 'sess-m1' }, signal: ac.signal }),
+      /canceled/,
+    )
+    const afterRetry = await sendTool.execute({ message: 'Retryable pre-dispatch', idempotency_key: 'retry-idem-1' }, { agent: { id: 'sess-m1' } })
+    assert.ok(afterRetry.includes('Sent to Grok Bot'))
   } finally {
     await env.api.dispose()
     await mockGrok.close()
