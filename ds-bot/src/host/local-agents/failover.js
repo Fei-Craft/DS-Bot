@@ -324,6 +324,7 @@ export class QuotaFailoverPool {
     candidates = [],
     exclude,
     warmRoute,
+    ephemeral = false,
     hasRouteGate = () => false,
     isRouteParked = () => false,
     signInState = () => null,
@@ -453,13 +454,29 @@ export class QuotaFailoverPool {
       }
     }
 
+    // Only honor sticky/warm failover affinity when it was actually recorded for
+    // the CURRENT `requestedRoute`. Rebinding a Bot to a different account of the
+    // same CLI must never keep routing turns or auxiliary asks to the old account.
+    const hasSessionId = typeof sessionId === 'string' && sessionId !== ''
+    const sessionFailover = hasSessionId ? this.sessionRoutes.get(sessionId) : undefined
+    if (sessionFailover !== undefined && sessionFailover.requestedRoute !== requestedRoute) {
+      this.sessionRoutes.delete(sessionId)
+    }
+    const activeSessionFailover = sessionFailover !== undefined && sessionFailover.requestedRoute === requestedRoute
+      ? sessionFailover
+      : undefined
+    const validatedWarmRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
+      && (!hasSessionId || activeSessionFailover?.activeRoute === warmRoute)
+      ? warmRoute
+      : undefined
+
     // Preferred route is healthy: use it directly unless the session already holds a
     // live warm failover session on another healthy sibling (avoids churning context
     // mid-conversation; cold/new turns immediately recover to the preferred account).
     const requestedHealthy = healthy.find(entry => entry.route === requestedRoute)
     if (requestedHealthy !== undefined) {
-      if (typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
-        const warmHealthy = healthy.find(entry => entry.route === warmRoute)
+      if (validatedWarmRoute !== undefined) {
+        const warmHealthy = healthy.find(entry => entry.route === validatedWarmRoute)
         if (warmHealthy !== undefined) {
           return {
             route: warmHealthy.route,
@@ -472,7 +489,7 @@ export class QuotaFailoverPool {
           }
         }
       }
-      if (typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
+      if (hasSessionId && !ephemeral) this.sessionRoutes.delete(sessionId)
       return {
         route: requestedRoute,
         switched: false,
@@ -484,10 +501,8 @@ export class QuotaFailoverPool {
     }
 
     // Requested route is cooling down or excluded. Keep sticky affinity on an active
-    // healthy failover sibling if one exists.
-    const stickyRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
-      ? warmRoute
-      : (typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId)?.activeRoute : undefined)
+    // healthy failover sibling if one exists for the current requested route.
+    const stickyRoute = validatedWarmRoute ?? activeSessionFailover?.activeRoute
     const switchReason = requestedEntry?.cooldown != null
       ? 'quota'
       : (requestedEntry?.signedIn === false

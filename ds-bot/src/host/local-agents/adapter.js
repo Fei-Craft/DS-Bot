@@ -2167,7 +2167,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  async resolveQuotaRouteWaiting(requestedRoute, { sessionId, exclude = new Set(), warmRoute, signal } = {}) {
+  async resolveQuotaRouteWaiting(requestedRoute, { sessionId, exclude = new Set(), warmRoute, ephemeral = false, signal } = {}) {
     if (typeof this.deps.resolveQuotaRoute !== 'function') return undefined
     for (;;) {
       signal?.throwIfAborted()
@@ -2183,6 +2183,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         sessionId,
         exclude,
         ...(warmRoute !== undefined ? { warmRoute } : {}),
+        ...(ephemeral ? { ephemeral: true } : {}),
       })
       if (resolution?.route == null && Array.isArray(resolution?.gatedRoutes) && resolution.gatedRoutes.length > 0) {
         const active = resolution.gatedRoutes.filter(gated => this.hasRouteGate(gated) && !this.isRouteParked(gated))
@@ -4832,9 +4833,6 @@ export class LocalAgentAdapter extends LlmAdapter {
     const model = named !== undefined
       ? namedModel
       : (boundRoute !== undefined ? (boundModel ?? sameEngineRecordModel) : record?.model)
-    const warmRoute = named === undefined && boundRoute !== undefined && record?.route !== undefined && record.route !== boundRoute
-      ? record.route
-      : undefined
     const reboundChanged = () => named === undefined && (
       this.deps.boundRouteFor?.(sid) !== boundRoute
       || this.deps.boundModelFor?.(sid) !== boundModel
@@ -4857,7 +4855,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         resolution = await this.resolveQuotaRouteWaiting(requestedRoute, {
           sessionId: sid,
           exclude: tried,
-          warmRoute,
+          ephemeral: true,
           signal,
         })
       } catch (resolveErr) {

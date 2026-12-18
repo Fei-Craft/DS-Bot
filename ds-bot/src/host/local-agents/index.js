@@ -2238,6 +2238,8 @@ export function install(rt, {
     }
     const refreshLiveSignInOnly = async () => {
       manager.clearIdentityCache(route)
+      quotaProbes.invalidate(route, { dropLastGood: true })
+      quotaFailover.clear(route)
       const split = splitProfileRoute(route)
       if (split !== null) {
         profileProbes.get(route)?.signInAbort?.abort()
@@ -2256,6 +2258,7 @@ export function install(rt, {
           await probeEntrySignIn(entry, { force: true }).catch(() => {})
         }
       }
+      await rt.catalog?.({ fresh: true }).catch(() => {})
     }
     if (configChangedAfterAdoption()) return
     if (noSessionsToDeleteAfterAdoption()) {
@@ -2317,7 +2320,10 @@ export function install(rt, {
       }
     }
     if (configChangedAfterAdoption()) return
-    if (noSessionsToDeleteAfterAdoption()) return
+    if (noSessionsToDeleteAfterAdoption()) {
+      await rt.catalog?.({ fresh: true }).catch(() => {})
+      return
+    }
     try {
       assertWriteLease(leaseState)
       // The invalidation is not done until the dropped sessions are durably on

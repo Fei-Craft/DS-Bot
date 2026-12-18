@@ -6128,3 +6128,180 @@ test('parked primary route fails fast without returning backup B or emitting fal
   }, err => err?.code === 'LOCAL_AGENT_EXIT')
   assert.equal(statusEvents.length, 0, 'parked primary must not emit a false Switched to Backup notice')
 })
+
+test('rebinding a Bot to a new same-CLI account routes implicit ask() and stream() to the new account instead of sticking to the old record/live route (R35 P1)', async (t) => {
+  const openedRoutes = []
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => true,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const workRoute = added.route
+
+  // Bot starts on default Codex and leaves a persisted session record for s-rebind.
+  host.rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default' }
+  host.rt.selfOf = sid => (sid === 's-rebind' ? 'b1' : undefined)
+  host.rt.botOf = id => host.rt.state.bots[id]
+  host.rt.state.localAgents.sessions['s-rebind'] = {
+    route: 'local-codex-cli',
+    cliSessionId: 'cli-old-default',
+    model: 'default',
+  }
+
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'workspace-write'
+  adapter.deps.cwdFor = async () => host.home
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async (sid) => {
+      openedRoutes.push({ sid, route })
+      const events = []
+      const waiters = []
+      const push = ev => (waiters.length > 0 ? waiters.shift()(ev) : events.push(ev))
+      return {
+        acpSessionId: `${route}-cli-1`,
+        resumed: false,
+        dead: false,
+        push,
+        next: () => (events.length > 0 ? Promise.resolve(events.shift()) : new Promise(r => waiters.push(r))),
+      }
+    },
+    prompt: async (sess) => {
+      sess.push({ type: 'text', text: `ok-from-${sess.acpSessionId}` })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true },
+    close: async () => {},
+    forget() {},
+    abortSession() {},
+  })
+
+  // Turn 1 on default Codex creates BOTH a real live warm handle and a persisted record.
+  let turn1Text = ''
+  for await (const chunk of adapter.stream({
+    sessionId: 's-rebind',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [{ id: 'm0', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+  })) {
+    if (chunk.type === 'text-delta') turn1Text += chunk.text
+  }
+  assert.equal(turn1Text, 'ok-from-local-codex-cli-cli-1')
+  assert.equal(adapter.live.get('s-rebind')?.route, 'local-codex-cli')
+  assert.equal(host.rt.state.localAgents.sessions['s-rebind']?.route, 'local-codex-cli')
+
+  // Rebind Bot to healthy Work account.
+  host.rt.state.bots.b1.model = `${workRoute}/default`
+  openedRoutes.length = 0
+
+  // 1) Implicit ask() with warm/persisted default record MUST route to Work, not default.
+  const askReply = await host.rt.localAgentAsk('s-rebind', { system: 'sys', prompt: 'check' })
+  assert.equal(askReply, `ok-from-${workRoute}-cli-1`)
+  assert.deepEqual(openedRoutes.map(x => x.route), [workRoute], 'implicit ask must use newly bound Work account')
+
+  // 2) Next stream() while old live warm handle is still open on default MUST close old live and route to Work.
+  openedRoutes.length = 0
+  let streamText = ''
+  for await (const chunk of adapter.stream({
+    sessionId: 's-rebind',
+    provider: workRoute,
+    model: 'default',
+    messages: [
+      { id: 'm0', role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+    ],
+  })) {
+    if (chunk.type === 'text-delta') streamText += chunk.text
+  }
+  assert.equal(streamText, `ok-from-${workRoute}-cli-1`)
+  assert.deepEqual(openedRoutes.map(x => x.route), [workRoute], 'stream after rebind must not stick to old warm route')
+  assert.equal(adapter.live.get('s-rebind')?.route, workRoute)
+
+  // 3) After closing the live session (cold persisted record on default again), implicit ask() still routes to Work.
+  await adapter.closeSession('s-rebind', 'idle')
+  host.rt.state.localAgents.sessions['s-rebind'] = {
+    route: 'local-codex-cli',
+    cliSessionId: 'cli-old-default',
+    model: 'default',
+  }
+  openedRoutes.length = 0
+  const coldAskReply = await host.rt.localAgentAsk('s-rebind', { system: 'sys', prompt: 'cold-check' })
+  assert.equal(coldAskReply, `ok-from-${workRoute}-cli-1`)
+  assert.deepEqual(openedRoutes.map(x => x.route), [workRoute], 'cold implicit ask after rebind must use newly bound Work account')
+})
+
+test('re-login completing after unrelated adoption with zero old sessions clears old quota snapshot and runtime cooldown (R35 P2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r35-relogin-cooldown-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  const ctx = new Context()
+  const registered = new Set()
+  let capturedAdapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, adapter) {
+      capturedAdapter = adapter
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {
+        b1: { id: 'b1', name: 'Coder', model: 'local-codex-cli/default', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' } },
+      },
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    releaseKickoff: async () => {},
+    warn: () => {},
+  }
+  const fakeBin = join(home, 'codex-relogin.mjs')
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setTimeout(() => process.exit(0), 100);\n')
+  chmodSync(fakeBin, 0o755)
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Put sole account into runtime cooldown with 0 persisted sessions.
+  capturedAdapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 30m.' } })
+  const beforeSel = capturedAdapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-q' })
+  assert.equal(beforeSel.route, null)
+  assert.equal(beforeSel.allExhausted, true)
+
+  // Start re-login, bump adoptionEpoch via unrelated room change, wait for completion.
+  await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  rt.state.rooms.r1 = { id: 'r1', name: 'Unrelated' }
+  onAdoptedCb()
+
+  for (let i = 0; i < 40; i += 1) {
+    const st = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st.state === 'complete' || st.state === 'failed') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+
+  // Old cooldown must be cleared, route immediately selectable, and blocked bot unblocked.
+  const afterSel = capturedAdapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-q' })
+  assert.equal(afterSel.route, 'local-codex-cli', 're-login after unrelated adoption must clear stale cooldown')
+  assert.equal(afterSel.allExhausted, false)
+  assert.equal(rt.state.bots.b1.blocked, undefined, 'blocked bot should be unblocked once fresh account clears cooldown')
+})
