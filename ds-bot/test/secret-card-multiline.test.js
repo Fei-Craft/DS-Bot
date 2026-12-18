@@ -289,5 +289,5 @@ test('SecretCard defaults Replace value to 1Password for external secrets and en
   assert.equal(submitBtn().props.disabled, false)
   submitBtn().props.onClick()
   await tick()
-  assert.deepEqual(plain(saved), [{ requestId: 'req-ext', reference: exactMax, scope: 'all' }])
+  assert.deepEqual(plain(saved), [{ requestId: 'req-ext', reference: exactMax, providerId: 'onepassword', scope: 'all' }])
 })
