@@ -69,17 +69,8 @@ function isSafeInt(value) {
 const INTERRUPTED_STARTED_TEXT = 'The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.'
 const INTERRUPTED_NOT_STARTED_TEXT = 'The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.'
 
-/**
- * Detect DSH persistence / format corruption errors across live Error instances
- * and serialized RemoteError payloads.
- */
-export function isCorruptSessionError(error) {
-  if (error === undefined || error === null) return false
-  if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
-  if (error.code === 'session/log_unreadable') return true
-  const message = String(error?.message ?? error)
-  return /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i.test(message)
-}
+import { isCorruptSessionError } from '../shared/session-corruption.js'
+export { isCorruptSessionError }
 
 /**
  * Extract the `(raw log: <path>)` annotation DSH includes on persistence corruption errors.

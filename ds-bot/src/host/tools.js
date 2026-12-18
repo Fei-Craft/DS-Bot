@@ -24,12 +24,14 @@ import { absoluteLinks } from './links.js'
 import { splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
+import { serviceOf } from './services.js'
 import { splitRef, unquote } from './text.js'
 import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
+import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -1808,6 +1810,7 @@ export function install(rt) {
       done: { type: 'boolean', description: 'true ticks the item, false unticks it; defaults to true (action "check")' },
     },
     output,
+    isConcurrencySafe: args => args?.action === 'list',
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
@@ -2141,7 +2144,10 @@ export function install(rt) {
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
-          rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, text: viewCardText({ title, view }) || title })
+          const imText = viewCardImText({ title, view }) || title
+          const log = () => rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, text: viewCardText({ title, view }) || title })
+          if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
+          else log()
           await rt.save()
         } else if (recordedPatch) {
           await rt.save()
@@ -3383,33 +3389,111 @@ export function install(rt) {
     return next()
   })
 
-  const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
-  const assemblyToolSets = new WeakMap()
-  // DSH reads the assembly's tool set after prompt variables and before the
-  // presentation waterfall. Keep registered names intact for toolOrder.
-  systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
-    const { agent, scope } = context
-    const previous = assemblyToolSets.get(context)
-    const toolSet = previous?.filtered === context.toolSet ? previous?.original : context.toolSet
-    if (previous !== undefined) {
-      context.toolSet = toolSet
-      assemblyToolSets.delete(context)
+  const systemPrompt = serviceOf(ctx, 'systemPrompt')
+  const assemblyOverrides = new WeakMap()
+  const canAssignProp = (obj, prop) => {
+    let cur = obj
+    while (cur !== null && cur !== undefined) {
+      const desc = Object.getOwnPropertyDescriptor(cur, prop)
+      if (desc !== undefined) {
+        if ('get' in desc || 'set' in desc) return false
+        return desc.writable === true && (cur === obj || Object.isExtensible(obj))
+      }
+      cur = Object.getPrototypeOf(cur)
     }
+    return Object.isExtensible(obj)
+  }
+  const restoreAssemblyTools = (context, expected) => {
+    if (context === null || typeof context !== 'object') return { toolSet: undefined, toolStep: undefined }
+    const previous = assemblyOverrides.get(context)
+    if (expected !== undefined && previous !== expected) {
+      return { toolSet: context.toolSet, toolStep: context.toolStep }
+    }
+    const toolSet = previous?.set !== undefined && previous.set.filtered === context.toolSet
+      ? previous.set.original
+      : context.toolSet
+    const toolStep = previous?.step !== undefined && previous.step.filtered === context.toolStep
+      ? previous.step.original
+      : context.toolStep
+    if (previous !== undefined) {
+      if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
+        if (previous.set.hadOwn) context.toolSet = toolSet
+        else delete context.toolSet
+      }
+      if (previous.step !== undefined && previous.step.filtered === context.toolStep) {
+        if (previous.step.hadOwn) context.toolStep = toolStep
+        else delete context.toolStep
+      }
+      assemblyOverrides.delete(context)
+    }
+    return { toolSet, toolStep }
+  }
+  // DSH reads the assembly's toolSet (0.2.2) or toolStep (0.3.0) synchronously
+  // right after prompt variables and before the presentation waterfall, and
+  // keeps `tools` provider-owned (ignoring waterfall mutations). Each override
+  // is owned by its own entry token and restored on the microtask boundary (or
+  // at the start of any synchronous re-entry) so concurrent assemblies reusing
+  // one `context` object never clobber a newer assembly's filter. Keep
+  // registered names intact for toolOrder.
+  systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
+    if (context === null || typeof context !== 'object') return
+    const { agent, scope } = context
+    const { toolSet, toolStep } = restoreAssemblyTools(context)
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
     if (scope === undefined || !rt.isBotSession(id)) return
+    flushPendingToolMasks()
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
-    if (!prefixes.some(Boolean)) return
-    if (typeof ctx.tools.definitions !== 'function') return
-    const filtered = {
-      dispose() {},
-      view(viewScope) {
-        if (viewScope !== scope) return new Map()
-        const tools = ctx.tools.definitions(scope, toolSet)
-        return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
-      },
+    const hasConnectorOff = prefixes.some(Boolean)
+    let setRecord
+    let stepRecord
+    if (hasConnectorOff && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+      const hadOwn = Object.hasOwn(context, 'toolSet')
+      const filtered = {
+        dispose() {},
+        view(viewScope) {
+          if (viewScope !== scope) return new Map()
+          const tools = ctx.tools.definitions(scope, toolSet)
+          return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
+        },
+      }
+      setRecord = { original: toolSet, filtered, hadOwn }
     }
-    context.toolSet = filtered
-    assemblyToolSets.set(context, { original: toolSet, filtered })
+    const hasStep = toolStep !== null && toolStep !== undefined
+      && toolStep.agent === scope && Array.isArray(toolStep.declarations)
+    if (hasStep || (hasConnectorOff && typeof ctx.tools?.getAll === 'function')) {
+      let declarations
+      if (hasStep) {
+        declarations = toolStep.declarations
+      } else {
+        try {
+          declarations = ctx.tools.getAll(scope)
+        } catch {
+          declarations = undefined
+        }
+      }
+      if (Array.isArray(declarations)) {
+        const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+        const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
+        const kept = declarations.filter(tool => !dropName(tool?.name))
+        if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
+          const hadOwn = Object.hasOwn(context, 'toolStep')
+          const keptByName = new Map(kept.map(tool => [tool.name, tool]))
+          const filtered = {
+            agent: scope,
+            declarations: kept,
+            declares: definition => definition !== undefined && keptByName.get(definition.name) === definition,
+          }
+          stepRecord = { original: toolStep, filtered, hadOwn }
+        }
+      }
+    }
+    if (setRecord !== undefined || stepRecord !== undefined) {
+      const entry = { set: setRecord, step: stepRecord }
+      if (setRecord !== undefined) context.toolSet = setRecord.filtered
+      if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
+      assemblyOverrides.set(context, entry)
+      queueMicrotask(() => restoreAssemblyTools(context, entry))
+    }
   })
 
   const filterAssembled = (agent, id, assembled) => {
@@ -3419,7 +3503,7 @@ export function install(rt) {
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
-    const dropTool = tool => hidden.has(tool?.name)
+    const dropTool = tool => hidden.has(tool?.name) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true
@@ -3592,6 +3676,7 @@ export function install(rt) {
     description: 'List shared MCP servers, skills, and packs, plus the capabilities attached to you.',
     parameters: {},
     output,
+    isConcurrencySafe: () => true,
     async execute(_args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)

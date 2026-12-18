@@ -4,7 +4,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../deepseek-account-modal.js'),
-  /\/deepseek-account-modal(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'deepseek-account-modal',
 )
 
 const LazyDesktopDeepSeekSignInModal = createRetryableLazy(loadMod, m => m.DesktopDeepSeekSignInModal)

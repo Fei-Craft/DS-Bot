@@ -216,6 +216,9 @@ export function installPluginManagerBridge(rt, api) {
   }
 
   async function requestPluginApproval(exec, bot, details) {
+    if (exec.signal?.aborted) {
+      throw new Error('The approval was cancelled, so nothing changed.')
+    }
     const approval = ctx.get?.('approval')
     if (approval === undefined || typeof rt.requestActionApproval !== 'function' || exec.agent?.session === undefined) {
       throw new Error('This plugin change needs the user\'s approval, and there is no way to ask here, so nothing changed. The user can make this change in Settings → Plugins.')
@@ -472,7 +475,7 @@ export function installPluginManagerBridge(rt, api) {
         ? [...new Set(args.approvedBuilds.map(entry => String(entry ?? '').trim()).filter(Boolean))]
         : []
 
-      if (item?.installed) {
+      if (item && api.isBundleInstalled(item.packageName)) {
         return failResult(
           'already-installed',
           `${item.name} (${item.packageName || item.id}) is already installed. Call remove_bundle first to reinstall, or set_bundle to enable/disable it.`,
@@ -481,8 +484,8 @@ export function installPluginManagerBridge(rt, api) {
       const installSpec = item ? (item.installSpec || item.packageName || rawTarget) : rawTarget
       if (!item) {
         const specPkg = api.packageNameForSpec?.(installSpec)
-        if (specPkg) {
-          const already = view.plugins.find(p => p.installed && p.packageName === specPkg)
+        if (specPkg && api.isBundleInstalled(specPkg)) {
+          const already = view.plugins.find(p => p.packageName === specPkg)
           if (already) {
             return failResult(
               'already-installed',

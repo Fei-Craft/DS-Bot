@@ -44,6 +44,11 @@ export const SOURCE_KIND = 'bot'
 // for the first budget, then hard-cancels initialization after the second.
 export const DISPATCH_ACTIVATION_TIMEOUT_MS = 30_000
 export const DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS = 120_000
+export const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
+// Best-effort capability check budget before message injection in delivery.js:
+// slow MCP handshakes continue in the background instead of stalling inbox injection.
+export const DELIVERY_CAPABILITY_TIMEOUT_MS = 3_000
+export const DELIVERY_SLOW_LOG_MS = 1_000
 export const VAULT_SHELL_TOOL = 'vault_shell'
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
@@ -120,11 +125,24 @@ export const isSilentTurnText = text => {
   return trimmed === '' || SILENT_TURN_TEXT.test(trimmed)
 }
 
+// The bracket spelling of the internal silent protocol (`[PASS]` / `【PASS】`). In a
+// Bot's own (non-Classic) chat this token is never user-facing prose on any turn —
+// human, mixed, multi-step or retry — so renderers drop it unconditionally there.
+// The bare word `pass` stays context-sensitive via `isSilentTurnText`: a human asking
+// "测试过了吗？" may legitimately be answered "pass".
+const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ?? '').trim())
+
+// Hide the bracket sentinel on every own-chat Bot turn, and the wider silent vocabulary
+// only on Bot-triggered turns. `botTriggered` must already exclude human turns.
+export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(text)
+  || (botTriggered === true && isSilentTurnText(text))
+
 // Tools that render visible user-facing UI cards, interactive views, handoffs, or files.
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
-  'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
+  'mail_send', 'browser_handoff', 'computer_handoff', 'present', 'present_file',
   'open_canvas', 'open_reader', 'open_browser',
 ])
 

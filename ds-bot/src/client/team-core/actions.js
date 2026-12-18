@@ -1,6 +1,6 @@
 // Shared team action orchestration, update polling, Bot browser bridge actions,
 // navigation helpers, and computer-use desktop bridge shared by both hosts.
-import { createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
+import { blockedAddress, browserAddress, createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
@@ -762,6 +762,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       delete next[sessionId]
       return next
     }),
+    inspectSessionRecovery: sessionId => call('session-recovery', { sessionId }),
   }
 }
 
@@ -1098,26 +1099,7 @@ export function createBrowserController({
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
-      browserOpenUrl: (botId, url) => {
-        const inst = ensureBrowsers()
-        if (!inst || typeof botId !== 'string' || botId === '') return false
-        // Callers may hold a Session id (a chat row) rather than the Bot id.
-        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
-        if (!target) return false
-        inst.ensureTabs(target.ownerId)
-        const tabId = inst.openTab(target.ownerId, url)
-        if (!tabId) return false
-        ui.set(state => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: 'browser',
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state),
-        }))
-        return true
-      },
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then(result => result.ok),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -1160,6 +1142,47 @@ export function createBrowserController({
     })
   }
 
+  async function openBrowserUrlResult(botId, url) {
+    const inst = ensureBrowsers()
+    if (!inst || typeof botId !== 'string' || botId === '') return { ok: false, error: 'This Bot has no browser panel here.' }
+    // Callers may hold a Session id (a chat row) rather than the Bot id.
+    const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
+    if (!target) return { ok: false, error: 'This Bot has no browser panel here.' }
+    const resolved = browserAddress(url)
+    if (resolved === null || blockedAddress(resolved)) {
+      return { ok: false, error: resolved === null ? 'Only http and https addresses open here.' : 'Cloud metadata addresses do not open here.' }
+    }
+    inst.ensureTabs(target.ownerId)
+    const prevActive = inst.tabs.getSnapshot()[target.ownerId]?.active ?? null
+    const tabId = inst.openTab(target.ownerId)
+    if (!tabId) return { ok: false, error: 'Could not open a browser tab.' }
+    let opened = false
+    let navError
+    try {
+      opened = (await inst.navigate(tabId, resolved)) === true
+      if (!opened) navError = inst.pages.getSnapshot()[tabId]?.error
+    } catch (error) {
+      navError = error instanceof Error ? error.message : String(error)
+    }
+    if (!opened) {
+      await inst.closeTab(target.ownerId, tabId).catch(() => {})
+      if (prevActive && inst.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+        inst.activate(target.ownerId, prevActive)
+      }
+      return { ok: false, error: navError || 'Could not open that page.' }
+    }
+    ui.set(state => ({
+      ...state,
+      inbox: false,
+      details: target.detailsId,
+      view: 'browser',
+      renaming: false,
+      tab: null,
+      panelYield: yieldBrowser(state),
+    }))
+    return { ok: true }
+  }
+
   const start = () => {
     if (!hasBrowser) return () => {}
     activeStop?.()
@@ -1172,7 +1195,7 @@ export function createBrowserController({
       const snapshot = roster.getSnapshot()
       if (!snapshot.ready) return
       const on = snapshot.browser === true
-      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call })
+      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: openBrowserUrlResult }, post: call })
       if (!on && stopReads) { stopReads(); stopReads = null }
       const retainIds = [...snapshot.bots.map(bot => bot.id), ...extraRetainIds()]
       void Promise.resolve(inst.retain(retainIds)).catch(() => {})

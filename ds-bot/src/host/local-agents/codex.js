@@ -204,7 +204,10 @@ export class CodexEngine {
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
         thread.interruptFailed = false
-        if (thread.pendingStart !== undefined) thread.pendingStart.aborted = true
+        if (thread.pendingStart !== undefined) {
+          thread.pendingStart.aborted = true
+          thread.pendingStart.release?.()
+        }
         thread.pendingStart = undefined
         thread.cancelledTurns?.clear()
         thread.dead = true
@@ -533,7 +536,6 @@ export class CodexEngine {
               timedOut = true
               resolve()
             }, this.cancelAckTimeoutMs)
-            timer.unref?.()
           }),
         ])
       } finally {
@@ -545,7 +547,7 @@ export class CodexEngine {
     }
     const starting = thread?.pendingStart
     if (starting !== undefined) {
-      const startTimedOut = await awaitBounded(starting.promise.catch(() => {}))
+      const startTimedOut = await awaitBounded(starting.waitPromise ?? starting.promise.catch(() => {}))
       if (startTimedOut && thread.pendingStart === starting) {
         // Never overlap a second `turn/start` onto a thread whose prior
         // `turn/start` RPC never replied: retire the thread so the adapter
@@ -576,7 +578,8 @@ export class CodexEngine {
     const peer = await this.ensure()
     signal?.throwIfAborted()
     thread.awaitingFirstPrompt = false
-    const start = { aborted: false, promise: undefined }
+    const startReleased = Promise.withResolvers()
+    const start = { aborted: false, promise: undefined, waitPromise: undefined, release: () => startReleased.resolve() }
     // Keep the `turn/start` RPC pending even if `signal` aborts while it is on
     // the wire so we still learn `turnId` and send `turn/interrupt` instead of
     // orphaning an active turn on Codex. All start/abort state is scoped to
@@ -594,7 +597,11 @@ export class CodexEngine {
       const wasAborted = start.aborted || signal?.aborted === true
       if (wasAborted || !isCurrent) {
         if (turnId !== undefined && thread.completedTurnId !== turnId && !thread.cancelledTurns?.has(turnId)) {
-          void this.cancelTurnId(thread, turnId)
+          if (thread.forgotten === true || thread.dead === true) {
+            void this.peer?.request('turn/interrupt', { threadId: thread.threadId, turnId }, { timeout: 15_000 })?.catch(() => {})
+          } else {
+            void this.cancelTurnId(thread, turnId)
+          }
         }
         return turnId
       }
@@ -606,6 +613,7 @@ export class CodexEngine {
       throw error
     })
     start.promise = handled
+    start.waitPromise = Promise.race([handled.catch(() => {}), startReleased.promise])
     thread.pendingStart = start
     handled.catch(() => {})
     if (signal === undefined) return await handled
@@ -726,7 +734,6 @@ export class CodexEngine {
       return
     }
     timer = setTimeout(() => settle('timeout'), this.cancelAckTimeoutMs)
-    timer.unref?.()
     thread.pendingInterrupt = { turnId, promise: barrier.promise, settle }
     return barrier.promise
   }
@@ -755,7 +762,11 @@ export class CodexEngine {
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false
-      if (thread.pendingStart !== undefined) thread.pendingStart.aborted = true
+      thread.forgotten = true
+      if (thread.pendingStart !== undefined) {
+        thread.pendingStart.aborted = true
+        thread.pendingStart.release?.()
+      }
       thread.pendingStart = undefined
       thread.cancelledTurns?.clear()
     }
