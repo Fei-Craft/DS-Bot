@@ -115,7 +115,11 @@ function QuestionView({
 }
 
 // How a card closed without an answer on it reads on its badge.
-export const closedLabel = closed => t(closed === 'replied' ? 'Answered by message' : 'Dismissed')
+export const closedLabel = closed => {
+  if (closed?.kind === 'withdrawn') return t('No longer needed')
+  if (closed?.kind === 'revised') return t('Updated')
+  return t(closed === 'replied' ? 'Answered by message' : 'Dismissed')
+}
 
 // Carries the pending card's height across unmount when an inline answer lands on a
 // separate reply node, so a freshly answered card shrinks smoothly into its folded form
@@ -275,6 +279,7 @@ export function SettledQuestion({ question, answer, closed }) {
   const cardRef = useRef(null)
   const bodyRef = useRef(null)
   const fold = useFoldCard(cardRef, bodyRef, hasDetail)
+  const review = typeof closed?.reason === 'string' ? h('div', { className: 'bt-q-detail' }, closed.reason) : null
   useAnswerMorph(cardRef, 'question', question?.id)
   const badge = answered ? null : h('span', { className: 'bt-q-badge' }, closedLabel(closed))
   return h(DeepView, {
@@ -293,11 +298,12 @@ export function SettledQuestion({ question, answer, closed }) {
     showBody: fold.showBody,
     leaving: fold.leaving,
     foldTop: fold.foldTop,
-    summary: chosen.length > 0 ? h('div', { className: 'bt-q-list bt-q-summary', role: 'group', 'aria-label': t('Your answer') }, chosen.map(({ label, at }, index) =>
+    summary: review ?? (chosen.length > 0 ? h('div', { className: 'bt-q-list bt-q-summary', role: 'group', 'aria-label': t('Your answer') }, chosen.map(({ label, at }, index) =>
       h('div', { key: `${label}-${index}`, className: 'bt-q-opt', title: t('Selected') },
         at >= 0 ? h('span', { className: 'bt-key', 'aria-hidden': true }, keyLetter(at)) : null,
-        h('span', { className: 'bt-q-body' }, h('span', { className: 'bt-q-label' }, label))))) : null,
+        h('span', { className: 'bt-q-body' }, h('span', { className: 'bt-q-label' }, label))))) : null),
   },
+  review,
   detail !== '' ? h('div', { className: 'bt-q-detail' }, detail) : null,
   options.length > 0 || (answered && custom !== '')
     ? h('div', { className: 'bt-q-list bt-q-full-list', role: 'group', 'aria-label': answered ? t('Your answer') : undefined },
@@ -428,7 +434,7 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
   }
   const onDismiss = () => {
     void runAction({
-      make: () => actions.dismissQuestion(sessionId),
+      make: () => actions.dismissQuestion(sessionId, question.id),
       outcome: 'dismissed',
     })
   }
@@ -448,11 +454,22 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
     }))
 }
 
+export function pendingCardById(head, id) {
+  return head && String(head.id) === String(id) ? head : head?.queued?.find(card => String(card.id) === String(id))
+}
+
+export function pendingCardAtCall(head, sessionId, callId) {
+  const matches = card => card && (card.callSessionId ?? sessionId) === sessionId && card.callId === callId
+  if (!head?.queued?.length) return matches(head) ? head : undefined
+  const matching = [head, ...head.queued].filter(matches)
+  return matching.length === 1 ? matching[0] : undefined
+}
+
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
 export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
-  const question = roster.questions?.[sessionId]
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId
+  const question = pendingCardAtCall(roster.questions?.[sessionId], sessionId, callId)
+  const isPending = Boolean(question)
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
   const closed = !isPending && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
   const cellRef = useRef(null)
@@ -468,15 +485,33 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
   return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(SettledQuestion, { question: asked, closed }))
 }
 
+export function usePendingTailItems(head, Item, props) {
+  const lastId = useRef(null)
+  const cards = head ? [head, ...(head.queued ?? [])] : []
+  const counts = new Map()
+  for (const card of cards) {
+    if ((card.callSessionId ?? props.ctx.sessionId) === props.ctx.sessionId) counts.set(card.callId, (counts.get(card.callId) ?? 0) + 1)
+  }
+  if (head) lastId.current = head.id
+  const row = card => h(Item, {
+    ...props, key: card?.id ?? lastId.current, card, duplicateCall: counts.get(card?.callId) > 1,
+  })
+  return cards.length > 1 ? cards.map(row) : row(head)
+}
+
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
 export function QuestionTail({ ctx }) {
+  const head = ctx.use.roster(value => value.questions?.[ctx.sessionId])
+  return usePendingTailItems(head, QuestionTailItem, { ctx })
+}
+
+function QuestionTailItem({ card: question, duplicateCall, ctx }) {
   const { sessionId, actions, use } = ctx
-  const question = use.roster(value => value.questions?.[sessionId])
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
   const drawn = ctx.useDrawn(question?.callId)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inPart && Boolean(question?.callId) && drawn && !held
+  const handedOff = !duplicateCall && inPart && Boolean(question?.callId) && drawn && !held
   const visible = question !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, question: undefined, handedOff: false })

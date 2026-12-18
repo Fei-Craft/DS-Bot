@@ -896,8 +896,9 @@ export function install(rt) {
         && (origin.mixed === true || (typeof origin.connId === 'string' && typeof origin.chatKey === 'string'))
       if (!validOrigin) delete state.imReplyOrigins[key]
     }
-    if (state.views === null || typeof state.views !== 'object' || Array.isArray(state.views)) state.views = {}
-    if (state.resolvedViews === null || typeof state.resolvedViews !== 'object' || Array.isArray(state.resolvedViews)) state.resolvedViews = {}
+    for (const key of ['questions', 'views', 'questionBacklog', 'viewBacklog', 'resolvedViews']) {
+      if (!state[key] || typeof state[key] !== 'object' || Array.isArray(state[key])) state[key] = {}
+    }
     if (state.closedCards === null || typeof state.closedCards !== 'object' || Array.isArray(state.closedCards)) state.closedCards = {}
     if (state.closedCardSeqs === null || typeof state.closedCardSeqs !== 'object' || Array.isArray(state.closedCardSeqs)) state.closedCardSeqs = {}
     // LEGACY: v0.3.2 kept closed dock views here, pinning them above the composer.
@@ -1767,6 +1768,8 @@ export function install(rt) {
     if (sessionId === undefined) return cleanup()
     delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
+    if (state.questionBacklog) delete state.questionBacklog[sessionId]
+    if (state.viewBacklog) delete state.viewBacklog[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
     if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]

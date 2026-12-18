@@ -2,6 +2,7 @@
 // direct chats reach that Bot, platform group chats can be bound to a DS Bot group.
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
+import { pendingCardEntries } from '../pending-cards.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -1164,7 +1165,7 @@ export function install(rt) {
     return 'mixed-origin'
   }
   const pruneQuestionImState = () => {
-    const openIds = new Set(Object.values(state.questions ?? {}).map(question => question?.id).filter(Boolean))
+    const openIds = new Set(Array.from(pendingCardEntries(state, 'question'), ([, question]) => question?.id).filter(Boolean))
     for (const id of withheldQuestions.keys()) if (!openIds.has(id)) withheldQuestions.delete(id)
     for (const id of sentQuestions) if (!openIds.has(id)) sentQuestions.delete(id)
   }
@@ -1189,7 +1190,7 @@ export function install(rt) {
   }
   const recordWithheldQuestions = () => {
     pruneQuestionImState()
-    for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+    for (const [sessionId, question] of pendingCardEntries(state, 'question')) {
       if (questionImWithheld(sessionId, question) !== undefined) {
         warnWithheldOrigin(sessionId, turnWork.get(sessionId)?.turn)
       }
@@ -1774,13 +1775,13 @@ export function install(rt) {
     return entry === undefined ? undefined : { cardKey, entry }
   }
   const questionById = (id) => {
-    for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+    for (const [sessionId, question] of pendingCardEntries(state, 'question')) {
       if (question.id === id) return { sessionId, question }
     }
     return undefined
   }
   const viewById = id => {
-    for (const [sessionId, view] of Object.entries(state.views ?? {})) {
+    for (const [sessionId, view] of pendingCardEntries(state, 'view')) {
       if (view.id === id) return { sessionId, view }
     }
     return undefined
@@ -2858,7 +2859,7 @@ export function install(rt) {
       if (runner === undefined) continue
       await dataOf(conn.id)
       // Questions: one card per open question id, on the connection whose chat asked.
-      for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+      for (const [sessionId, question] of pendingCardEntries(state, 'question')) {
         const cardKey = `q:${question.id}`
         const owner = rt.groupOwners.get(sessionId)
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
@@ -2903,7 +2904,7 @@ export function install(rt) {
         }
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
-      for (const [sessionId, view] of Object.entries(state.views ?? {})) {
+      for (const [sessionId, view] of pendingCardEntries(state, 'view')) {
         const cardKey = `v:${view.id}`
         const owner = rt.groupOwners.get(sessionId)
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId)
@@ -2956,9 +2957,9 @@ export function install(rt) {
       const data = runtimes.get(conn.id)?.data
       if (data === undefined) continue
       let touched = false
-      const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
+      const openIds = new Set(Array.from(pendingCardEntries(state, 'question'), ([, question]) => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
-      const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
+      const openViews = new Set(Array.from(pendingCardEntries(state, 'view'), ([, view]) => `v:${view.id}`))
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
         : cardKey.startsWith('a:') ? openApprovals.some(({ entry, localOnly }) => `a:${entry.id}` === cardKey && !localOnly)

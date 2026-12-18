@@ -14,7 +14,7 @@ import { Dialog } from './ui/dialog.js'
 import { CheckIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { Elapsed } from './cells.js'
 import { ApprovalCard, ComputerAppApprovalCard } from './member-status.js'
-import { PendingQuestion } from './questions.js'
+import { PendingQuestion, pendingCardById } from './questions.js'
 import { PendingView } from './widget-cell.js'
 import { SecretCard } from './secret-card.js'
 import { ConnectorCard, MailSendCard } from './connectors.js'
@@ -76,11 +76,11 @@ function resolvePayload(item, bot, roster, hooks) {
     case 'computer': return bot ? (hooks.asks[item.ref] ?? null) : null
     case 'question': {
       const card = roster.questions?.[item.sessionId]
-      return card && (card.id === undefined || String(card.id) === String(item.ref)) ? card : null
+      return card && card.id === undefined ? card : pendingCardById(card, item.ref) ?? null
     }
     case 'view': {
       const card = roster.views?.[item.sessionId]
-      return card && (card.id === undefined || String(card.id) === String(item.ref)) ? card : null
+      return card && card.id === undefined ? card : pendingCardById(card, item.ref) ?? null
     }
     case 'secret': return bot ? (secretRequestOf(roster, item) ?? null) : null
     case 'connector': return bot ? ((roster.connectorRequests?.[item.botId] ?? NONE).find(entry => entry.id === item.ref) ?? null) : null

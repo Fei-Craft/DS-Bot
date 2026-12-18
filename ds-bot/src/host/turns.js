@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
+import { pendingCards, removeCard } from './pending-cards.js'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
@@ -3362,20 +3363,32 @@ export function install(rt) {
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }
-          let dropped = false
-          const question = state.questions[id]
-          if (question !== undefined) {
-            rt.closeCard(id, question, 'replied', { session, source, ownerComposer })
-            delete state.questions[id]
-            dropped = true
+          // Only a card submission carries its answer and ID. A chat message
+          // can match an option by accident. API runs retain their separate
+          // composer and cancellation contract in onApiCardClosed.
+          if (source.kind === 'user') {
+            const workId = source.coordWorkId ?? `fg:${own ?? id}`
+            const forWork = card => card.workId === undefined || card.workId === workId
+            const questions = pendingCards(state, 'question', id).filter(forWork)
+            const views = pendingCards(state, 'view', id).filter(forWork)
+            // Publishing an issue requires a fresh, explicit approval of the draft.
+            const drafts = views.filter(view => view.issueDraft !== undefined)
+            for (const draft of drafts) {
+              rt.closeCard(id, draft, 'dismissed', { session, source, ownerComposer })
+              removeCard(state, 'view', id, draft)
+            }
+            if (drafts.length) void rt.save().catch(() => {})
+            const remaining = views.filter(view => view.issueDraft === undefined)
+            if (questions.length + remaining.length === 1) {
+              const card = questions[0] ?? remaining[0]
+              if (rt.apiHasPendingCard?.(card.id)) {
+                const kind = questions.length ? 'question' : 'view'
+                rt.closeCard(id, card, 'replied', { session, source, ownerComposer })
+                removeCard(state, kind, id, card)
+                void rt.save().catch(() => {})
+              }
+            }
           }
-          const view = state.views?.[id]
-          if (view !== undefined) {
-            rt.closeCard(id, view, 'replied', { session, source, ownerComposer })
-            delete state.views[id]
-            dropped = true
-          }
-          if (dropped) void rt.save().catch(() => {})
         }
         break
       }

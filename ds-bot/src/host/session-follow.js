@@ -543,8 +543,8 @@ export function install(rt) {
     const backgroundStoppedAt = rt.stoppedRoomBackgroundAt?.(sessionId, turn)
     const status = approvalIds.length > 0 ? 'approval'
       : workStatus === 'paused' || workStatus === 'needs_verification' ? 'blocked'
-        : current && (rt.state.questions[sessionId] || rt.state.views[sessionId]) ? 'input'
-          : live?.turn === turn || backgroundRunning ? 'running'
+        : live?.turn === turn || backgroundRunning ? 'running'
+          : current && (rt.state.questions[sessionId] || rt.state.views[sessionId]) ? 'input'
             : backgroundStoppedAt !== undefined ? 'stopped'
               : workStatus === 'waiting' ? 'waiting'
                 : trace.reason === 'completed' ? 'done' : trace.reason === 'aborted' ? 'stopped'

@@ -2072,9 +2072,14 @@ test('legacy own-chat question deliveries accept existing answers after restart 
     s.imTurn('a')
     await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Pre-upgrade route?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
     const question = s.rt.state.questions.a
-    assert.equal(question.imOrigin, undefined)
+    assert.equal(question.imOrigin.chatKey, 'dm-u1')
     await s.flush()
     await s.close()
+    // Recreate both persisted formats from before cards carried their own origin.
+    const statePath = join(s.home, 'state.json')
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+    delete saved.questions.a.imOrigin
+    writeFileSync(statePath, JSON.stringify(saved))
     const path = join(s.home, 'im', `${one.id}.json`)
     const data = JSON.parse(readFileSync(path, 'utf8'))
     delete data.cards[`q:${question.id}`][0].binding
@@ -2370,7 +2375,7 @@ test('IM group display views are sent as room lines and unowned completions with
     await s.flush()
     assert.ok(s.fake.sent.some(job => job.text.includes('70%')))
     assert.ok(s.fake.sent.every(job => job.chat.key === 'g1'))
-    assert.match(await show({ title: 'Details', view: { type: 'form', id: 'details', fields: [{ id: 'name', label: 'Name' }] } }), /user's answer arrives/)
+    assert.match(await show({ title: 'Details', view: { type: 'form', id: 'details', fields: [{ id: 'name', label: 'Name' }] } }), /answer_to_pending_view/)
     await s.flush()
     s.fake.sent.length = 0
     const imOrigin = s.rt.captureImOrigin('r1')

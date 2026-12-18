@@ -656,12 +656,12 @@ test('Empirical #1 (real ReactLoopAgent): preStep hard error (info === undefined
   assert.equal(dmB.inbox.nextTurn.some(m => m.id === userFacingQueued.id), true, 'user-facing message must stay untouched in inbox')
 })
 
-test('R1 P0-1 & P2-1: direct user text reply closes user_question wait without phantom wake; pending inbox wakes on resolve; startup cancels orphan approval waits', async (t) => {
+test('R1 P0-1 & P2-1: an explicit card reply closes user_question wait without phantom wake; pending inbox wakes on resolve; startup cancels orphan approval waits', async (t) => {
   const { rt, agents, emit } = await startHost(t)
   rt.coordDb.ensureForegroundWork({ botId: 'a', sessionId: 'dm-a' })
 
   // 1) Open an ask_user question card + SQLite required user_question wait on fg:a.
-  rt.state.questions['dm-a'] = { id: 'q-direct-1', callId: 'call-q1', question: 'Proceed?' }
+  rt.state.questions['dm-a'] = { id: 'q-direct-1', callId: 'call-q1', question: 'Proceed?', options: [{ label: 'Yes, go ahead' }] }
   rt.coordDb.addWait({
     workId: 'fg:a',
     kind: 'user_question',
@@ -671,14 +671,19 @@ test('R1 P0-1 & P2-1: direct user text reply closes user_question wait without p
   })
   assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 1)
 
-  // User replies directly in chat text (instead of clicking the card) -> closeCard closes SQLite wait.
+  // Chat text alone has no card ID, even when it matches an option (#4130).
   const callsBefore = agents.get('dm-a').calls.length
   emit('dm-a', 'turn/start', { turn: 1 })
   emit('dm-a', 'user/message', { content: textBlock('Yes, go ahead'), source: { kind: 'user' } })
   emit('dm-a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 1)
+  assert.equal(rt.state.questions['dm-a'].id, 'q-direct-1')
+  await rt.answerQuestion('dm-a', 'q-direct-1', { selected: ['Yes, go ahead'] })
   await realDelay(30)
-  assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 0, 'direct user text reply must close user_question wait')
-  assert.equal(agents.get('dm-a').calls.length, callsBefore, 'closing user_question wait with empty inbox must NOT fire phantom "(continue work)"')
+  assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 0)
+  const delivered = agents.get('dm-a').calls.slice(callsBefore)
+  assert.equal(delivered.length, 1, 'only the explicit answer may arrive, never a phantom continuation')
+  assert.equal(JSON.parse(textOf(delivered[0][1].content)).kind, 'answer_to_pending_question')
 
   // 2) P2-1: when an unread waking message IS queued while a user_question wait is open, resolving the wait wakes fg:a!
   rt.coordDb.addWait({
@@ -802,3 +807,54 @@ test('R1 P1-3: resumePausedWork on group room_work (paused and needs_verificatio
   )
 })
 
+
+test('foreground and delegated questions on the same real agent resume the right work (#2186)', async (t) => {
+  const asked = new Set()
+  const rig = await createRealAgentRig(t, {
+    async *streamHandler(options) {
+      const latest = textOf(options.messages.filter(m => m.role === 'user').at(-1)?.content)
+      const writer = options.sessionId === 'dm-b'
+      const key = latest.includes('request-B') ? 'B' : 'A'
+      if (writer && !latest.includes('answer_to_pending_question') && !asked.has(key)) {
+        asked.add(key)
+        const args = JSON.stringify({ question: 'choice-' + key, options: [{ label: 'pick-' + key }, { label: 'skip' }] })
+        const id = 'call-' + key
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name: 'ask_user', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'ask_user', arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      const result = writer && latest.includes('pick-B') ? 'B finished with pick-B' : writer ? 'A finished with pick-A' : '[PASS]'
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: result }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: result } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const writer = rig.agents.get('dm-b')
+  writer.followup(createUserMessage({ content: textBlock('request-A'), source: { kind: 'user' } }))
+  await settle(() => rig.rt.state.questions['dm-b']?.question === 'choice-A', 5000, 'foreground asks A')
+  await writer.whenIdle()
+  const a = rig.rt.state.questions['dm-b'].id
+  await rig.tool('delegate_work', { to: 'Writer', goal: 'request-B', when: 'queue' }, 'dm-a')
+  const db = rig.rt.coordDb
+  const getB = () => db.listWaits({ kind: 'user_question', status: 'open' }).find(w => w.meta.question === 'choice-B')
+  await settle(() => getB(), 5000, 'delegation asks B in Writer chat')
+  await writer.whenIdle()
+  const b = getB()
+  assert.equal(rig.rt.state.questions['dm-b'].id, a)
+  await rig.rt.answerQuestion('dm-b', a, { selected: ['pick-A'] })
+  await writer.whenIdle()
+  assert.equal(rig.rt.state.questions['dm-b'].id, b.meta.questionId)
+  assert.equal(db.listWaits({ workId: b.workId, targetId: b.targetId })[0].status, 'open')
+  await rig.rt.answerQuestion('dm-b', b.meta.questionId, { selected: ['pick-B'] })
+  await settle(() => rig.agents.get('dm-a').session.snapshotEvents().some(event =>
+    event.type === 'user/message' && event.data.source?.role === 'reply' && textOf(event.data.content).includes('B finished with pick-B')), 5000, 'Chief receives result of work B')
+  const answers = writer.session.snapshotEvents().filter(ev => ev.type === 'user/message' && ev.data.source?.kind === 'user-question-reply')
+  assert.deepEqual(answers.map(ev => [ev.data.source.coordWorkId, JSON.parse(textOf(ev.data.content)).answers[0].selected]), [
+    ['fg:b', ['pick-A']], [b.workId, ['pick-B']],
+  ])
+  assert.equal(db.listWaits({ workId: b.workId, targetId: b.targetId })[0].status, 'resolved')
+  assert.equal(rig.rt.state.questions['dm-b'], undefined)
+})

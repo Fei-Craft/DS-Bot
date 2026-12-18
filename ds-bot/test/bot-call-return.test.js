@@ -1452,6 +1452,7 @@ test('user message releases held foreground work safely without replaying unveri
 
   // (7) A failing existingCoordDb() (e.g. fatal corrupt DB) inside resetBotLoops must be absorbed without breaking user/message card cleanup.
   const origExisting = rt.existingCoordDb
+  const origPending = rt.apiHasPendingCard
   rt.state.questions.a = { id: 'q-cleanup', question: 'Still cleaned?', options: [{ label: 'Yes' }], askedAt: 1 }
   emit('a', 'turn/start', { turn: 5 })
   const origNotify = rt.notifyTurnLifecycle
@@ -1465,11 +1466,14 @@ test('user message releases held foreground work safely without replaying unveri
     return origExisting()
   }
   try {
-    emit('a', 'user/message', { content: textBlock('answer'), source: { kind: 'user' } })
+    // Exercise the API composer cleanup path. Ordinary chat keeps cards open.
+    rt.apiHasPendingCard = id => id === 'q-cleanup'
+    emit('a', 'user/message', { content: textBlock('Yes'), source: { kind: 'user' } })
     assert.equal(threwOnce, true, 'resetBotLoops should have invoked existingCoordDb and caught its error')
     assert.equal(rt.state.questions.a, undefined, 'pending question card must still close when coordDb throws in resetBotLoops')
   } finally {
     rt.existingCoordDb = origExisting
+    rt.apiHasPendingCard = origPending
     rt.notifyTurnLifecycle = origNotify
   }
   emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
