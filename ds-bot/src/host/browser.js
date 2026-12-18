@@ -179,7 +179,20 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
 
   function setHold(botId, hold) {
     if (hold === null) holds.delete(botId)
-    else holds.set(botId, { by: hold.by, reason: hold.reason, note: hold.note, ...(typeof hold.callId === 'string' ? { callId: hold.callId.slice(0, 200), at: Number.isFinite(hold.at) ? hold.at : Date.now() } : {}), ...(typeof hold.sessionId === 'string' ? { sessionId: hold.sessionId.slice(0, 200) } : {}) })
+    else {
+      const callId = typeof hold.callId === 'string' ? hold.callId.slice(0, 200) : undefined
+      const rootCallId = callId !== undefined && typeof hold.rootCallId === 'string' && hold.rootCallId !== '' && hold.rootCallId !== hold.callId
+        ? hold.rootCallId.slice(0, 200)
+        : undefined
+      holds.set(botId, {
+        by: hold.by,
+        reason: hold.reason,
+        note: hold.note,
+        ...(callId !== undefined ? { callId, at: Number.isFinite(hold.at) ? hold.at : Date.now() } : {}),
+        ...(rootCallId !== undefined ? { rootCallId } : {}),
+        ...(typeof hold.sessionId === 'string' ? { sessionId: hold.sessionId.slice(0, 200) } : {}),
+      })
+    }
     holdVersion += 1
     for (const client of clients.values()) client.wake?.()
     for (const listener of holdListeners) {

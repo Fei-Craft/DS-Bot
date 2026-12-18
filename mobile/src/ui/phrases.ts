@@ -9,6 +9,7 @@ export function roomTitle(room: Pick<Room, 'name' | 'named'>): string {
 // What a Bot is doing, worded like the desktop's workPhrase (cells.js): what it
 // said in its step, else the kind of tool and what it works on.
 const TOOL_PHRASES: [RegExp, string][] = [
+  [/^capabilities$/, 'Preparing tools'],
   [/web_?search|search_?web/i, 'Searching online'],
   [/fetch|browse|browser|web/i, 'Reading a page'],
   [/shell|bash|pwsh|powershell|exec|command|terminal/i, 'Running shell commands'],

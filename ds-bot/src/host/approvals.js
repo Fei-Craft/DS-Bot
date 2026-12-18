@@ -26,6 +26,8 @@ const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
 const FILE_ESCALATION_TOOLS = new Set(['write', 'edit', 'apply_patch'])
 const sessionOf = agent => agent?.session?.id ?? agent?.id
 const keyOf = (agent, callId) => JSON.stringify([sessionOf(agent), callId])
+const own = (table, key) => (table != null && typeof table === 'object' && Object.hasOwn(table, key) ? table[key] : undefined)
+const nonEmptyId = value => (typeof value === 'string' && value !== '' ? value : undefined)
 
 function isPrivacyCoordWaitMeta(meta) {
   if (!meta || typeof meta !== 'object') return false
@@ -175,7 +177,7 @@ export function install(rt) {
       rt.warn?.('ds-bot: local approval wait listener failed: %s', error)
     }
   }
-  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, activityTurn: _activityTurn, privacy: _, localHumanOnly: _localHumanOnly, evidenceKind: _evidenceKind, ...entry }) => {
+  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, isActiveOwner: _isActiveOwner, archived: _archived, answering, coordWait: _coordWait, activityTurn: _activityTurn, privacy: _, localHumanOnly: _localHumanOnly, evidenceKind: _evidenceKind, ...entry }) => {
     const taskSessionId = rt.taskOwners?.has(entry.sessionId) ? entry.sessionId : ownerSessionId ?? entry.sessionId
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
@@ -190,21 +192,40 @@ export function install(rt) {
     }
   }
   const changed = entry => emit('updated', view(entry))
+  // Masks approval text by the owner's resolved Bot and room, not only its Session: a
+  // retired or switching part (and its subagents) may no longer map to the group in the
+  // vault's Session indexes, yet its reason and detail still belong to that room.
+  const redactForOwner = (owner, value) => {
+    if (value === undefined || value === null) return value
+    if (typeof rt.redactGroupVaultScope === 'function') {
+      return rt.redactGroupVaultScope({ sessionId: owner.ownerSessionId ?? owner.sessionId, botId: owner.botId, roomId: owner.roomId }, value)
+    }
+    return rt.redactGroupVault?.(owner.ownerSessionId ?? owner.sessionId, value) ?? value
+  }
 
   // Resolve the active coordination-db work that owns this approval request.
   const coordWorkOf = (owner) => {
     const db = writableCoordDb()
     if (!db) return undefined
     try {
-      if (owner.taskId !== undefined) {
+      if (owner.taskId !== undefined && owner.archived !== true) {
         const byTask = db.getWork(`task:${owner.taskId}`) ?? db.getWork(owner.taskId)
         if (byTask && !TERMINAL_WORK_STATUSES.has(byTask.status)) return byTask
       }
       for (const sid of [owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])]) {
         if (!sid) continue
         const bySid = db.getWorkBySessionId(sid)
-        if (bySid && !TERMINAL_WORK_STATUSES.has(bySid.status)) return bySid
+        if (!bySid || TERMINAL_WORK_STATUSES.has(bySid.status)) continue
+        // A retired or switching segment gets no new turn from the scheduler, so only a Work
+        // still running there owns this turn. A waiting or queued one left behind would take
+        // a later desktop turn's approval, and its saved IM origin with it. The foreground
+        // row does not follow its turns, so its status says nothing either way.
+        if (owner.archived === true && bySid.status !== 'running' && bySid.kind !== 'foreground') continue
+        return bySid
       }
+      // Avoid attaching a retired/switching segment's wait to a newer active task, room, or
+      // foreground work (which could yield it or pin a new foreground row to a retired id).
+      if (owner.archived === true) return undefined
       if (owner.roomId !== undefined && owner.botId !== undefined) {
         const byAddr = db.getWorkByLogicalAddress(`room:${owner.roomId}:${owner.botId}`)
         if (byAddr && !TERMINAL_WORK_STATUSES.has(byAddr.status)) return byAddr
@@ -240,6 +261,7 @@ export function install(rt) {
           ...(entry.botId !== undefined ? { botId: entry.botId } : {}),
           ...(entry.roomId !== undefined ? { roomId: entry.roomId } : {}),
           ...(entry.taskId !== undefined ? { taskId: entry.taskId, ...(entry.taskTitle ? { taskTitle: entry.taskTitle } : {}) } : {}),
+          ...(owner.archived === true ? { archived: true } : {}),
           ...(entry.privacy === true ? { privacy: true } : {}),
           localHumanOnly: entry.localHumanOnly === true,
           ...(entry.evidenceKind !== undefined ? { evidenceKind: entry.evidenceKind } : {}),
@@ -307,7 +329,7 @@ export function install(rt) {
   // Capture immutable tool arguments before any pre-execute policy asks. Result
   // events release both successful and rejected calls, including PTC sub-calls.
   ctx.on('tools/pre-execute', async (exec, next) => {
-    const owner = await ownerOf(exec.agent)
+    const owner = await ownerOf(exec.agent, exec.signal)
     if (!owner) return next()
     if (enabled(owner)) {
       if (exec.callId !== undefined) {
@@ -317,7 +339,7 @@ export function install(rt) {
         executions.set(key, { evidence, readEvidence })
         if (executions.size > 1000) executions.delete(executions.keys().next().value)
       }
-    } else if (FILE_ESCALATION_TOOLS.has(exec.name) && exec.arguments?.sandbox_permissions !== undefined && exec.callId !== undefined) {
+    } else if (owner.archived !== true && FILE_ESCALATION_TOOLS.has(exec.name) && exec.arguments?.sandbox_permissions !== undefined && exec.callId !== undefined) {
       // Capture only the file-tool arguments needed to evaluate "Always allow" extra-folder eligibility,
       // never touching workingDirectory.ensure when automatic review is off.
       const key = keyOf(exec.agent, exec.callId)
@@ -356,9 +378,11 @@ export function install(rt) {
       return Promise.resolve('unavailable')
     }
     const owner = ownerNow(request.agent)
-    if (owner === followParent) {
-      return ownerOf(request.agent).then(resolved => (
-        resolved ? handleRequest(request, undefined, resolved, explicit, { directLocal: true }) : 'unavailable'
+    if (owner === followParent || (!owner && rt.hasLoaded?.() === false)) {
+      return ownerOf(request.agent, request.signal).then(resolved => (
+        resolved
+          ? handleRequest(request, undefined, resolved, explicit, { directLocal: true })
+          : (request.signal?.aborted ? 'cancelled' : 'unavailable')
       ))
     }
     if (!owner) return Promise.resolve('unavailable')
@@ -381,39 +405,139 @@ export function install(rt) {
     return actionScope.run(evidence, () => ctx.get('approval').request(request))
   }
 
-  const ownerAt = (sessionId, id, seen) => {
-    const group = rt.groupOwners.get(id)
-    const taskOwner = rt.taskOwners?.get(id)
-    const botId = group?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
-    if (botId === undefined) {
-      const agentOwner = rt.agentOf?.(id)
-      if (agentOwner === undefined) return undefined
-      return { sessionId, ownerSessionId: id, lineageSessionIds: [...seen] }
+  const waitForLoad = async (signal) => {
+    if (rt.hasLoaded?.() !== false || typeof rt.load !== 'function' || signal?.aborted) return
+    const loading = Promise.resolve().then(() => rt.load()).catch(error => {
+      rt.warn?.('ds-bot: approval owner load failed: %s', error?.message ?? error)
+    })
+    if (!signal) {
+      await loading
+      return
     }
-    const task = taskOwner === undefined ? undefined : rt.taskBySession?.(id)?.task
-    const taskTitle = task?.title
-    const roomId = group ? group.roomId : (taskOwner?.roomId ?? task?.roomId)
-    return {
-      sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId,
-      ...(roomId !== undefined ? { roomId } : {}),
-      ...(taskOwner ? { taskId: taskOwner.taskId, ...(taskTitle ? { taskTitle } : {}) } : {}),
+    let onAbort
+    const aborted = new Promise(resolve => {
+      onAbort = resolve
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      await Promise.race([loading, aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
     }
   }
 
-  async function ownerOf(agent) {
+  const ownerAt = (sessionId, id, seen) => {
+    const group = rt.groupOwners.get(id)
+    const taskOwner = rt.taskOwners?.get(id)
+    const liveBotId = group?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
+    if (liveBotId !== undefined) {
+      const task = taskOwner === undefined ? undefined : rt.taskBySession?.(id)?.task
+      const taskTitle = task?.title
+      const roomId = group ? group.roomId : (taskOwner?.roomId ?? task?.roomId)
+      return {
+        sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId: liveBotId,
+        ...(roomId !== undefined ? { roomId } : {}),
+        ...(taskOwner ? { taskId: taskOwner.taskId, ...(taskTitle ? { taskTitle } : {}) } : {}),
+      }
+    }
+    const past = rt.pastOwners?.get(id)
+    const switching = own(rt.state?.switching, id)
+    // Pure room-relay parts carry `roomId` without `botId` and stay unowned here
+    // (matching `roomOwners`), never binding to a Bot or an unrelated switching record.
+    const fallback = nonEmptyId(past?.botId) !== undefined || nonEmptyId(past?.roomId) !== undefined ? past : switching
+    const fallbackBotId = nonEmptyId(fallback?.botId)
+    if (fallbackBotId !== undefined && (typeof rt.botOf !== 'function' || rt.botOf(fallbackBotId) !== undefined)) {
+      const taskRecord = rt.taskBySession?.(id)
+      const matchedTask = taskRecord?.bot?.id === fallbackBotId
+        ? taskRecord.task
+        : (rt.botOf?.(fallbackBotId)?.tasks ?? []).find(item => item?.sessionId === id || (item?.segments ?? []).some(seg => seg?.sessionId === id))
+      const taskId = nonEmptyId(fallback?.taskId) ?? nonEmptyId(matchedTask?.id)
+      const taskTitle = matchedTask?.title
+      const roomId = nonEmptyId(fallback?.roomId) ?? nonEmptyId(matchedTask?.roomId)
+      return {
+        sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId: fallbackBotId, archived: true,
+        ...(roomId !== undefined ? { roomId } : {}),
+        ...(taskId !== undefined ? { taskId, ...(taskTitle ? { taskTitle } : {}) } : {}),
+      }
+    }
+    const agentOwner = rt.agentOf?.(id)
+    if (agentOwner === undefined) return undefined
+    return { sessionId, ownerSessionId: id, lineageSessionIds: [...seen] }
+  }
+
+  // Re-checks that the original approval owner's session is still the live, active
+  // owner of the exact same Bot / group / task scope (never rotated into pastOwners,
+  // state.switching, or replaced by a newer segment).
+  const isActiveOwner = (owner) => {
+    if (!owner || owner.archived === true || owner.botId === undefined || owner.sessionId !== owner.ownerSessionId) {
+      return false
+    }
+    const sid = owner.ownerSessionId
+    if (typeof sid !== 'string' || sid === '') return false
+    if (rt.pastOwners?.has(sid) === true || own(rt.state?.switching, sid) !== undefined) return false
+    const current = ownerAt(owner.sessionId, sid, new Set([sid]))
+    if (!current || current.archived === true) return false
+    if (current.botId !== owner.botId || current.roomId !== owner.roomId || current.taskId !== owner.taskId) {
+      return false
+    }
+    if (typeof rt.botOf === 'function' && rt.botOf(owner.botId) === undefined) return false
+    if (owner.taskId !== undefined) {
+      const liveTask = rt.taskOwners?.get(sid)
+      if (!liveTask || liveTask.taskId !== owner.taskId || liveTask.botId !== owner.botId) return false
+      if (owner.roomId !== undefined && rt.roomOf?.(owner.roomId) === undefined) return false
+      return true
+    }
+    if (owner.roomId !== undefined) {
+      const room = rt.roomOf?.(owner.roomId)
+      if (room === undefined) return false
+      const liveGroup = rt.groupOwners?.get(sid)
+      if (!liveGroup || liveGroup.roomId !== owner.roomId || liveGroup.botId !== owner.botId) return false
+      if (room.sessions !== undefined && room.sessions[owner.botId] !== undefined && room.sessions[owner.botId] !== sid) {
+        return false
+      }
+      return true
+    }
+    if (rt.chatOwners?.get(sid) !== owner.botId) return false
+    const currentChat = rt.chatOf?.(owner.botId)
+    if (currentChat !== undefined && currentChat !== sid) return false
+    return true
+  }
+
+  async function ownerOf(agent, signal) {
+    const immediate = ownerNow(agent)
+    if (immediate !== undefined && immediate !== followParent) return immediate
+    if (rt.hasLoaded?.() === false) await waitForLoad(signal)
+    if (signal?.aborted) return undefined
     const sessionId = sessionOf(agent)
-    let current = agent
+    let id = sessionId
+    let header = agent?.session?.header
+    let hasHeader = true
     const seen = new Set()
-    while (current && seen.size < 16) {
-      const id = sessionOf(current)
-      if (id === undefined || seen.has(id)) break
+    while (id !== undefined && seen.size < 16) {
+      if (seen.has(id)) break
       seen.add(id)
+      // Check ownership before resolving `id` so subagents of archived, unloaded, or
+      // missing `pastOwners`/`state.switching` parents still bind to their Bot.
       const owner = ownerAt(sessionId, id, seen)
       if (owner) return owner
-      const parent = current.session?.header?.parentSession
-      if (!parent || current.session.header.origin !== 'subagent') break
-      current = await rt.resolveAgent(parent).catch(() => undefined)
-      if (sessionOf(current) !== parent) break
+      if (!hasHeader) {
+        if (typeof rt.readSessionHeader === 'function') {
+          try { header = await rt.readSessionHeader(id) } catch { header = undefined }
+          if (signal?.aborted) return undefined
+          if (header?.id !== undefined && header.id !== id) break
+        } else {
+          let resolved
+          try { resolved = await rt.resolveAgent?.(id) } catch { resolved = undefined }
+          if (signal?.aborted) return undefined
+          if (sessionOf(resolved) !== id) break
+          header = resolved?.session?.header
+        }
+        hasHeader = true
+      }
+      const parent = header?.parentSession
+      if (!parent || header?.origin !== 'subagent') break
+      id = parent
+      hasHeader = false
     }
     return undefined
   }
@@ -430,7 +554,9 @@ export function install(rt) {
     if (parent && agent.session.header.origin === 'subagent') return followParent
     return undefined
   }
-  const enabled = owner => owner.botId !== undefined && (rt.roomOf(owner.roomId)?.permission ?? rt.botOf(owner.botId)?.permission) === 'review'
+  // Archived/switching segments are superseded by a newer part whose user restrictions
+  // `reviewContext` would not inspect, so they route directly to manual approval.
+  const enabled = owner => owner.botId !== undefined && owner.archived !== true && (rt.roomOf(owner.roomId)?.permission ?? rt.botOf(owner.botId)?.permission) === 'review'
 
   // Audit truth is single-writer: the in-memory decision settles first and the
   // record of it is written after. Once an outcome is final — a completed
@@ -441,7 +567,7 @@ export function install(rt) {
     const vaultShell = entry.roomId !== undefined && entry.tool === VAULT_SHELL_TOOL
     const item = {
       id: entry.id, botId: entry.botId, ...(entry.roomId ? { roomId: entry.roomId } : {}),
-      tool: entry.tool, at: Date.now(), outcome: decision.decision, reason: clean((vaultShell ? undefined : rt.redactGroupVault?.(entry.ownerSessionId, decision.reason) ?? decision.reason) ?? copyFor(decision.reasonCode)),
+      tool: entry.tool, at: Date.now(), outcome: decision.decision, reason: clean((vaultShell ? undefined : redactForOwner(entry, decision.reason)) ?? copyFor(decision.reasonCode)),
       ...(decision.reasonCode ? { reasonCode: decision.reasonCode } : {}),
       ...(decision.riskLevel ? { riskLevel: decision.riskLevel } : {}),
       ...(decision.authorization ? { authorization: decision.authorization } : {}),
@@ -455,14 +581,20 @@ export function install(rt) {
   ctx.on('approval/request', (request, next) => {
     const explicit = actionScope.getStore()
     const owner = ownerNow(request.agent)
-    if (owner === followParent) return ownerOf(request.agent).then(resolved => handleRequest(request, next, resolved, explicit))
+    if (owner === followParent || (!owner && rt.hasLoaded?.() === false)) {
+      return ownerOf(request.agent, request.signal).then(resolved => {
+        if (!resolved && request.signal?.aborted) return 'cancelled'
+        return handleRequest(request, next, resolved, explicit)
+      })
+    }
     return handleRequest(request, next, owner, explicit)
   }, { prepend: true })
 
   function handleRequest(request, next, owner, explicit, { directLocal = false } = {}) {
     if (!owner) return directLocal ? 'unavailable' : next()
     if (request.signal?.aborted) return 'cancelled'
-    if (directLocal && (shuttingDown || rt.readOnly?.() !== undefined)) return 'unavailable'
+    if (shuttingDown) return directLocal ? 'unavailable' : 'cancelled'
+    if (directLocal && rt.readOnly?.() !== undefined) return 'unavailable'
     const captured = executions.get(keyOf(request.agent, request.callId))
     const execution = captured?.evidence.tool === request.toolName ? captured.evidence : undefined
     const nativeShell = ['bash', 'pwsh', VAULT_SHELL_TOOL].includes(request.toolName)
@@ -479,7 +611,7 @@ export function install(rt) {
     const linked = new AbortController()
     const reviewer = new AbortController()
     const vaultShell = owner.roomId !== undefined && request.toolName === VAULT_SHELL_TOOL
-    const sanitize = value => rt.redactGroupVault?.(owner.ownerSessionId, value) ?? value
+    const sanitize = value => redactForOwner(owner, value)
     const displayReason = vaultShell ? undefined : cleanDisplayReason(sanitize(request.displayReason))
     const privacy = request.privacy === true || explicit?.kind === 'privacy'
     const localHumanOnly = directLocal || privacy || isMandatoryApproval(request, evidence)
@@ -497,6 +629,7 @@ export function install(rt) {
       ...(owner.botId !== undefined ? { botId: owner.botId } : {}),
       ...(owner.roomId ? { roomId: owner.roomId } : {}),
       ...(owner.taskId ? { taskId: owner.taskId, ...(owner.taskTitle ? { taskTitle: owner.taskTitle } : {}) } : {}),
+      ...(owner.archived === true ? { archived: true } : {}),
       tool: String(request.toolName ?? ''), reason: vaultShell ? 'Run a vault command with approval.' : sanitize(String(request.reason ?? '')).slice(0, 500),
       ...(displayReason ? { displayReason } : {}),
       ...(privacy ? { privacy: true } : {}),
@@ -563,7 +696,7 @@ export function install(rt) {
         // The signal can reach us before the teardown does, so its reason counts as well.
         if (!shuttingDown && !hostShutdownSignal(request.signal?.reason)) settleCoordWait(entry.coordWait, entry, outcome, reviewed)
         const settledTaskId = entry.taskId ?? rt.taskOwners?.get(owner.sessionId)?.taskId ?? rt.taskOwners?.get(owner.ownerSessionId)?.taskId
-        emit('settled', { id, outcome, ...(settledTaskId ? { taskId: settledTaskId } : {}) })
+        emit('settled', { id, outcome, ...(entry.roomId !== undefined ? { roomId: entry.roomId } : {}), ...(settledTaskId ? { taskId: settledTaskId } : {}) })
         return true
       }
       const complete = (outcome, reviewed = false) => {
@@ -588,15 +721,17 @@ export function install(rt) {
         // model's rationale or internal error text.
         if (automatic) entry.review = { ...entry.review, status: 'manual', reason: copyFor(reasonCode), ...(typeof reasonCode === 'string' ? { reasonCode } : {}) }
         changed(entry)
-        // Group sessions and background tasks run in hidden Sessions owned by DS Bot's
-        // cards (group member card or task deck), so they never race DSH's own card.
-        // Own-chat children still need the host path, since their Bot may have no group
-        // approval controls.
-        const yieldSession = owner.taskId === undefined || owner.roomId === undefined
+        // Group sessions, background tasks, and archived/switching segments (plus their
+        // subagents) run in hidden Sessions owned by DS Bot's cards (group member card,
+        // task deck, inbox, or Bot tail), so they never race DSH's own card or close
+        // with `unavailable` when a subagent has no downstream host answerer.
+        // Live own-chat children still need the host path, since their Bot may have no
+        // group approval controls.
+        const yieldSession = owner.archived === true || owner.taskId === undefined || owner.roomId === undefined
           ? owner.ownerSessionId
           : rt.roomOf(owner.roomId)?.sessions?.[owner.botId] ?? owner.ownerSessionId
         rt.yieldRoomTurn?.(yieldSession)
-        if (directLocal || owner.roomId !== undefined || owner.taskId !== undefined) return
+        if (directLocal || owner.roomId !== undefined || owner.taskId !== undefined || owner.archived === true) return
         request.signal = linked.signal
         Promise.resolve().then(next).then(outcome => {
           if (outcome !== 'unavailable' || owner.ownerSessionId !== owner.sessionId) complete(outcome)
@@ -630,6 +765,7 @@ export function install(rt) {
       // classic sessions, and subagent child sessions stay strictly one-time.
       if (!directLocal
         && owner.botId !== undefined
+        && owner.archived !== true
         && owner.sessionId === owner.ownerSessionId
         && !privacy
         && !explicit
@@ -638,14 +774,19 @@ export function install(rt) {
         && entry.reason.startsWith(ESCALATION)
         && execution?.arguments
         && typeof rt.resolvableExtraDirs === 'function') {
+        const grantSession = request.agent?.session
+        const grantContext = rt.grantContextOf?.(grantSession, owner.botId)
+        const grantStillValid = () => isActiveOwner(owner)
+          && (typeof rt.sameGrantContext !== 'function' || (grantContext !== undefined && rt.sameGrantContext(grantContext, grantSession, owner.botId)))
         void rt.resolvableExtraDirs({
-          session: request.agent?.session,
+          session: grantSession,
           botId: owner.botId,
           roomId: owner.roomId,
           name: entry.tool,
           args: execution.arguments,
         }).then((dirs) => {
           if (!pending.has(id) || entry.answering || !Array.isArray(dirs) || dirs.length === 0) return
+          if (!grantStillValid()) return
           const scopeRoom = owner.roomId ? rt.roomOf(owner.roomId) : undefined
           const groupScoped = scopeRoom?.workDir !== undefined
           const scope = groupScoped ? 'group' : 'bot'
@@ -655,7 +796,17 @@ export function install(rt) {
             scope,
             ...(groupScoped && scopeRoom?.name ? { scopeName: scopeRoom.name } : {}),
           }
-          entry.prepareAlways = () => rt.prepareGrantExtraDirs({ botId: owner.botId, roomId: owner.roomId, dirs, scope })
+          entry.isActiveOwner = grantStillValid
+          entry.prepareAlways = () => rt.prepareGrantExtraDirs({
+            botId: owner.botId,
+            roomId: owner.roomId,
+            dirs,
+            scope,
+            sessionId: owner.ownerSessionId,
+            taskId: owner.taskId,
+            session: grantSession,
+            context: grantContext,
+          })
           changed(entry)
         }).catch(() => {})
       }
@@ -790,6 +941,12 @@ export function install(rt) {
           throw Object.assign(new Error('Always allow is not available for this request'), { code: 'bot/refused' })
         }
         if (entry.answering) throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+        if (typeof entry.isActiveOwner === 'function' && !entry.isActiveOwner()) {
+          delete entry.alwaysAllow
+          delete entry.prepareAlways
+          changed(entry)
+          throw Object.assign(new Error('Always allow is not available for this request'), { code: 'bot/refused' })
+        }
         // Two-phase validate -> settle -> commit: reserve the approval and cancel automatic
         // review synchronously while keeping the tool blocked until Phase 1 validation succeeds.
         // If validation fails, release the reservation so the approval stays open and answerable.
@@ -808,8 +965,16 @@ export function install(rt) {
           } catch (error) {
             if (pending.has(key)) {
               entry.answering = false
+              const ownerLost = typeof entry.isActiveOwner === 'function' && !entry.isActiveOwner()
+              if (ownerLost) {
+                delete entry.alwaysAllow
+                delete entry.prepareAlways
+              }
               if (entry.isAborted?.()) entry.cancel()
-              else entry.toManual?.()
+              else {
+                entry.toManual?.()
+                if (ownerLost) changed(entry)
+              }
             }
             throw error
           }
@@ -817,9 +982,15 @@ export function install(rt) {
             if (pending.has(key)) entry.cancel()
             throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
           }
-          if (typeof prepared?.verifySync === 'function' && !prepared.verifySync()) {
+          const ownerStillActive = typeof entry.isActiveOwner !== 'function' || entry.isActiveOwner()
+          if (!ownerStillActive || (typeof prepared?.verifySync === 'function' && !prepared.verifySync())) {
             entry.answering = false
+            if (!ownerStillActive) {
+              delete entry.alwaysAllow
+              delete entry.prepareAlways
+            }
             entry.toManual?.()
+            if (!ownerStillActive) changed(entry)
             throw Object.assign(new Error('Always allow is not available for this request'), { code: 'bot/refused' })
           }
           const settled = entry.answer('allowed-once')

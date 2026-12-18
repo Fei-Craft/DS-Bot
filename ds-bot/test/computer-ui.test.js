@@ -156,6 +156,19 @@ test('a missing provider package shows the install command and says the levels w
   assert.ok(texts(tree).includes('Bots get no computer tools until the provider is ready.'))
 })
 
+test('#4150: a built-in switch turned off titles the provider line as off, not as a missing package', () => {
+  const roster = { bots: [{ id: 'w1', name: 'Writer' }], computer: { enabled: true, provider: { state: 'missing', reason: 'builtin-off', message: 'Built-in Computer use is turned off.' } } }
+  const Row = props => ({ type: 'row', props })
+  const tree = render('ComputerPage', {
+    roster, actions: { computerSetEnabled: async () => {}, computerProviderRetry: async () => {}, computerSetLevel: async () => {} }, run: p => p,
+    Section: ({ children }) => ({ type: 'section', props: { children } }), Row, Switch: () => null,
+  })
+  const all = texts(tree)
+  assert.ok(all.includes('Built-in computer use is turned off'), `texts: ${JSON.stringify(all)}`)
+  assert.equal(all.includes('The provider package is not installed'), false)
+  assert.ok(buttons(tree).includes('Retry'))
+})
+
 test('the control card shows the level picker and the Always apps with Revoke', () => {
   const bot = { id: 'w1', name: 'Writer', computer: { level: 'background', apps: { notes: { name: 'Notes', grantedAt: 0 } } } }
   const tree = render('BotComputerCard', {
