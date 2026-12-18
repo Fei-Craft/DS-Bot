@@ -6,6 +6,7 @@
 // access token: interactive cards with a markdown element and buttons, edited
 // by PATCH. The tiny protobuf codec below implements only this frame shape.
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
+import timers from 'node:timers/promises'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes, readJson } from './media.js'
 import { retryDelay, retryWait } from './retry.js'
@@ -15,6 +16,7 @@ const TEXT_LIMIT = 4000
 const SOCKET_TIMEOUT = 30_000
 const PARTS_TTL_MS = 30_000
 const PARTS_MAX = 500
+const MAX_ADMISSION_RETRIES = 3
 const GATEWAY_RETRY_DELAYS = [5_000, 15_000]
 const POLICY_ERROR = 'Feishu denied long-connection discovery under its platform policy. Contact Feishu support if the problem persists.'
 const isPolicyDenial = message => typeof message === 'string' && /^access denied due to platform policy\b/i.test(message)
@@ -221,6 +223,33 @@ export default {
     // queueing so only one chat serializes.
     const inboundKey = payload => String(payload?.event?.context?.open_chat_id ?? payload?.event?.message?.chat_id ?? '')
 
+    // The socket already ACKed this event. Keep its place in the chat queue
+    // while the host rechecks the same receipt, without replaying downloads,
+    // card callbacks or outbound sends. A missing key would mint a new prompt.
+    const deliverMessage = async (message) => {
+      let retriedScan = false
+      for (let attempt = 0; !stopped; attempt += 1) {
+        try {
+          await handlers.onMessage(message)
+          return
+        } catch (error) {
+          if (stopped || error?.stopped || error?.staleRunner || error?.permanent) throw error
+          if (!message.messageId.trim() || !message.chat.key.trim() || attempt >= MAX_ADMISSION_RETRIES) throw error
+          if (error?.code === 'SESSION_QUERY_ABORTED') {
+            // A single scan can already take the full history deadline.
+            if (retriedScan) throw error
+            retriedScan = true
+          } else if (error?.durable !== false) throw error
+          try {
+            await timers.setTimeout(retryDelay(attempt), undefined, { signal: stopping.signal, ref: false })
+          } catch (cause) {
+            if (stopping.signal.aborted) return
+            throw cause
+          }
+        }
+      }
+    }
+
     const dispatch = async (type, payload) => {
       if (stopped) return
       if (type === 'event' && payload.header?.event_type === 'im.message.receive_v1') {
@@ -274,7 +303,7 @@ export default {
         }
         const sender = event.sender?.sender_id?.open_id ?? event.sender?.user_id ?? ''
         if (stopped) return
-        await handlers.onMessage({
+        await deliverMessage({
           chat: { key: String(message.chat_id ?? ''), kind: direct ? 'direct' : 'group', title: String(message.chat_id ?? '') },
           sender: { id: String(sender), name: String(sender) },
           text, images, files,

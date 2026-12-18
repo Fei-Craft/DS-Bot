@@ -17,7 +17,7 @@ const adapters = { feishu, dingtalk }
 const POLICY_DENIAL = 'Access denied due to platform policy. Untrusted gateway response.'
 const POLICY_ERROR = 'Feishu denied long-connection discovery under its platform policy. Contact Feishu support if the problem persists.'
 
-function fixture(t, name, { autoOpen = true, constructFailures = 0, pauseHandshake = false, gatewayRefusals = 0, hang = [] } = {}) {
+function fixture(t, name, { autoOpen = true, constructFailures = 0, pauseHandshake = false, gatewayRefusals = 0, hang = [], onMessage } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 })
   const sockets = []
   const statuses = []
@@ -87,7 +87,7 @@ function fixture(t, name, { autoOpen = true, constructFailures = 0, pauseHandsha
   }
   const handle = adapters[name].connect(FIELDS, environment, {
     onStatus: status => statuses.push(status),
-    onMessage: async message => { messages.push(message) },
+    onMessage: async message => { messages.push(message); await onMessage?.(message) },
     onAction() {},
   })
   t.after(() => handle.stop())
@@ -340,6 +340,73 @@ test('DingTalk acknowledges a requested disconnect and reconnects without waitin
   assert.equal(first.closed, 1)
   await fake.advance(250)
   assert.equal(fake.sockets.length, 2)
+})
+
+function feishuMessage(id, chat = 'fixture-chat') {
+  const frame = decodeFrame(inbound('feishu'))
+  const payload = JSON.parse(frame.payload.toString('utf8'))
+  Object.assign(payload.event.message, { message_id: id, chat_id: chat })
+  return encodeFrame({ ...frame, payload: Buffer.from(JSON.stringify(payload)) })
+}
+
+test('Feishu retries an ACKed admission in its chat without reordering or blocking another chat (#3619)', async t => {
+  const failures = [{ code: 'SESSION_QUERY_ABORTED' }, { durable: false }]
+  const fake = fixture(t, 'feishu', {
+    onMessage(message) {
+      if (message.messageId === 'first' && failures.length) throw Object.assign(new Error('retry'), failures.shift())
+    },
+  })
+  await fake.settle()
+  const socket = fake.sockets[0]
+  const ids = () => fake.messages.map(message => message.messageId)
+  const before = socket.sent.length
+  socket.receive(feishuMessage('first'))
+  socket.receive(feishuMessage('second'))
+  socket.receive(feishuMessage('other', 'another-chat'))
+  assert.equal(socket.sent.length - before, 3, 'transport ACKs do not wait for the host')
+  await fake.settle()
+  assert.deepEqual(ids(), ['first', 'other'])
+  await fake.advance(250)
+  assert.deepEqual(ids(), ['first', 'other', 'first'])
+  await fake.advance(500)
+  assert.deepEqual(ids(), ['first', 'other', 'first', 'first', 'second'])
+  assert.equal(fake.messages[0], fake.messages[3], 'same normalized message and media, same dedupe key')
+  assert.equal(socket.sent.length - before, 3, 'no synthetic WebSocket delivery or second ACK')
+})
+
+test('Feishu bounds admission retries and leaves unkeyed, permanent and unrelated failures alone (#3619)', async t => {
+  const fake = fixture(t, 'feishu', {
+    onMessage({ messageId }) {
+      const flags = {
+        permanent: { permanent: true, durable: false },
+        stale: { staleRunner: true, code: 'SESSION_QUERY_ABORTED' },
+        unrelated: {},
+      }
+      throw Object.assign(new Error('delivery failed'), flags[messageId] ?? { durable: false })
+    },
+  })
+  await fake.settle()
+  for (const id of ['', 'permanent', 'stale', 'unrelated', 'pending', 'last']) fake.sockets[0].receive(feishuMessage(id))
+  await fake.settle()
+  for (const ms of [250, 500, 1000]) await fake.advance(ms)
+  assert.deepEqual(fake.messages.map(m => m.messageId), ['', 'permanent', 'stale', 'unrelated', 'pending', 'pending', 'pending', 'pending', 'last'])
+  await fake.handle.stop()
+  await fake.advance(5000)
+  assert.equal(fake.messages.length, 9, 'a stopped adapter never re-enters the host')
+})
+
+test('Feishu retries a timed-out receipt scan only once before releasing the chat (#3619)', async t => {
+  const fake = fixture(t, 'feishu', {
+    onMessage({ messageId }) {
+      if (messageId === 'slow') throw Object.assign(new Error('observation aborted'), { code: 'SESSION_QUERY_ABORTED' })
+    },
+  })
+  await fake.settle()
+  fake.sockets[0].receive(feishuMessage('slow'))
+  fake.sockets[0].receive(feishuMessage('next'))
+  await fake.settle()
+  await fake.advance(250)
+  assert.deepEqual(fake.messages.map(m => m.messageId), ['slow', 'slow', 'next'])
 })
 
 test('Feishu preserves already acknowledged fragments when a message continues after reconnect', async (t) => {
