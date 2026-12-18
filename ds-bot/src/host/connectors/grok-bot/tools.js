@@ -186,6 +186,9 @@ export function createGrokBotTools({
   }
 
   async function waitForRecord(record, waitSec, signal, exec) {
+    if (host.offFor('grok-bot').includes(record.botId)) {
+      return 'Grok Bot is turned off for you. Callback content was not returned.'
+    }
     if (!isActiveStatus(record.status)) {
       if (record.deliveryState === 'sync_pending') {
         await recordSyncToolCall(record, exec)
@@ -196,6 +199,9 @@ export function createGrokBotTools({
     try {
       const waiterHandle = registerWaiter(record.id, waitSec, signal)
       const outcome = await waiterHandle.promise
+      if (outcome.revoked || host.offFor('grok-bot').includes(record.botId)) {
+        return 'Grok Bot is turned off for you. Callback content was not returned.'
+      }
       if (outcome.settled && outcome.record) {
         if (outcome.record.deliveryState === 'sync_pending') {
           await recordSyncToolCall(outcome.record, exec)
@@ -589,6 +595,14 @@ export function createGrokBotTools({
                 return { settled: true, text: `Canceled before dispatch.\n${formatStatus(record)}` }
               }
               if (record.status === 'completed' || record.status === 'failed') {
+                if (host.offFor('grok-bot').includes(bot.id)) {
+                  if (record.deliveryState === 'sync_pending') {
+                    record.deliveryState = 'abandoned'
+                    record.deliveryError = 'Grok Bot connector was turned off for this Bot'
+                    await store.persistNow()
+                  }
+                  return { settled: true, text: 'Grok Bot is turned off for you. Callback content was not returned.' }
+                }
                 const callId = typeof exec?.callId === 'string' && exec.callId !== ''
                   ? exec.callId
                   : (typeof exec?.toolCallId === 'string' && exec.toolCallId !== '' ? exec.toolCallId : '')
@@ -683,6 +697,9 @@ export function createGrokBotTools({
           }
 
           const outcome = await waiterHandle.promise
+          if (outcome.revoked || host.offFor('grok-bot').includes(bot.id)) {
+            return 'Grok Bot is turned off for you. Callback content was not returned.'
+          }
           if (outcome.settled && outcome.record) {
             if (outcome.record.deliveryState === 'sync_pending') {
               await recordSyncToolCall(outcome.record, exec)

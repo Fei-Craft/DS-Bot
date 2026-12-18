@@ -271,6 +271,16 @@ export function install(rt, host) {
     }
   }
 
+  function abortWaitersForBots(botIds) {
+    if (!botIds || botIds.size === 0) return
+    for (const id of [...replyWaiters.keys()]) {
+      const rec = store.requests.get(id)
+      if (rec && botIds.has(rec.botId)) {
+        wakeWaiters(id, { settled: false, revoked: true })
+      }
+    }
+  }
+
   async function handleInboundCallback({
     requestId,
     status,
@@ -365,6 +375,15 @@ export function install(rt, host) {
       delete record.replyTokenExpiresAt
 
       if (hasWaiters(requestId)) {
+        if (host.offFor?.('grok-bot')?.includes(record.botId)) {
+          record.deliveryState = 'abandoned'
+          record.deliveryError = 'Grok Bot connector was turned off for this Bot'
+          const errResp = await persistOrRollback()
+          if (errResp) return errResp
+          wakeWaiters(requestId, { settled: false, revoked: true })
+          rt.notifyLive?.()
+          return { status: terminalStatus }
+        }
         // Two-phase sync handover: persist as recoverable `sync_pending` BEFORE
         // waking waiters; the waiter marks final `sync` once it actually returns
         // the tool result. If the process crashes in between, startup recovery
@@ -1076,6 +1095,9 @@ export function install(rt, host) {
 
       if (Object.keys(patch).length > 0) {
         await savePatch(patch)
+      }
+      if (Array.isArray(patch.offFor) && patch.offFor.length > 0) {
+        abortWaitersForBots(new Set(patch.offFor))
       }
       for (const secretKey of deletedTargetSecrets) {
         await host.secrets?.deleteSecret?.(secretKey)

@@ -1722,8 +1722,74 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     leaseDropOnSave = true
     await assert.rejects(() => envSec.api.disconnect(), /lost write lease/)
     assert.equal(await readFile(reqSecFile, 'utf8'), beforeDisconnect, 'lease-lost disconnect must not delete requests.json')
+
+    // 10. P1: Revoking Bot via offFor while wait=true is active immediately aborts waiter & never returns callback text
+    await envSec.api.set({ offFor: [] })
+    const waitRevokedP = sendSec.execute({ message: 'Wait then revoke', wait: true, timeout_seconds: 10 }, { agent: { id: 'sess-m1' } })
+    let waitRevokedId = null
+    for (let i = 0; i < 40 && !waitRevokedId; i += 1) {
+      for (const [id, r] of envSec.api._internals.requests) {
+        if (r.messagePreview === 'Wait then revoke' && r.dispatchPhase === undefined) { waitRevokedId = id; break }
+      }
+      if (!waitRevokedId) await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.ok(waitRevokedId)
+    await envSec.api.set({ offFor: ['m1'] })
+    const waitRevokedRes = await waitRevokedP
+    assert.ok(waitRevokedRes.includes('turned off for you'))
+    assert.ok(!waitRevokedRes.includes('Secret callback'))
   } finally {
     await envSec.api.dispose()
     await rm(homeSec, { recursive: true, force: true })
+  }
+
+  // 11. P1: In-flight one-way request is NEVER pruned past MAX_TERMINAL_REQUESTS (100), so idempotent retry deduplicates
+  const homePrune = await mkdtemp(join(tmpdir(), 'dsb-grok-oneway-prune-'))
+  let slowOwRelease = null
+  let slowOwEntered = null
+  const slowOwEnteredP = new Promise((resolve) => { slowOwEntered = resolve })
+  let owSendHits = 0
+  const envPrune = createFakeEnv({
+    home: homePrune,
+    config: {
+      sendWebhook: async ({ payload }) => {
+        owSendHits += 1
+        if (payload.message === 'Slow one-way') {
+          slowOwEntered?.()
+          await new Promise((resolve) => { slowOwRelease = resolve })
+        }
+        return { ok: true, status: 200, runUuid: `ow-${owSendHits}` }
+      },
+    },
+  })
+  try {
+    await envPrune.api.connect({ name: 'OwTarget', webhookUrl: targetAUrl, secret: keyA })
+    const sendOw = envPrune.tools.get('grok_bot_send')
+    const slowP = sendOw.execute({ message: 'Slow one-way', idempotency_key: 'ow-slow-k' }, { agent: { id: 'sess-m1' } })
+    await slowOwEnteredP
+    // Flood >110 terminal records and trigger pruning while Slow one-way is still in flight
+    for (let i = 0; i < 115; i += 1) {
+      envPrune.api._internals.requests.set(`term-${i}`, {
+        id: `term-${i}`,
+        targetId: 'owtarget',
+        targetName: 'OwTarget',
+        botId: 'm1',
+        status: 'dispatched',
+        expectsCallback: false,
+        createdAt: Date.now() - 5000 + i,
+        updatedAt: Date.now() - 5000 + i,
+        completedAt: Date.now() - 5000 + i,
+        progress: [],
+      })
+    }
+    // Retry with the exact same idempotency_key while slowP is still in flight -> must deduplicate (0 extra POST!)
+    const retryRes = await sendOw.execute({ message: 'Slow one-way', idempotency_key: 'ow-slow-k' }, { agent: { id: 'sess-m1' } })
+    assert.ok(retryRes.includes('Deduplicated'))
+    assert.equal(owSendHits, 1, 'in-flight one-way request must not be evicted before POST completes')
+    slowOwRelease()
+    await slowP
+  } finally {
+    await envPrune.api.dispose()
+    await rm(homePrune, { recursive: true, force: true })
   }
 })

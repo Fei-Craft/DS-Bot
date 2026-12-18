@@ -28,6 +28,17 @@ function isQuotaTrackedRecord(rec) {
   return isActiveStatus(rec?.status) && rec?.expectsCallback !== false
 }
 
+// Separate callback-waiting quota from history pruning: an in-flight one-way
+// request (`queued` or `dispatching`) does not consume callback quota, yet must
+// NEVER be evicted before its outbound POST settles (preserves idempotency_key).
+function isPrunableRecord(rec) {
+  if (!rec) return true
+  if (rec.dispatchPhase === 'queued' || rec.dispatchPhase === 'dispatching') return false
+  if (isQuotaTrackedRecord(rec)) return false
+  if (rec.deliveryState === 'pending' || rec.deliveryState === 'sync_pending') return false
+  return true
+}
+
 export function fingerprintRequest({ targetId, message, extraContext }) {
   const payload = JSON.stringify({
     targetId: String(targetId ?? ''),
@@ -125,7 +136,7 @@ export function createRequestStore({
     }
     const terminalIds = []
     for (const [id, rec] of requests) {
-      if (!isQuotaTrackedRecord(rec) && rec.deliveryState !== 'pending' && rec.deliveryState !== 'sync_pending') {
+      if (isPrunableRecord(rec)) {
         terminalIds.push(id)
       }
     }
