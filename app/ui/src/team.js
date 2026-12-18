@@ -159,6 +159,7 @@ export function createTeam({ onPluginsChange } = {}) {
   const browserCtrl = createBrowserController({
     call,
     store,
+    shown,
     resolveOwner: resolveBrowserOwner,
     extraRetainIds: () => [CLASSIC_BROWSER_OWNER],
     yieldBrowser: () => true,
