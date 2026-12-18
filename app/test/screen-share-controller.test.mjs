@@ -224,6 +224,52 @@ test('switching source keeps the old stream on cancel and replaces once a new on
   assert.equal(controller.getSnapshot().sourceName, 'Docs window')
 })
 
+test('switching source publishes the new generation only once the new stream is adopted', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  const first = fakeStream()
+  state.resolve(first)
+  await flush()
+  const adopted = controller.getSnapshot().generation
+
+  assert.equal(controller.begin({ chatId: 'b1', sessionId: 's1' }), true)
+  pickEvent(state, 'r2')
+  assert.equal(controller.getSnapshot().generation, adopted, 'the published generation must still describe the live stream')
+  assert.equal(controller.getStream(), first)
+
+  await controller.choose('r2', 'w1')
+  const second = fakeStream()
+  state.resolve(second)
+  await flush()
+  assert.notEqual(controller.getSnapshot().generation, adopted, 'adopting the new stream must publish its generation')
+  assert.equal(controller.getStream(), second)
+})
+
+test('a switch cancelled while its request is in flight never replaces the live stream', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  const first = fakeStream()
+  state.resolve(first)
+  await flush()
+
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r2')
+  assert.equal(controller.cancelPick(), true)
+  const late = fakeStream()
+  state.resolve(late)
+  await flush()
+  assert.equal(controller.getStream(), first)
+  assert.equal(first.track.stopped, false)
+  assert.equal(late.track.stopped, true, 'a stream the user cancelled must be released')
+  assert.equal(controller.getSnapshot().phase, 'live')
+})
+
 test('a late stream after stop is released and never becomes live', async () => {
   const { env, state } = electronEnv()
   const controller = createScreenShareController({ env })

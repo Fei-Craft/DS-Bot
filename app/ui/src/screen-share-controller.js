@@ -171,7 +171,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     const gen = ++generation
     pending = { gen, sourceName: '' }
-    if (switching) publish({ generation: gen, error: null })
+    // While switching, the published generation keeps describing the stream that is still
+    // live; adoptStream publishes the new one. Publishing it here would bind the preview to
+    // the old stream and hide a stream swap from a frame capture that is already running.
+    if (switching) publish({ error: null })
     else publish({
       phase: SCREEN_SHARE_PHASES.PICKING,
       chatId,
@@ -190,7 +193,11 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       return true
     }
     Promise.resolve(request).then((next) => {
-      if (disposed || generation !== gen || pending?.gen !== gen) {
+      if (disposed || generation !== gen || pending?.gen !== gen || pending.cancelled === true) {
+        if (pending?.gen === gen) {
+          pending = null
+          clearPickTimer()
+        }
         releaseStream(next)
         return
       }
