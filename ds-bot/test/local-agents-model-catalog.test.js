@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { AcpEngine, modelsFromProbe, parseModelListing } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { JsonRpcPeer } from '../src/host/local-agents/jsonrpc.js'
 
 const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/recorded/antigravity-models-1.5.17.json', import.meta.url)), 'utf8'))
 const FIXTURE_ACP = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
@@ -426,4 +427,160 @@ test('invalidateListed resets the shared catalog for the whole family and a re-p
   // A fresh probe after invalidation is not mistaken for pre-refresh evidence.
   const catalog = await adapter.probeModels('local-acp-agyfake')
   assert.deepEqual(catalog.map(model => model.id), ['default', 'fake-large', 'fake-small', 'fake-carbon', 'fake-gpt-medium'])
+})
+
+const catalogModel = { id: 'alpha', name: 'Alpha' }
+const catalogModeOption = { id: 'mode', category: 'mode', currentValue: 'ask', options: [{ value: 'ask' }] }
+const catalogModelOption = { id: 'model', category: 'model', currentValue: catalogModel.id, options: [{ value: catalogModel.id, name: catalogModel.name }] }
+
+function wireCatalogPeer(engine, { name, advertisesModel, acceptsModel }, calls) {
+  let sessions = 0
+  const peer = new JsonRpcPeer(({ id, method, params }) => {
+    calls.push({ method, params })
+    const respond = response => peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id, ...response }))
+    switch (method) {
+      case 'session/new':
+        respond({ result: {
+          sessionId: `${name}-${++sessions}`,
+          configOptions: advertisesModel ? [catalogModeOption, catalogModelOption] : [catalogModeOption],
+          models: { availableModels: advertisesModel ? [{ modelId: catalogModel.id, name: catalogModel.name }] : [] },
+        } })
+        break
+      case 'session/set_config_option':
+      case 'session/set_model':
+        respond(acceptsModel
+          ? { result: { configOptions: [catalogModeOption, catalogModelOption] } }
+          : { error: { code: -32602, message: `Unknown model ID: ${params.value ?? params.modelId}` } })
+        break
+      case 'session/prompt':
+        respond({ result: { stopReason: 'end_turn' } })
+        break
+      default:
+        throw new Error(`Unexpected ACP request: ${method}`)
+    }
+  })
+  engine.caps.mcpMode = 'http'
+  engine.peer = peer
+  engine.ensure = async () => peer
+  return peer
+}
+
+function catalogWorkerEngine(t, replies) {
+  const engine = new AcpEngine('local-acp-catalog', { name: 'Catalog ACP', sessionPerProcess: true })
+  const peers = []
+  const calls = replies.map(() => [])
+  const spawnWorker = engine.spawnWorker.bind(engine)
+  t.mock.method(engine, 'spawnWorker', (...args) => {
+    const index = peers.length
+    assert.ok(replies[index], `Unexpected worker ${index + 1}`)
+    const worker = spawnWorker(...args)
+    peers.push(wireCatalogPeer(worker, replies[index], calls[index]))
+    return worker
+  })
+  t.after(() => engine.close())
+  return { engine, peers, calls }
+}
+
+test('ACP empty catalog retries on a fresh worker and replaces the failed attachment', async (t) => {
+  const { engine, peers } = catalogWorkerEngine(t, [
+    { name: 'empty', advertisesModel: false, acceptsModel: false },
+    { name: 'recovered', advertisesModel: true, acceptsModel: true },
+  ])
+  const attachments = []
+  const mcp = { url: 'http://127.0.0.1:1/mcp', token: 'fixture' }
+  let session
+  await assert.doesNotReject(async () => {
+    session = await engine.open('session', { cwd: tmpdir(), model: catalogModel.id, mcp, onAttach: meta => attachments.push(meta) })
+  }, 'a fresh worker with a recovered catalog should open the requested model')
+  assert.equal(peers.length, 2)
+  assert.ok(peers[0].closeError, 'the failed worker should be closed')
+  assert.equal(peers[1].closeError, undefined)
+  assert.deepEqual(attachments.map(meta => meta?.peer), [peers[0], undefined, peers[1]])
+  assert.equal(session.acpSessionId, 'recovered-1')
+  assert.equal(attachments.at(-1)?.cliSessionId, session.acpSessionId)
+})
+
+test('ACP repeated empty catalog reports a transient failure after one retry', async (t) => {
+  const { engine, peers, calls } = catalogWorkerEngine(t, [
+    { name: 'empty-first', advertisesModel: false, acceptsModel: false },
+    { name: 'empty-second', advertisesModel: false, acceptsModel: false },
+  ])
+  await assert.rejects(engine.open('session', { cwd: tmpdir(), model: catalogModel.id }), error => {
+    assert.equal(error.code, 'LOCAL_AGENT_BUSY')
+    assert.doesNotMatch(error.message, /pick another model|settings/i)
+    return true
+  })
+  assert.equal(peers.length, 2)
+  assert.ok(peers.every(peer => peer.closeError !== undefined))
+  assert.deepEqual(calls.map(requests => requests.filter(call => call.method === 'session/new').length), [1, 1])
+})
+
+test('ACP shared peer reports an empty catalog as transient and keeps other sessions usable', async (t) => {
+  const engine = new AcpEngine('local-acp-catalog', { name: 'Catalog ACP' })
+  const calls = []
+  const peer = wireCatalogPeer(engine, { name: 'shared', advertisesModel: false, acceptsModel: false }, calls)
+  t.after(() => engine.close())
+  const existing = await engine.open('existing', { cwd: tmpdir() })
+
+  const opening = engine.open('new', { cwd: tmpdir(), model: catalogModel.id })
+  await assert.rejects(opening)
+  assert.equal(peer.closeError, undefined)
+  await engine.prompt(existing, [{ type: 'text', text: 'still available' }])
+  assert.equal(calls.find(call => call.method === 'session/prompt')?.params.sessionId, existing.acpSessionId)
+  await assert.rejects(opening, { code: 'LOCAL_AGENT_BUSY' })
+})
+
+test('ACP fresh worker uses the model config method learned by its family', async (t) => {
+  const { engine, calls } = catalogWorkerEngine(t, [
+    { name: 'full', advertisesModel: true, acceptsModel: true },
+    { name: 'partial', advertisesModel: false, acceptsModel: true },
+  ])
+  await engine.open('first', { cwd: tmpdir() })
+  await engine.open('second', { cwd: tmpdir(), model: catalogModel.id })
+  assert.deepEqual(calls[1].filter(call => call.method.startsWith('session/set_')), [
+    { method: 'session/set_config_option', params: { sessionId: 'partial-1', configId: 'model', value: catalogModel.id } },
+  ])
+})
+
+test('empty adapter probes preserve a warm catalog and probe again after a cold empty reply', async (t) => {
+  const warmRoute = 'local-opencode'
+  const coldRoute = 'local-acp-catalog'
+  let coldProbes = 0
+  let warmProbes = 0
+  const adapter = new LocalAgentAdapter({
+    customAgents: () => [{ id: 'catalog', name: 'Catalog ACP', command: 'fixture', args: [] }],
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-empty-catalog-')),
+    spawnEngine: (_kind, route) => ({
+      async listModels({ publishModels }) {
+        if (route === warmRoute) {
+          warmProbes += 1
+          publishModels([])
+          return []
+        }
+        coldProbes += 1
+        return coldProbes === 1 ? [] : [catalogModel]
+      },
+      async close() {},
+      hasProbedThoughtOptions: () => false,
+    }),
+  })
+  t.after(() => adapter.dispose())
+  adapter.recordDiscoveredModels(warmRoute, [catalogModel])
+
+  const warm = await adapter.probeModels(warmRoute)
+  const empty = await adapter.probeModels(coldRoute)
+  const recovered = await adapter.probeModels(coldRoute)
+  assert.deepEqual({
+    warm: warm.map(model => model.id),
+    empty: empty.map(model => model.id),
+    recovered: recovered.map(model => model.id),
+    warmProbes,
+    coldProbes,
+  }, {
+    warm: ['default', catalogModel.id],
+    empty: ['default'],
+    recovered: ['default', catalogModel.id],
+    warmProbes: 1,
+    coldProbes: 2,
+  })
 })

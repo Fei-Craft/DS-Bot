@@ -873,11 +873,13 @@ export function install(rt) {
   // The rows the active execution was dispatched on (delivered or consumed, still driving
   // the running turn). Batch membership is an exact SEQUENCE range, never a timestamp
   // inference: `(claimed_from_seq, max(claimed_inbox_seq, last_delivered_seq)]`.
-  // `claimed_from_seq` freezes the contiguous consumed watermark at claim time — every
-  // request/revise row an earlier turn consumed has `seq <=` it, because foreground batches
-  // are acked cumulatively in order — so rows of a completed earlier batch can NEVER be
-  // misclassified as in-flight, not even when an ack and the next claim land in the same
-  // millisecond, and a `queued` (unclaimed) work has no active batch at all: only its
+  // `claimed_from_seq` freezes the waking claim batch boundary at claim time — independent
+  // of `last_consumed_seq`, which `capConsumedWatermark` may hold behind an earlier unread
+  // session-scoped note — so rows of a completed earlier batch can NEVER be misclassified
+  // as in-flight, not even when an ack and the next claim land in the same millisecond or
+  // an unread scoped note sits at a lower seq. Any request/revise row already read or
+  // dropped inside a non-contiguous claimed span is listed in `meta.claimedPriorReadSeqs`
+  // and excluded here. A `queued` (unclaimed) work has no active batch at all: only its
   // unread rows are pending. Timestamps play no role: `read_at` is not monotonic across
   // claims (one millisecond can hold an ack and the next claim) and `claimed_at` is NULL on
   // an unclaimed work, so either inference collapses exactly in the cases that matter.
@@ -889,8 +891,11 @@ export function install(rt) {
     if (!Number.isInteger(fromSeq)) return []
     const upto = Math.max(work.claimedInboxSeq ?? 0, work.lastDeliveredSeq ?? 0)
     if (upto <= fromSeq) return []
+    const priorRead = Array.isArray(work.meta?.claimedPriorReadSeqs) && work.meta.claimedPriorReadSeqs.length > 0
+      ? new Set(work.meta.claimedPriorReadSeqs)
+      : undefined
     const rows = []
-    let afterSeq = 0
+    let afterSeq = Math.max(0, fromSeq)
     while (true) {
       const page = db.listInbox(work.workId, { afterSeq, includeNotes: false, limit: 500 })
       if (page.length === 0) break
@@ -899,6 +904,7 @@ export function install(rt) {
         if (msg.seq <= afterSeq) continue
         maxSeq = Math.max(maxSeq, msg.seq)
         if (msg.seq <= fromSeq || msg.seq > upto) continue
+        if (priorRead?.has(msg.seq)) continue
         if (msg.kind !== 'request' && msg.kind !== 'revise') continue
         rows.push(msg)
       }
@@ -1741,6 +1747,12 @@ export function install(rt) {
         },
       },
       error: { code: 'work/abandoned', message: reason, abandoned: true },
+      // #3975-R3/P1-1: 'gone' means this work's TARGET no longer exists. When the target is
+      // the Bot itself — either a plain bot work (SQL NULL maps to `null`, never undefined)
+      // or a room work whose owner is ALSO off the roster (a gone room alone still has live
+      // members who must receive their re-anchored reports) — its zombie report rows must
+      // never be re-anchored onto a dead roster entry's foreground.
+      ...(reason === 'gone' && (work.roomId == null || rt.botOf?.(work.botId) === undefined) && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
     })
     if (res.settled) void rt.abortWorkExecution?.(work, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
     const woke = res.wokenParents?.length > 0 || res.wokenAskers?.length > 0
@@ -1800,9 +1812,9 @@ export function install(rt) {
       ...(work.meta?.fromRoom ? { senderRoomId: work.meta.fromRoom } : {}),
     }
   }
-  function answerText(workId, reply, botName) {
+  function answerText(workId, reply, botName, { consume = true } = {}) {
     const said = reply !== '' ? reply : (heldAnswers.get(workId) ?? '')
-    heldAnswers.delete(workId)
+    if (consume) heldAnswers.delete(workId)
     const db = existingCoordDb()
     if (db === null) return said || `${botName} finished without a reply.`
     const work = findDbWork(workId)
@@ -2067,7 +2079,7 @@ export function install(rt) {
     for (const work of active) {
       if (work.originKind === 'request_dedup') continue
       if (work.kind !== 'foreground') waiting.push(askedBy(work.workId))
-      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false })
+      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false, deletingBotId: botId })
     }
     const outgoingCalls = rt.coordDb.listCalls({ status: 'open', limit: 500 })
       .filter(call => call.callerBotId === botId && call.calleeBotId !== botId)
@@ -2104,7 +2116,10 @@ export function install(rt) {
     }
     const doing = (entry) => {
       const what = rt.doingOf?.(entry) ?? {}
-      if (what.tool) return `: running ${what.tool}${what.target ? ` on ${what.target}` : ''}`
+      if (what.tool) {
+        const age = Number.isFinite(what.toolSince) ? ` (${minutes(what.toolSince)})` : ''
+        return `: running ${what.tool}${what.target ? ` on ${what.target}` : ''}${age}`
+      }
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
