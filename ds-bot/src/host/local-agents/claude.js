@@ -147,6 +147,10 @@ export class ClaudeEngine {
     session.cancel()
   }
 
+  hasPendingCancel(session) {
+    return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
+  }
+
   compact(session) {
     return session.compact()
   }
@@ -992,14 +996,15 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onDispatch, beforeSend } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeSend } = {}) {
     await this.waitForCancel(signal)
-    if (this.dead) {
+    if (this.dead || this.retired) {
       throw Object.assign(
         new Error(`${this.engine.engine.name} exited`),
         { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
       )
     }
+    signal?.throwIfAborted()
     beforeSend?.()
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
@@ -1014,8 +1019,9 @@ class ClaudeSession {
     this.pendingPrompts += 1
     this.settledTurn = false
     this.running = true
+    onBeforeSend?.()
     this.write({ type: 'user', message: { role: 'user', content: claudeContent(blocks) } })
-    if (!this.dead) onDispatch?.()
+    if (!this.dead && !signal?.aborted) onDispatch?.()
   }
 
   steer(input, options) {

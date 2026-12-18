@@ -47,6 +47,11 @@ const PROVIDER_TEXT = {
   occupied: ['Another computer-use provider is running', 'error'],
   unsupported: ['Computer use is not available on this platform', 'error'],
 }
+// A built-in provider whose DSH switch is off reports `missing` with this reason:
+// nothing needs installing, the switch needs turning on.
+const providerTitle = provider => provider.state === 'missing' && provider.reason === 'builtin-off'
+  ? 'Built-in computer use is turned off'
+  : (PROVIDER_TEXT[provider.state]?.[0] ?? PROVIDER_TEXT.error[0])
 
 // A missing provider package: what to install, and the command to copy.
 function InstallRow({ install, Row }) {
@@ -84,7 +89,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
       h(Row, { label: t('Let Bots use the computer'), settingId: 'computer-enabled' },
         Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on)) }))),
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
-      h(Row, { label: t(PROVIDER_TEXT[provider.state]?.[0] ?? PROVIDER_TEXT.error[0]), hint: provider.message },
+      h(Row, { label: t(providerTitle(provider)), hint: provider.message },
         ['error', 'missing', 'occupied'].includes(provider.state) && actions.computerProviderRetry
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry()) } }, t('Retry')) : null),
       provider.state === 'missing' && provider.install?.command ? h(InstallRow, { install: provider.install, Row }) : null,
