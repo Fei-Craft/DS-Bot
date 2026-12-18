@@ -314,6 +314,7 @@ export function install(rt) {
   }
 
   const scripts = createScriptSchedules(rt)
+  rt.inScheduledCheck = scripts.inScheduledCheck
   rt.canScriptSchedule = (sessionId) => {
     if (!scripts.isAvailable() || rt.readOnly?.() !== undefined || rt.isBotSession?.(sessionId) !== true || rt.taskOwners?.has(sessionId)) return false
     if (rt.chatOwners?.has(sessionId)) return rt.botOf(rt.chatOwners.get(sessionId)) !== undefined
