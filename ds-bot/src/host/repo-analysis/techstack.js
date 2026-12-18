@@ -330,7 +330,11 @@ export function buildTechStack(tree, blobs, manifests) {
       pkgCount++;
       if (meta.workspaces) workspaces = true;
       if (meta.engines) engines.add(`Node ${meta.engines}`);
-      if (meta.pm) pms.set(meta.pm === 'pnpm' ? 'pnpm' : meta.pm === 'yarn' ? 'Yarn' : meta.pm, (pms.get(meta.pm) || 0) + 1);
+      if (meta.pm) {
+        // The display name the lock files use, so a packageManager field adds to that count.
+        const pmName = { pnpm: 'pnpm', yarn: 'Yarn', npm: 'npm', bun: 'Bun' }[meta.pm] ?? meta.pm;
+        pms.set(pmName, (pms.get(pmName) || 0) + 1);
+      }
     }
     if (meta.go) goVersion = meta.go;
     for (const d of new Set(deps)) {

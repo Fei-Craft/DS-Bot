@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { after, before, test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { repoAnalysisInternalsOf } from '../src/host/repo-analysis.js'
 import { fakeContext } from './fake-ctx.js'
 
 // The repository x-ray endpoints through the real POST /api/bot channel, against a small
@@ -75,11 +76,37 @@ before(() => {
   const empty = join(root, 'empty')
   mkdirSync(empty, { recursive: true })
   git(empty, ['init', '-q', '-b', 'main'])
-  shared = { root, inner }
+  // A repository whose own config would verify signatures, colour the output and expand merge
+  // diffs: the analysis has to read it exactly as it reads a plain one.
+  const configured = join(root, 'configured')
+  mkdirSync(configured, { recursive: true })
+  git(configured, ['init', '-q', '-b', 'main'])
+  commit(configured, ADA, 'base', { 'src/a.js': 'export const a = 1\n' })
+  git(configured, ['checkout', '-q', '-b', 'side'])
+  commit(configured, BOB, 'side work', { 'src/side.js': 'export const side = 1\n' })
+  git(configured, ['checkout', '-q', 'main'])
+  commit(configured, ADA, 'main work', { 'src/a.js': 'export const a = 2\n' })
+  git(configured, ['-c', `user.name=${ADA.name}`, '-c', `user.email=${ADA.email}`, 'merge', '--no-ff', '-q', '-m', 'merge side', 'side'])
+  appendFileSync(join(configured, '.git', 'config'), '\n[log]\n\tshowSignature = true\n\tdiffMerges = first-parent\n[color]\n\tui = always\n\tdiff = always\n')
+  // A repository outside the working root, and three ways a directory inside it could point at
+  // one: a `gitdir:` file, a linked worktree, and a symlinked `.git` entry.
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-outside-')))
+  git(outside, ['init', '-q', '-b', 'main'])
+  commit(outside, ADA, 'outside work', { 'secret-outside.js': 'export const secret = 1\n' })
+  const linked = join(root, 'linked')
+  mkdirSync(linked, { recursive: true })
+  writeFileSync(join(linked, '.git'), `gitdir: ${join(outside, '.git').split(sep).join('/')}\n`)
+  try { git(outside, ['worktree', 'add', '-q', '-b', 'wt', join(root, 'wt')]) } catch {}
+  try {
+    mkdirSync(join(root, 'symlinked'), { recursive: true })
+    symlinkSync(join(outside, '.git'), join(root, 'symlinked', '.git'), 'junction')
+  } catch {}
+  shared = { root, inner, outside }
 })
 after(() => {
   if (shared === undefined) return
   rmSync(shared.root, { recursive: true, force: true, maxRetries: 5 })
+  rmSync(shared.outside, { recursive: true, force: true, maxRetries: 5 })
 })
 
 function start(t) {
@@ -110,8 +137,8 @@ function start(t) {
   const { root } = shared
   rt.resolveAgent = async id => ({ id, session: { id, header: { cwd: id === 's1' ? root : undefined } } })
   rt.sessionFolder = session => (session?.id === 's1' ? root : undefined)
-  const call = async (endpoint, payload) => {
-    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
+  const call = async (endpoint, payload, signal) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }), ...(signal ? { signal } : {}) }))
     return response.json()
   }
   t.after(async () => { await ctx.dispose() })
@@ -133,7 +160,7 @@ test('repos lists the repositories of the conversation without leaking a path', 
   const { call, root } = start(t)
   const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
   assert.equal(listed.gitAvailable, true)
-  assert.deepEqual(listed.repos.map(repo => repo.name).sort(), [basename(root), 'empty', 'inner'].sort())
+  assert.deepEqual(listed.repos.map(repo => repo.name).sort(), [basename(root), 'configured', 'empty', 'inner'].sort())
   const main = listed.repos.find(repo => repo.name === basename(root))
   assert.match(main.tag, /^ra-[0-9a-f]{16}$/)
   assert.match(main.head, /^[0-9a-f]{40}$/)
@@ -275,4 +302,60 @@ test('the endpoints stay readable while another host owns the team', { skip }, a
   rt.readOnly = () => 'Another DeepSeek Harness is using this team'
   const report = await call('repo-analysis-report', { sessionId: 's1', tag })
   assert.equal(report.ok, true, `read-only host must still serve reads: ${report.error?.message}`)
+})
+
+test('a .git entry that leads outside the authorized roots is not a repository here', { skip }, async (t) => {
+  const { call } = start(t)
+  const { listed, tag } = await tagOf(call)
+  const names = listed.repos.map(repo => repo.name)
+  // A `gitdir:` pointer, a linked worktree and a symlinked entry all name a repository
+  // outside the working root; none of them may be read.
+  for (const escaped of ['linked', 'wt', 'symlinked']) assert.equal(names.includes(escaped), false, escaped)
+  assert.equal(JSON.stringify(listed).includes('secret-outside'), false)
+  const outside = await call('repo-analysis-file', { sessionId: 's1', tag, path: 'secret-outside.js' })
+  assert.equal(outside.ok, false)
+  assert.equal(outside.error.code, 'bot/not-found')
+})
+
+test('a repository config cannot colour the output or expand merge diffs', { skip }, async (t) => {
+  const { call } = start(t)
+  const { listed } = await tagOf(call)
+  const tag = listed.repos.find(repo => repo.name === 'configured').tag
+  const report = await value(call, 'repo-analysis-report', { sessionId: 's1', tag })
+  assert.equal(report.vitals.commits, 4)
+  // No escape sequence survived into a path, and the merge lists no file of its own.
+  assert.equal(report.hotspots.every(entry => !/\u001b/.test(entry.path)), true)
+  const side = await value(call, 'repo-analysis-file', { sessionId: 's1', tag, path: 'src/side.js' })
+  assert.equal(side.total, 1)
+  assert.equal(side.commits.some(entry => entry.subj === 'merge side'), false)
+  const main = await value(call, 'repo-analysis-file', { sessionId: 's1', tag, path: 'src/a.js' })
+  assert.equal(main.total, 2)
+})
+
+test('a cancelled request stops at once', { skip }, async (t) => {
+  const { call } = start(t)
+  const controller = new AbortController()
+  const pending = call('repo-analysis-repos', { sessionId: 's1' }, controller.signal)
+  setTimeout(() => controller.abort(), 50)
+  const res = await pending
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'bot/aborted')
+})
+
+test('views that open a cold repository share one build', { skip }, async (t) => {
+  const { rt, call } = start(t)
+  const { tag } = await tagOf(call)
+  const internals = repoAnalysisInternalsOf(rt)
+  const before = internals.builds()
+  await Promise.all([
+    value(call, 'repo-analysis-report', { sessionId: 's1', tag }),
+    value(call, 'repo-analysis-map', { sessionId: 's1', tag }),
+    value(call, 'repo-analysis-tech', { sessionId: 's1', tag }),
+  ])
+  assert.equal(internals.builds() - before, 1)
+  assert.equal(internals.models(), 1)
+  assert.equal(internals.flights(), 0)
+  // A warm cache answers without building again.
+  await value(call, 'repo-analysis-report', { sessionId: 's1', tag })
+  assert.equal(internals.builds() - before, 1)
 })

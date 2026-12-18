@@ -3,14 +3,14 @@
 // conversation is already allowed to work in and answers with the aggregated views.
 // The analysis code under ./repo-analysis/ is adapted from repo-xray (MIT, see NOTICE).
 import { createHash } from 'node:crypto'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { readdir, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { within } from './folders.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { buildModel, buildReport, fileDetail, personDetail, search } from './repo-analysis/analyze.js'
 import { buildDescs, mapView, pickDescFiles } from './repo-analysis/codemap.js'
 import { buildTechStack, pickManifests } from './repo-analysis/techstack.js'
-import { git, probeGit, readBlobs } from './repo-analysis/git.js'
+import { abortedError, createGitRunner, hostError, probeGit } from './repo-analysis/git.js'
 
 // Building a model is the expensive step; the six read views share it.
 const MODEL_TTL_MS = 10 * 60_000
@@ -32,11 +32,24 @@ const foldKey = path => (process.platform === 'linux' ? path : path.toLowerCase(
 // A stable opaque id for a repository root: the client sends it back, and never learns the path.
 const tagOf = root => `ra-${createHash('sha256').update(foldKey(root)).digest('hex').slice(0, 16)}`
 
-const isRepo = async (dir) => stat(join(dir, '.git')).then(() => true, () => false)
+// Internals the tests probe without going through a window.
+const internals = new WeakMap()
+export const repoAnalysisInternalsOf = rt => internals.get(rt)
 
 export function repoAnalysisRoutes(rt) {
+  const runner = createGitRunner()
+  // The runner owns the git processes it starts; the runtime takes them down with it.
+  rt.ctx?.effect?.(() => () => runner.dispose(), 'ds-bot: repo analysis git')
   const models = new Map()
+  const flights = new Map()
+  let builds = 0
   let gitProbe
+  internals.set(rt, {
+    builds: () => builds,
+    models: () => models.size,
+    flights: () => flights.size,
+    running: () => runner.running,
+  })
 
   // ---- the conversation's authorized roots (mirrors side-app.js) ------------
 
@@ -106,10 +119,32 @@ export function repoAnalysisRoutes(rt) {
 
   // ---- discovery -------------------------------------------------------------
 
+  // The directories git would really read: the `.git` entry itself, then the git dir and the
+  // common dir git resolves from it. All three must stay inside the authorized roots, so a
+  // symlinked entry, a `gitdir:` pointer or a `commondir` cannot lead outside them.
+  async function repoDirsInside(real, roots, signal) {
+    const entryReal = await realpath(join(real, '.git')).catch(() => undefined)
+    if (entryReal === undefined || !roots.some(root => within(entryReal, root))) return false
+    let out
+    try {
+      out = await runner.git(['-C', real, 'rev-parse', '--git-dir', '--git-common-dir'], { signal, timeout: 20_000 })
+    } catch (error) {
+      if (error?.code === 'aborted') throw error
+      return false
+    }
+    const dirs = out.split('\n').map(line => line.trim()).filter(Boolean)
+    if (dirs.length < 2) return false
+    for (const dir of dirs) {
+      const dirReal = await realpath(isAbsolute(dir) ? dir : resolve(real, dir)).catch(() => undefined)
+      if (dirReal === undefined || !roots.some(root => within(dirReal, root))) return false
+    }
+    return true
+  }
+
   // A root that is itself a repository, plus one level of subdirectories that hold one.
-  // Every candidate is resolved and re-checked against the authorized roots, so a
-  // symlinked directory cannot widen what a conversation may read.
-  async function discover(roots) {
+  // Every candidate is resolved and re-checked against the authorized roots, so a symlinked
+  // directory cannot widen what a conversation may read.
+  async function discover(roots, signal) {
     const found = []
     const seen = new Set()
     const add = async (dir) => {
@@ -119,11 +154,12 @@ export function repoAnalysisRoutes(rt) {
       const key = foldKey(real)
       if (seen.has(key)) return
       if (!roots.some(root => within(real, root))) return
-      if (!(await isRepo(real))) return
+      if (!(await repoDirsInside(real, roots, signal))) return
       seen.add(key)
       found.push(real)
     }
     for (const root of roots) {
+      if (signal?.aborted) throw abortedError()
       if (found.length >= MAX_REPOS) break
       await add(root)
       let entries = []
@@ -134,6 +170,7 @@ export function repoAnalysisRoutes(rt) {
       }
       let scanned = 0
       for (const entry of entries) {
+        if (signal?.aborted) throw abortedError()
         if (found.length >= MAX_REPOS || scanned >= MAX_SUBDIRS) break
         if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_DIR.test(entry.name)) continue
         scanned++
@@ -143,9 +180,9 @@ export function repoAnalysisRoutes(rt) {
     return found
   }
 
-  async function rootOfTag(tag, roots) {
+  async function rootOfTag(tag, roots, signal) {
     if (typeof tag !== 'string' || tag === '') throw invalid('A repository id is needed')
-    const repos = await discover(roots)
+    const repos = await discover(roots, signal)
     const root = repos.find(dir => tagOf(dir) === tag)
     if (root === undefined) throw notFound('That repository is not available in this conversation')
     return root
@@ -153,8 +190,36 @@ export function repoAnalysisRoutes(rt) {
 
   // ---- the model cache -------------------------------------------------------
 
+  // One build, shared by every caller that asks for the same thing while it runs. A caller
+  // that is cancelled leaves at once; the build is stopped only when nobody is left waiting.
+  function startFlight(work) {
+    const flight = { controller: new AbortController(), waiters: new Set(), settled: false, promise: null }
+    flight.promise = work(flight.controller.signal).finally(() => { flight.settled = true })
+    flight.promise.catch(() => {})
+    return flight
+  }
+
+  function joinFlight(flight, signal) {
+    return new Promise((resolvePromise, reject) => {
+      const token = {}
+      flight.waiters.add(token)
+      const leave = () => {
+        if (!flight.waiters.delete(token)) return
+        signal?.removeEventListener('abort', onAbort)
+        if (flight.waiters.size === 0 && !flight.settled) flight.controller.abort()
+      }
+      const onAbort = () => { leave(); reject(abortedError()) }
+      if (signal?.aborted) { onAbort(); return }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      flight.promise.then(
+        value => { leave(); resolvePromise(value) },
+        error => { leave(); reject(error) },
+      )
+    })
+  }
+
   async function modelOf(root, signal) {
-    const head = (await git(['-C', root, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
+    const head = (await runner.git(['-C', root, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
     if (head === '') throw refused('This repository has no commits yet')
     const now = Date.now()
     const cached = models.get(root)
@@ -163,24 +228,48 @@ export function repoAnalysisRoutes(rt) {
       models.set(root, cached)
       return cached.model
     }
-    const model = await buildModel(root, { signal })
-    models.delete(root)
-    models.set(root, { head, at: now, model })
-    while (models.size > MAX_MODELS) models.delete(models.keys().next().value)
-    return model
+    // Cold cache: every view that asks for this root at this head shares one build.
+    const key = `${foldKey(root)}\0${head}`
+    let flight = flights.get(key)
+    if (flight === undefined) {
+      flight = startFlight(async (flightSignal) => {
+        try {
+          builds += 1
+          const model = await buildModel(root, { signal: flightSignal, run: runner.git, head })
+          // Cached with the head the model was built from, and with the time it finished.
+          models.delete(root)
+          models.set(root, { head: model.head, at: Date.now(), model })
+          while (models.size > MAX_MODELS) models.delete(models.keys().next().value)
+          return model
+        } finally {
+          if (flights.get(key) === flight) flights.delete(key)
+        }
+      })
+      flights.set(key, flight)
+    }
+    return joinFlight(flight, signal)
   }
 
   async function blobsOf(root, files, signal) {
     const oids = [...new Set(files.map(file => file.oid))].slice(0, BLOB_FILES_MAX)
-    return readBlobs(root, oids, { signal })
+    return runner.readBlobs(root, oids, { signal })
   }
 
-  async function descsOf(root, model, signal) {
-    if (model.descs === undefined) {
-      const files = pickDescFiles(model.tree, { limit: 200 })
-      model.descs = buildDescs(files, await blobsOf(root, files, signal))
+  function descsOf(root, model, signal) {
+    if (model.descs !== undefined) return Promise.resolve(model.descs)
+    let flight = model.descsFlight
+    if (flight === undefined) {
+      flight = startFlight(async (flightSignal) => {
+        const files = pickDescFiles(model.tree, { limit: 200 })
+        const descs = buildDescs(files, await blobsOf(root, files, flightSignal))
+        model.descs = descs
+        return descs
+      })
+      model.descsFlight = flight
+      // A failed read must not stick: the next view tries again.
+      flight.promise.catch(() => { if (model.descsFlight === flight) model.descsFlight = undefined })
     }
-    return model.descs
+    return joinFlight(flight, signal)
   }
 
   // A plain repository-relative path, or nothing: no absolute path, no `..`, no NUL byte.
@@ -199,33 +288,37 @@ export function repoAnalysisRoutes(rt) {
 
   // ---- the endpoints ---------------------------------------------------------
 
-  async function repos(body) {
+  async function repos(body, signal) {
     const roots = await authorizeSession(body.sessionId)
     const now = Date.now()
     if (gitProbe === undefined || now - gitProbe.at > GIT_PROBE_TTL_MS) gitProbe = { at: now, ok: await probeGit() }
     if (!gitProbe.ok) return { gitAvailable: false, repos: [] }
-    const found = await discover(roots)
+    const found = await discover(roots, signal)
     const list = []
     for (const root of found) {
+      if (signal?.aborted) throw abortedError()
       try {
         let head = ''
         try {
-          head = (await git(['-C', root, 'rev-parse', 'HEAD'], { timeout: 20_000 })).trim()
+          head = (await runner.git(['-C', root, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
         } catch (error) {
           // A repository without commits is still a repository: list it, so the panel can say so.
           if (error?.code !== 'empty') throw error
         }
         let branch = ''
         try {
-          branch = (await git(['-C', root, 'symbolic-ref', '--short', '-q', 'HEAD'], { timeout: 20_000 })).trim()
-        } catch {}
-        const refs = await git(['-C', root, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })
+          branch = (await runner.git(['-C', root, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim()
+        } catch (error) {
+          if (error?.code === 'aborted') throw error
+        }
+        const refs = await runner.git(['-C', root, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })
         const branches = refs.split('\n').filter(ref => ref && !ref.endsWith('/HEAD')).length
-        const commits = head === '' ? 0 : Number((await git(['-C', root, 'rev-list', '--count', 'HEAD'], { timeout: 30_000 })).trim())
+        const commits = head === '' ? 0 : Number((await runner.git(['-C', root, 'rev-list', '--count', head], { signal, timeout: 30_000 })).trim())
         list.push({ tag: tagOf(root), name: basename(root), head, branch, branches, commits: Number.isFinite(commits) ? commits : 0 })
-      } catch {
-        // A repository git refuses to read (another user's directory, for one) is left
-        // out of the list rather than reported as an error.
+      } catch (error) {
+        // A cancelled request stops here. Anything else is a repository git refuses to read
+        // (another user's directory, for one), which is left out of the list.
+        if (error?.code === 'aborted' || signal?.aborted) throw error
       }
     }
     return { gitAvailable: true, repos: list }
@@ -233,84 +326,64 @@ export function repoAnalysisRoutes(rt) {
 
   async function withModel(body, signal, read) {
     const roots = await authorizeSession(body.sessionId)
-    const root = await rootOfTag(body.tag, roots)
+    const root = await rootOfTag(body.tag, roots, signal)
     return read(root, await modelOf(root, signal))
   }
 
-  const routes = {
-    'repo-analysis-repos': { readOnly: true, handler: async ({ body }) => { await rt.load(); return repos(body ?? {}) } },
-    'repo-analysis-report': {
-      readOnly: true,
-      handler: async ({ body, signal }) => {
-        await rt.load()
-        return withModel(body ?? {}, signal, (root, model) => buildReport(model))
-      },
+  // A git failure carries its own code inside the analysis; the channel answers with the
+  // `bot/` code the contract promises.
+  const route = read => ({
+    readOnly: true,
+    handler: async ({ body, signal }) => {
+      await rt.load()
+      try {
+        return await read(body ?? {}, signal)
+      } catch (error) {
+        throw hostError(error)
+      }
     },
-    'repo-analysis-map': {
-      readOnly: true,
-      handler: async ({ body, signal }) => {
-        await rt.load()
-        const payload = body ?? {}
-        // Checked before any git work: a bad request never costs a repository read.
-        const focus = repoRelative(payload.focus, { empty: true })
-        const size = payload.size === 'churn' ? 'churn' : 'files'
-        const range = ['all', '3', '6', '12'].includes(String(payload.range)) ? String(payload.range) : 'all'
-        const maxBlocks = Number.isInteger(payload.maxBlocks) ? Math.max(4, Math.min(80, payload.maxBlocks)) : undefined
-        return withModel(payload, signal, async (root, model) => {
-          const view = mapView(model, { focus, size, range, maxBlocks, descs: await descsOf(root, model, signal) })
-          if (view === null) throw notFound('That folder is not in this repository')
-          return view
-        })
-      },
-    },
-    'repo-analysis-file': {
-      readOnly: true,
-      handler: async ({ body, signal }) => {
-        await rt.load()
-        const payload = body ?? {}
-        const path = repoRelative(payload.path)
-        return withModel(payload, signal, (root, model) => {
-          const detail = fileDetail(model, path)
-          if (detail === null) throw notFound('That file is not in this repository\'s history')
-          return detail
-        })
-      },
-    },
-    'repo-analysis-person': {
-      readOnly: true,
-      handler: async ({ body, signal }) => {
-        await rt.load()
-        const payload = body ?? {}
-        const name = typeof payload.name === 'string' ? payload.name : ''
-        if (name === '') throw invalid('A contributor name is needed')
-        return withModel(payload, signal, (root, model) => {
-          const detail = personDetail(model, name)
-          if (detail === null) throw notFound('That contributor is not in this repository')
-          return detail
-        })
-      },
-    },
-    'repo-analysis-search': {
-      readOnly: true,
-      handler: async ({ body, signal }) => {
-        await rt.load()
-        const payload = body ?? {}
-        const q = typeof payload.q === 'string' ? payload.q.slice(0, 200) : ''
-        const limit = Number.isInteger(payload.limit) ? Math.max(1, Math.min(SEARCH_LIMIT_MAX, payload.limit)) : 12
-        return withModel(payload, signal, (root, model) => search(model, q, { limit }))
-      },
-    },
-    'repo-analysis-tech': {
-      readOnly: true,
-      handler: async ({ body, signal }) => {
-        await rt.load()
-        return withModel(body ?? {}, signal, async (root, model) => {
-          const manifests = pickManifests(model.tree)
-          return buildTechStack(model.tree, await blobsOf(root, manifests, signal), manifests)
-        })
-      },
-    },
-  }
+  })
 
-  return routes
+  return {
+    'repo-analysis-repos': route((body, signal) => repos(body, signal)),
+    'repo-analysis-report': route((body, signal) => withModel(body, signal, (root, model) => buildReport(model))),
+    'repo-analysis-map': route(async (body, signal) => {
+      // Checked before any git work: a bad request never costs a repository read.
+      const focus = repoRelative(body.focus, { empty: true })
+      const size = body.size === 'churn' ? 'churn' : 'files'
+      const range = ['all', '3', '6', '12'].includes(String(body.range)) ? String(body.range) : 'all'
+      const maxBlocks = Number.isInteger(body.maxBlocks) ? Math.max(4, Math.min(80, body.maxBlocks)) : undefined
+      return withModel(body, signal, async (root, model) => {
+        const view = mapView(model, { focus, size, range, maxBlocks, descs: await descsOf(root, model, signal) })
+        if (view === null) throw notFound('That folder is not in this repository')
+        return view
+      })
+    }),
+    'repo-analysis-file': route((body, signal) => {
+      const path = repoRelative(body.path)
+      return withModel(body, signal, (root, model) => {
+        const detail = fileDetail(model, path)
+        if (detail === null) throw notFound('That file is not in this repository\'s history')
+        return detail
+      })
+    }),
+    'repo-analysis-person': route((body, signal) => {
+      const name = typeof body.name === 'string' ? body.name : ''
+      if (name === '') throw invalid('A contributor name is needed')
+      return withModel(body, signal, (root, model) => {
+        const detail = personDetail(model, name)
+        if (detail === null) throw notFound('That contributor is not in this repository')
+        return detail
+      })
+    }),
+    'repo-analysis-search': route((body, signal) => {
+      const q = typeof body.q === 'string' ? body.q.slice(0, 200) : ''
+      const limit = Number.isInteger(body.limit) ? Math.max(1, Math.min(SEARCH_LIMIT_MAX, body.limit)) : 12
+      return withModel(body, signal, (root, model) => search(model, q, { limit }))
+    }),
+    'repo-analysis-tech': route((body, signal) => withModel(body, signal, async (root, model) => {
+      const manifests = pickManifests(model.tree)
+      return buildTechStack(model.tree, await blobsOf(root, manifests, signal), manifests)
+    })),
+  }
 }

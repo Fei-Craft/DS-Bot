@@ -1,6 +1,5 @@
 // Repository history model and its read views. Adapted from repo-xray (MIT, see NOTICE).
 import { COUPLE, coKind, mapView } from './codemap.js';
-import { git } from './git.js';
 
 export const ALGO_VERSION = 8;
 // A repository larger than these is refused with a clear error instead of read without bound.
@@ -13,12 +12,18 @@ const SEP = '\x1f';
 
 /**
  * Build the in-memory history model with one streaming `git log` pass.
+ *
+ * Every command reads the same commit: the one resolved here, or the one the caller pinned.
+ * A repository that is being committed to while the model is built therefore cannot tear the
+ * history, the fix list and the tree across two commits.
  * @param {string} dir
- * @param {{ signal?: AbortSignal, onProgress?: (n: number) => void }} opts
+ * @param {{ signal?: AbortSignal, onProgress?: (n: number) => void, run: Function, head?: string }} opts
  */
-export async function buildModel(dir, { signal, onProgress } = {}) {
-  const head = (await git(['-C', dir, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim();
-  const commitCount = Number((await git(['-C', dir, 'rev-list', '--count', 'HEAD'], { signal, timeout: 60_000 })).trim());
+export async function buildModel(dir, { signal, onProgress, run, head: pinned } = {}) {
+  if (typeof run !== 'function') throw new TypeError('buildModel needs the git function of a runner');
+  const head = pinned ?? (await run(['-C', dir, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim();
+  if (!/^[0-9a-f]{40}$/.test(head)) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
+  const commitCount = Number((await run(['-C', dir, 'rev-list', '--count', head], { signal, timeout: 60_000 })).trim());
   if (Number.isFinite(commitCount) && commitCount > MAX_COMMITS) {
     throw tooLarge(`This repository has ${commitCount} commits; the analysis reads at most ${MAX_COMMITS}.`);
   }
@@ -29,9 +34,9 @@ export async function buildModel(dir, { signal, onProgress } = {}) {
   let overflow = false;
   let branch = '';
   try {
-    branch = (await git(['-C', dir, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim();
+    branch = (await run(['-C', dir, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim();
   } catch {}
-  const branches = (await git(['-C', dir, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 60_000 }))
+  const branches = (await run(['-C', dir, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 60_000 }))
     .split('\n')
     .filter((r) => r && !r.endsWith('/HEAD')).length;
 
@@ -85,8 +90,8 @@ export async function buildModel(dir, { signal, onProgress } = {}) {
     cur.files.push(internPath(p), status.charCodeAt(0));
   };
   try {
-    await git(
-      ['-C', dir, '-c', 'core.quotePath=false', 'log', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%aN${SEP}%aE${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', 'HEAD'],
+    await run(
+      ['-C', dir, '-c', 'core.quotePath=false', 'log', '--no-show-signature', '--no-color', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%aN${SEP}%aE${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', head],
       {
         signal: pass.signal,
         timeout: 180_000,
@@ -107,7 +112,7 @@ export async function buildModel(dir, { signal, onProgress } = {}) {
   if (rest) handleLine(rest);
   if (!commits.length) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
 
-  const fixOut = await git(['-C', dir, 'log', '-i', '-E', `--grep=${FIX_RE}`, '--format=%H', 'HEAD'], { signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
+  const fixOut = await run(['-C', dir, 'log', '--no-show-signature', '--no-color', '-i', '-E', `--grep=${FIX_RE}`, '--format=%H', head], { signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
   const fix = new Set(fixOut.split('\n').filter(Boolean));
   for (const c of commits) {
     c.fix = fix.has(c.sha);
@@ -117,7 +122,7 @@ export async function buildModel(dir, { signal, onProgress } = {}) {
 
   // Tree at HEAD (for "still exists" and tech stack).
   const tree = [];
-  const treeOut = await git(['-C', dir, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--full-tree', 'HEAD'], { signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  const treeOut = await run(['-C', dir, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--full-tree', head], { signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
   for (const line of treeOut.split('\n')) {
     const tab = line.indexOf('\t');
     if (tab < 0) continue;

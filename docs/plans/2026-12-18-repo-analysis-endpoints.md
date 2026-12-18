@@ -55,6 +55,11 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
   `Pods`, `bower_components`, `third_party`, `3rdparty`) are skipped.
 - Every candidate is resolved with `realpath` and re-checked with `within()` against the
   authorized roots, so a symlinked directory cannot widen what a conversation may read.
+- The `.git` entry itself is resolved with `realpath` and must stay inside the authorized
+  roots, and so must the git dir and the common dir that `git rev-parse --git-dir
+  --git-common-dir` reports for the candidate. A symlinked `.git`, a `gitdir:` file or a
+  `commondir` that names a directory outside the roots therefore never becomes a repository
+  here.
 - A repository without commits is listed with `head: ''` and `commits: 0`, so the panel can
   say so. A repository git refuses to read (another user's directory, for one) is left out.
 - A `tag` is resolved again on every call, inside the caller's own roots: a tag from
@@ -65,6 +70,13 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
 - `spawn('git', args)` with an argument array, never a shell, always with
   `--no-optional-locks` so a read never writes a lock or an index file into the user's
   repository.
+- Every call also carries `-c log.showSignature=false -c color.ui=false -c
+  log.diffMerges=off`, and the two `git log` calls add `--no-show-signature --no-color`. A
+  repository's own `.git/config` and the user's global config can therefore neither start
+  `gpg.program` nor colour or expand what the analysis parses.
+- The runner belongs to the runtime that created the route table: it owns the git processes
+  it starts, and `ctx.effect` kills them, with their process groups, when the runtime
+  disposes.
 - Only these subcommands may run, and the runner refuses anything else before the process
   starts: `rev-parse`, `symbolic-ref`, `for-each-ref`, `log`, `ls-tree`, `cat-file`,
   `rev-list`. There is no `fetch`, `clone`, `remote` or `config`.
@@ -72,8 +84,11 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
   config (`GIT_DIR` and the rest of `git rev-parse --local-env-vars`, the
   `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` group via
   `git-config-env.js`, and `GIT_TRACE*`), and sets `GIT_TERMINAL_PROMPT=0`,
-  `GIT_ASKPASS=''`, `GIT_NO_LAZY_FETCH=1` and `LC_ALL=C`. `GIT_CONFIG_GLOBAL` and
-  `GIT_CONFIG_SYSTEM` keep working, because mailmap and `safe.directory` matter.
+  `GIT_ASKPASS=''`, `GIT_NO_LAZY_FETCH=1` and `LC_ALL=C`. Names are compared upper-cased,
+  because Windows environment names are case-insensitive, and a name the runner sets is
+  dropped from the inherited environment first, so no two spellings of one name reach the
+  child. `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` keep working, because mailmap and
+  `safe.directory` matter.
 - The only network-free probe is `git --version`, used once a minute for `gitAvailable`.
 
 ### Caps
@@ -84,18 +99,32 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
 | Paths in one model | 100 000 (the streaming pass aborts past it) |
 | Git output | 32 MiB by default, 64 MiB for `ls-tree`, 8 MiB for the fix-commit list |
 | Git timeout | 20 s for refs, 60 s for counts, 120 s for `ls-tree`, the fix-commit list and blob reads, 180 s for the history pass |
-| Blob text read for descriptions and manifests | 512 KiB per blob, 16 MiB per read, 400 blobs per view |
+| Blob text read for descriptions and manifests | 512 KiB per blob, 16 MiB per read (planned from the `cat-file --batch-check` sizes), 400 blobs per view |
 | Repositories listed | 20, scanning at most 200 subdirectories per root |
 | Search | query 200 characters, at most 50 results |
 
 A repository over a cap is refused with `bot/too-large` and a message that names the cap;
-it is never read without bound. Every git call aborts when the request is aborted.
+it is never read without bound. Git output past a cap answers `bot/too-large`, a git timeout
+answers `bot/timeout`, and a cancelled request answers `bot/aborted`: inside the analysis a
+git failure keeps its own code, and the route boundary maps it to the `bot/` code
+(`hostError` in `repo-analysis/git.js`). Every git call aborts when the request is aborted,
+and a cancelled request stops at once instead of going on to the remaining repositories. A
+blob read that reaches its budget is cut off at a whole object: the object list is planned
+from the sizes git reports, and an object whose bytes are not all there ends the parse.
 
 ### Cache
 
 The built model is kept in memory, keyed by repository root: at most 4 models, each valid
 while `HEAD` is unchanged and for 10 minutes. The six read views share it, so only the
-first call pays for the history pass. Directory descriptions are cached on the model.
+first call pays for the history pass.
+
+Every command of a build reads the one commit resolved at its start: `buildModel` pins that
+hash and passes it to `rev-list`, to both `log` calls and to `ls-tree`, so a repository that
+is being committed to cannot tear one model across two commits. The cache entry is written
+with the head the model was built from and the time it finished. Views that open a cold
+repository at the same head share one build; a caller that is cancelled leaves at once, and
+the build is stopped only when nobody is left waiting for it. Directory descriptions are
+cached on the model and built once as well.
 
 ### Security fence
 
@@ -119,8 +148,11 @@ first call pays for the history pass. Directory descriptions are cached on the m
 
 - A repository git refuses to read (for example one owned by another user) is left out of
   `repo-analysis-repos` rather than reported as an error.
-- `repo-analysis-repos` runs four short git commands per repository, so a workspace with
-  many repositories takes a few seconds to list.
+- `repo-analysis-repos` runs five short git commands per repository (one to prove where its
+  git directories are, four to describe it), so a workspace with many repositories takes a
+  few seconds to list.
+- A linked worktree whose git directory lies outside the authorized roots is not listed; the
+  same repository is read when its git directory is inside one of them.
 - Directory descriptions and commit subjects come from the repository's own files and
   commits, so they are whatever language that repository uses.
 - The upstream `server.mjs` was not ported, so `diffReports` and the raw/merged identity
@@ -128,4 +160,9 @@ first call pays for the history pass. Directory descriptions are cached on the m
 
 ## Changes
 
+- 2026-12-18: review fixes. The `.git` entry, the git dir and the common dir are fenced;
+  repository config cannot start a program or change what is parsed; the runner belongs to
+  its runtime; the request signal reaches every git call; caps, timeouts and cancellation
+  answer their own codes; a blob read is planned inside its budget and never half-read; a
+  model is built from one commit, and cold builds are shared.
 - 2026-12-18: first version.
