@@ -693,6 +693,173 @@ function makeScriptAdapter(script, { records = {}, engines = [] } = {}) {
   })
 }
 
+// The four observed before/after pairs include two compactions after an idle period.
+const acpDrops = [[509_863, 53_457], [383_156, 20_795], [361_856, 18_698], [512_581, 58_027]]
+const acpWindow = 1_048_576
+
+function compactionProbe(record) {
+  const route = 'local-antigravity'
+  const engine = new AcpEngine(route, ENGINES[route])
+  const saved = []
+  const callbacks = []
+  const adapter = new LocalAgentAdapter({
+    saveRecord: (_id, value) => saved.push(value),
+    onCompaction: (_id, info) => callbacks.push(info.compactions),
+  })
+  const live = adapter.createLive({ sessionId: 's1', route, spec: ENGINES[route], engine, model: 'default', record })
+  adapter.live.set('s1', live)
+  const session = engine.sessionFor('s1')
+  session.acpSessionId = 'probe'
+  session.running = true
+  Object.assign(live, { engineSession: session, cliSessionId: session.acpSessionId, started: true, state: 'running' })
+  session.push = event => adapter.observe(live, event)
+  const update = data => engine.onNotice('session/update', { sessionId: 'probe', update: data })
+  const usage = (used, size = acpWindow) => update({ sessionUpdate: 'usage_update', used, size })
+  const explicit = status => update({ sessionUpdate: 'compaction_update', status })
+  return { adapter, live, usage, update, explicit, saved, callbacks }
+}
+
+test('#4223: silent ACP drops refresh memory and reach the steward below the check line', async () => {
+  const { adapter, live, usage, saved, callbacks } = compactionProbe()
+  const run = localPart({ decision: 'compact' })
+  run.bot.model = live.route + '/default'
+  const agent = await run.rt.resolveAgent('s1')
+  agent.session.requestHeader().config.provider = live.route
+  run.rt.localAgentContext = id => adapter.contextOf(id)
+  const other = { kind: 'working-directory', text: 'keep' }
+  for (const [before, after] of acpDrops) {
+    live.promptHash = 'sent'
+    live.pendingContext = [
+      { kind: 'ds-bot-own-memory' }, { kind: 'ds-bot-group-memory' },
+      { kind: 'ds-bot-memory-update' }, { key: 'ds-bot-memory-recall' }, other,
+    ]
+    usage(before)
+    usage(after)
+    run.idle()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(adapter.contextOf('s1').used, after)
+  }
+  assert.equal(live.compactions, 4, 'each silent drop should count once')
+  assert.deepEqual(callbacks, [1, 2, 3, 4])
+  assert.deepEqual(saved.map(r => r.compactions), callbacks)
+  for (const [index, r] of saved.entries()) {
+    assert.equal(r.promptHash, undefined)
+    assert.deepEqual(r.pendingContext, [other])
+    assert.equal(r.context.used, acpDrops[index][1])
+  }
+  assert.equal(live.promptHash, undefined)
+  assert.deepEqual(live.pendingContext, [other])
+  assert.equal(adapter.recordOf(live).compactions, 4)
+  assert.deepEqual(run.calls.asks.map(prompt => Number(prompt.match(/Condensed so far in this conversation: (\d+)/)?.[1])), callbacks)
+  assert.equal(run.calls.compacts.length, 0)
+  assert.equal(run.bot.sessionId, 's1')
+  assert.deepEqual(run.warnings, [])
+})
+
+test('#4223: the next ACP prompt receives the team instructions once after a silent drop', async t => {
+  const adapter = makeScriptAdapter(`
+    let prompts = 0
+    const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+    const update = data => send({ method: 'session/update', params: { sessionId: 'probe', update: data } })
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line)
+      if (id === undefined) return
+      if (method === 'initialize') return send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+      if (method === 'session/new') return send({ id, result: { sessionId: 'probe' } })
+      if (method !== 'session/prompt') return send({ id, result: {} })
+      const count = params.prompt.map(b => b.text ?? '').join('').split('TEAM_MARKER').length - 1
+      if (++prompts === 1) {
+        for (const used of [509863, 53457]) update({ sessionUpdate: 'usage_update', used, size: 1048576 })
+      }
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: String(count) } })
+      send({ id, result: { stopReason: 'end_turn' } })
+    })
+  `)
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'TEAM_MARKER')]
+  const counts = []
+  for (const id of ['one', 'two', 'three']) {
+    history.push(user(id, id))
+    counts.push((await turn(adapter, 's1', history)).text)
+  }
+  assert.deepEqual(counts, ['1', '1', '0'], 'instructions should return on the second prompt only')
+})
+
+test('#4223: a usage drop and an explicit ACP completion count only once in either order', () => {
+  for (const order of ['during', 'before', 'after', 'late-devin']) {
+    const { live, usage, explicit, callbacks } = compactionProbe()
+    usage(509_863)
+    if (order === 'during') explicit('started')
+    if (order === 'before') explicit('completed')
+    usage(53_457)
+    if (order === 'during') assert.equal(live.compactions, 0)
+    if (order === 'late-devin') live.engine.onNotice('_cognition.ai/compaction', { sessionId: 'probe', status: 'completed' })
+    else if (order !== 'before') explicit('completed')
+    assert.equal(live.compactions, 1, order)
+    assert.deepEqual(callbacks, [1], order)
+  }
+})
+
+test('#4223: cold, changed, incomplete and modest usage samples keep the existing context epoch', () => {
+  for (const scenario of ['cold', 'window', 'model', 'missing', 'zero', 'relative', 'absolute']) {
+    const { adapter, live, usage, callbacks } = compactionProbe({ context: { used: 509_863, size: acpWindow }, promptHash: 'sent' })
+    live.pendingContext = [{ kind: 'ds-bot-own-memory' }]
+    if (scenario !== 'cold') usage(scenario === 'relative' ? 900_000 : scenario === 'absolute' ? 120_000 : 509_863)
+    if (scenario === 'model') live.model = 'other'
+    if (scenario === 'missing') adapter.observe(live, { type: 'context', size: acpWindow })
+    else if (scenario === 'zero') usage(0)
+    else if (scenario === 'window') usage(53_457, 262_000)
+    else if (scenario === 'relative') usage(750_000)
+    else if (scenario === 'absolute') usage(40_000)
+    else usage(53_457)
+    assert.equal(live.compactions, 0, scenario)
+    assert.equal(live.promptHash, 'sent', scenario)
+    assert.equal(live.pendingContext.length, 1, scenario)
+    assert.deepEqual(callbacks, [], scenario)
+  }
+})
+
+test('#4223: an ACP model change on the same route is not a compaction', () => {
+  const { live, update, usage, callbacks } = compactionProbe()
+  const options = ['a', 'b'].map(value => ({ name: value, value }))
+  const select = currentValue => update({
+    sessionUpdate: 'config_option_update',
+    configOptions: [{ id: 'model', category: 'model', name: 'Model', currentValue, options }],
+  })
+  select('a')
+  usage(509_863)
+  select('b')
+  assert.equal(live.engineSession.modelChangeGeneration, 1)
+  usage(53_457)
+  assert.equal(live.compactions, 0)
+  assert.deepEqual(callbacks, [])
+})
+
+test('#4223: a dropped ACP resume starts fresh without counting the old occupancy', async t => {
+  const records = { s1: { route: 'local-acp-fake', model: 'default', cliSessionId: 'previous', compactions: 3, context: { used: 235_000, size: 262_000 } } }
+  const adapter = makeAdapter({ args: ['--fail-load'], records })
+  adapter.deps.cwdFor = async () => tmpdir()
+  t.after(() => adapter.dispose())
+  const notices = []
+  adapter.deps.onCompaction = (_id, info) => notices.push(info.reason)
+  await turn(adapter, 's1', [user('m1', 'new request')])
+  assert.deepEqual(notices, ['resume-dropped'])
+  assert.equal(adapter.contextOf('s1').compactions, 0)
+  assert.notEqual(records.s1.cliSessionId, 'previous')
+})
+
+test('#4223: native Codex and Claude usage samples still rely on explicit compaction', () => {
+  for (const route of ['local-codex-cli', 'local-claude-code']) {
+    const { adapter, live, callbacks } = compactionProbe()
+    live.spec = ENGINES[route]
+    live.route = route
+    for (const used of [509_863, 53_457]) adapter.observe(live, { type: 'context', used, size: acpWindow })
+    assert.equal(live.compactions, 0, route)
+    adapter.observe(live, { type: 'compaction', status: 'completed' })
+    assert.deepEqual(callbacks, [1], route)
+  }
+})
+
 test('dispose() unblocks when a non-isolated ACP ask() is stuck waiting in engine.open()', async (t) => {
   const hangOpenScript = `
     let buf = ''
