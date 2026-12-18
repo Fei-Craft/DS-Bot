@@ -2252,3 +2252,365 @@ test('bundle-backed native slot provider disables its DSH bundle on switch-away 
   assert.equal(restarted.rt.plugins.getSlotActiveId('browser'), 'dsh:native-idle-pkg')
   assert.equal(restarted.rt.plugins.getActiveMount('slot:browser')?.kind, 'provider')
 })
+
+test('resolveSessionContext maps a group\'s own Session and its archived parts to the room', async (t) => {
+  let host
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-a'],
+      bots: {
+        'bot-a': { id: 'bot-a', name: 'Alpha', role: 'Lead', sessionId: 'bot-a-chat', capabilities: [], packs: [] },
+        'bot-b': { id: 'bot-b', name: 'Beta', role: 'Helper', sessionId: 'bot-b-chat', capabilities: [], packs: [] },
+      },
+      rooms: {
+        'room-1': {
+          id: 'room-1',
+          name: 'Crew',
+          named: true,
+          members: ['bot-a', 'bot-b'],
+          sessionId: 'room-1-p2',
+          parts: [{ sessionId: 'room-1-old' }],
+          sessions: { 'bot-a': 'gs-a', 'bot-b': 'gs-b' },
+          segments: { 'bot-a': [{ sessionId: 'gs-a-old' }] },
+        },
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:context-probe',
+    name: 'Context probe',
+    category: 'tools',
+    mount(pluginHost) {
+      host = pluginHost
+      return { dispose() {} }
+    },
+  }))
+  await rt.reconcilePlugins()
+  assert.ok(host, 'general native plugin should mount and expose its host')
+
+  const resolve = id => host.resolveSessionContext(id)
+  const roomCtx = resolve('room-1')
+  assert.deepEqual(
+    { sessionId: roomCtx.sessionId, botId: roomCtx.botId, roomId: roomCtx.roomId, roomName: roomCtx.roomName },
+    { sessionId: 'room-1', botId: null, roomId: 'room-1', roomName: 'Crew' },
+  )
+  const currentRoomCtx = resolve('room-1-p2')
+  assert.deepEqual(
+    { sessionId: currentRoomCtx.sessionId, botId: currentRoomCtx.botId, roomId: currentRoomCtx.roomId, roomName: currentRoomCtx.roomName },
+    { sessionId: 'room-1-p2', botId: null, roomId: 'room-1', roomName: 'Crew' },
+  )
+  const oldPartCtx = resolve('room-1-old')
+  assert.deepEqual(
+    { sessionId: oldPartCtx.sessionId, botId: oldPartCtx.botId, roomId: oldPartCtx.roomId, roomName: oldPartCtx.roomName },
+    { sessionId: 'room-1-old', botId: null, roomId: 'room-1', roomName: 'Crew' },
+  )
+  const memberCtx = resolve('gs-a')
+  assert.deepEqual(
+    { sessionId: memberCtx.sessionId, botId: memberCtx.botId, roomId: memberCtx.roomId, roomName: memberCtx.roomName },
+    { sessionId: 'gs-a', botId: 'bot-a', roomId: 'room-1', roomName: 'Crew' },
+  )
+  const oldSegmentCtx = resolve('gs-a-old')
+  assert.deepEqual(
+    { sessionId: oldSegmentCtx.sessionId, botId: oldSegmentCtx.botId, roomId: oldSegmentCtx.roomId, roomName: oldSegmentCtx.roomName },
+    { sessionId: 'gs-a-old', botId: 'bot-a', roomId: 'room-1', roomName: 'Crew' },
+  )
+  const chatCtx = resolve('bot-a-chat')
+  assert.deepEqual(
+    { sessionId: chatCtx.sessionId, botId: chatCtx.botId, roomId: chatCtx.roomId, roomName: chatCtx.roomName },
+    { sessionId: 'bot-a-chat', botId: 'bot-a', roomId: null, roomName: null },
+  )
+  assert.deepEqual(resolve('nope'), { sessionId: 'nope', botId: null, botName: null, roomId: null, roomName: null })
+})
+
+test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled and stops further profile writes (#4026)', async (t) => {
+  const bundles = [
+    {
+      name: 'drifted-a',
+      official: false,
+      availability: 'profile',
+      version: '2.0.0',
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      updatable: false,
+      rows: [],
+      overrides: [],
+    },
+    {
+      name: 'drifted-b',
+      official: false,
+      availability: 'profile',
+      version: '2.0.0',
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      updatable: false,
+      rows: [],
+      overrides: [],
+    },
+  ]
+  const writeCalls = []
+  let firstWriteEntered
+  const firstWriteEnteredPromise = new Promise((resolve) => { firstWriteEntered = resolve })
+  let releaseHostLock
+  const hostLockReleased = new Promise((resolve) => { releaseHostLock = resolve })
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      writeCalls.push([name, enabled])
+      if (writeCalls.length === 1) {
+        firstWriteEntered()
+        // Simulate DSH holding the profile writer lock until ds-bot disposal returns.
+        await hostLockReleased
+      }
+      const b = bundles.find(item => item.name === name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {
+          'dsh:drifted-a': { fingerprint: 'stale-fp-a', grantedAt: 1 },
+          'dsh:drifted-b': { fingerprint: 'stale-fp-b', grantedAt: 1 },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(() => { releaseHostLock?.() })
+
+  let mountedDisposed = 0
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:local-disposable',
+    name: 'Local Disposable',
+    category: 'tools',
+    mount: () => ({ dispose() { mountedDisposed += 1 } }),
+  }))
+  await rt.load()
+
+  const reconcilePromise = rt.reconcilePlugins()
+  await firstWriteEnteredPromise
+
+  // Dispose ds-bot while pm.setBundleEnabled('drifted-a', false) is blocked on DSH's writer lock.
+  const stopResult = await Promise.race([
+    stop().then(() => 'stopped'),
+    new Promise(resolve => setTimeout(() => resolve('deadlocked'), 500)),
+  ])
+  releaseHostLock()
+  await reconcilePromise
+  assert.equal(stopResult, 'stopped', 'teardown must not deadlock waiting for a lock-blocked pm.setBundleEnabled')
+  assert.equal(mountedDisposed, 1, 'teardown must still unmount local plugin mounts')
+  assert.deepEqual(writeCalls, [['drifted-a', false]], 'teardown must stop the loop before writing drifted-b')
+
+  // Part 2: if teardown starts while reconcileAll is awaiting listBundles(), no pm writes may start afterward.
+  let releaseList
+  let listEntered
+  const listEnteredPromise = new Promise((resolve) => { listEntered = resolve })
+  const listGate = new Promise((resolve) => { releaseList = resolve })
+  const lateWriteCalls = []
+  let listCount = 0
+  const delayedPm = {
+    async listBundles() {
+      listCount += 1
+      if (listCount === 1) {
+        listEntered()
+        await listGate
+      }
+      return bundles.map(b => ({ ...b, enabled: true }))
+    },
+    async setBundleEnabled(name, enabled) {
+      lateWriteCalls.push([name, enabled])
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const second = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {
+          'dsh:drifted-a': { fingerprint: 'stale-fp-a', grantedAt: 1 },
+        },
+      },
+    },
+    services: { pluginManager: delayedPm },
+  })
+  t.after(() => { releaseList?.() })
+  await second.rt.load()
+  const secondReconcile = second.rt.reconcilePlugins()
+  await listEnteredPromise
+  const secondStopPromise = second.stop()
+  releaseList()
+  await Promise.all([secondStopPromise, secondReconcile])
+  assert.deepEqual(lateWriteCalls, [], 'no new pm.setBundleEnabled writes may start after stopped = true')
+
+  // Part 3: a lock-blocked pm.setBundleEnabled that rejects AFTER stop() must exit silently
+  // without logging a post-teardown warning or repopulating runtimeStatus after unmountAll().
+  let rejectBlockedWrite
+  let rejectWriteEntered
+  const rejectWriteEnteredPromise = new Promise((resolve) => { rejectWriteEntered = resolve })
+  const rejectWritePromise = new Promise((_, reject) => { rejectBlockedWrite = reject })
+  const rejectingPm = {
+    async listBundles() { return bundles.slice(0, 1).map(b => ({ ...b, enabled: true })) },
+    async setBundleEnabled() {
+      rejectWriteEntered()
+      return rejectWritePromise
+    },
+  }
+  const third = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {
+          'dsh:drifted-a': { fingerprint: 'stale-fp-a', grantedAt: 1 },
+        },
+      },
+    },
+    services: { pluginManager: rejectingPm },
+  })
+  const postStopWarnings = []
+  let stoppedFlag = false
+  const origWarn = third.rt.warn
+  third.rt.warn = (...args) => {
+    if (stoppedFlag) postStopWarnings.push(args)
+    return origWarn?.(...args)
+  }
+  await third.rt.load()
+  const thirdReconcile = third.rt.reconcilePlugins()
+  await rejectWriteEnteredPromise
+  stoppedFlag = true
+  await third.stop()
+  rejectBlockedWrite(new Error('profile writer lock timed out'))
+  await thirdReconcile
+  assert.deepEqual(postStopWarnings, [], 'post-stop pm.setBundleEnabled rejection must not emit rt.warn')
+  const viewAfterReject = await third.rt.plugins.buildPluginsView()
+  const driftedAfterReject = viewAfterReject.plugins.find(p => p.id === 'dsh:drifted-a')
+  assert.notEqual(driftedAfterReject?.status, 'consent-required', 'post-stop rejection must not repopulate runtimeStatus after unmountAll()')
+
+  // Part 4: an out-of-queue disableDshSlotBundle (from plugins-slot-set) blocked on pm.setBundleEnabled
+  // must NOT increment reconcilePmWriteDepth or cause teardown to skip draining an active local reconcile.
+  const activeSlotBundles = [
+    {
+      name: 'slot-old-browser',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      updatable: false,
+      rows: [],
+      overrides: [],
+    },
+  ]
+  let outOfQueueWriteEntered
+  const outOfQueueWriteEnteredPromise = new Promise((resolve) => { outOfQueueWriteEntered = resolve })
+  let releaseOutOfQueueWrite
+  const outOfQueueWriteGate = new Promise((resolve) => { releaseOutOfQueueWrite = resolve })
+  const outOfQueuePm = {
+    async listBundles() { return activeSlotBundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      outOfQueueWriteEntered()
+      await outOfQueueWriteGate
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const fourth = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:slot-old-browser' },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    services: { pluginManager: outOfQueuePm },
+  })
+  t.after(() => { releaseOutOfQueueWrite?.() })
+  fourth.rt.plugins.registerBuiltin(defineBrowserProvider({
+    id: 'builtin:refs',
+    name: 'Builtin Refs',
+    mount: () => ({ dispose() {} }),
+  }))
+  await fourth.rt.load()
+  await fourth.rt.reconcilePlugins()
+
+  // Start an out-of-queue slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
+  const slotSwitchPromise = fourth.call('plugins-slot-set', { slot: 'browser', id: 'builtin:refs' })
+  await outOfQueueWriteEnteredPromise
+
+  // Simultaneously run a pure local mount on reconcileQueue that pauses mid-mount.
+  let localMountEntered
+  const localMountEnteredPromise = new Promise((resolve) => { localMountEntered = resolve })
+  let releaseLocalMount
+  const localMountGate = new Promise((resolve) => { releaseLocalMount = resolve })
+  let localMountDisposed = 0
+  fourth.rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:async-local',
+    name: 'Async Local',
+    category: 'tools',
+    async mount() {
+      localMountEntered()
+      await localMountGate
+      return { dispose() { localMountDisposed += 1 } }
+    },
+  }))
+  await localMountEnteredPromise
+
+  // Teardown must NOT skip draining reconcileQueue just because the out-of-queue PM write is pending.
+  let fourthStopped = false
+  const fourthStopPromise = fourth.stop().then(() => { fourthStopped = true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(fourthStopped, false, 'out-of-queue disableDshSlotBundle must not skip draining reconcileQueue')
+  releaseLocalMount()
+  await fourthStopPromise
+  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
+  releaseOutOfQueueWrite()
+  await slotSwitchPromise
+})

@@ -959,6 +959,54 @@ test('openSessionFollow stops reconnecting and surfaces a terminal error when a 
   }
 })
 
+test('openSessionFollow treats bot/session-corrupt as terminal (stops auto-reconnect) while explicit reopen() reconnects', async () => {
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const events = []
+  let fetchCalls = 0
+  fetchCtrl.setImpl(async () => {
+    fetchCalls += 1
+    const payload = fetchCalls === 1
+      ? 'event: error\ndata: {"code":"bot/session-corrupt","message":"Corrupt session"}\n\n'
+      : 'event: ready\ndata: {"sessionId":"b1"}\n\n'
+    return {
+      ok: true,
+      body: {
+        getReader: () => {
+          let sent = false
+          return {
+            async read() {
+              if (!sent) {
+                sent = true
+                return { value: new TextEncoder().encode(payload), done: false }
+              }
+              return { value: undefined, done: true }
+            },
+            async cancel() {},
+          }
+        },
+      },
+    }
+  })
+  const handle = openSessionFollow({ sessionId: 'b1' }, (event, data) => events.push([event, data]))
+  try {
+    await tick()
+    await tick()
+    assert.equal(fetchCalls, 1)
+    assert.equal(recordedTimers.length, 0, 'bot/session-corrupt must not schedule auto-reconnect timers')
+    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/session-corrupt'), true)
+    assert.equal(events.some(([ev]) => ev === 'lost'), false, 'terminal bot/session-corrupt must not emit lost')
+
+    handle.reopen()
+    await tick()
+    await tick()
+    assert.equal(fetchCalls, 2, 'explicit reopen() must reconnect after terminal bot/session-corrupt')
+  } finally {
+    handle.close()
+    fetchCtrl.reset()
+  }
+})
+
 test('message jump pages the active DM until it mounts the hit, exhausts history, stalls, or fails', async () => {
   const previousCall = sandbox.__testCall
   const bot = { id: 'b1', name: 'Chief', color: 'blue', parts: [] }

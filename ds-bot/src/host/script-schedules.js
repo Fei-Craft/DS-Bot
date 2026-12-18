@@ -16,6 +16,7 @@ import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { removeFileWithRetry, replaceFile, writeFileFlushed } from './files.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
+import { serviceOf } from './services.js'
 
 export const SCRIPT_TASK_PREFIX = 'sc_'
 export const SCRIPT_SCHEDULES_FILE = 'script-schedules.json'
@@ -665,7 +666,7 @@ export function createScriptSchedules(rt) {
   // `run_code` private-Bot/host-file/escape scanner on `tools/execute`).
   async function checkScriptPolicy(script, title, agent, signal) {
     if (typeof ctx.waterfall !== 'function') return
-    const toolsSvc = ctx.get?.('tools') ?? ctx.tools
+    const toolsSvc = serviceOf(ctx, 'tools')
     const carrier = toolsSvc !== undefined && agent !== undefined ? scopeTarget(toolsSvc, agent) : toolsSvc
     const exec = {
       callId: `sc-policy:${randomUUID()}`,
@@ -691,7 +692,7 @@ export function createScriptSchedules(rt) {
   }
 
   function buildToolBindings(agent, sessionId, isGroup, signal) {
-    const toolsSvc = ctx.get?.('tools') ?? ctx.tools
+    const toolsSvc = serviceOf(ctx, 'tools')
     const listTools = typeof toolsSvc?.definitions === 'function'
       ? () => toolsSvc.definitions(agent)
       : (typeof toolsSvc?.getAll === 'function' ? () => toolsSvc.getAll(agent) : undefined)

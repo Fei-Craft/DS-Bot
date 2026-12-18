@@ -590,6 +590,7 @@ test('createSessionStatusSource merges DSH 0.3.0 dotted uiSession.pendingInterac
 
 test('models.js and usage.js prefer DSH 0.3.0 sessionProjections.getProjectionsFromCache over cachedSnapshot', async (t) => {
   const calls = []
+  const disposers = []
   const sessionListEntry = { header: { id: 's-cached', createdAt: 1000 }, persisted: true, live: false }
   let selectModelCalls = 0
   const ctx = {
@@ -623,7 +624,10 @@ test('models.js and usage.js prefer DSH 0.3.0 sessionProjections.getProjectionsF
       llm: { listProviders: () => [{ id: 'deepseek-official' }], listModels: async () => [{ id: 'deepseek-chat' }], listConfigurableProviders: () => [] },
     })[name],
     on: () => () => {},
-    effect: fn => fn(),
+    effect: (fn) => {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
   }
   const rt = {
     ctx,
@@ -647,7 +651,10 @@ test('models.js and usage.js prefer DSH 0.3.0 sessionProjections.getProjectionsF
   )
 
   const home = mkdtempSync(join(tmpdir(), 'dsb-usage-030-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  t.after(async () => {
+    for (const dispose of disposers.splice(0).reverse()) await dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+  })
   const usageRt = {
     ...rt,
     home,

@@ -4,10 +4,9 @@
 // Zero-wake silent notices (`wake: false`) are routed exclusively through `rt.dispatchNote`
 // (DSH D1 `appendNote` or SQLite `inbox(kind='note')` on 0.2.2-rc.5 fallback) — never via
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
-  DELIVERY_CAPABILITY_TIMEOUT_MS,
   DELIVERY_SLOW_LOG_MS,
   DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS,
   DISPATCH_ACTIVATION_TIMEOUT_MS,
@@ -21,12 +20,9 @@ import {
   TEXT_SHOW_MAX,
 } from './constants.js'
 import { boundedDispatchStage, formatDispatchTimings, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
-import { externalSecretMetaDigest } from './secrets.js'
 import { headOf, textOf } from './text.js'
 import { parseLogicalAddress, roomMemberAddress, sameConversation } from './threads.js'
 import { visibleCharCount } from '../shared/text-count.js'
-
-const MCP_SECRET_REFERENCE = /\$\{DSH_SECRET_([A-Z][A-Z0-9_]*)\}|\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -49,151 +45,10 @@ export function install(rt) {
   const activationTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationTimeoutMs, DISPATCH_ACTIVATION_TIMEOUT_MS)
   const activationCancelTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationCancelTimeoutMs, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
   const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
-  const capabilityTimeoutMs = () => {
-    const configured = Number(rt.deliveryCapabilityTimeoutMs)
-    if (Number.isFinite(configured) && configured > 0) return Math.max(1, configured)
-    const ensureConfigured = Number(rt.capabilityEnsureTimeoutMs)
-    if (Number.isFinite(ensureConfigured) && ensureConfigured > 0) {
-      return Math.min(DELIVERY_CAPABILITY_TIMEOUT_MS, Math.max(1, ensureConfigured))
-    }
-    return DELIVERY_CAPABILITY_TIMEOUT_MS
-  }
   const slowLogMs = () => positiveTimeoutMs(rt.deliverySlowLogMs, DELIVERY_SLOW_LOG_MS)
-  const IN_FLIGHT_CAPABILITIES_MAX = 512
-  // Single-flight capability preparations per session. Concurrent deliveries share one
-  // in-flight `ensureCapabilities` call under its remaining budget; once any waiter times
-  // out, `degraded` flips true so later deliveries skip waiting until settlement, TTL
-  // expiry, session release/archive, or capability/MCP config change.
-  const inFlightCapabilities = new Map()
-  const capabilityInFlightTtlMs = (capTimeoutMs) => Math.max(
-    activationCancelTimeoutMs(),
-    positiveTimeoutMs(rt.capabilityEnsureTimeoutMs, 15_000),
-    capTimeoutMs,
-  )
-  const capabilityConfigKey = (sessionId, fallbackBot) => {
-    const ownerId = typeof rt.selfOf === 'function' ? rt.selfOf(sessionId) : undefined
-    const bot = (typeof ownerId === 'string' && ownerId !== '' ? rt.botOf?.(ownerId) : undefined) ?? fallbackBot
-    const caps = Array.isArray(bot?.capabilities) ? bot.capabilities : []
-    const packs = Array.isArray(bot?.packs) ? bot.packs : []
-    const loadedPacks = typeof rt.loadedPacksOf === 'function'
-      ? [...(rt.loadedPacksOf(sessionId) ?? [])].sort()
-      : []
-    const items = state?.capabilities?.items
-    if (caps.length === 0 && packs.length === 0 && loadedPacks.length === 0) {
-      return `${bot?.id ?? ''}:`
-    }
-    let secretViewsByName
-    const secretViewOf = (secretName) => {
-      if (secretViewsByName === undefined) {
-        const list = rt.secretsView?.()
-        const map = new Map()
-        if (Array.isArray(list)) {
-          for (const entry of list) {
-            if (typeof entry?.name === 'string' && entry.name !== '') map.set(entry.name, entry)
-          }
-        }
-        secretViewsByName = map
-      }
-      return secretViewsByName.get(secretName)
-    }
-    const mcpSecretState = (item) => {
-      const names = new Set()
-      const scan = (raw) => {
-        if (typeof raw !== 'string') return
-        for (const match of raw.matchAll(MCP_SECRET_REFERENCE)) names.add(match[1] ?? match[2])
-      }
-      for (const arg of Array.isArray(item.args) ? item.args : []) scan(arg)
-      for (const value of Object.values(item.env !== null && typeof item.env === 'object' ? item.env : {})) scan(value)
-      scan(item.url)
-      for (const value of Object.values(item.headers !== null && typeof item.headers === 'object' ? item.headers : {})) scan(value)
-      return [...names].sort().map((secretName) => {
-        const owned = Array.isArray(item.ownedSecrets) && item.ownedSecrets.includes(secretName)
-        let canUse = false
-        let present = false
-        let valueSha256 = null
-        let externalMetaSha256 = null
-        let error = false
-        try {
-          canUse = Boolean(rt.canUseSecret?.(secretName, bot?.id))
-          if (canUse || owned) {
-            const value = rt.secretValue?.(secretName)
-            present = value !== undefined
-            if (typeof value === 'string') valueSha256 = createHash('sha256').update(value).digest('hex')
-            const view = secretViewOf(secretName)
-            if (view?.kind === 'external') {
-              const providerId = typeof view.providerId === 'string' ? view.providerId : null
-              const refreshVersion = providerId !== null ? rt.secrets?.externalRefreshVersion?.(providerId) : null
-              externalMetaSha256 = externalSecretMetaDigest(view, state?.prefs?.secretProviders, refreshVersion)
-            }
-          }
-        } catch {
-          error = true
-        }
-        return { name: secretName, canUse, owned, usable: canUse || owned, present, valueSha256, externalMetaSha256, error }
-      })
-    }
-    const seen = new Set()
-    const defs = []
-    const visit = (name) => {
-      if (typeof name !== 'string' || seen.has(name)) return
-      seen.add(name)
-      const item = items && typeof items === 'object' && Object.hasOwn(items, name) ? items[name] : undefined
-      if (!item || typeof item !== 'object') return
-      if (item.kind === 'pack') {
-        const children = Array.isArray(item.items) ? item.items : []
-        defs.push([name, 'pack', item.updatedAt ?? null, children])
-        for (const child of children) visit(child)
-        return
-      }
-      if (item.kind === 'mcp') {
-        defs.push([
-          name,
-          'mcp',
-          item.updatedAt ?? null,
-          item.approved === true,
-          item.transport ?? 'stdio',
-          item.command ?? null,
-          item.args ?? null,
-          item.env ?? null,
-          item.url ?? null,
-          item.headers ?? null,
-          mcpSecretState(item),
-        ])
-        return
-      }
-      defs.push([name, item.kind ?? null, item.updatedAt ?? null, item.content ?? null])
-    }
-    for (const name of caps) visit(name)
-    for (const name of packs) visit(name)
-    for (const name of loadedPacks) visit(name)
-    try {
-      return JSON.stringify([bot?.id ?? '', caps, packs, loadedPacks, defs])
-    } catch {
-      return `${bot?.id ?? ''}:${caps.join(',')}:${packs.join(',')}:${loadedPacks.join(',')}`
-    }
-  }
-  const pruneInFlightCapabilities = (now) => {
-    for (const [sid, entry] of inFlightCapabilities.entries()) {
-      if (now >= entry.expiresAt) inFlightCapabilities.delete(sid)
-    }
-    while (inFlightCapabilities.size >= IN_FLIGHT_CAPABILITIES_MAX) {
-      const oldest = inFlightCapabilities.keys().next().value
-      if (oldest === undefined) break
-      inFlightCapabilities.delete(oldest)
-    }
-  }
   let disposed = false
-  const offSessionReleased = rt.onSessionReleased?.((sessionId) => {
-    if (typeof sessionId === 'string' && sessionId !== '') inFlightCapabilities.delete(sessionId)
-  })
-  const offSessionArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
-    if (typeof sessionId === 'string' && sessionId !== '') inFlightCapabilities.delete(sessionId)
-  })
   ctx.effect?.(() => () => {
     disposed = true
-    if (typeof offSessionReleased === 'function') offSessionReleased()
-    if (typeof offSessionArchived === 'function') offSessionArchived()
-    inFlightCapabilities.clear()
   }, 'ds-bot: delivery')
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
@@ -512,6 +367,8 @@ export function install(rt) {
     exchangeId = randomUUID(),
     transferId,
     idempotencyKey,
+    callId,
+    rootCallId,
     steer = false,
     wake = true,
     deferred = false,
@@ -611,6 +468,8 @@ export function install(rt) {
       exchangeId,
       ...(resolvedTransferId ? { transferId: resolvedTransferId } : {}),
       idempotencyKey: idemKey,
+      ...(typeof callId === 'string' && callId !== '' ? { callId } : {}),
+      ...(typeof rootCallId === 'string' && rootCallId !== '' ? { rootCallId } : {}),
       senderName: fromName,
       ...(wake === false ? { silent: true } : {}),
       ...(work ? { work } : {}),
@@ -676,7 +535,6 @@ export function install(rt) {
       flushMs: undefined,
     }
     const timedOutStages = []
-    let capabilitiesBackground = false
     let dispatchStartedAt
     try {
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
@@ -756,133 +614,61 @@ export function install(rt) {
         const actTimeoutMs = activationTimeoutMs()
         const actCancelTimeoutMs = activationCancelTimeoutMs()
         const activationOpts = { activationTimeoutMs: actTimeoutMs, activationCancelTimeoutMs: actCancelTimeoutMs }
-        const capTimeoutMs = capabilityTimeoutMs()
         const flTimeoutMs = flushTimeoutMs()
         try {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             timings.leaseMs = elapsedSince(leaseStartedAt)
             // Activate/resolve the target Agent BEFORE ensuring capabilities so cold
             // session activation uses its own `activationTimeoutMs` budget and timing
-            // attribution instead of starving or falsely degrading `capabilities`.
-            const agent = await boundedDispatchStage(
-              () => resolveAgent(targetSessionId, activationOpts),
-              'session activation',
-              targetSessionId,
-              actTimeoutMs,
-              {
-                onTimeout: ({ elapsedMs }) => {
-                  timedOutStages.push('session activation')
-                  timings.resolveAgentMs = elapsedMs
-                },
-                onLateRejection: (lateError, { elapsedMs }) => {
-                  rt.warn?.(
-                    'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
-                    'session activation',
-                    targetSessionId,
-                    exchangeId,
-                    elapsedMs,
-                    safeDispatchErrorCode(lateError),
-                  )
-                },
-                onComplete: ({ elapsedMs }) => {
-                  if (timings.resolveAgentMs === undefined) timings.resolveAgentMs = elapsedMs
-                },
-              },
-            )
-
-            const ensureFn = typeof rt.ensureCapabilities === 'function' ? rt.ensureCapabilities : undefined
-            if (ensureFn !== undefined) {
-              const now = performance.now()
-              const configKey = capabilityConfigKey(targetSessionId, to)
-              let entry = inFlightCapabilities.get(targetSessionId)
-              if (entry !== undefined && (now >= entry.expiresAt || entry.fn !== ensureFn || entry.configKey !== configKey)) {
-                inFlightCapabilities.delete(targetSessionId)
-                entry = undefined
-              }
-              if (entry?.degraded === true) {
-                timings.capabilitiesMs = 0
-                capabilitiesBackground = true
-              } else {
-                let waitBudgetMs = capTimeoutMs
-                if (entry === undefined) {
-                  let rawPromise
-                  try {
-                    rawPromise = Promise.resolve(ensureFn.call(rt, targetSessionId, activationOpts))
-                  } catch (syncError) {
-                    timings.capabilitiesMs = 0
-                    throw syncError
-                  }
-                  const created = {
-                    fn: ensureFn,
-                    promise: rawPromise,
-                    degraded: false,
-                    startedAt: now,
-                    expiresAt: now + capabilityInFlightTtlMs(capTimeoutMs),
-                    configKey,
-                    ownerMessageId: exchangeId,
-                    lateRejectionLogged: false,
-                  }
-                  pruneInFlightCapabilities(now)
-                  inFlightCapabilities.set(targetSessionId, created)
-                  rawPromise.then(
-                    () => {
-                      if (inFlightCapabilities.get(targetSessionId) === created) {
-                        inFlightCapabilities.delete(targetSessionId)
-                      }
-                    },
-                    (lateError) => {
-                      if (inFlightCapabilities.get(targetSessionId) === created) {
-                        inFlightCapabilities.delete(targetSessionId)
-                      }
-                      if (created.degraded && !created.lateRejectionLogged) {
-                        created.lateRejectionLogged = true
-                        rt.warn?.(
-                          'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
-                          'capabilities',
-                          targetSessionId,
-                          created.ownerMessageId,
-                          Math.max(0, Math.round(performance.now() - created.startedAt)),
-                          safeDispatchErrorCode(lateError),
-                        )
-                      }
-                    },
-                  )
-                  entry = created
-                } else {
-                  waitBudgetMs = Math.max(1, Math.ceil(entry.startedAt + capTimeoutMs - now))
-                }
-
-                await boundedDispatchStage(
-                  entry.promise,
-                  'capabilities',
-                  targetSessionId,
-                  waitBudgetMs,
-                  {
-                    degradeOnTimeout: true,
-                    onTimeout: ({ elapsedMs, timeoutMs }) => {
-                      entry.degraded = true
-                      capabilitiesBackground = true
-                      timedOutStages.push('capabilities')
-                      timings.capabilitiesMs = elapsedMs
-                      rt.warn?.(
-                        'ds-bot: delivery stage degraded stage=%s sessionId=%s messageId=%s role=%s wake=%s elapsedMs=%d budgetMs=%d; continuing in background',
-                        'capabilities',
-                        targetSessionId,
-                        exchangeId,
-                        safeRole,
-                        wake !== false,
-                        elapsedMs,
-                        Math.round(timeoutMs),
-                      )
-                    },
-                    onComplete: ({ elapsedMs }) => {
-                      if (timings.capabilitiesMs === undefined) timings.capabilitiesMs = elapsedMs
-                    },
+            // attribution. Register visibility before activation so cold `agent/created`
+            // capability mounts surface "Preparing tools" while silent wakes stay quiet.
+            const endVisible = wake !== false ? rt.beginVisibleCapabilities?.(targetSessionId) : undefined
+            let agent
+            try {
+              agent = await boundedDispatchStage(
+                () => resolveAgent(targetSessionId, activationOpts),
+                'session activation',
+                targetSessionId,
+                actTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session activation')
+                    timings.resolveAgentMs = elapsedMs
                   },
-                )
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session activation',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.resolveAgentMs === undefined) timings.resolveAgentMs = elapsedMs
+                  },
+                },
+              )
+
+              // Delegate single-flight coalescing, config/secret keying, per-MCP timeout
+              // isolation, and visible preparation status directly to `capabilities.js` —
+              // never silently skip healthy MCP startup with a short outer timeout, and
+              // never flash preparation status for Bots without capabilities.
+              const ensureFn = typeof rt.ensureCapabilities === 'function' ? rt.ensureCapabilities : undefined
+              if (ensureFn !== undefined) {
+                const capStartedAt = performance.now()
+                const ensureOpts = wake !== false ? { ...activationOpts, visible: true } : activationOpts
+                try {
+                  await ensureFn.call(rt, targetSessionId, ensureOpts)
+                } finally {
+                  timings.capabilitiesMs = elapsedSince(capStartedAt)
+                }
+              } else {
+                timings.capabilitiesMs = 0
               }
-            } else {
-              timings.capabilitiesMs = 0
+            } finally {
+              endVisible?.()
             }
 
             const injectStartedAt = performance.now()
@@ -978,7 +764,6 @@ export function install(rt) {
             `totalMs=${totalMs}`,
             formatDispatchTimings(timings),
             ...(timedOutStages.length > 0 ? [`timedOut=${timedOutStages.join(',')}`] : []),
-            ...(capabilitiesBackground && !timedOutStages.includes('capabilities') ? ['capabilities=background'] : []),
           ].join(' ')
           rt.warn?.('ds-bot: delivery dispatch stages %s', summary)
         }
