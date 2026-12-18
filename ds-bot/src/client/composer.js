@@ -17,6 +17,7 @@ import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
 import { insertComposerMention } from './group-mention.js'
+import { mentionableBots } from '../shared/mentions.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -387,7 +388,9 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     insertIntoComposer(`${draft.text}\n\n`)
   }, [draft?.token])
   const mention = useUi(state => (state.mention?.sessionId === sessionId ? state.mention : null))
-  const mentionBots = useRoster(state => (mention ? state.bots : null))
+  // The host calls only the room's members, so a longer name outside the room must not
+  // hide a member's mention from the duplicate check.
+  const mentionRoster = useRoster(state => (mention ? state : null))
   const mentionDraft = useInput?.(state => (mention ? state.draft : undefined))
   useLayoutEffect(() => {
     if (!mention) return
@@ -395,8 +398,8 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     if (!inputActions || disabled) return
     syncHostAncestors(composerRoot.current)
     const box = composerRoot.current?.closest('[data-bt-composer]')?.querySelector('[data-bt-composer-input]')
-    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots, mentionDraft)
-  }, [mention, actions, disabled, inputActions, mentionBots, mentionDraft])
+    if (box) insertComposerMention(box, inputActions, mention.bot, mentionableBots(mentionRoster, sessionId), mentionDraft)
+  }, [mention, actions, disabled, inputActions, mentionRoster, mentionDraft, sessionId])
   if (sessionId === undefined) return null
   // With DSH Web's Voice Input UI plugin on, its own microphone sits in this composer.
   // DS Bot's own desktop window provides no separate DSH UI mic, so it keeps this button

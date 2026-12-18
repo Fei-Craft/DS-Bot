@@ -3,7 +3,7 @@ import * as ui from './dsh-primitives.js'
 import { fileChunks } from '../shared/file-chunks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { imPlatform } from '../shared/im-platforms.js'
-import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
+import { mentionableBots, resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
 import { useSessionMentions } from './session-mentions.js'
 import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { call } from './api.js'
@@ -102,12 +102,7 @@ export function hostContent(content, { referenceLabels, skillNames, time, mentio
   }
 }
 
-// In a group only its members are called; elsewhere a mention opens that Bot's chat.
-export function mentionableBots(roster, sessionId) {
-  const room = roster.roomsById[sessionId]
-  if (room) return room.members.map(id => roster.byId[id]).filter(Boolean)
-  return roster.byId[sessionId] ? roster.bots : []
-}
+export { mentionableBots }
 
 const openMentionChat = event => event?.metaKey || event?.ctrlKey
 const composerInput = '[data-bt-composer-input]'

@@ -6,7 +6,8 @@ import { insertComposerMention } from '../src/client/group-mention.js'
 
 const { JSDOM } = createRequire(resolve(process.env.DSH_HARNESS, 'package.json'))('jsdom')
 const writer = { id: 'writer', name: 'Writer' }
-const bots = [writer, { id: 'writer-two', name: 'Writer 2' }]
+const editor = { id: 'editor', name: 'Editor' }
+const bots = [writer, { id: 'writer-two', name: 'Writer 2' }, editor]
 
 test('a group mention replaces only the composer selection and focuses the field', () => {
   const { window } = new JSDOM('<textarea>Ask someone to review</textarea>')
@@ -33,7 +34,7 @@ test('a group mention adds a leading boundary but does not mistake a longer name
   assert.deepEqual(edits, [[' @Writer ', at]])
 })
 
-test('the rich composer checks the current line for duplicates and keeps the revisioned span', () => {
+test('the rich composer reads the whole draft before the caret and keeps the revisioned span', () => {
   const { window } = new JSDOM('<div contenteditable="true" tabindex="0"><p>Unrelated draft</p><p>@Writer </p><p>Next line</p></div>')
   const box = window.document.querySelector('div')
   const at = { start: 24, end: 24, draftRev: 3 }
@@ -44,10 +45,43 @@ test('the rich composer checks the current line for duplicates and keeps the rev
   selection.collapse(box.children[1].firstChild, 8)
   insertComposerMention(box, inputActions, writer, bots)
   assert.equal(window.document.activeElement, box)
-  assert.deepEqual(edits, [])
+  assert.deepEqual(edits, [], 'the mention right before the caret is not repeated')
   selection.collapse(box.children[2].firstChild, 0)
   insertComposerMention(box, inputActions, writer, bots)
-  assert.deepEqual(edits, [['@Writer ', at]])
+  assert.deepEqual(edits, [], 'a mention on an earlier line is not repeated either')
+  insertComposerMention(box, inputActions, editor, bots)
+  assert.deepEqual(edits, [['@Editor ', at]])
+})
+
+test('a mention typed earlier in a textarea draft, with text after it, is not repeated', () => {
+  const { window } = new JSDOM('<textarea>@Writer please review</textarea>')
+  const box = window.document.querySelector('textarea')
+  const at = { start: box.value.length, end: box.value.length }
+  const edits = []
+  const inputActions = { captureInsertion: () => at, insertText: (...args) => edits.push(args) }
+  insertComposerMention(box, inputActions, writer, bots)
+  assert.deepEqual(edits, [])
+  insertComposerMention(box, inputActions, editor, bots)
+  assert.deepEqual(edits, [[' @Editor ', at]])
+})
+
+test('a mention on an earlier line of a textarea draft is not repeated', () => {
+  const { window } = new JSDOM('<textarea>Hi @Writer \n</textarea>')
+  const box = window.document.querySelector('textarea')
+  const at = { start: box.value.length, end: box.value.length }
+  const edits = []
+  insertComposerMention(box, { captureInsertion: () => at, insertText: (...args) => edits.push(args) }, writer, bots)
+  assert.deepEqual(edits, [])
+})
+
+test('a longer name outside the room does not hide a member mention from the duplicate check', () => {
+  const { window } = new JSDOM('<textarea>@Writer 2 </textarea>')
+  const box = window.document.querySelector('textarea')
+  const at = { start: box.value.length, end: box.value.length }
+  const edits = []
+  // The host calls only the room's members, so here "@Writer" already calls Writer.
+  insertComposerMention(box, { captureInsertion: () => at, insertText: (...args) => edits.push(args) }, writer, [writer])
+  assert.deepEqual(edits, [])
 })
 
 test('a rich composer handles the root caret in both an empty editor and a populated editor', () => {

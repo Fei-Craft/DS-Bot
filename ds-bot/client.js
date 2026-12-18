@@ -27733,6 +27733,11 @@ var init_i18n = __esm({
 });
 
 // src/shared/mentions.js
+function mentionableBots(roster, sessionId) {
+  const room2 = roster.roomsById[sessionId];
+  if (room2) return room2.members.map((id) => roster.byId[id]).filter(Boolean);
+  return roster.byId[sessionId] ? roster.bots : [];
+}
 function sortedBotEntries(bots) {
   if (!Array.isArray(bots) || bots.length === 0) return [];
   const cached = sortedBotsCache.get(bots);
@@ -78832,11 +78837,6 @@ function hostContent(content, { referenceLabels, skillNames, time, mentionRefs }
     }
   };
 }
-function mentionableBots(roster, sessionId) {
-  const room2 = roster.roomsById[sessionId];
-  if (room2) return room2.members.map((id) => roster.byId[id]).filter(Boolean);
-  return roster.byId[sessionId] ? roster.bots : [];
-}
 var openMentionChat = (event) => event?.metaKey || event?.ctrlKey;
 var composerInput = "[data-bt-composer-input]";
 function roomMentionSession(roster, sessionId, botId) {
@@ -111599,9 +111599,11 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
 
 // src/client/group-mention.js
 init_mentions();
+var BLOCK = /* @__PURE__ */ new Set(["P", "DIV", "LI", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "TR"]);
 function draftBeforeCaret(box, start, draft) {
   if (typeof box.value === "string") return box.value.slice(0, start ?? box.value.length);
-  const fallback = () => (draft ?? box.innerText ?? box.textContent ?? "").slice(0, start).split("\n").at(-1);
+  const text = draft ?? box.innerText ?? box.textContent ?? "";
+  const fallback = () => Number.isInteger(start) ? text.slice(0, start) : "";
   if (Number.isInteger(start) && box.ownerDocument.activeElement !== box) return fallback();
   const selection = box.ownerDocument.getSelection();
   if (!selection?.rangeCount) return fallback();
@@ -111614,14 +111616,19 @@ function draftBeforeCaret(box, start, draft) {
   while (line.parentNode && line.parentNode !== box) line = line.parentNode;
   range.setEnd(container, range.startOffset);
   range.setStartBefore(line);
-  return range.toString();
+  const before = [];
+  for (const child of box.childNodes) {
+    if (child === line) break;
+    before.push(child.textContent ?? "", BLOCK.has(child.nodeName) ? "\n" : "");
+  }
+  before.push(range.toString());
+  return before.join("");
 }
 function insertComposerMention(box, inputActions, bot, bots, draft) {
   const at3 = inputActions.captureInsertion();
   const before = draftBeforeCaret(box, at3?.start, draft);
   box.focus({ preventScroll: true });
-  const mention = mentionSpans(before, bots).at(-1);
-  const duplicate = mention?.bot?.id === bot.id && before.slice(mention.end).trim() === "";
+  const duplicate = mentionSpans(before, bots).some((span) => span.bot?.id === bot.id);
   if (!duplicate) inputActions.insertText(`${before && !/\s$/.test(before) ? " " : ""}@${bot.name} `, at3);
 }
 
@@ -111629,6 +111636,7 @@ function insertComposerMention(box, inputActions, bot, bots, draft) {
 var import_react118 = require("react");
 var import_react_dom22 = require("react-dom");
 init_i18n();
+init_mentions();
 var speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var desktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
@@ -111996,7 +112004,7 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, use
 `);
   }, [draft?.token]);
   const mention = useUi((state) => state.mention?.sessionId === sessionId ? state.mention : null);
-  const mentionBots = useRoster((state) => mention ? state.bots : null);
+  const mentionRoster = useRoster((state) => mention ? state : null);
   const mentionDraft = useInput?.((state) => mention ? state.draft : void 0);
   (0, import_react118.useLayoutEffect)(() => {
     if (!mention) return;
@@ -112004,8 +112012,8 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, use
     if (!inputActions || disabled) return;
     syncHostAncestors(composerRoot.current);
     const box = composerRoot.current?.closest("[data-bt-composer]")?.querySelector("[data-bt-composer-input]");
-    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots, mentionDraft);
-  }, [mention, actions, disabled, inputActions, mentionBots, mentionDraft]);
+    if (box) insertComposerMention(box, inputActions, mention.bot, mentionableBots(mentionRoster, sessionId), mentionDraft);
+  }, [mention, actions, disabled, inputActions, mentionRoster, mentionDraft, sessionId]);
   if (sessionId === void 0) return null;
   const pluginMic = typeof actions.hasPluginMic === "function" ? actions.hasPluginMic() : actions.speech() !== void 0;
   return (0, import_react118.createElement)(
