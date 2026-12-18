@@ -1399,7 +1399,7 @@ export function install(rt, {
           const blocksConcurrentProbe = configChanged || (enabledChanged && enabledNow)
           if (blocksConcurrentProbe) pendingConfigUpdates.add(route)
           try {
-            await manager.cancelLogin(route)
+            await manager.cancelLogin(route, { cancelPending: false })
             try {
               await manager.healRoute(route)
             } catch (error) {
@@ -1526,7 +1526,7 @@ export function install(rt, {
           const releaseConfigGate = gateConfigRoute(route)
           pendingConfigUpdates.add(route)
           try {
-            await manager.cancelLogin(route)
+            await manager.cancelLogin(route, { cancelPending: false })
             try {
               await manager.healRoute(route)
             } catch (error) {
@@ -1673,7 +1673,7 @@ export function install(rt, {
           let unblockAfterRelease = false
           try {
             if (enabledChanged && !enabledNow) {
-              await manager.cancelLogin(route)
+              await manager.cancelLogin(route, { cancelPending: false })
             }
             try {
               await manager.healRoute(route)

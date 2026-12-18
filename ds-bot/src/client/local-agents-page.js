@@ -35,6 +35,13 @@ const reconcileCooldownWithQuota = (cooldown, quotaView) => {
   }
   const nowMs = Date.now()
   if (windows.every(win => win.remainingFraction <= 0)) {
+    // Mirror host QuotaFailoverPool.cooldownOf(): an unexpired runtime cooldown
+    // stays authoritative (keeping Reset available) until it expires or is cleared.
+    if (cooldown?.coolingDown === true
+      && cooldown.source !== 'quota-probe'
+      && (typeof cooldown.cooldownUntil !== 'number' || cooldown.cooldownUntil > nowMs)) {
+      return cooldown
+    }
     let earliestReset = null
     for (const win of windows) {
       if (typeof win.resetAt === 'number' && win.resetAt > nowMs) {

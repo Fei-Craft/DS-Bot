@@ -2513,3 +2513,165 @@ test('local-agent-cooldown-clear refuses to wipe quota-probe exhaustion and keep
   const after = (await host.rt.localAgentsEndpoint('local-agents', {})).detected.find(a => a.route === 'local-codex-cli')
   assert.equal(after.cooldown?.source, 'quota-probe')
 })
+
+test('stream() reroutes to healthy sibling C when failover sibling B is disabled during async image processing after open() (R14 P1-1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const c = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Gamma' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  const prompted = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        threadId: `t-${route}`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess) => {
+      prompted.push(route)
+      sess.push({ type: 'text', text: `img-ok-${route}` })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  // Pause resolveImageBlock once (after B.open() has already succeeded!) to disable B before sendInput.
+  let paused = false
+  let releaseImg
+  let imgEntered
+  const imgReady = new Promise(r => { imgEntered = r })
+  adapter.resolveImageBlock = async () => {
+    if (!paused) {
+      paused = true
+      imgEntered()
+      await new Promise(r => { releaseImg = r })
+    }
+    return { type: 'text', text: '[image]' }
+  }
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-img-disable-b',
+    messages: [{ role: 'user', content: [{ type: 'image', attachment: 'att-1' }, { type: 'text', text: 'describe' }] }],
+  }))
+  await imgReady
+
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, enabled: false })
+  releaseImg()
+
+  const chunks = await streamP
+  assert.deepEqual(prompted, [c.route], 'disabling B during post-open async image prep must reroute cleanly to C')
+  assert.ok(chunks.some(ch => ch.type === 'text-delta' && ch.text === `img-ok-${c.route}`))
+})
+
+test('logout() waits for config gate and re-reads updated profileDir instead of logging out stale dir (R14 P1-2)', async (t) => {
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const dirA = mkdtempSync(join(tmpdir(), 'dsb-logout-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'dsb-logout-b-'))
+  t.after(() => {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  })
+  // Antigravity profile file-based logout deletes antigravity-acp/acp_token.json in spec.profileDir.
+  const tokA = join(dirA, 'antigravity-acp', 'acp_token.json')
+  const tokB = join(dirB, 'antigravity-acp', 'acp_token.json')
+  mkdirSync(join(dirA, 'antigravity-acp'), { recursive: true })
+  mkdirSync(join(dirB, 'antigravity-acp'), { recursive: true })
+  writeFileSync(tokA, '{"token":"a"}')
+  writeFileSync(tokB, '{"token":"b"}')
+
+  let activeDir = dirA
+  let gated = true
+  let releaseGate
+  const gatePromise = new Promise(r => { releaseGate = r })
+  const invalidated = []
+  const manager = new AccountManager({
+    specForRoute: () => ({
+      id: 'antigravity',
+      baseRoute: 'local-antigravity',
+      name: 'Antigravity (Work)',
+      profile: true,
+      profileDir: activeDir,
+      env: { XDG_CONFIG_HOME: activeDir },
+    }),
+    executableForBase: () => '/fake/bin/agy',
+    hasConfigGate: () => gated,
+    waitConfigGate: () => gatePromise,
+    probeSignIn: async () => false,
+    invalidateRoute: async (route, outcome) => { invalidated.push({ route, outcome }) },
+  })
+  t.after(async () => { await manager.dispose() })
+
+  const logoutP = manager.logout('local-antigravity@work')
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(existsSync(tokA), true, 'logout must not touch old dirA while config gate is held')
+
+  // Config update commits dirA -> dirB and releases config gate.
+  activeDir = dirB
+  gated = false
+  releaseGate()
+
+  const res = await logoutP
+  assert.equal(res.ok, true)
+  assert.equal(existsSync(tokA), true, 'old dirA credentials must remain untouched')
+  assert.equal(existsSync(tokB), false, 'logout must target committed dirB')
+  assert.equal(invalidated.length, 1)
+})
+
+test('cancelLogin() aborts a beginLogin() waiting behind config gate so CLI never spawns on unlock (R14 P2-1)', async (t) => {
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  let gated = true
+  let releaseGate
+  const gatePromise = new Promise(r => { releaseGate = r })
+  let spawned = false
+  const manager = new AccountManager({
+    specForRoute: () => ({
+      id: 'codex-cli',
+      baseRoute: 'local-codex-cli',
+      name: 'Codex CLI',
+      enabled: true,
+      env: {},
+    }),
+    executableForBase: () => '/fake/bin/codex',
+    hasConfigGate: () => gated,
+    waitConfigGate: () => gatePromise,
+  })
+  manager.spawnLogin = () => { spawned = true }
+  t.after(async () => { await manager.dispose() })
+
+  const beginP = manager.beginLogin('local-codex-cli')
+  await new Promise(r => setTimeout(r, 20))
+
+  // User cancels login while config gate is still held.
+  const cancelled = await manager.cancelLogin('local-codex-cli')
+  assert.equal(cancelled.state, 'cancelled')
+
+  // Release config gate: pending beginLogin must resolve cancelled and never spawn CLI.
+  gated = false
+  releaseGate()
+  const beginRes = await beginP
+  assert.equal(beginRes.state, 'cancelled')
+  assert.equal(spawned, false, 'cancelled pending beginLogin must never spawn CLI after gate release')
+})

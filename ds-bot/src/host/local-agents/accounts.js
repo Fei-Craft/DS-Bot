@@ -523,6 +523,7 @@ export class AccountManager {
     this.children = new Set()    // live login child processes, for host dispose
     this.invalidationChains = new Map() // route -> in-flight invalidation promise chain
     this.pendingReleases = new Map() // route -> route-gate releases parked on failed cleanups
+    this.pendingBegins = new Map() // route -> Set<{ cancelled, wake }>
     this.disposed = false
     this.nextRunId = 0
   }
@@ -534,6 +535,10 @@ export class AccountManager {
   // process group behind.
   async dispose() {
     this.disposed = true
+    for (const route of [...this.pendingBegins.keys()]) {
+      this.cancelPendingBegins(route)
+    }
+    this.pendingBegins.clear()
     const processGroup = process.platform !== 'win32'
     for (const child of this.children) {
       try {
@@ -678,121 +683,155 @@ export class AccountManager {
   // output into a sanitized challenge. The per-account lock covers the whole
   // mutation — spawn, and any wait for a previous round's teardown — while
   // read-only status never passes through it.
+  cancelPendingBegins(route) {
+    const waiters = this.pendingBegins.get(route)
+    if (waiters === undefined) return false
+    let cancelledAny = false
+    for (const token of waiters) {
+      if (!token.cancelled) {
+        token.cancelled = true
+        cancelledAny = true
+      }
+      token.wake?.()
+    }
+    return cancelledAny
+  }
+
   async beginLogin(route) {
     const { route: clean } = await this.resolveRoute(route)
-    for (;;) {
-      while (this.deps.hasConfigGate?.(clean)) {
-        await this.deps.waitConfigGate?.(clean)
-        if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
-      }
-      const outcome = await this.withLock(clean, async () => {
-        const existing = this.runs.get(clean)
-        if (existing !== undefined && !TERMINAL_STATES.has(existing.state)) {
-          return { snapshot: this.snapshotOf(existing) }
+    let set = this.pendingBegins.get(clean)
+    if (set === undefined) {
+      set = new Set()
+      this.pendingBegins.set(clean, set)
+    }
+    const token = { cancelled: false, wake: undefined }
+    set.add(token)
+    try {
+      for (;;) {
+        while (this.deps.hasConfigGate?.(clean)) {
+          if (token.cancelled) return { route: clean, state: 'cancelled' }
+          await Promise.race([
+            Promise.resolve(this.deps.waitConfigGate?.(clean)),
+            new Promise((resolve) => { token.wake = resolve }),
+          ])
+          token.wake = undefined
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+          if (token.cancelled) return { route: clean, state: 'cancelled' }
         }
-        // A terminal run's child may still be settling (an expiry kill, a cancel
-        // whose wait timed out): the retry never races its tail on the credential
-        // store, and a tail that cannot be proven dead blocks the retry outright.
-        if (existing !== undefined) {
-          const settled = await this.settleRun(existing)
-          if (!settled) {
+        const outcome = await this.withLock(clean, async () => {
+          if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
+          const existing = this.runs.get(clean)
+          if (existing !== undefined && !TERMINAL_STATES.has(existing.state)) {
+            return { snapshot: this.snapshotOf(existing) }
+          }
+          // A terminal run's child may still be settling (an expiry kill, a cancel
+          // whose wait timed out): the retry never races its tail on the credential
+          // store, and a tail that cannot be proven dead blocks the retry outright.
+          if (existing !== undefined) {
+            const settled = await this.settleRun(existing)
+            if (!settled) {
+              throw Object.assign(
+                new Error('The previous login process did not stop in time; cancel it again before retrying'),
+                { code: 'bot/invalid' },
+              )
+            }
+          }
+          if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
+          // Re-check config mutation gate synchronously after acquiring the per-route
+          // lock and settling any prior run: if a disable/update/remove transaction
+          // now holds the gate, yield this lock (so cancelLogin never deadlocks) and
+          // wait outside. Do NOT block on AccountManager's own parked `pendingReleases`
+          // gate, which a retry login is supposed to heal.
+          if (this.deps.hasConfigGate?.(clean)) {
+            return { retryGate: true }
+          }
+          const spec = this.deps.specForRoute(clean)
+          if (spec === undefined) {
+            throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
+          }
+          if (spec.enabled === false) {
             throw Object.assign(
-              new Error('The previous login process did not stop in time; cancel it again before retrying'),
+              new Error(`${spec.name} is disabled. Enable it in Settings → Local agents before signing in.`),
               { code: 'bot/invalid' },
             )
           }
-        }
-        // Re-check config mutation gate synchronously after acquiring the per-route
-        // lock and settling any prior run: if a disable/update/remove transaction
-        // now holds the gate, yield this lock (so cancelLogin never deadlocks) and
-        // wait outside. Do NOT block on AccountManager's own parked `pendingReleases`
-        // gate, which a retry login is supposed to heal.
-        if (this.deps.hasConfigGate?.(clean)) {
-          return { retryGate: true }
-        }
-        const spec = this.deps.specForRoute(clean)
-        if (spec === undefined) {
-          throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
-        }
-        if (spec.enabled === false) {
-          throw Object.assign(
-            new Error(`${spec.name} is disabled. Enable it in Settings → Local agents before signing in.`),
-            { code: 'bot/invalid' },
-          )
-        }
-        const adapter = this.adapterFor(spec)
-        const args = adapter?.loginArgs(spec)
-        if (adapter === undefined || args === undefined) {
-          throw Object.assign(
-            new Error(`${spec.name} has no guided login flow yet; use its manual sign-in command instead`),
-            { code: 'bot/unsupported' },
-          )
-        }
-        if (spec.id === 'grok-cli' && spec.profile === true) {
-          const version = this.deps.versionForBase?.(spec.baseRoute)
-          if (!grokSocketIsolationAvailable(version)) {
+          const adapter = this.adapterFor(spec)
+          const args = adapter?.loginArgs(spec)
+          if (adapter === undefined || args === undefined) {
             throw Object.assign(
-              new Error(`Signing in to a named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`),
+              new Error(`${spec.name} has no guided login flow yet; use its manual sign-in command instead`),
               { code: 'bot/unsupported' },
             )
           }
-        }
-        const executable = this.executableOf(spec)
-        if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
-        let ptyPython
-        if (adapter.loginFlow.pty === true) {
-          if (process.platform === 'win32') {
-            throw Object.assign(
-              new Error(`${spec.name} guided login requires a POSIX terminal; use its manual sign-in command instead`),
-              { code: 'bot/unsupported' },
-            )
+          if (spec.id === 'grok-cli' && spec.profile === true) {
+            const version = this.deps.versionForBase?.(spec.baseRoute)
+            if (!grokSocketIsolationAvailable(version)) {
+              throw Object.assign(
+                new Error(`Signing in to a named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`),
+                { code: 'bot/unsupported' },
+              )
+            }
           }
-          const envForLookup = cleanEnv({ ...(adapter.loginFlow.extraEnv ?? {}), ...(spec.env ?? {}) })
-          ptyPython = (this.deps.findExecutable ?? findExecutable)('python3', { env: envForLookup })
-          if (typeof ptyPython !== 'string' || ptyPython === '') {
-            throw Object.assign(
-              new Error(`${spec.name} guided login requires python3 for terminal input; use its manual sign-in command instead`),
-              { code: 'bot/unsupported' },
-            )
+          const executable = this.executableOf(spec)
+          if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
+          let ptyPython
+          if (adapter.loginFlow.pty === true) {
+            if (process.platform === 'win32') {
+              throw Object.assign(
+                new Error(`${spec.name} guided login requires a POSIX terminal; use its manual sign-in command instead`),
+                { code: 'bot/unsupported' },
+              )
+            }
+            const envForLookup = cleanEnv({ ...(adapter.loginFlow.extraEnv ?? {}), ...(spec.env ?? {}) })
+            ptyPython = (this.deps.findExecutable ?? findExecutable)('python3', { env: envForLookup })
+            if (typeof ptyPython !== 'string' || ptyPython === '') {
+              throw Object.assign(
+                new Error(`${spec.name} guided login requires python3 for terminal input; use its manual sign-in command instead`),
+                { code: 'bot/unsupported' },
+              )
+            }
           }
-        }
-        if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
-        const run = {
-          id: `login-${++this.nextRunId}`,
-          route: clean,
-          spec,
-          configFingerprint: this.fingerprintOf(spec),
-          adapter,
-          executable,
-          ptyPython,
-          flow: adapter.loginFlow.flow,
-          state: 'starting',
-          challenge: undefined,
-          pendingExpiry: undefined,
-          error: undefined,
-          startedAt: this.now(),
-          expiresAt: this.now() + (this.deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS),
-          done: false,
-          cancelled: false,
-          verified: undefined,
-          lines: [],
-          lineBytes: 0,
-          outputBytes: 0,
-          outputFlooded: false,
-          expectCodeLines: 0,
-          externalUrl: undefined,
-          loopbackUrl: undefined,
-          secrets: new Set(),
-          releaseHold: undefined,
-          settling: undefined,
-          settleError: undefined,
-        }
-        this.runs.set(clean, run)
-        this.spawnLogin(run, executable, args)
-        return { snapshot: this.snapshotOf(run) }
-      })
-      if (outcome?.retryGate) continue
-      return outcome.snapshot
+          if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
+          const run = {
+            id: `login-${++this.nextRunId}`,
+            route: clean,
+            spec,
+            configFingerprint: this.fingerprintOf(spec),
+            adapter,
+            executable,
+            ptyPython,
+            flow: adapter.loginFlow.flow,
+            state: 'starting',
+            challenge: undefined,
+            pendingExpiry: undefined,
+            error: undefined,
+            startedAt: this.now(),
+            expiresAt: this.now() + (this.deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS),
+            done: false,
+            cancelled: false,
+            verified: undefined,
+            lines: [],
+            lineBytes: 0,
+            outputBytes: 0,
+            outputFlooded: false,
+            expectCodeLines: 0,
+            externalUrl: undefined,
+            loopbackUrl: undefined,
+            secrets: new Set(),
+            releaseHold: undefined,
+            settling: undefined,
+            settleError: undefined,
+          }
+          this.runs.set(clean, run)
+          this.spawnLogin(run, executable, args)
+          return { snapshot: this.snapshotOf(run) }
+        })
+        if (outcome?.retryGate) continue
+        return outcome.snapshot
+      }
+    } finally {
+      set.delete(token)
+      if (set.size === 0 && this.pendingBegins.get(clean) === set) this.pendingBegins.delete(clean)
     }
   }
 
@@ -1293,11 +1332,13 @@ export class AccountManager {
     return route.trim()
   }
 
-  async cancelLogin(route) {
+  async cancelLogin(route, { cancelPending = true } = {}) {
     const clean = await this.resolveRouteLenient(route)
+    const cancelledPending = cancelPending ? this.cancelPendingBegins(clean) : false
     return this.withLock(clean, async () => {
+      if (cancelPending) this.cancelPendingBegins(clean)
       const run = this.runs.get(clean)
-      if (run === undefined) return { route: clean, state: 'idle' }
+      if (run === undefined) return { route: clean, state: cancelledPending ? 'cancelled' : 'idle' }
       if (!TERMINAL_STATES.has(run.state) && !run.done) {
         run.cancelled = true
         this.killRun(run)
@@ -1360,86 +1401,104 @@ export class AccountManager {
   // threads while the logout runs, and the gate releases only after the
   // session cleanup has persisted (Hiro P1-3).
   async logout(route) {
-    const { route: clean, spec } = await this.resolveRoute(route)
-    return this.withLock(clean, async () => {
-      let release = typeof this.deps.holdRoute === 'function' ? this.deps.holdRoute(clean) : undefined
-      try {
-        const active = this.runs.get(clean)
-        if (active !== undefined && active.child !== undefined) {
-          if (!TERMINAL_STATES.has(active.state) && !active.done) {
-            active.cancelled = true
-            this.killRun(active)
+    const { route: clean } = await this.resolveRoute(route)
+    this.cancelPendingBegins(clean)
+    for (;;) {
+      while (this.deps.hasConfigGate?.(clean)) {
+        await this.deps.waitConfigGate?.(clean)
+        if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+      }
+      const outcome = await this.withLock(clean, async () => {
+        this.cancelPendingBegins(clean)
+        if (this.deps.hasConfigGate?.(clean)) {
+          return { retryGate: true }
+        }
+        let release = typeof this.deps.holdRoute === 'function' ? this.deps.holdRoute(clean) : undefined
+        try {
+          const active = this.runs.get(clean)
+          if (active !== undefined && active.child !== undefined) {
+            if (!TERMINAL_STATES.has(active.state) && !active.done) {
+              active.cancelled = true
+              this.killRun(active)
+            }
+            // The login child must be provably down before the logout child
+            // starts: both write the same credential store. A tail that cannot
+            // be proven dead aborts the logout — it is retryable, and the gate
+            // the finally clause releases only ever covered a no-op.
+            const settled = await this.settleRun(active)
+            if (!settled) {
+              throw Object.assign(
+                new Error('The running login process did not stop in time; retry the logout'),
+                { code: 'bot/invalid' },
+              )
+            }
+            if (!active.done) this.finishRun(active, { state: 'cancelled' })
           }
-          // The login child must be provably down before the logout child
-          // starts: both write the same credential store. A tail that cannot
-          // be proven dead aborts the logout — it is retryable, and the gate
-          // the finally clause releases only ever covered a no-op.
-          const settled = await this.settleRun(active)
-          if (!settled) {
+          if (this.deps.hasConfigGate?.(clean)) {
+            return { retryGate: true }
+          }
+          const spec = this.deps.specForRoute(clean)
+          if (spec === undefined) throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
+          const adapter = this.adapterFor(spec)
+          const fileLogout = adapter?.supportsFileLogout(spec) === true
+          const args = adapter?.logoutArgs(spec)
+          if (adapter === undefined || (!fileLogout && args === undefined)) {
+            throw Object.assign(new Error(`${spec.name} has no guided logout; use its manual command instead`), { code: 'bot/unsupported' })
+          }
+          const executable = this.executableOf(spec)
+          if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
+          let result = { ok: true, timedOut: false }
+          if (fileLogout) {
+            removeAntigravityProfileTokens(spec.profileDir)
+          } else {
+            if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
+            const launch = launchOf(executable, args)
+            result = await runProbeCommand(launch.file, launch.args, {
+              env: cleanEnv(spec.env ?? {}),
+              timeoutMs: 15_000,
+              spawnOptions: { ...launch.options, windowsHide: true },
+            })
+            if (result.timedOut) {
+              throw Object.assign(new Error(`${spec.name} logout timed out`), { code: 'bot/invalid' })
+            }
+          }
+          const probe = await this.probeSignIn({ spec, executable }).catch(() => null)
+          if (probe === true) {
+            throw Object.assign(new Error(`${spec.name} still reports signed in after logout`), { code: 'bot/invalid' })
+          }
+          if (!result.ok && probe !== false) {
+            // The CLI's own output never surfaces in the failure: it is not a
+            // trusted channel, and a credential store error needs no echo.
+            throw Object.assign(new Error(`${spec.name} logout failed`), { code: 'bot/invalid' })
+          }
+          this.statusCache.delete(clean)
+          this.clearIdentityCache(clean)
+          // Identity is gone even when the directory is unchanged: the route's
+          // CLI threads belong to the previous account and must never be
+          // continued. Invalidation completes before the gate releases; a cleanup
+          // that never persisted fails the logout honestly — the gate stays
+          // parked, and the retry of any login or logout finishes the job.
+          try {
+            await this.invalidateIdentity(clean, { signedIn: false })
+          } catch (error) {
+            this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
+            if (release !== undefined) {
+              this.deferRelease(clean, release)
+              release = undefined
+            }
             throw Object.assign(
-              new Error('The running login process did not stop in time; retry the logout'),
+              new Error(`${spec.name} signed out, but its session cleanup could not be saved; retry the logout`),
               { code: 'bot/invalid' },
             )
           }
-          if (!active.done) this.finishRun(active, { state: 'cancelled' })
+          return { result: { route: clean, ok: true, verified: probe === false } }
+        } finally {
+          if (typeof release === 'function') release()
         }
-        const adapter = this.adapterFor(spec)
-        const fileLogout = adapter?.supportsFileLogout(spec) === true
-        const args = adapter?.logoutArgs(spec)
-        if (adapter === undefined || (!fileLogout && args === undefined)) {
-          throw Object.assign(new Error(`${spec.name} has no guided logout; use its manual command instead`), { code: 'bot/unsupported' })
-        }
-        const executable = this.executableOf(spec)
-        if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
-        let result = { ok: true, timedOut: false }
-        if (fileLogout) {
-          removeAntigravityProfileTokens(spec.profileDir)
-        } else {
-          if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
-          const launch = launchOf(executable, args)
-          result = await runProbeCommand(launch.file, launch.args, {
-            env: cleanEnv(spec.env ?? {}),
-            timeoutMs: 15_000,
-            spawnOptions: { ...launch.options, windowsHide: true },
-          })
-          if (result.timedOut) {
-            throw Object.assign(new Error(`${spec.name} logout timed out`), { code: 'bot/invalid' })
-          }
-        }
-        const probe = await this.probeSignIn({ spec, executable }).catch(() => null)
-        if (probe === true) {
-          throw Object.assign(new Error(`${spec.name} still reports signed in after logout`), { code: 'bot/invalid' })
-        }
-        if (!result.ok && probe !== false) {
-          // The CLI's own output never surfaces in the failure: it is not a
-          // trusted channel, and a credential store error needs no echo.
-          throw Object.assign(new Error(`${spec.name} logout failed`), { code: 'bot/invalid' })
-        }
-        this.statusCache.delete(clean)
-        this.clearIdentityCache(clean)
-        // Identity is gone even when the directory is unchanged: the route's
-        // CLI threads belong to the previous account and must never be
-        // continued. Invalidation completes before the gate releases; a cleanup
-        // that never persisted fails the logout honestly — the gate stays
-        // parked, and the retry of any login or logout finishes the job.
-        try {
-          await this.invalidateIdentity(clean, { signedIn: false })
-        } catch (error) {
-          this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
-          if (release !== undefined) {
-            this.deferRelease(clean, release)
-            release = undefined
-          }
-          throw Object.assign(
-            new Error(`${spec.name} signed out, but its session cleanup could not be saved; retry the logout`),
-            { code: 'bot/invalid' },
-          )
-        }
-        return { route: clean, ok: true, verified: probe === false }
-      } finally {
-        if (typeof release === 'function') release()
-      }
-    })
+      })
+      if (outcome?.retryGate) continue
+      return outcome.result
+    }
   }
 
   identityEpochOf(route) {

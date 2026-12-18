@@ -2577,13 +2577,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         sentInstructions = true
       }
     }
-    if (!live.dead) {
-      const preSendVerdict = checkBeforeOpenSync()
-      if (preSendVerdict.action !== 'ok') {
-        const nextTried = await handlePreOpenCheck(preSendVerdict)
-        yield* this.stream(rerouteOptions(nextTried))
-        return
-      }
+    const preSendVerdict = checkBeforeOpenSync({ ignoreDead: live.dead })
+    if (preSendVerdict.action !== 'ok') {
+      const nextTried = await handlePreOpenCheck(preSendVerdict)
+      yield* this.stream(rerouteOptions(nextTried))
+      return
     }
     if (live.dead) {
       throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
