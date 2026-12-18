@@ -1,6 +1,7 @@
 // Inbound HTTP callback receiver for the built-in Grok Bot connector.
-// Accepts signed Standard Webhooks callbacks (and optional per-request one-time
-// reply tokens when HMAC is not required) and routes replies back to the host.
+// Accepts signed Standard Webhooks callbacks (and optional per-request
+// reply tokens scoped to a request's active lifecycle when HMAC is not required)
+// and routes replies back to the host.
 import { createServer } from 'node:http'
 import {
   DEFAULT_CALLBACK_HOST,

@@ -623,9 +623,11 @@ export function install(rt, host) {
       return {
         promise: Promise.resolve({ settled: true, record: existing }),
         cancel: () => {},
+        didReceiveCallback: () => existing.deliveryState === 'sync_pending' || existing.deliveryState === 'sync',
       }
     }
     let finishFn = null
+    let settledOutcome = null
     const promise = new Promise((resolve) => {
       const cleanup = () => {
         if (signal && onAbort) signal.removeEventListener('abort', onAbort)
@@ -634,6 +636,7 @@ export function install(rt, host) {
       const finish = (outcome) => {
         if (settled) return
         settled = true
+        settledOutcome = outcome
         const set = replyWaiters.get(requestId)
         if (set) {
           set.delete(waiter)
@@ -662,6 +665,7 @@ export function install(rt, host) {
     return {
       promise,
       cancel: () => finishFn?.({ settled: false, aborted: true }),
+      didReceiveCallback: () => settledOutcome?.settled === true && settledOutcome?.record !== undefined,
     }
   }
 

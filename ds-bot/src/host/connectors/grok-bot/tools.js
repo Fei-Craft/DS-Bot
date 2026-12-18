@@ -186,12 +186,15 @@ export function createGrokBotTools({
   }
 
   async function waitForRecord(record, waitSec, signal, exec) {
-    if (host.offFor('grok-bot').includes(record.botId)) {
+    if (!isEnabled() || host.offFor('grok-bot').includes(record.botId)) {
       return 'Grok Bot is turned off for you. Callback content was not returned.'
     }
     if (!isActiveStatus(record.status)) {
       if (record.deliveryState === 'sync_pending') {
         await recordSyncToolCall(record, exec)
+      }
+      if (!isEnabled() || host.offFor('grok-bot').includes(record.botId)) {
+        return 'Grok Bot is turned off for you. Callback content was not returned.'
       }
       return formatStatus(record)
     }
@@ -199,12 +202,15 @@ export function createGrokBotTools({
     try {
       const waiterHandle = registerWaiter(record.id, waitSec, signal)
       const outcome = await waiterHandle.promise
-      if (outcome.revoked || host.offFor('grok-bot').includes(record.botId)) {
+      if (outcome.revoked || !isEnabled() || host.offFor('grok-bot').includes(record.botId)) {
         return 'Grok Bot is turned off for you. Callback content was not returned.'
       }
       if (outcome.settled && outcome.record) {
         if (outcome.record.deliveryState === 'sync_pending') {
           await recordSyncToolCall(outcome.record, exec)
+        }
+        if (!isEnabled() || host.offFor('grok-bot').includes(record.botId)) {
+          return 'Grok Bot is turned off for you. Callback content was not returned.'
         }
         return formatStatus(outcome.record)
       }
@@ -228,6 +234,9 @@ export function createGrokBotTools({
       }
     }
     if (!isActiveStatus(existing.status)) {
+      if (!isEnabled() || host.offFor('grok-bot').includes(existing.botId)) {
+        return 'Grok Bot is turned off for you. Callback content was not returned.'
+      }
       return `Deduplicated by idempotency_key "${idempotencyKey}".\n${formatStatus(existing)}`
     }
     const safeRun = sanitizeRunUuid(existing.runUuid, { redact })
@@ -600,6 +609,7 @@ export function createGrokBotTools({
             const safeErr = redact(host.reason(error))
             const dispatchState = error?.dispatchState ?? 'unknown'
             const postFailOutcome = await store.serializeForRequest(requestId, async () => {
+              const receivedSyncCallback = waiterHandle?.didReceiveCallback?.() === true
               waiterHandle?.cancel()
               if (record.status === 'canceled') {
                 wakeWaiters(requestId, { settled: true, record })
@@ -607,7 +617,7 @@ export function createGrokBotTools({
                 return { settled: true, text: `Canceled before dispatch.\n${formatStatus(record)}` }
               }
               if (record.status === 'completed' || record.status === 'failed') {
-                if (host.offFor('grok-bot').includes(bot.id)) {
+                if (!isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
                   if (record.deliveryState === 'sync_pending') {
                     record.deliveryState = 'abandoned'
                     record.deliveryError = 'Grok Bot connector was turned off for this Bot'
@@ -615,10 +625,10 @@ export function createGrokBotTools({
                   }
                   return { settled: true, text: 'Grok Bot is turned off for you. Callback content was not returned.' }
                 }
-                // Only return the callback body synchronously when this call owns
-                // synchronous delivery (`shouldWait`); otherwise async delivery is
-                // already delivering the reply and returning the body here would duplicate it.
-                if (!shouldWait) {
+                // Only return the callback body synchronously when THIS call's
+                // waiter actually received the callback (not when wait=false or
+                // when the waiter already timed out and handed off to async delivery).
+                if (!receivedSyncCallback || (record.deliveryState !== 'sync_pending' && record.deliveryState !== 'sync')) {
                   return {
                     settled: true,
                     text: `Grok Bot request ${requestId} already settled (${record.status}); its callback reply is handled via async delivery (or inspect with grok_bot_status).`,
@@ -630,6 +640,9 @@ export function createGrokBotTools({
                 if (callId !== '' && record.deliveryState === 'sync_pending' && record.syncToolCallId !== callId) {
                   record.syncToolCallId = callId
                   try { await store.persistNow({ throwOnError: true }) } catch { /* best-effort metadata */ }
+                }
+                if (!isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
+                  return { settled: true, text: 'Grok Bot is turned off for you. Callback content was not returned.' }
                 }
                 return { settled: true, text: formatStatus(record) }
               }
@@ -718,12 +731,15 @@ export function createGrokBotTools({
           }
 
           const outcome = await waiterHandle.promise
-          if (outcome.revoked || host.offFor('grok-bot').includes(bot.id)) {
+          if (outcome.revoked || !isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
             return 'Grok Bot is turned off for you. Callback content was not returned.'
           }
           if (outcome.settled && outcome.record) {
             if (outcome.record.deliveryState === 'sync_pending') {
               await recordSyncToolCall(outcome.record, exec)
+            }
+            if (!isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
+              return 'Grok Bot is turned off for you. Callback content was not returned.'
             }
             return formatStatus(outcome.record)
           }
@@ -758,6 +774,11 @@ export function createGrokBotTools({
         // Read inside the store transaction queue so `grok_bot_status` never
         // observes an uncommitted callback mutation whose persistNow later rolls back.
         return store.serializeForRequest(reqId || '*', () => {
+          // Re-verify connector enabled state and Bot permission inside the
+          // transaction so a queued status read cannot return callback content
+          // after the user has revoked this Bot's access.
+          if (!isEnabled()) return 'Grok Bot is not connected.'
+          if (host.offFor('grok-bot').includes(bot.id)) return 'Grok Bot is turned off for you. The user can turn it on in your Bot details.'
           store.pruneRequests()
           if (reqId !== '') {
             const rec = store.requests.get(reqId)

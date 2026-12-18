@@ -1826,4 +1826,71 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     await envPrune.api.dispose()
     await rm(homePrune, { recursive: true, force: true })
   }
+
+  // 13. P1: wait=true waiter times out before callback arrives -> callback goes async;
+  // when the slow POST then fails, grok_bot_send must NOT also return the callback body synchronously.
+  const homePostTimeout = await mkdtemp(join(tmpdir(), 'dsb-grok-post-wait-timeout-'))
+  let rejectSlowPost = null
+  let capturedReqId = null
+  let capturedToken = null
+  let postStarted = null
+  const postStartedP = new Promise((resolve) => { postStarted = resolve })
+  const envPostTimeout = createFakeEnv({
+    home: homePostTimeout,
+    config: {
+      callbackPort: 0,
+      resolveDns: false,
+      sendWebhook: async ({ payload }) => {
+        capturedReqId = payload.request_id
+        capturedToken = payload.callback?.reply_token
+        postStarted?.()
+        await new Promise((_, reject) => { rejectSlowPost = reject })
+      },
+    },
+  })
+  try {
+    await envPostTimeout.api.connect({
+      name: 'TimeoutTarget',
+      webhookUrl: targetAUrl,
+      secret: keyA,
+      callback: { enabled: true, publicBaseUrl: 'https://cb.example.com', requireSignature: false },
+    })
+    const sendT = envPostTimeout.tools.get('grok_bot_send')
+    const statusT = envPostTimeout.tools.get('grok_bot_status')
+    const cbInfo = envPostTimeout.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }).grokBot.callback
+    // Start a wait=true call with a 1s wait budget while POST stays hung
+    const sendPromise = sendT.execute(
+      { message: 'Slow POST after wait timeout', wait: true, timeout_seconds: 1 },
+      { agent: { id: 'sess-m1' } },
+    )
+    await postStartedP
+    assert.ok(capturedReqId && capturedToken)
+    // Wait until the 1s waiter timer fires and removes the waiter from replyWaiters
+    await new Promise((r) => setTimeout(r, 1150))
+    // Now deliver the terminal callback via real HTTP receiver; with no active waiter it must go async
+    const cbResp = await fetch(`http://127.0.0.1:${cbInfo.boundPort}/v1/grok-bot/callback/${capturedReqId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': capturedToken },
+      body: JSON.stringify({ request_id: capturedReqId, status: 'completed', reply: 'Async-only reply payload' }),
+    })
+    assert.equal(cbResp.status, 200)
+    const recAfterCb = envPostTimeout.api._internals.requests.get(capturedReqId)
+    assert.ok(recAfterCb.deliveryState === 'pending' || recAfterCb.deliveryState === 'delivered')
+    // Now fail the hung outbound POST
+    const postErr = new Error('socket hang up')
+    postErr.dispatchState = 'unknown'
+    rejectSlowPost(postErr)
+    const toolText = await sendPromise
+    assert.ok(toolText.includes('async delivery'), `expected async-delivery notice, got: ${toolText}`)
+    assert.ok(!toolText.includes('Async-only reply payload'), 'timed-out wait=true must not double-deliver callback body synchronously')
+
+    // 14. P1: Queued grok_bot_status must re-check offFor inside the transaction queue
+    await envPostTimeout.api.set({ offFor: ['m1'] })
+    const revokedStatus = await statusT.execute({ request_id: capturedReqId }, { agent: { id: 'sess-m1' } })
+    assert.ok(revokedStatus.includes('turned off for you'))
+    assert.ok(!revokedStatus.includes('Async-only reply payload'))
+  } finally {
+    await envPostTimeout.api.dispose()
+    await rm(homePostTimeout, { recursive: true, force: true })
+  }
 })
