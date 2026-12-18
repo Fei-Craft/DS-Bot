@@ -15,7 +15,11 @@
 // word, and where the rest is. Input that arrives meanwhile waits and moves along.
 // read_own_chat searches every part, the condensed messages included.
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { replaceFile, replaceFileSync } from './files.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
@@ -5914,6 +5918,24 @@ export function install(rt) {
         }
       }
     }
+    if (bot !== undefined && effectiveRoom === undefined && rt.chatOf?.(bot.id) === freshId) {
+      if (job.manualClean === true || job.contentBlocked === true) {
+        incompleteTails.delete(freshId)
+        incompleteRetryAt.delete(freshId)
+        cappedTails.delete(freshId)
+        pendingTailTurns.delete(freshId)
+        const existing = tails.get(freshId)
+        if (existing === undefined || existing === null) {
+          const empty = { lastAt: 0, preview: '' }
+          tails.set(freshId, empty)
+          persistTail(bot.id, freshId, empty)
+        } else {
+          persistTail(bot.id, freshId, existing)
+        }
+      } else {
+        migrateOwnChatTail(bot.id, agent.id, freshId)
+      }
+    }
     // A model the user picked until now went to the earlier part, which was still the
     // Bot's; from here on a change goes to the fresh one. A refresh failure must not
     // abort a committed move or drop handoff delivery.
@@ -7029,6 +7051,7 @@ export function install(rt) {
       clearTimeout(heldRetryTimer)
       heldRetryTimer = undefined
       handoffClaimedTargets.clear()
+      return disposeChatTails()
     }
   }, 'ds-bot: hand on input kept in earlier parts')
 
@@ -7120,6 +7143,69 @@ export function install(rt) {
     .replace(/\n\nDo this work here\. The user does not chat directly in this task session;[\s\S]*$/, '')
     .trim()
 
+  // #3690 review (Devin #2): a hidden INTERNAL trigger is ONLY a non-user relay that opens an
+  // internal work turn — aligned with `turns.js:claimTrigger`/`isHiddenBotWorkTurn`:
+  //   · `role === 'request'` / `role === 'room'` / bare `handoff` (resume !== true);
+  //   · `reply`/`report`/`task-report`/`ask_back`/`answer` carrying a NON-foreground work
+  //     identity — a foreground (`fg:`) result wakes the user's own visible chat and must
+  //     never classify the turn as internal, or a mid-turn human steer would wipe every
+  //     public reply, tool and deliverable the turn already rendered.
+  // Silent notices (`silent`/`note`/`cancelled`/`stopped`/`task-handoff`) render no user
+  // bubble at all; they must NEVER mark a turn internal either — doing so hides the public
+  // output a `schedule` or visible turn produced before the notice arrived.
+  const NON_FOREGROUND_RE = /^fg:/
+  const isHiddenBotInputSource = (src) => {
+    if (src?.kind !== SOURCE_KIND) return false
+    if (src.audience === 'user') return false
+    if (src.handoff === true && src.resume !== true) return false
+    if (src.role === 'request' || src.role === 'room') return true
+    if (!['reply', 'report', 'task-report', 'ask_back', 'answer'].includes(src.role)) return false
+    const coordWorkId = typeof src.coordWorkId === 'string' ? src.coordWorkId : ''
+    const workId = typeof src.work === 'string' ? src.work : ''
+    return (coordWorkId !== '' && !NON_FOREGROUND_RE.test(coordWorkId))
+      || (workId !== '' && !NON_FOREGROUND_RE.test(workId))
+  }
+
+  // Scans a page of events once for mixed Bot+human turns: per turn, the event index of the
+  // first human input (`user` / `user-question-reply`) — the visibility boundary — plus which
+  // turns carry hidden internal Bot input. Rows strictly before the boundary in such a turn
+  // stay internal even when `exchangeTurns` no longer lists the turn (#3325 review).
+  function scanTurnBoundaries(events, seedTurn) {
+    const humanBoundary = new Map()
+    const hiddenBotInputTurns = new Set()
+    let scanTurn = seedTurn
+    let pendingHumanIdx
+    let pendingHiddenBot = false
+    for (const [eventIndex, event] of events.entries()) {
+      if (event.type === 'turn/start' && typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) {
+        scanTurn = event.data.turn
+        if (pendingHiddenBot) hiddenBotInputTurns.add(scanTurn)
+        if (pendingHumanIdx !== undefined) {
+          if (!humanBoundary.has(scanTurn)) humanBoundary.set(scanTurn, pendingHumanIdx)
+          pendingHumanIdx = undefined
+        }
+        pendingHiddenBot = false
+      } else if (event.type === 'turn/end') {
+        scanTurn = undefined
+        pendingHumanIdx = undefined
+        pendingHiddenBot = false
+      } else if (event.type === 'user/message') {
+        const src = event.data?.source
+        const eventTurn = typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn) ? event.data.turn : scanTurn
+        if (isHiddenBotInputSource(src)) {
+          if (eventTurn !== undefined) hiddenBotInputTurns.add(eventTurn)
+          else pendingHiddenBot = true
+        }
+        if (src?.kind === 'user' || src?.kind === REPLY_KIND) {
+          if (eventTurn !== undefined) {
+            if (!humanBoundary.has(eventTurn)) humanBoundary.set(eventTurn, eventIndex)
+          } else if (pendingHumanIdx === undefined) pendingHumanIdx = eventIndex
+        }
+      }
+    }
+    return { humanBoundary, hiddenBotInputTurns }
+  }
+
   function displayItems(partId, events, session, seedTurn, options = {}) {
     if (!Array.isArray(events) || events.length === 0) return []
     if (events.length === 1) {
@@ -7150,12 +7236,31 @@ export function install(rt) {
     // turn/start from the page before, so seed that turn when the projection has
     // it — or when the caller walked the log back to it (no live session).
     let turn = seedTurn ?? openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
+      ?? (events.length === 1 && typeof events[0]?.data?.turn === 'number' && Number.isInteger(events[0].data.turn) ? events[0].data.turn : undefined)
+    // Mixed-turn visibility boundary (#3325 review): a turn holding both hidden internal
+    // Bot input (`request`/`room`/non-user `reply`…) and human input renders from the FIRST
+    // human input on, while internal Bot rows before it stay hidden — even when the turn was
+    // already unmarked from `exchangeTurns` live, so history rebuilds never expose the lines
+    // that ran before the human typed. A pure human turn has its boundary at the turn's first
+    // human message but no hidden-Bot input, so it renders whole as before.
+    const { humanBoundary, hiddenBotInputTurns } = options.taskView === true || events.length <= 1
+      ? { humanBoundary: new Map(), hiddenBotInputTurns: new Set() }
+      : scanTurnBoundaries(events, turn)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
       && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
     const isClassicSession = options.classic === true
       || (Array.isArray(state.agents) && state.agents.some(a => Array.isArray(a?.sessions) && a.sessions.includes(partId)))
     const filterSilent = options.taskView !== true && !isClassicSession
     const live = !filterSilent ? undefined : rt.live?.get(partId)
+    const isLiveUserTurn = (eventTurn) => live !== undefined && live.userInput === true
+      && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
+    const isHidden = (eventTurn, eventIndex) => {
+      const boundary = eventTurn === undefined ? undefined : humanBoundary.get(eventTurn)
+      const mixed = boundary !== undefined && hiddenBotInputTurns.has(eventTurn)
+      if (boundary !== undefined && Number.isInteger(eventIndex) && eventIndex >= boundary) return false
+      if (mixed) return true
+      return hidden.has(eventTurn) && !isLiveUserTurn(eventTurn)
+    }
     const liveBotTriggered = live !== undefined && live.userInput !== true && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
@@ -7164,7 +7269,7 @@ export function install(rt) {
       if (turn !== undefined) item.turn = turn
       items.push(item)
     }
-    for (const event of events) {
+    for (const [eventIndex, event] of events.entries()) {
       if (event.type === 'turn/start') {
         if (typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) turn = event.data.turn
         sawTurnBoundary = true
@@ -7177,14 +7282,15 @@ export function install(rt) {
         )) : []
         const deliveryTurn = event.data?.turn ?? turn
         if (files.length > 0 && options.deliverables === true) {
-          if (!hidden.has(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
-        } else if (files.length > 0 && !hidden.has(deliveryTurn)) {
+          if (!isHidden(deliveryTurn, eventIndex)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
+        } else if (files.length > 0 && !isHidden(deliveryTurn, eventIndex)) {
           presented.push({ turn: deliveryTurn, seq: event.seq, time: event.time, files })
         }
         continue
       }
       if (event.type === 'assistant/message') {
-        if (hidden.has(event.data?.turn ?? turn)) continue
+        const eventTurn = event.data?.turn ?? turn
+        if (isHidden(eventTurn, eventIndex)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
         // Suppress silent replies on own-chat turns immediately (before turn/end
         // records exchangeTurns) so live feed and sidebar preview never flash them:
@@ -7193,7 +7299,6 @@ export function install(rt) {
         // turns — a human问答的 "pass" answer must stay visible. A mixed message keeps
         // its reasoning/activity/images; only the sentinel text block(s) are stripped.
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
-        const eventTurn = event.data?.turn ?? turn
         const isLiveBotTurn = !sawTurnBoundary && liveBotTriggered
           && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
         const botTriggered = filterSilent && (turnKind === 'bot' || isLiveBotTurn)
@@ -7261,11 +7366,11 @@ export function install(rt) {
             ? exactClosed
             : (hasSeqClosedForCall || legacyPendingSameCall ? undefined : closed)
           if (isPendingView) {
-            if (!hidden.has(event.data?.turn ?? turn)) {
+            if (!isHidden(event.data?.turn ?? turn, eventIndex)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })
             }
           } else if (shown.error === undefined && !shown.interactive && args?.await_reply !== true) {
-            if (!hidden.has(event.data?.turn ?? turn)) items.push({ kind: 'view', title: shown.title, view, callId, time: event.time })
+            if (!isHidden(event.data?.turn ?? turn, eventIndex)) items.push({ kind: 'view', title: shown.title, view, callId, time: event.time })
           } else if (shown.error === undefined && closedView !== undefined) {
             items.push({ kind: 'closed', closed: closedView, title: shown.title, view, callId, time: event.time })
           }
@@ -7549,14 +7654,26 @@ export function install(rt) {
   // `steps: true`. Interactive calls stay out: they show as cards, not steps.
   function stepsItems(events, partId, includeHidden = false) {
     const hidden = includeHidden ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
+    // Tool rows inside a mixed Bot+human turn fold only from the human-input boundary on;
+    // internal calls that ran before the human typed stay out of the transcript (#3325 review).
+    const { humanBoundary, hiddenBotInputTurns } = includeHidden || events.length <= 1
+      ? { humanBoundary: new Map(), hiddenBotInputTurns: new Set() }
+      : scanTurnBoundaries(events, undefined)
+    const visibleAt = (eventTurn, eventIndex) => {
+      const boundary = eventTurn === undefined ? undefined : humanBoundary.get(eventTurn)
+      const mixed = boundary !== undefined && hiddenBotInputTurns.has(eventTurn)
+      if (boundary !== undefined && Number.isInteger(eventIndex) && eventIndex >= boundary) return true
+      if (mixed) return false
+      return !hidden.has(eventTurn)
+    }
     const byTurn = new Map()
     let turn
-    for (const event of events) {
+    for (const [eventIndex, event] of events.entries()) {
       if (event.type === 'turn/start') {
         if (typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) turn = event.data.turn
         continue
       }
-      if (turn === undefined || hidden.has(turn)) continue
+      if (turn === undefined || !visibleAt(turn, eventIndex)) continue
       if (event.type === 'tool/call') {
         const name = event.data?.name
         if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || name === 'group_relay') continue
@@ -7590,13 +7707,337 @@ export function install(rt) {
   }
 
   // The newest line of a Bot's own-chat part, for the list row's order and
-  // preview. Read once per part, then kept by session/event.
+  // preview. Persisted per Bot in `<home>/chat-tails/<botId>.json` (out of state.json
+  // so it never bumps team revision) so startup avoids cold full-log replays (#1666).
   const PREVIEWABLE = new Set(['bot', 'user', 'answer', 'post', 'view'])
+  const INCOMPLETE_TAIL_RETRY_COOLDOWN_MS = 30_000
   const tails = new Map()
+  const fillingTails = new Map()
+  const staleLiveOverlays = new Map()
+  const staleRefreshPending = new Set()
+  const pendingPresentedTail = new Set()
+  const incompleteTails = new Set()
+  const incompleteRetryAt = new Map()
+  const cappedTails = new Set()
+  const verifiedTails = new Set()
+  const pendingTailTurns = new Map()
+  const deletingBots = new Set()
+  const tailDir = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'chat-tails') : undefined
+  const tailWriteSeq = new Map()
+  const tailWrites = new Map()
+  const pendingTailSnapshots = new Map()
+  let tailsAcceptingWrites = true
+  let tailsDisposed = false
+  const INVALID_TAIL_ID_CHARS = /[<>:"/\\|?*]/
+  const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+  const clearTailState = (sessionId) => {
+    tails.delete(sessionId)
+    fillingTails.delete(sessionId)
+    staleLiveOverlays.delete(sessionId)
+    staleRefreshPending.delete(sessionId)
+    pendingPresentedTail.delete(sessionId)
+    incompleteTails.delete(sessionId)
+    incompleteRetryAt.delete(sessionId)
+    cappedTails.delete(sessionId)
+    verifiedTails.delete(sessionId)
+    pendingTailTurns.delete(sessionId)
+  }
+  const safeTailFile = (botId) => {
+    if (tailDir === undefined || typeof botId !== 'string' || botId === '' || botId === '.' || botId === '..') return undefined
+    if (INVALID_TAIL_ID_CHARS.test(botId) || botId.endsWith('.') || botId.endsWith(' ') || WINDOWS_RESERVED_NAME.test(botId)) return undefined
+    for (let i = 0; i < botId.length; i += 1) {
+      if (botId.charCodeAt(i) < 32) return undefined
+    }
+    return join(tailDir, `${botId}.json`)
+  }
+  const ownChatBotOf = (sessionId) => {
+    const botId = rt.selfOf?.(sessionId)
+    if (botId === undefined) return undefined
+    return rt.chatOf?.(botId) === sessionId ? botId : undefined
+  }
   const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
   const isBotReplyItem = item => item.kind === 'bot' || (item.kind === 'view' && item.pending !== true)
   const positiveTurn = value => (typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined)
+  const nonNegativeNumber = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
   const maxTurn = (a, b) => (a !== undefined && b !== undefined ? Math.max(a, b) : (a ?? b))
+  const maxNumber = (a, b) => (a !== undefined && b !== undefined ? Math.max(a, b) : (a ?? b))
+  const mergeTail = (prev, incoming) => {
+    const hasPrev = prev !== null && prev !== undefined
+    const usePrev = hasPrev && (incoming === undefined || prev.lastAt > incoming.lastAt)
+    const base = usePrev
+      ? { lastAt: prev.lastAt, preview: prev.preview }
+      : (incoming !== undefined ? { lastAt: incoming.lastAt, preview: incoming.preview } : { lastAt: 0, preview: '' })
+    const mergedBotAt = maxNumber(prev?.lastBotAt, incoming?.lastBotAt)
+    const mergedTurn = maxTurn(prev?.latestTurn, incoming?.latestTurn)
+    const carried = usePrev ? prev.carried === true : incoming?.carried === true
+    return {
+      ...base,
+      ...(mergedBotAt !== undefined ? { lastBotAt: mergedBotAt } : {}),
+      ...(mergedTurn !== undefined ? { latestTurn: mergedTurn } : {}),
+      ...(carried ? { carried: true } : {}),
+    }
+  }
+  const sessionRevisionOf = async (sessionId) => {
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return undefined
+    try {
+      const snap = await persistence.stat(sessionId)
+      return typeof snap?.revision === 'string' && snap.revision !== '' ? snap.revision : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const parseSavedTail = (raw, expectedSessionId) => {
+    let parsed
+    try { parsed = JSON.parse(raw) } catch { return undefined }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    if (parsed.session !== expectedSessionId) return undefined
+    const lastAt = nonNegativeNumber(parsed.lastAt)
+    if (lastAt === undefined || typeof parsed.preview !== 'string') return undefined
+    let lastBotAt
+    if (parsed.lastBotAt !== undefined) {
+      lastBotAt = nonNegativeNumber(parsed.lastBotAt)
+      if (lastBotAt === undefined) return undefined
+    }
+    let latestTurn
+    if (parsed.latestTurn !== undefined) {
+      latestTurn = positiveTurn(parsed.latestTurn)
+      if (latestTurn === undefined) return undefined
+    }
+    let revision
+    if (parsed.revision !== undefined) {
+      if (typeof parsed.revision !== 'string' || parsed.revision === '') return undefined
+      revision = parsed.revision
+    }
+    const carried = parsed.carried === true
+    return {
+      tail: {
+        lastAt,
+        preview: parsed.preview,
+        ...(lastBotAt !== undefined ? { lastBotAt } : {}),
+        ...(latestTurn !== undefined ? { latestTurn } : {}),
+        ...(carried ? { carried: true } : {}),
+      },
+      revision,
+    }
+  }
+  const readSavedTailSync = (botId, expectedSessionId) => {
+    const path = safeTailFile(botId)
+    if (path === undefined) return undefined
+    try {
+      const raw = readFileSync(path, 'utf8')
+      return parseSavedTail(raw, expectedSessionId)
+    } catch {
+      return undefined
+    }
+  }
+  const verifyHydratedTail = (sessionId, savedRevision) => {
+    if (verifiedTails.has(sessionId) || fillingTails.has(sessionId)) return
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return
+    verifiedTails.add(sessionId)
+    void sessionRevisionOf(sessionId).then((currentRevision) => {
+      if (tailsDisposed || disposed || fillingTails.has(sessionId)) return
+      const botId = ownChatBotOf(sessionId)
+      if (botId === undefined || deletingBots.has(botId)) return
+      if (currentRevision !== undefined && currentRevision !== savedRevision) {
+        void fillTail(sessionId, { replaceStale: true })
+      }
+    })
+  }
+  const hydrateSavedTail = (sessionId) => {
+    if (tailDir === undefined || tailsDisposed || disposed) return undefined
+    const botId = ownChatBotOf(sessionId)
+    if (botId === undefined || deletingBots.has(botId)) return undefined
+    const saved = readSavedTailSync(botId, sessionId)
+    if (saved === undefined) return undefined
+    tails.set(sessionId, saved.tail)
+    incompleteTails.delete(sessionId)
+    incompleteRetryAt.delete(sessionId)
+    verifyHydratedTail(sessionId, saved.revision)
+    return saved.tail
+  }
+  const captureTailLease = () => {
+    if (typeof rt.teamWriteLease === 'function') return rt.teamWriteLease()
+    return readOnly() ? undefined : true
+  }
+  const assertTailWriteAllowed = (lease, botId, sessionId, seq, { allowDeleting = false } = {}) => {
+    if (tailsDisposed) throw Object.assign(new Error(`chat tail writer stopped for ${botId}`), { code: 'ELOCKLOST' })
+    if (typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(lease, `tail:${botId}`)
+    } else if (readOnly()) {
+      throw Object.assign(new Error(`This host cannot write the Bot team (tail:${botId})`), { code: 'bot/read-only' })
+    }
+    if (!allowDeleting) {
+      if (deletingBots.has(botId) || rt.botOf?.(botId) === undefined || rt.chatOf?.(botId) !== sessionId || tailWriteSeq.get(botId) !== seq) {
+        throw Object.assign(new Error(`stale chat tail write for ${botId}`), { code: 'ETAILSTALE' })
+      }
+    }
+  }
+  const isExpectedTailAbort = error => error?.code === 'ETAILSTALE' || error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only'
+  const persistTail = (botId, sessionId, tail, { revision, flushSession } = {}) => {
+    const target = safeTailFile(botId)
+    if (target === undefined || tail === null || tail === undefined) return
+    if (!tailsAcceptingWrites || tailsDisposed || deletingBots.has(botId) || rt.botOf?.(botId) === undefined || rt.chatOf?.(botId) !== sessionId) return
+    const lease = captureTailLease()
+    if (lease === undefined) return
+    const seq = (tailWriteSeq.get(botId) ?? 0) + 1
+    tailWriteSeq.set(botId, seq)
+    const snapshot = {
+      session: sessionId,
+      lastAt: tail.lastAt,
+      preview: tail.preview,
+      ...(tail.lastBotAt !== undefined ? { lastBotAt: tail.lastBotAt } : {}),
+      ...(tail.latestTurn !== undefined ? { latestTurn: tail.latestTurn } : {}),
+      ...(tail.carried === true ? { carried: true } : {}),
+    }
+    pendingTailSnapshots.set(botId, { lease, sessionId, seq, target, snapshot, revision })
+    const prevQueue = tailWrites.get(botId) ?? Promise.resolve()
+    const run = prevQueue.then(async () => {
+      const checkCommit = () => assertTailWriteAllowed(lease, botId, sessionId, seq)
+      checkCommit()
+      if (flushSession !== undefined && typeof ctx.sessions?.flush === 'function') {
+        await ctx.sessions.flush(flushSession).catch(() => {})
+        checkCommit()
+      }
+      const resolvedRevision = revision ?? await sessionRevisionOf(sessionId)
+      checkCommit()
+      const payload = JSON.stringify({
+        ...snapshot,
+        ...(resolvedRevision !== undefined ? { revision: resolvedRevision } : {}),
+      })
+      const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      try {
+        await mkdir(tailDir, { recursive: true })
+        checkCommit()
+        await writeFile(temp, payload, 'utf8')
+        await replaceFile(temp, target, checkCommit, { sync: true })
+      } catch (error) {
+        await unlink(temp).catch(() => {})
+        if (!tailsDisposed && !isExpectedTailAbort(error)) {
+          rt.warn('ds-bot: chat tail for %s not saved: %s', botId, error)
+        }
+      } finally {
+        if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+      }
+    })
+    const settled = run.catch(() => {})
+    tailWrites.set(botId, settled)
+    void settled.finally(() => {
+      if (tailWrites.get(botId) === settled) tailWrites.delete(botId)
+    })
+  }
+  function migrateOwnChatTail(botId, oldSessionId, freshId, snapshot) {
+    if (botId === undefined || freshId === undefined || tailsDisposed || disposed || deletingBots.has(botId)) return
+    if (rt.chatOf?.(botId) !== freshId) return
+    const source = (snapshot !== undefined && snapshot !== null ? snapshot : tails.get(oldSessionId))
+      ?? (oldSessionId !== undefined ? readSavedTailSync(botId, oldSessionId)?.tail : undefined)
+    if (source === null || source === undefined) return
+    // Carry preview and timestamps onto the fresh part, never latestTurn: the new Session's turns start at 1.
+    // Mark `carried: true` so a post-switch revision bump from route/handoff metadata does not wipe the preview.
+    const carried = {
+      lastAt: source.lastAt,
+      preview: source.preview,
+      ...(source.lastBotAt !== undefined ? { lastBotAt: source.lastBotAt } : {}),
+      carried: true,
+    }
+    const existing = tails.get(freshId)
+    const merged = mergeTail(existing, carried)
+    tails.set(freshId, merged)
+    incompleteTails.delete(freshId)
+    incompleteRetryAt.delete(freshId)
+    cappedTails.delete(freshId)
+    persistTail(botId, freshId, merged)
+  }
+  const removeTailArtifacts = async (botId, lease) => {
+    const path = safeTailFile(botId)
+    if (path === undefined || lease === undefined) return
+    assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
+    rmSync(path, { force: true })
+    const prefix = `${botId}.json.`
+    const entries = await readdir(tailDir).catch(() => [])
+    for (const name of entries) {
+      if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue
+      assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
+      try { unlinkSync(join(tailDir, name)) } catch { /* best-effort orphan sweep */ }
+    }
+  }
+  const dropBotTail = async (botId) => {
+    // Capture the write lease BEFORE awaiting any queued writes so a lock takeover
+    // while draining cannot delete files written by the new owner.
+    const lease = captureTailLease()
+    // Keep botId marked as deleting for the rest of this runtime's lifetime: roster.js
+    // still stops turns and releases sessions after delete hooks return, so late events
+    // must never recreate the deleted Bot's plaintext preview file.
+    deletingBots.add(botId)
+    pendingTailSnapshots.delete(botId)
+    tailWriteSeq.set(botId, (tailWriteSeq.get(botId) ?? 0) + 1)
+    const bot = rt.botOf?.(botId)
+    const ids = new Set([
+      botId,
+      rt.chatOf?.(botId),
+      ...(bot?.segments ?? []).map(seg => seg?.sessionId),
+    ].filter(Boolean))
+    for (const id of ids) clearTailState(id)
+    const pending = tailWrites.get(botId)
+    if (pending !== undefined) await pending
+    if (lease === undefined) return
+    try {
+      await removeTailArtifacts(botId, lease)
+    } catch (error) {
+      if (!tailsDisposed && !isExpectedTailAbort(error)) {
+        rt.warn('ds-bot: chat tail for %s not removed: %s', botId, error)
+      }
+    }
+  }
+  rt.onBotDelete?.(dropBotTail)
+  const offTailAdopted = rt.onAdopted?.(() => {
+    tails.clear()
+    fillingTails.clear()
+    staleLiveOverlays.clear()
+    staleRefreshPending.clear()
+    pendingPresentedTail.clear()
+    incompleteTails.clear()
+    incompleteRetryAt.clear()
+    cappedTails.clear()
+    verifiedTails.clear()
+    pendingTailTurns.clear()
+  })
+  const flushPendingTailsSync = () => {
+    for (const [botId, entry] of [...pendingTailSnapshots.entries()]) {
+      pendingTailSnapshots.delete(botId)
+      try {
+        assertTailWriteAllowed(entry.lease, botId, entry.sessionId, entry.seq)
+      } catch {
+        continue
+      }
+      // Supersede the queued async write so it skips once resumed.
+      tailWriteSeq.set(botId, entry.seq + 1)
+      const temp = `${entry.target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      try {
+        mkdirSync(tailDir, { recursive: true })
+        writeFileSync(temp, JSON.stringify({
+          ...entry.snapshot,
+          ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
+        }), 'utf8')
+        assertTailWriteAllowed(entry.lease, botId, entry.sessionId, entry.seq + 1)
+        replaceFileSync(temp, entry.target)
+      } catch {
+        try { unlinkSync(temp) } catch { /* ignore */ }
+      }
+    }
+  }
+  function disposeChatTails() {
+    // Stop accepting new tail writes and synchronously commit any queued snapshots
+    // before store.js flips `stopped = true` during parallel Cordis disposal.
+    tailsAcceptingWrites = false
+    offTailAdopted?.()
+    flushPendingTailsSync()
+    return Promise.allSettled([...tailWrites.values()]).finally(() => {
+      tailsDisposed = true
+      deletingBots.clear()
+    })
+  }
   const projectionLatestTurn = async (sessionId) => {
     let latest
     const liveSession = ctx.get?.('agents')?.get?.(sessionId)?.session ?? ctx.get?.('sessions')?.get?.(sessionId)
@@ -7622,22 +8063,35 @@ export function install(rt) {
     const prev = tails.get(sessionId)
     const lastBotAt = isBotReplyItem(item) ? (item.time ?? 0) : prev?.lastBotAt
     const latestTurn = maxTurn(prev?.latestTurn, positiveTurn(item.turn))
-    tails.set(sessionId, {
+    const next = {
       lastAt: item.time ?? 0,
       preview: previewText(item),
       ...(lastBotAt !== undefined ? { lastBotAt } : {}),
       ...(latestTurn !== undefined ? { latestTurn } : {}),
-    })
+    }
+    tails.set(sessionId, next)
+    return next
   }
-  const fillTail = async sessionId => {
-    // Newest page back until both a previewable row and the latest turn number are known;
+  const fillTail = async (sessionId, { replaceStale = false } = {}) => {
+    // Walk newest pages back until both a previewable row and the latest turn number are known;
     // chats almost always find both on page one, and a long tool turn that splits across
     // the 60-event boundary keeps walking until it recovers its turn number.
+    const runToken = Symbol('fillTail')
+    fillingTails.set(sessionId, runToken)
+    if (replaceStale) {
+      staleRefreshPending.add(sessionId)
+      staleLiveOverlays.set(sessionId, { runToken })
+    }
+    const prevAtStart = tails.get(sessionId)
     try {
       const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      const revisionBeforeRead = typeof serviceOf(ctx, 'sessionPersistence')?.stat === 'function'
+        ? await sessionRevisionOf(sessionId)
+        : undefined
       let beforeSeq
       let latest
       let lastBotAt
+      let hasMoreRemaining = false
       let latestTurn = await projectionLatestTurn(sessionId)
       for (let pages = 0; pages < 10; pages += 1) {
         const page = await ctx.sessionController.page({
@@ -7662,42 +8116,192 @@ export function install(rt) {
             if (botRow !== undefined) lastBotAt = botRow.time ?? 0
           }
         }
+        hasMoreRemaining = Boolean(page.hasMore) && events.length > 0
         if (latest !== undefined && latestTurn !== undefined) break
-        if (!page.hasMore || events.length === 0) break
+        if (!hasMoreRemaining) break
         beforeSeq = events[0]?.seq
       }
+      if (fillingTails.get(sessionId) !== runToken) return
       const prev = tails.get(sessionId)
-      const mergedTurn = maxTurn(prev?.latestTurn, latestTurn)
-      const usePrev = prev !== null && prev !== undefined && (latest === undefined || prev.lastAt > latest.lastAt)
-      const base = usePrev ? { lastAt: prev.lastAt, preview: prev.preview } : (latest ?? { lastAt: 0, preview: '' })
-      const mergedBotAt = prev?.lastBotAt !== undefined && lastBotAt !== undefined
-        ? Math.max(prev.lastBotAt, lastBotAt)
-        : (prev?.lastBotAt ?? lastBotAt)
-      tails.set(sessionId, {
-        ...base,
-        ...(mergedBotAt !== undefined ? { lastBotAt: mergedBotAt } : {}),
-        ...(mergedTurn !== undefined ? { latestTurn: mergedTurn } : {}),
-      })
-      if (base.lastAt > 0 || base.preview !== '' || mergedTurn !== undefined) rt.notifyLive?.()
+      const bufferedTurn = pendingTailTurns.get(sessionId)
+      pendingTailTurns.delete(sessionId)
+      const overlay = replaceStale && staleLiveOverlays.get(sessionId)?.runToken === runToken
+        ? staleLiveOverlays.get(sessionId)
+        : undefined
+      if (replaceStale && staleLiveOverlays.get(sessionId)?.runToken === runToken) staleLiveOverlays.delete(sessionId)
+      if (prev === undefined) return
+      const incomingTurn = maxTurn(latestTurn, bufferedTurn)
+      const preserveCarried = replaceStale
+        && latest === undefined
+        && !hasMoreRemaining
+        && prevAtStart !== null
+        && prevAtStart !== undefined
+        && prevAtStart.carried === true
+      const incoming = preserveCarried
+        ? {
+            lastAt: prevAtStart.lastAt,
+            preview: prevAtStart.preview,
+            ...(prevAtStart.lastBotAt !== undefined ? { lastBotAt: prevAtStart.lastBotAt } : {}),
+            ...(incomingTurn !== undefined ? { latestTurn: incomingTurn } : {}),
+            carried: true,
+          }
+        : {
+            ...(latest ?? { lastAt: 0, preview: '' }),
+            ...(lastBotAt !== undefined ? { lastBotAt } : {}),
+            ...(incomingTurn !== undefined ? { latestTurn: incomingTurn } : {}),
+          }
+      // On a revision-mismatch refresh, never inherit stale lastBotAt/latestTurn from `prevAtStart`;
+      // overlay only the live events that arrived *during* this refresh onto the fresh log scan.
+      let merged
+      let concurrentLiveUpdate = false
+      if (replaceStale) {
+        const overlayHasPreview = overlay?.lastAt !== undefined && overlay?.preview !== undefined
+        const overlayHasData = overlayHasPreview || overlay?.lastBotAt !== undefined || overlay?.latestTurn !== undefined
+        concurrentLiveUpdate = overlayHasData
+        if (overlayHasData) {
+          const base = overlayHasPreview && overlay.lastAt > incoming.lastAt
+            ? { lastAt: overlay.lastAt, preview: overlay.preview }
+            : { lastAt: incoming.lastAt, preview: incoming.preview }
+          const mergedBotAt = maxNumber(overlay.lastBotAt, incoming.lastBotAt)
+          const mergedTurn = maxTurn(overlay.latestTurn, incoming.latestTurn)
+          const carried = !overlayHasPreview && incoming.carried === true
+          merged = {
+            ...base,
+            ...(mergedBotAt !== undefined ? { lastBotAt: mergedBotAt } : {}),
+            ...(mergedTurn !== undefined ? { latestTurn: mergedTurn } : {}),
+            ...(carried ? { carried: true } : {}),
+          }
+        } else {
+          merged = incoming
+        }
+      } else {
+        concurrentLiveUpdate = prev !== prevAtStart
+        merged = mergeTail(prev, incoming)
+      }
+      tails.set(sessionId, merged)
+      // Only persist when we either found a previewable row or reached the start of the
+      // Session. A 10-page cap stop with remaining history is stored in `cappedTails` so
+      // we avoid persisting an unconfirmed empty tail without self-retrying every chatTail().
+      const exhaustedWithoutPreview = latest === undefined && hasMoreRemaining
+      incompleteTails.delete(sessionId)
+      staleRefreshPending.delete(sessionId)
+      incompleteRetryAt.delete(sessionId)
+      if (exhaustedWithoutPreview) {
+        cappedTails.add(sessionId)
+      } else {
+        cappedTails.delete(sessionId)
+        verifiedTails.add(sessionId)
+        const currentBotId = ownChatBotOf(sessionId)
+        if (currentBotId !== undefined) {
+          persistTail(currentBotId, sessionId, merged, {
+            revision: concurrentLiveUpdate ? undefined : revisionBeforeRead,
+          })
+        }
+      }
+      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.()
     } catch {
-      if (tails.get(sessionId) === null) tails.delete(sessionId)
+      if (fillingTails.get(sessionId) !== runToken) return
+      pendingTailTurns.delete(sessionId)
+      if (staleLiveOverlays.get(sessionId)?.runToken === runToken) staleLiveOverlays.delete(sessionId)
+      if (tails.get(sessionId) === null) {
+        tails.delete(sessionId)
+      } else if (tails.has(sessionId)) {
+        // Keep current preview in memory for display, block persisting unverified/partial data,
+        // and schedule a retry after cooldown (preserving `replaceStale` if this was a revision refresh).
+        if (replaceStale) staleRefreshPending.add(sessionId)
+        else incompleteTails.add(sessionId)
+        incompleteRetryAt.set(sessionId, Date.now() + INCOMPLETE_TAIL_RETRY_COOLDOWN_MS)
+      }
+    } finally {
+      if (fillingTails.get(sessionId) === runToken) fillingTails.delete(sessionId)
     }
   }
   rt.chatTail = sessionId => {
-    if (!tails.has(sessionId)) { tails.set(sessionId, null); void fillTail(sessionId); return undefined }
+    const botId = ownChatBotOf(sessionId)
+    if (botId !== undefined && deletingBots.has(botId)) return undefined
+    if (!tails.has(sessionId)) {
+      const saved = hydrateSavedTail(sessionId)
+      if (saved !== undefined) return saved
+      tails.set(sessionId, null)
+      void fillTail(sessionId)
+      return undefined
+    }
+    if ((incompleteTails.has(sessionId) || staleRefreshPending.has(sessionId)) && !fillingTails.has(sessionId)) {
+      const nextTry = incompleteRetryAt.get(sessionId) ?? 0
+      if (Date.now() >= nextTry) void fillTail(sessionId, { replaceStale: staleRefreshPending.has(sessionId) })
+    }
     return tails.get(sessionId) ?? undefined
   }
   ctx.on('session/event', (session, event) => {
-    if (!tails.has(session.id)) return
+    const tracked = tails.has(session.id)
+    const botId = ownChatBotOf(session.id)
+    if (!tracked && botId === undefined) return
+    if (botId !== undefined && deletingBots.has(botId)) return
     try {
       const eventTurn = positiveTurn(event?.data?.turn)
-      if (eventTurn !== undefined) {
-        const prev = tails.get(session.id)
-        if (prev !== null) {
-          tails.set(session.id, { ...prev, latestTurn: maxTurn(prev?.latestTurn, eventTurn) })
+      const items = displayItems(session.id, [event], session).filter(item => PREVIEWABLE.has(item.kind))
+      const isTurnEnd = event?.type === 'turn/end'
+      const isPresented = event?.type === 'deliverables/presented' && Array.isArray(event?.data?.files) && event.data.files.length > 0
+      if (!tracked) {
+        if (eventTurn === undefined && items.length === 0 && !isTurnEnd && !isPresented) return
+        if (hydrateSavedTail(session.id) === undefined) {
+          tails.set(session.id, null)
+          void fillTail(session.id)
         }
       }
-      for (const item of displayItems(session.id, [event], session)) if (PREVIEWABLE.has(item.kind)) applyTail(session.id, item)
+      if (isPresented && items.length === 0) pendingPresentedTail.add(session.id)
+      const overlay = staleLiveOverlays.get(session.id)
+      let changed = false
+      if (eventTurn !== undefined) {
+        if (overlay !== undefined) overlay.latestTurn = maxTurn(overlay.latestTurn, eventTurn)
+        const prev = tails.get(session.id)
+        if (prev === null) {
+          pendingTailTurns.set(session.id, maxTurn(pendingTailTurns.get(session.id), eventTurn))
+        } else if (prev !== undefined) {
+          const nextTurn = maxTurn(prev.latestTurn, eventTurn)
+          if (nextTurn !== prev.latestTurn) {
+            tails.set(session.id, { ...prev, latestTurn: nextTurn })
+            changed = true
+          }
+        }
+      }
+      for (const item of items) {
+        if (overlay !== undefined) {
+          overlay.lastAt = item.time ?? 0
+          overlay.preview = previewText(item)
+          if (isBotReplyItem(item)) overlay.lastBotAt = item.time ?? 0
+          const itemTurn = positiveTurn(item.turn)
+          if (itemTurn !== undefined) overlay.latestTurn = maxTurn(overlay.latestTurn, itemTurn)
+        }
+        applyTail(session.id, item)
+        if (isBotReplyItem(item)) {
+          cappedTails.delete(session.id)
+          pendingPresentedTail.delete(session.id)
+        }
+        changed = true
+      }
+      // If the turn delivered files without a visible text reply (e.g. files-only `[PASS]`),
+      // live per-event displayItems cannot pair the delivery with the stripped reply; flush
+      // and reconcile from the session page on `turn/end` instead of pinning the old preview.
+      if (isTurnEnd && pendingPresentedTail.delete(session.id)) {
+        if (botId !== undefined && !deletingBots.has(botId)) {
+          void (async () => {
+            if (typeof ctx.sessions?.flush === 'function') await ctx.sessions.flush(session).catch(() => {})
+            if (tailsDisposed || disposed || deletingBots.has(botId) || rt.chatOf?.(botId) !== session.id) return
+            if (!tails.has(session.id)) tails.set(session.id, null)
+            await fillTail(session.id, { replaceStale: true })
+          })()
+        }
+        return
+      }
+      // On `turn/end`, refresh the persisted revision after the session log flushes so
+      // non-previewable trailing events (`step/end`, `turn/end`) do not cause revision drift on restart.
+      if ((changed || isTurnEnd) && botId !== undefined && !fillingTails.has(session.id) && !incompleteTails.has(session.id) && !staleRefreshPending.has(session.id) && !cappedTails.has(session.id)) {
+        const current = tails.get(session.id)
+        if (current !== null && current !== undefined) {
+          persistTail(botId, session.id, current, isTurnEnd ? { flushSession: session } : {})
+        }
+      }
     } catch { /* a tail miss must never take out the other listeners */ }
   })
 
@@ -7826,9 +8430,8 @@ export function install(rt) {
     const isLocal = capabilities.isLocal
     // Capture the parent session's last event seq before async creation/routing so a
     // non-forked inherited ref stays pinned strictly to branch time.
-    const sourceSessionAtBranch = ctx.get?.('agents')?.get(fromSessionId)?.session
-      ?? ctx.get?.('sessions')?.get(fromSessionId)
-      ?? ctx.sessions?.get?.(fromSessionId)
+    const sourceSessionAtBranch = serviceOf(ctx, 'agents')?.get?.(fromSessionId)?.session
+      ?? serviceOf(ctx, 'sessions')?.get?.(fromSessionId)
     const branchThroughSeq = Number.isInteger(throughSeq) ? throughSeq : (() => {
       if (sourceSessionAtBranch === undefined || sourceSessionAtBranch === null) return undefined
       const seq = sourceSessionAtBranch.seq
@@ -8067,7 +8670,7 @@ export function install(rt) {
     inFlightRouteEpoch.delete(sessionId)
     handoffClaimedTargets.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)
-    tails.delete(sessionId)
+    clearTailState(sessionId)
     clearTimeout(engineWakes.get(sessionId))
     engineWakes.delete(sessionId)
     return rt.closeLocalAgentSession?.(sessionId, 'session unloaded')
@@ -8094,7 +8697,7 @@ export function install(rt) {
     rescued.delete(sessionId)
     toolHistoryRecovered.delete(sessionId)
     freshParts.delete(sessionId)
-    tails.delete(sessionId)
+    clearTailState(sessionId)
     noteFailures.delete(sessionId)
     roomRetry.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)
@@ -8643,10 +9246,12 @@ export function install(rt) {
     return { roomId: room.id, explicit, switched, alreadyClean, skipped }
   }
 
-  // Replaces a Bot's foreground Session when it is gone from the Session library (#1929).
-  // Runs only when resolving the current Session fails with a missing-session error; if
-  // the Session is actually available again, clears any stale `sessionMissing` marker
-  // and keeps the Bot's continuous conversation intact.
+  // Replaces a Bot's foreground Session when it is gone from the Session library (#1929)
+  // or unreadable due to a corrupt v4 log (#3093). Runs only when resolving the current
+  // Session fails with a missing-session or corrupt-session error; if the Session is
+  // actually available again, clears any stale `sessionMissing` / quarantine marker and
+  // keeps the Bot's continuous conversation intact. Never mutates or deletes the raw
+  // corrupt log file on disk.
   const recoveringMissing = new Map()
   async function recoverMissingSession(botId) {
     await rt.load()
@@ -8658,11 +9263,13 @@ export function install(rt) {
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
+      let sourceCorrupt = false
       try {
         await rt.resolveAgent(lostId)
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
         }
+        rt.clearCorruptSession?.(lostId)
         if (bot.sessionMissing === lostId) {
           delete bot.sessionMissing
           if (!readOnly()) await rt.save()
@@ -8673,7 +9280,10 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       } catch (error) {
-        if (!isMissingSessionError(error)) throw error
+        sourceCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+          || isCorruptSessionError(error)
+          || rt.isCorruptSessionError?.(error) === true
+        if (!isMissingSessionError(error) && !sourceCorrupt) throw error
       }
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
@@ -8700,10 +9310,24 @@ export function install(rt) {
         delete bot.failures[lostId]
         if (Object.keys(bot.failures).length === 0) delete bot.failures
       }
+      if (bot.blocked?.roomId === undefined && bot.blocked?.sessionId === lostId) {
+        if (bot.blocked.code === PART_SWITCH_FAILED_CODE
+          && hasPendingPartSwitch(bot.id, undefined, { excludeSessionId: lostId })) {
+          const { sessionId: _retired, ...rest } = bot.blocked
+          bot.blocked = rest
+        } else {
+          delete bot.blocked
+        }
+      }
       // Record durable recovery lineage before dropping `lostId` from `chatOwners` and
       // before `rt.save()`, so an in-flight `flushSilentNotes(lostId)` cannot discard
       // buffered notes and a crash after `rt.save()` still resolves `lostId -> freshId`.
-      state.switching[lostId] = { botId: bot.id, missing: true, since: Date.now() }
+      state.switching[lostId] = {
+        botId: bot.id,
+        missing: true,
+        ...(sourceCorrupt ? { sourceCorrupt: true } : {}),
+        since: Date.now(),
+      }
       rt.chatOwners.set(freshId, bot.id)
       rt.chatOwners.delete(lostId)
       if (state.questions?.[lostId] !== undefined) {
@@ -8716,6 +9340,7 @@ export function install(rt) {
       }
       rt.renewMemory?.(lostId)
       await rt.closeLocalAgentSession?.(lostId)?.catch(error => rt.warn('ds-bot: the local agent of earlier part %s did not stop: %s', lostId, error))
+      const prevLostTail = tails.get(lostId)
       forgetSessionParts(lostId)
       rt.forgetSessionTurn?.(lostId)
       rt.forgetSessionModel?.(lostId)
@@ -8724,6 +9349,8 @@ export function install(rt) {
       // moving or removing silent notes from `lostId`, so a crash before `rt.save()`
       // never strands persisted silent notes under an unowned `freshId`.
       await rt.save({ required: true })
+      rt.clearCorruptSession?.(lostId)
+      migrateOwnChatTail(bot.id, lostId, freshId, prevLostTail)
       try {
         const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
         if (existingDb && !existingDb.readonly && !existingDb.isClosed?.()) {

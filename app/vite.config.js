@@ -165,6 +165,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['feedback.js', lazyTarget('feedback-lazy.js')],
   ['file-save.js', lazyTarget('file-save-lazy.js')],
   ['secret-card.js', lazyTarget('secret-card-lazy.js')],
+  ['session-recovery-card.js', lazyTarget('session-recovery-card-lazy.js')],
   ['computer.js', lazyTarget('computer-lazy.js')],
   ['questions.js', lazyTarget('questions-lazy.js')],
   ['learning-card.js', lazyTarget('learning-card-lazy.js')],
@@ -179,6 +180,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([
@@ -236,6 +238,7 @@ const EAGER_CSS_SPECS = [
   ['queue-dock.js', ['QUEUE_CSS']],
   ['text-annotation.js', ['ANNOTATION_CSS']],
   ['secret-card.js', ['SECRET_CSS']],
+  ['session-recovery-card.js', ['SESSION_RECOVERY_CSS']],
   ['connectors.js', ['CONNECTOR_CSS']],
   ['model-menu.js', ['MODEL_CSS']],
   ['folder-menu.js', ['FOLDER_CSS']],

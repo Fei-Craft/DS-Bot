@@ -2,22 +2,27 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
+import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { install as installModels } from '../src/host/models.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
+import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
 
 // A DSH with the official DeepSeek route, an account route, and the pi-ai adapter: its
 // directory offers catalog providers, and its settings take path writes the way DSH's
 // do, under a revision. Routes come and go with the pi-ai section.
-function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthropic: ['claude-a', 'claude-b'], moonshotai: ['kimi-k3'] }, resolveModelInfo } = {}) {
+function dsh({ keys = {}, readOnly = [], user = {}, base = {}, deepseekUser = {}, deepseekBase = { apiKeyEnv: 'DEEPSEEK_API_KEY' }, catalog = { anthropic: ['claude-a', 'claude-b'], moonshotai: ['kimi-k3'] }, resolveModelInfo, contextRuntime } = {}) {
   const store = { ...keys }
   const writes = []
   const listeners = new Map()
   let revision = 0
+  let dsRevision = 0
   let pi = { user: structuredClone(user), base: structuredClone(base) }
+  let ds = { user: structuredClone(deepseekUser), base: structuredClone(deepseekBase) }
   // DSH settings merge at the leaf level: a base-layer field the user layer
   // does not restate stays effective, and a user-layer field overrides it.
   const piValue = () => {
@@ -27,15 +32,29 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthr
     }
     return { providers }
   }
+  const dsValue = () => ({ ...ds.base, ...ds.user })
   const routes = () => Object.keys(piValue().providers)
   const services = {
     settings: {
       describe: () => [
-        { ns: 'llm-deepseek', revision: 0, value: { apiKeyEnv: 'DEEPSEEK_API_KEY' }, user: {}, base: { apiKeyEnv: 'DEEPSEEK_API_KEY' } },
+        { ns: 'llm-deepseek', revision: dsRevision, value: dsValue(), user: structuredClone(ds.user), base: structuredClone(ds.base) },
         { ns: 'llm-deepseek-account', revision: 0, value: {}, user: {}, base: {} },
         { ns: 'llm-pi-ai', revision, value: piValue(), user: structuredClone(pi.user), base: structuredClone(pi.base) },
       ],
       mutate: async (ns, ops, expected) => {
+        if (ns === 'llm-deepseek') {
+          if (expected !== dsRevision) throw new Error(`settings namespace "${ns}" changed since it was read`)
+          const next = structuredClone(ds.user)
+          for (const op of ops) {
+            const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+            if (op.op === 'set') parent[op.path.at(-1)] = op.value
+            else delete parent[op.path.at(-1)]
+          }
+          writes.push([ns, ops])
+          ds = { ...ds, user: next }
+          dsRevision += 1
+          return
+        }
         if (expected !== revision) throw new Error(`settings namespace "${ns}" changed since it was read`)
         const next = structuredClone(pi.user)
         for (const op of ops) {
@@ -80,7 +99,7 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, catalog = { anthr
       ...(resolveModelInfo ? { resolveModelInfo } : {}),
     },
   }
-  const rt = { ctx, state: { bots: {} } }
+  const rt = { ctx, state: { bots: {} }, ...(contextRuntime ? { contextRuntime } : {}) }
   installModels(rt)
   install(rt)
   return { rt, store, writes, listeners, discovered }
@@ -1922,4 +1941,374 @@ test('built-in preset routes satisfy real dsh-llm-pi-ai resolution and emit expe
   assert.equal(afterReset.compat?.thinkingFormat, 'zai')
   assert.equal(afterReset.compat?.supportsReasoningEffort, true)
   assert.deepEqual(afterReset.models.find(m => m.id === 'glm-4.7')?.compat, { supportsReasoningEffort: false })
+})
+
+test('every built-in preset model satisfies real dsh-compaction-basic budget on model switch', async (t) => {
+  const builtProfiles = {}
+  for (const preset of builtinPresets()) {
+    if (!Array.isArray(preset.models) || preset.models.length === 0) continue
+    const f = dsh()
+    f.rt.ctx.llm.discoverModels = async () => []
+    await f.rt.addProvider({ provider: preset.id, key: `key-${preset.id}` })
+    builtProfiles[preset.id] = f.writes[0][1][0].value
+  }
+  const root = new Context()
+  root.provide('tokenMeter', {
+    measure: () => ({ totalTokens: 100, nodes: [] }),
+    estimateMessage: message => TokenMeter.prototype.estimateMessage(message),
+  })
+  root.provide('sessions', { flush: async () => {} })
+  await root.plugin(LlmRuntime)
+  await root.plugin(PiAiPlugin, { providers: builtProfiles })
+  await root.plugin(BasicCompactionEngine)
+  await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
+  t.after(() => root.fiber.dispose())
+
+  const agent = {
+    options: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    session: {
+      id: 'preset-compaction-check',
+      seq: 0,
+      surface: { nodes: [], replaceGeneration: 0 },
+      requestHeader: () => ({ config: { provider: 'deepseek-official', model: 'deepseek-flash' } }),
+    },
+  }
+  const signal = new AbortController().signal
+  const failures = []
+  for (const [provider, profile] of Object.entries(builtProfiles)) {
+    for (const model of profile.models) {
+      try {
+        await root.waterfall('agent/request', { agent, signal }, () => ({ provider, model: model.id }))
+      } catch (error) {
+        failures.push(`${provider}/${model.id} (W=${model.contextWindow}, maxTokens=${model.maxTokens}): ${error?.code ?? ''} ${error?.message ?? error}`)
+      }
+    }
+  }
+  assert.deepEqual(failures, [])
+})
+
+test('maxTokensFitsWindow and sanitizeMaxTokens match compaction-basic budget boundaries', () => {
+  const { maxTokensFitsWindow, sanitizeMaxTokens } = providersHost
+  assert.equal(typeof maxTokensFitsWindow, 'function')
+  assert.equal(typeof sanitizeMaxTokens, 'function')
+  const invalidPairs = [
+    [1_048_576, 1_048_576],
+    [500_000, 500_000],
+    [256_000, 256_000],
+    [1_000_000, 1_048_576],
+    [undefined, 1_048_576],
+    [204_800, 131_072],
+    [128_000, 64_000],
+    [78_020, 1],
+    [32_000, 32_000],
+    [128_000, 0],
+    [128_000, -1],
+    [128_000, 1.5],
+    [128_000, undefined],
+  ]
+  for (const [w, m] of invalidPairs) {
+    assert.equal(maxTokensFitsWindow(w, m), false, `expected invalid: ${w}/${m}`)
+    assert.equal(sanitizeMaxTokens(w, m), undefined, `expected sanitized undefined: ${w}/${m}`)
+  }
+  const validPairs = [
+    [1_000_000, 393_216],
+    [128_000, 16_384],
+    [32_000, 4_096],
+    [64_000, 8_192],
+    [204_800, 65_536],
+    [undefined, 131_072],
+    [78_021, 1],
+    [78_019, 1_000],
+  ]
+  for (const [w, m] of validPairs) {
+    assert.equal(maxTokensFitsWindow(w, m), true, `expected valid: ${w}/${m}`)
+    assert.equal(sanitizeMaxTokens(w, m), m, `expected preserved: ${w}/${m}`)
+  }
+})
+
+test('discoverModels strips oversized maxTokens across pi-ai and deepseek listings while preserving valid entries', async () => {
+  const { rt } = dsh({ keys: { DEEPSEEK_API_KEY: 'sk-ds-test-1234' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'DEEPSEEK_API_KEY' ? { value: 'sk-ds-test-1234', source: 'file' } : undefined)
+  rt.ctx.llm.discoverModels = async () => [
+    { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'd-default-1m', maxTokens: 1_048_576 },
+    { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ]
+  const found = await rt.discoverModels({ baseURL: 'https://gw.example/v1', api: 'openai-completions', key: 'sk-gw' })
+  const byId = Object.fromEntries(found.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(byId[bad].maxTokens, undefined, `${bad} must drop oversized maxTokens`)
+  }
+  assert.equal(byId['ok-1m'].maxTokens, 393_216)
+  assert.equal(byId['ok-128k'].maxTokens, 16_384)
+  assert.equal(byId['ok-32k'].maxTokens, 4_096)
+
+  const dsFound = await rt.discoverModels(
+    { provider: 'deepseek-official', source: 'remote' },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({
+        data: [
+          { id: 'ds-dirty', capabilities: { context_window: 204_800, max_output_tokens: 131_072 } },
+          { id: 'ds-default-dirty', capabilities: { max_output_tokens: 1_048_576 } },
+          { id: 'ds-ok', capabilities: { context_window: 128_000, max_output_tokens: 16_384 } },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    },
+  )
+  assert.deepEqual(dsFound, [
+    { id: 'ds-dirty', contextWindow: 204_800 },
+    { id: 'ds-default-dirty' },
+    { id: 'ds-ok', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
+})
+
+test('addProvider sanitizes custom and discovered models and rejects explicit invalid maxTokens on manual edits', async () => {
+  const dirtyAndValid = [
+    { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'd-default-1m', maxTokens: 1_048_576 },
+    { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ]
+  const custom = dsh()
+  await custom.rt.addProvider({
+    custom: true,
+    provider: 'gw',
+    api: 'openai-completions',
+    baseURL: 'https://gw.example/v1',
+    models: dirtyAndValid,
+  })
+  const savedCustom = Object.fromEntries(custom.writes[0][1][0].value.models.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(savedCustom[bad].maxTokens, undefined, `custom ${bad} must strip oversized maxTokens`)
+  }
+  assert.equal(savedCustom['ok-1m'].maxTokens, 393_216)
+  assert.equal(savedCustom['ok-128k'].maxTokens, 16_384)
+  assert.equal(savedCustom['ok-32k'].maxTokens, 4_096)
+
+  const presetAuto = dsh()
+  presetAuto.rt.ctx.llm.discoverModels = async () => dirtyAndValid
+  await presetAuto.rt.addProvider({ provider: 'modelgo', key: 'mgk_clean' })
+  const savedPreset = Object.fromEntries(presetAuto.writes[0][1][0].value.models.map(m => [m.id, m]))
+  for (const bad of ['d-1m', 'd-500k', 'd-256k', 'd-default-1m', 'd-204k']) {
+    assert.equal(savedPreset[bad].maxTokens, undefined, `preset ${bad} must strip oversized maxTokens`)
+  }
+  assert.equal(savedPreset['ok-1m'].maxTokens, 393_216)
+  assert.equal(savedPreset['ok-128k'].maxTokens, 16_384)
+  assert.equal(savedPreset['ok-32k'].maxTokens, 4_096)
+
+  const cat = dsh({ catalog: { minimax: ['MiniMax-M2.7'] } })
+  cat.rt.ctx.llm.discoverModels = async () => [{ id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 }]
+  await assert.rejects(
+    cat.rt.addProvider({ provider: 'minimax', config: { modelOverrides: { 'MiniMax-M2.7': { maxTokens: 131_072 } } } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(cat.writes.length, 0)
+
+  const presetManual = dsh()
+  await assert.rejects(
+    presetManual.rt.addProvider({ provider: 'modelgo', key: 'mgk_bad', config: { models: [{ id: 'm', contextWindow: 204_800, maxTokens: 131_072 }] } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(presetManual.writes.length, 0)
+})
+
+test('saveProvider rejects explicit invalid maxTokens on models and modelOverrides while keeping valid entries', async () => {
+  const user = {
+    providers: {
+      relay: { api: 'openai-completions', baseURL: 'https://relay.example/v1', models: [{ id: 'a' }] },
+      minimax: { apiKeyEnv: 'MINIMAX_API_KEY' },
+      narrow: { api: 'openai-completions', baseURL: 'https://narrow.example/v1', defaultContextWindow: 204_800, models: [{ id: 'n' }] },
+    },
+  }
+  const { rt, writes } = dsh({ user, catalog: { minimax: ['MiniMax-M2.7'] } })
+  rt.ctx.llm.discoverModels = async (_ns, req) => (req?.provider === 'minimax'
+    ? [{ id: 'MiniMax-M2.7', contextWindow: 204_800, maxTokens: 131_072 }]
+    : [])
+  const relayDetail = await rt.providerDetail('relay')
+  writes.length = 0
+
+  for (const bad of [
+    { id: 'a', contextWindow: 1_048_576, maxTokens: 1_048_576 },
+    { id: 'a', contextWindow: 500_000, maxTokens: 500_000 },
+    { id: 'a', contextWindow: 256_000, maxTokens: 256_000 },
+    { id: 'a', maxTokens: 1_048_576 },
+    { id: 'a', contextWindow: 204_800, maxTokens: 131_072 },
+  ]) {
+    await assert.rejects(
+      rt.saveProvider({ provider: 'relay', revision: relayDetail.revision, patch: { models: [bad] } }),
+      err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+      `expected rejection for ${JSON.stringify(bad)}`,
+    )
+  }
+  assert.equal(writes.length, 0)
+
+  const mmDetail = await rt.providerDetail('minimax')
+  await assert.rejects(
+    rt.saveProvider({ provider: 'minimax', revision: mmDetail.revision, patch: { modelOverrides: { 'MiniMax-M2.7': { maxTokens: 131_072 } } } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  const narrowDetail = await rt.providerDetail('narrow')
+  await assert.rejects(
+    rt.saveProvider({ provider: 'narrow', revision: narrowDetail.revision, patch: { models: [{ id: 'n', maxTokens: 131_072 }] } }),
+    err => err?.code === 'bot/invalid' && /compaction budget/i.test(err.message),
+  )
+  assert.equal(writes.length, 0)
+
+  await rt.saveProvider({
+    provider: 'relay',
+    revision: relayDetail.revision,
+    patch: {
+      models: [
+        { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+        { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+        { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+      ],
+    },
+  })
+  assert.deepEqual(writes.at(-1)[1][0].value, [
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ])
+})
+
+test('saveProviderModels never resurrects stale dirty maxTokens and cleans incoming oversized values', async () => {
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [
+          { id: 'm-shrink', contextWindow: 1_000_000, maxTokens: 131_072 },
+          { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+        ],
+      },
+    },
+  }
+  const { rt, writes } = dsh({ user })
+  await rt.providersView()
+  const rev = rt.ctx.get('settings').describe().find(s => s.ns === 'llm-pi-ai').revision
+  await rt.ctx.get('settings').mutate('llm-pi-ai', [{
+    op: 'set',
+    path: ['providers', 'relay', 'models'],
+    value: [
+      { id: 'm-shrink', contextWindow: 1_000_000, maxTokens: 131_072 },
+      { id: 'm-dirty-saved', contextWindow: 1_048_576, maxTokens: 1_048_576, compat: { supportsStore: false } },
+      { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    ],
+  }], rev)
+  writes.length = 0
+
+  await rt.saveProviderModels({
+    provider: 'relay',
+    models: [
+      { id: 'm-shrink', contextWindow: 204_800 },
+      { id: 'm-dirty-saved', contextWindow: 1_048_576 },
+      { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+      { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+      { id: 'd-default-1m', maxTokens: 1_048_576 },
+      { id: 'ok-1m' },
+      { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+      { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+    ],
+  })
+  const saved = Object.fromEntries(writes.at(-1)[1][0].value.map(m => [m.id, m]))
+  assert.equal(saved['m-shrink'].maxTokens, undefined)
+  assert.equal(saved['m-dirty-saved'].maxTokens, undefined)
+  assert.deepEqual(saved['m-dirty-saved'].compat, { supportsStore: false })
+  assert.equal(saved['d-500k'].maxTokens, undefined)
+  assert.equal(saved['d-256k'].maxTokens, undefined)
+  assert.equal(saved['d-default-1m'].maxTokens, undefined)
+  assert.equal(saved['ok-1m'].maxTokens, 393_216)
+  assert.equal(saved['ok-128k'].maxTokens, 16_384)
+  assert.equal(saved['ok-32k'].maxTokens, 4_096)
+})
+
+test('boot-time repairRoutes self-heals oversized maxTokens idempotently across models, modelOverrides, and llm-deepseek', async () => {
+  let clearedWindows = 0
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
+        models: [
+          { id: 'd-1m', contextWindow: 1_048_576, maxTokens: 1_048_576, input: ['text', 'image'] },
+          { id: 'd-500k', contextWindow: 500_000, maxTokens: 500_000 },
+          { id: 'd-256k', contextWindow: 256_000, maxTokens: 256_000 },
+          { id: 'd-default-1m', maxTokens: 1_048_576 },
+          { id: 'd-204k', contextWindow: 204_800, maxTokens: 131_072 },
+          { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+          { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+          { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+        ],
+      },
+      minimax: {
+        apiKeyEnv: 'MINIMAX_API_KEY',
+        modelOverrides: {
+          'MiniMax-M2.7': { maxTokens: 131_072 },
+          'MiniMax-M2.7-highspeed': { contextWindow: 204_800, maxTokens: 131_072 },
+          'MiniMax-M3': { maxTokens: 393_216 },
+        },
+      },
+    },
+  }
+  const deepseekUser = {
+    models: [
+      { id: 'deepseek-dirty', contextWindow: 128_000, maxTokens: 128_000 },
+      { id: 'deepseek-ok', contextWindow: 128_000, maxTokens: 16_384 },
+    ],
+  }
+  const { rt, writes } = dsh({
+    user,
+    deepseekUser,
+    catalog: { minimax: ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M3'] },
+    contextRuntime: { clearWindowCache: () => { clearedWindows += 1 } },
+  })
+  rt.ctx.llm.discoverModels = async (_ns, req) => (req?.provider === 'minimax'
+    ? [
+        { id: 'MiniMax-M2.7', contextWindow: 204_800 },
+        { id: 'MiniMax-M2.7-highspeed', contextWindow: 204_800 },
+        { id: 'MiniMax-M3', contextWindow: 1_000_000 },
+      ]
+    : [])
+
+  await rt.providersView()
+  assert.ok(clearedWindows >= 1, 'boot repair clears cached context windows')
+  const sections = rt.ctx.get('settings').describe()
+  const piUser = sections.find(s => s.ns === 'llm-pi-ai').user.providers
+  assert.deepEqual(piUser.relay.models, [
+    { id: 'd-1m', contextWindow: 1_048_576, input: ['text', 'image'] },
+    { id: 'd-500k', contextWindow: 500_000 },
+    { id: 'd-256k', contextWindow: 256_000 },
+    { id: 'd-default-1m' },
+    { id: 'd-204k', contextWindow: 204_800 },
+    { id: 'ok-1m', contextWindow: 1_000_000, maxTokens: 393_216 },
+    { id: 'ok-128k', contextWindow: 128_000, maxTokens: 16_384 },
+    { id: 'ok-32k', contextWindow: 32_000, maxTokens: 4_096 },
+  ])
+  assert.deepEqual(piUser.minimax.modelOverrides, {
+    'MiniMax-M2.7-highspeed': { contextWindow: 204_800 },
+    'MiniMax-M3': { maxTokens: 393_216 },
+  })
+  assert.deepEqual(sections.find(s => s.ns === 'llm-deepseek').user.models, [
+    { id: 'deepseek-dirty', contextWindow: 128_000 },
+    { id: 'deepseek-ok', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
+
+  writes.length = 0
+  const beforeSecond = clearedWindows
+  await rt.providersView()
+  assert.deepEqual(writes, [])
+  assert.equal(clearedWindows, beforeSecond)
 })

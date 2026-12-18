@@ -1747,6 +1747,12 @@ export function install(rt) {
         },
       },
       error: { code: 'work/abandoned', message: reason, abandoned: true },
+      // #3975-R3/P1-1: 'gone' means this work's TARGET no longer exists. When the target is
+      // the Bot itself — either a plain bot work (SQL NULL maps to `null`, never undefined)
+      // or a room work whose owner is ALSO off the roster (a gone room alone still has live
+      // members who must receive their re-anchored reports) — its zombie report rows must
+      // never be re-anchored onto a dead roster entry's foreground.
+      ...(reason === 'gone' && (work.roomId == null || rt.botOf?.(work.botId) === undefined) && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
     })
     if (res.settled) void rt.abortWorkExecution?.(work, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
     const woke = res.wokenParents?.length > 0 || res.wokenAskers?.length > 0
@@ -2073,7 +2079,7 @@ export function install(rt) {
     for (const work of active) {
       if (work.originKind === 'request_dedup') continue
       if (work.kind !== 'foreground') waiting.push(askedBy(work.workId))
-      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false })
+      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false, deletingBotId: botId })
     }
     const outgoingCalls = rt.coordDb.listCalls({ status: 'open', limit: 500 })
       .filter(call => call.callerBotId === botId && call.calleeBotId !== botId)

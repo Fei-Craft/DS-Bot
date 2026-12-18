@@ -24,6 +24,7 @@ import { absoluteLinks } from './links.js'
 import { splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
+import { serviceOf } from './services.js'
 import { splitRef, unquote } from './text.js'
 import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
@@ -3387,7 +3388,7 @@ export function install(rt) {
     return next()
   })
 
-  const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
+  const systemPrompt = serviceOf(ctx, 'systemPrompt')
   const assemblyOverrides = new WeakMap()
   const canAssignProp = (obj, prop) => {
     let cur = obj
