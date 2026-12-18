@@ -1195,7 +1195,10 @@ export class AccountManager {
         if (cleanupError !== null) {
           this.deps.warn?.('ds-bot: account invalidation failed: %s', cleanupError)
           if (run.releaseHold !== undefined) {
-            this.deferRelease(run.route, run.releaseHold)
+            this.deferRelease(run.route, run.releaseHold, {
+              expectedConfigFingerprint: run.configFingerprint,
+              expectedStateEpoch: run.stateEpoch,
+            })
             run.releaseHold = undefined
           }
           this.finishRun(run, { state: 'failed', error: `${run.spec.name} signed in, but its session cleanup could not be saved; retry the login` })
@@ -1285,8 +1288,9 @@ export class AccountManager {
     const pending = this.pendingReleases.get(route)
     if (pending !== undefined) {
       this.pendingReleases.delete(route)
-      for (const release of pending) {
-        try { release() } catch {}
+      for (const entry of pending) {
+        const fn = typeof entry === 'function' ? entry : entry?.release
+        try { fn?.() } catch {}
       }
     }
   }
@@ -1297,14 +1301,18 @@ export class AccountManager {
   // successful invalidation of the route releases every parked hold. Until
   // then the route stays closed to new model sessions: failing closed, not
   // deadlocked — the next login or logout attempt is the retry path.
-  deferRelease(route, release) {
+  deferRelease(route, release, meta = {}) {
     if (typeof release !== 'function') return
     let pending = this.pendingReleases.get(route)
     if (pending === undefined) {
       pending = []
       this.pendingReleases.set(route, pending)
     }
-    pending.push(release)
+    pending.push({
+      release,
+      expectedConfigFingerprint: meta.expectedConfigFingerprint,
+      expectedStateEpoch: meta.expectedStateEpoch,
+    })
     this.deps.onRouteParked?.(route)
   }
 
@@ -1321,8 +1329,29 @@ export class AccountManager {
   // mutation then, because the memory/disk baseline the mutation rolls back
   // to is only trustworthy once the heal landed.
   async healRoute(route) {
-    if (!this.pendingReleases.has(route)) return 'nothing'
-    await this.invalidateIdentity(route, {})
+    const pending = this.pendingReleases.get(route)
+    if (pending === undefined || pending.length === 0) return 'nothing'
+    const currentSpec = await this.specForRoute(route).catch(() => undefined)
+    const currentFp = currentSpec !== undefined ? this.fingerprintOf(currentSpec) : undefined
+    const currentEpoch = this.deps.stateEpoch?.()
+    const isSuperseded = entry => entry?.expectedStateEpoch !== undefined
+      && currentEpoch !== undefined
+      && entry.expectedStateEpoch !== currentEpoch
+      && entry.expectedConfigFingerprint !== undefined
+      && currentFp !== entry.expectedConfigFingerprint
+    if (pending.every(isSuperseded)) {
+      this.pendingReleases.delete(route)
+      for (const entry of pending) {
+        const fn = typeof entry === 'function' ? entry : entry?.release
+        try { fn?.() } catch {}
+      }
+      return 'healed'
+    }
+    const active = pending.find(entry => !isSuperseded(entry))
+    await this.invalidateIdentity(route, {
+      ...(active?.expectedConfigFingerprint !== undefined ? { expectedConfigFingerprint: active.expectedConfigFingerprint } : {}),
+      ...(active?.expectedStateEpoch !== undefined ? { expectedStateEpoch: active.expectedStateEpoch } : {}),
+    })
     return 'healed'
   }
 
@@ -1535,7 +1564,10 @@ export class AccountManager {
           } catch (error) {
             this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
             if (release !== undefined) {
-              this.deferRelease(clean, release)
+              this.deferRelease(clean, release, {
+                expectedConfigFingerprint: startFingerprint,
+                expectedStateEpoch: startStateEpoch,
+              })
               release = undefined
             }
             throw Object.assign(

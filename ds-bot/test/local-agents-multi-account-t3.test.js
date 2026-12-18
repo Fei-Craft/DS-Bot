@@ -4018,3 +4018,222 @@ test('stale logout superseded by external state adoption never deletes newly ado
     'stale logout from old directory must never delete sessions adopted for the new directory',
   )
 })
+
+test('onAdopted closes record-diverged live sessions without overwriting adopted cliSessionId (R23 P1-1)', async (t) => {
+  let onAdoptedCb
+  const dirOld = join(tmpdir(), `dsb-r23-old-${Date.now()}`)
+  const dirNew = join(tmpdir(), `dsb-r23-new-${Date.now()}`)
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r23-adopt-live-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirOld }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {
+          's-dir': { route: 'local-codex-cli@work', cliSessionId: 'old-cli' },
+          's-same': { route: 'local-codex-cli@work', cliSessionId: 'old-same-cli' },
+        },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => { if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() } },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  adapter.deps.presetFor = () => 'standard'
+  adapter.deps.spawnEngine = () => ({
+    open: async () => ({ dead: false, next: () => new Promise(() => {}) }),
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  const liveDir = await adapter.liveFor({ sessionId: 's-dir', provider: 'local-codex-cli@work', model: 'default' })
+  liveDir.cliSessionId = 'old-cli'
+  liveDir.context = { used: 100, size: 1000 }
+  liveDir.contextDirty = true
+  const liveSame = await adapter.liveFor({ sessionId: 's-same', provider: 'local-codex-cli@work', model: 'default' })
+  liveSame.cliSessionId = 'old-same-cli'
+
+  // Path A: another window swapped configDir to dirNew and wrote adopted-cli;
+  // Path B: another window cleared s-same in-place.
+  rt.state.localAgents = {
+    custom: [],
+    profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirNew }],
+    retiredProfiles: [],
+    globals: {},
+    sessions: { 's-dir': { route: 'local-codex-cli@work', cliSessionId: 'adopted-cli' } },
+    windows: {},
+  }
+  onAdoptedCb()
+  await new Promise(r => setTimeout(r, 30))
+
+  assert.equal(liveDir.dead, true, 'stale live session on old configDir must close on adopt')
+  assert.equal(liveSame.dead, true, 'live session whose persisted record was cleared on adopt must close')
+  assert.equal(
+    rt.state.localAgents.sessions['s-dir']?.cliSessionId,
+    'adopted-cli',
+    'closing old live session must never flush old-cli over adopted-cli',
+  )
+  assert.equal(rt.state.localAgents.sessions['s-same'], undefined, 'cleared session must stay absent')
+})
+
+test('healRoute releases parked cleanup from superseded adopted config without deleting new sessions (R23 P1-2)', async (t) => {
+  let onAdoptedCb
+  const dirOld = join(tmpdir(), `dsb-r23-heal-old-${Date.now()}`)
+  const dirNew = join(tmpdir(), `dsb-r23-heal-new-${Date.now()}`)
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r23-heal-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  let failSave = false
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirOld }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-old': { route: 'local-codex-cli@work', cliSessionId: 'old-cli' } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => {
+      if (failSave) throw new Error('disk full')
+      if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => false,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Fail logout cleanup save so the route gate parks on dirOld.
+  failSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli@work' }),
+    /cleanup could not be saved/i,
+  )
+
+  // External adoption replaces work with dirNew and a fresh session.
+  failSave = false
+  rt.state.localAgents = {
+    custom: [],
+    profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirNew }],
+    retiredProfiles: [],
+    globals: {},
+    sessions: { 's-new': { route: 'local-codex-cli@work', cliSessionId: 'new-adopted-cli' } },
+    windows: {},
+  }
+  onAdoptedCb()
+
+  // Trigger healRoute via profile rename on the newly adopted account.
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Work New' })
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-new'],
+    { route: 'local-codex-cli@work', cliSessionId: 'new-adopted-cli' },
+    'healing a superseded parked gate must not delete the newly adopted account session',
+  )
+})
+
+test('disabling active account uses LOCAL_AGENT_MISSING and signed-out no-failover reports LOCAL_AGENT_SIGNIN (R23 P2-1 & P2-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => false,
+    state: {
+      bots: { b1: { id: 'b1', name: 'Cod', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', autoFailover: false })
+  const adapter = host.getAdapter()
+
+  // R23 P2-2: signed-out account with autoFailover: false and no quota evidence must report LOCAL_AGENT_SIGNIN, not LOCAL_AGENT_QUOTA.
+  const drain = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out }
+  await assert.rejects(
+    drain(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 's-signedout-stream',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })),
+    err => err?.code === 'LOCAL_AGENT_SIGNIN',
+  )
+  await assert.rejects(
+    adapter.ask('s-signedout-stream', { system: 'sys', prompt: 'hi' }),
+    err => err?.code === 'LOCAL_AGENT_SIGNIN',
+  )
+
+  // R23 P2-1: disabling an account while a turn is active interrupts with LOCAL_AGENT_MISSING so re-enable unblocks it.
+  let closedWithCode = null
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = async (route, reason, opts) => {
+    closedWithCode = opts?.code ?? null
+    return origCloseRoute(route, reason, opts)
+  }
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  assert.equal(closedWithCode, 'LOCAL_AGENT_MISSING', 'disabling an account must close active turns with LOCAL_AGENT_MISSING')
+})

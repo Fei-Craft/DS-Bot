@@ -1499,7 +1499,7 @@ export function install(rt, {
             } else if (enabledChanged) {
               if (!enabledNow) {
                 bumpRouteConfigGen(route)
-                await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
+                await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
                 quotaProbes.invalidate(route)
               } else {
                 candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
@@ -1789,7 +1789,7 @@ export function install(rt, {
             assertWriteLease(leaseState)
             if (enabledChanged && !enabledNow) {
               bumpRouteConfigGen(route)
-              await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
+              await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
               quotaProbes.invalidate(route)
             } else if (enabledChanged && enabledNow) {
               await probeEntrySignIn(found.get(route), { force: true })

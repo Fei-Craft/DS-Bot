@@ -408,6 +408,21 @@ export class QuotaFailoverPool {
           }
         }
       }
+      const fromCooldown = requestedEntry?.cooldown ?? null
+      const hasQuotaEvidence = fromCooldown !== null || earliestResetAt !== null
+      if (!hasQuotaEvidence && requestedEntry?.signedIn === false && parkedRoutes.length === 0) {
+        return {
+          route: null,
+          switched: false,
+          allExhausted: false,
+          signInRequired: true,
+          parkedRoutes,
+          poolSize: unique.length,
+          signedInPool,
+          earliestResetAt: null,
+          fromCooldown: null,
+        }
+      }
       // Signed-in members of the same-engine pool only: an account that was never
       // signed in is not a usable pool member and must not inflate the pool count
       // in the error the caller shows.
@@ -419,7 +434,7 @@ export class QuotaFailoverPool {
         poolSize: unique.length,
         signedInPool,
         earliestResetAt,
-        fromCooldown: requestedEntry?.cooldown ?? null,
+        fromCooldown,
       }
     }
 

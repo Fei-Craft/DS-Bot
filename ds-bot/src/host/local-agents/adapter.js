@@ -617,15 +617,24 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Synchronously invalidates any live session, engine, maintenance job, or
-  // in-flight side request whose baked spec no longer matches the newly adopted
-  // route configuration (e.g. changed configDir/env or disabled/removed route).
+  // in-flight side request whose baked spec or persisted session record no
+  // longer matches the newly adopted state (e.g. changed configDir/env,
+  // disabled/removed route, or sessions cleared/replaced by another window).
   invalidateStaleRoutes() {
     const stale = new Set()
+    const recordDivergedLives = []
     for (const live of this.live.values()) {
       const current = this.specOf(live.route)
-      if (current === undefined || current.enabled === false || specConfigChanged(live.spec, current)) {
+      const routeStale = current === undefined || current.enabled === false || specConfigChanged(live.spec, current)
+      const rec = this.deps.record(live.sessionId)
+      const recordDiverged = rec === undefined
+        || rec.route !== live.route
+        || (live.cliSessionId !== undefined && rec.cliSessionId !== live.cliSessionId)
+      if (routeStale || recordDiverged) {
         live.configInvalidated = true
-        stale.add(live.route)
+        live.adoptedInvalidated = true
+        if (routeStale) stale.add(live.route)
+        else recordDivergedLives.push(live)
       }
     }
     for (const [route, baked] of this.engineSpecs) {
@@ -641,6 +650,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         stale.add(request.route)
         request.controller?.abort(new LlmError('the local agent configuration changed after state reload', 'LOCAL_AGENT_EXIT'))
       }
+    }
+    for (const live of recordDivergedLives) {
+      this.carriedSessionState.delete(String(live.sessionId))
+      void this.closeLive(live, {
+        releaseMcp: true,
+        error: new LlmError('the local agent session changed after state reload', 'LOCAL_AGENT_EXIT'),
+      }).catch(() => {})
     }
     for (const route of stale) {
       void this.closeRoute(route, 'the local agent configuration changed after state reload', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {})
@@ -1376,6 +1392,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   flushContext(live) {
     if (!live?.contextDirty || live.context === undefined || live.sessionId === undefined) return
     live.contextDirty = false
+    if (live.adoptedInvalidated === true) return
     if (this.deps.record(live.sessionId) !== undefined) this.deps.saveRecord(live.sessionId, this.recordOf(live))
   }
 
@@ -1784,6 +1801,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // before the CLI confirms or accepts it (pre-init exit on Claude, immediate
   // RPC rejection on Codex/ACP), while never replaying a turn that already ran.
   rollbackUnread(live, sessionId) {
+    if (live?.adoptedInvalidated === true) return
     const restoreContext = () => {
       if (Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
         const existing = live.pendingContext ?? []
@@ -2213,6 +2231,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     // The error names the earliest known recovery moment. A route outside any
     // multi-account pool (custom/ACP/unknown) never reaches this branch: its
     // resolution is not `route: null` but its own name or nothing at all.
+    if (resolution?.route == null && resolution?.signInRequired === true) {
+      const name = this.specOf(requestedRoute)?.name ?? requestedRoute ?? 'This local agent'
+      throw new LlmError(`${name} is not signed in. Sign in in Settings → Local agents.`, 'LOCAL_AGENT_SIGNIN')
+    }
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
     }
@@ -2962,6 +2984,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   markHanded(live, id, promptHash, prevPromptHash = live.promptHash) {
+    if (live?.adoptedInvalidated === true) return
     live.handedBefore = live.handed
     live.promptHashBefore = prevPromptHash
     live.handedRolledBack = false
@@ -4651,6 +4674,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
       }
       if (resolution?.route) route = resolution.route
+    }
+    if (resolution?.route == null && resolution?.signInRequired === true) {
+      const name = this.specOf(requestedRoute)?.name ?? requestedRoute ?? 'This local agent'
+      throw new LlmError(`${name} is not signed in. Sign in in Settings → Local agents.`, 'LOCAL_AGENT_SIGNIN')
     }
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
