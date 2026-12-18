@@ -20,6 +20,7 @@ const WIDGET_SWIFT_FILES = [
   'DsBotLiveActivityShared.swift',
   'DsBotLiveActivityWidget.swift',
   'DsBotLiveActivityBundle.swift',
+  'DsBotAvatarShapes.swift',
 ]
 
 const WIDGET_FRAMEWORKS = [

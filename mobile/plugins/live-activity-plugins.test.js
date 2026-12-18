@@ -348,7 +348,68 @@ test('iOS Swift and Objective-C bridge files implement full Wire Contract A with
   const lockScreenSection = widgetSwift.slice(widgetSwift.indexOf('private struct DsBotLockScreenView'))
   assert.doesNotMatch(lockScreenSection, /state\.staleLabel/, 'Lock Screen view must not repeat state.staleLabel in the trailing pill')
   assert.doesNotMatch(widgetSwift, new RegExp(`${['Whale', 'Logo'].join('')}|com\\.apple\\.security\\.application-groups`))
+  // Expanded island views must preserve privacy redaction and stale timer handling without dead legacy subviews.
+  const islandStageSection = widgetSwift.slice(
+    widgetSwift.indexOf('private struct DsBotIslandStageBody'),
+    widgetSwift.indexOf('private struct DsBotIslandWaitingLeadRow'),
+  )
+  assert.match(islandStageSection, /DsBotPrivacyText\(sensitive: title, fallback: "DS Bot", allowPreview: state\.preview\)/)
+  assert.match(islandStageSection, /DsBotPrivacyText\(sensitive: detail, fallback: safeDetail, allowPreview: state\.preview\)/)
+  assert.match(islandStageSection, /DsBotIslandTime\(state: state, isStale: isStale/)
+  const islandTimeSection = widgetSwift.slice(
+    widgetSwift.indexOf('private struct DsBotIslandTime'),
+    widgetSwift.indexOf('private struct DsBotIslandCompactTrailing'),
+  )
+  assert.match(islandTimeSection, /else if isStale && state\.isRunning/)
+  assert.match(islandTimeSection, /let clamped = min\(since, now\)/)
+  for (const deadView of ['DsBotCompactTrailingView', 'DsBotMinimalView', 'DsBotExpandedCenterView', 'DsBotExpandedBottomView']) {
+    assert.equal(widgetSwift.includes(deadView), false, `dead legacy widget view should be removed: ${deadView}`)
+  }
   assert.match(widgetPlist, /com\.apple\.widgetkit-extension/)
   assert.match(widgetPlist, /\$\(MARKETING_VERSION\)/)
   assert.match(widgetPlist, /\$\(CURRENT_PROJECT_VERSION\)/)
+})
+
+test('DsBotAvatarShapes.swift stays in sync with ds-bot/src/shared/characters.js', async () => {
+  const { pathToFileURL } = require('node:url')
+  const { CHARACTERS } = await import(pathToFileURL(join(__dirname, '../../ds-bot/src/shared/characters.js')).href)
+  let expected = `// Generated from ds-bot/src/shared/characters.js (CHARACTERS) by
+// mobile/scripts/gen-island-avatar-shapes.mjs — do not edit by hand.
+// Static rest poses of the DS Bot character avatars, drawn in a 100-unit box.
+import SwiftUI
+
+struct DsBotAvatarEye {
+  let cx: Double
+  let cy: Double
+  let w: Double
+  let h: Double
+  let tilt: Double
+}
+
+struct DsBotAvatarPaint {
+  let path: String
+  let hex: String
+  let opacity: Double
+}
+
+struct DsBotAvatarShape {
+  let path: String
+  let paints: [DsBotAvatarPaint]
+  let eyes: [DsBotAvatarEye]
+}
+
+let dsBotAvatarShapes: [String: DsBotAvatarShape] = [
+`
+  for (const [id, character] of Object.entries(CHARACTERS)) {
+    const paints = (character.paints ?? [])
+      .map(paint => `DsBotAvatarPaint(path: ${JSON.stringify(paint[0])}, hex: ${JSON.stringify(paint[1])}, opacity: ${paint[2]})`)
+      .join(', ')
+    const eyes = character.eyes
+      .map(eye => `DsBotAvatarEye(cx: ${eye[0]}, cy: ${eye[1]}, w: ${eye[2]}, h: ${eye[3]}, tilt: ${eye[4]})`)
+      .join(', ')
+    expected += `  ${JSON.stringify(id)}: DsBotAvatarShape(path: ${JSON.stringify(character.body)}, paints: [${paints}], eyes: [${eyes}]),\n`
+  }
+  expected += ']\n'
+  const actual = readFileSync(join(__dirname, 'ios-native/DsBotAvatarShapes.swift'), 'utf8')
+  assert.equal(actual, expected, 'DsBotAvatarShapes.swift is out of sync with characters.js — run: node mobile/scripts/gen-island-avatar-shapes.mjs')
 })

@@ -128,13 +128,87 @@ test('multiple urgent waiting items aggregate to Needs you with badgeCount and i
   })
   assert.equal(resZh.payload.kind, 'waiting')
   assert.equal(resZh.payload.title, '等你处理')
-  assert.equal(resZh.payload.character, 'inbox')
+  // The aggregated card keeps the primary target's own character for its avatar glyph.
+  assert.equal(resZh.payload.character, 'room')
   assert.equal(resZh.payload.badgeCount, 2)
   assert.equal(resZh.payload.deepLink, 'dsbot://open?kind=needs&host=h9')
   assert.equal(resZh.payload.chip, '待处理')
   assert.equal(resZh.payload.focusChip, '待办')
   assert.ok((resZh.payload.focusChip?.length ?? 0) >= 2 && (resZh.payload.focusChip?.length ?? 0) <= 6)
   assert.ok(resZh.payload.publicText?.includes('3'))
+})
+
+test('waiting payload carries the island breakdown, bot count and a clean lead line', () => {
+  const multiWaiting = baseTeam({
+    inbox: {
+      count: 4,
+      counts: { decide: 3, fix: 1, suggest: 0 },
+      items: [
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 1_700_000_001_000, botId: 'b2', text: 'QUOTA', status: 429 },
+        { id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_005_000, botId: 'b1', tool: 'run_command', text: 'deploy' },
+        { id: 'question:q1', kind: 'question', group: 'decide', ref: 'q1', at: 1_700_000_009_000, roomId: 'r1', botId: 'b1', text: 'Ship now?' },
+        { id: 'secret:k1', kind: 'secret', group: 'decide', ref: 'k1', at: 1_700_000_004_000, botId: 'b1', text: 'TOKEN' },
+      ],
+    },
+  })
+  const res = reduceLiveActivity(multiWaiting, {
+    hostId: 'h9',
+    prefs: DEFAULT_PREFS,
+    locale: 'zh',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(res.payload.kind, 'waiting')
+  assert.deepEqual(res.payload.waitGroups?.map(group => [group.kind, group.count]), [
+    ['approval', 1],
+    ['question', 1],
+    ['secret', 1],
+    ['other', 1],
+  ])
+  assert.equal(res.payload.waitSuffix, '项等你处理')
+  assert.equal(res.payload.waitBotsText, '2 个 Bot')
+  assert.equal(res.payload.leadName, 'Release room')
+  assert.equal(res.payload.leadText, 'Ship now?')
+})
+
+test('island avatar shape and ink follow the Bot look (alias + own color)', () => {
+  const team = baseTeam({
+    bots: [{ id: 'b2', name: 'Coder', sessionId: 's2', color: 'cyan', avatar: { shape: 'hex' } }],
+    work: { bots: { b2: { tool: 'run_command', said: 'Running tests' } }, rooms: {}, agents: {}, approvals: [], waiting: {}, turns: {} },
+  })
+  const res = reduceLiveActivity(team, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'zh',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(res.payload.kind, 'running')
+  assert.equal(res.payload.character, 'bloom') // hex is the legacy alias of the bloom shape
+  assert.equal(res.payload.avatarColor, '#0891B2') // cyan, dark-theme ink
+})
+
+test('running payload names the other concurrent work for the island footer', () => {
+  const team = baseTeam({
+    work: {
+      bots: { b2: { tool: 'run_command', said: 'Running tests' } },
+      rooms: { r1: [{ botId: 'b1', tool: 'web_search', target: 'docs' }] },
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: {},
+    },
+  })
+  const res = reduceLiveActivity(team, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'zh',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(res.payload.kind, 'running')
+  assert.equal(res.payload.badgeCount, 1)
+  assert.equal(res.payload.othersText, '还有 1 个 Bot 也在跑')
 })
 
 test('multi-bot and group concurrent work aggregates cleanly, prefers activeChat, and preserves stable chronometer & eventId', () => {
@@ -160,6 +234,7 @@ test('multi-bot and group concurrent work aggregates cleanly, prefers activeChat
   assert.equal(first.payload.kind, 'running')
   assert.equal(first.payload.title, 'Chief')
   assert.equal(first.payload.badgeCount, 2) // b1 + r1 + b2 background task = 3 total, 2 extra
+  assert.equal(first.payload.othersText, '2 Bots also working')
   assert.equal(first.payload.sinceMs, 1_700_000_001_000)
   assert.equal(first.payload.deepLink, 'dsbot://open?kind=bot&id=b1&host=h1')
   assert.match(first.payload.text ?? '', /Searching online · ActivityKit/)
@@ -562,4 +637,153 @@ test('describeLiveActivityStatus provides honest vendor-specific diagnostics acr
   assert.equal(check({ platform: 'android', supported: true, allowed: true, backend: 'android16', vendor: 'google', sdkInt: 36, canPromote: true, canOpenSettings: true }).badge, 'Live Updates')
 
   setLang('system')
+})
+
+test('waiting lead line strips raw tool prefixes, bare single-word tools, and falls back when empty', () => {
+  // Modern host inboxSummary format: "run_command: deploy"
+  const colonApproval = baseTeam({
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_010_000, botId: 'b1', tool: 'run_command', text: 'deploy' }],
+    },
+  })
+  const colonRes = reduceLiveActivity(colonApproval, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_011_000,
+  })
+  assert.equal(colonRes.payload.leadText, 'deploy')
+  assert.equal(colonRes.payload.leadText?.includes('run_command'), false)
+
+  // Task-prefixed colon approval: "Release · run_command: npm publish"
+  const taskApproval = baseTeam({
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'approval:a2', kind: 'approval', group: 'decide', ref: 'a2', at: 1_700_000_010_000, botId: 'b1', tool: 'run_command', taskTitle: 'Release', text: 'npm publish' }],
+    },
+  })
+  const taskRes = reduceLiveActivity(taskApproval, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_011_000,
+  })
+  assert.equal(taskRes.payload.leadText, 'Release · npm publish')
+
+  // Legacy fromTeam format without underscore: "bash · npm test"
+  const legacyBash = baseTeam({
+    work: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      approvals: [{ id: 'a3', sessionId: 's1', botId: 'b1', tool: 'bash', reason: 'npm test', at: 1_700_000_010_000, answerable: true }],
+      waiting: {},
+      turns: {},
+    },
+  })
+  const bashRes = reduceLiveActivity(legacyBash, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_011_000,
+  })
+  assert.equal(bashRes.payload.leadText, 'npm test')
+  assert.equal(bashRes.payload.leadText?.includes('bash'), false)
+
+  // Approval with no extra description must fall back to human copy, never raw tool id.
+  const bareApproval = baseTeam({
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'approval:a4', kind: 'approval', group: 'decide', ref: 'a4', at: 1_700_000_010_000, botId: 'b1', tool: 'run_command', text: '' }],
+    },
+  })
+  const bareRes = reduceLiveActivity(bareApproval, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_011_000,
+  })
+  assert.equal(bareRes.payload.leadText, 'Needs your approval')
+})
+
+test('preview=false clears waiting leadName and leadText so target names and secrets never leak', () => {
+  const secretTeam = baseTeam({
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'secret:k1', kind: 'secret', group: 'decide', ref: 'k1', at: 1_700_000_005_000, botId: 'b1', text: 'STRIPE_LIVE_SECRET' }],
+    },
+  })
+  const hidden = reduceLiveActivity(secretTeam, {
+    hostId: 'h1',
+    prefs: { enabled: true, liveActivity: true, preview: false },
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(hidden.payload.leadName, undefined)
+  assert.equal(hidden.payload.leadText, undefined)
+  assert.equal(hidden.payload.stageLabel, 'Waiting for a secret')
+})
+
+test('waitingGroups merges all unmapped urgent kinds into a single Other tile and aligns view/handoff labels', () => {
+  const mixed = baseTeam({
+    inbox: {
+      count: 6,
+      counts: { decide: 4, fix: 2, suggest: 0 },
+      items: [
+        { id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_006_000, botId: 'b1', tool: 'run_command', text: 'deploy' },
+        { id: 'view:v1', kind: 'view', group: 'decide', ref: 'v1', at: 1_700_000_005_000, botId: 'b1', text: 'Fill config' },
+        { id: 'handoff:h1', kind: 'handoff', group: 'decide', ref: 'h1', at: 1_700_000_004_000, botId: 'b1', surface: 'computer', text: 'Take over' },
+        { id: 'computer:c1', kind: 'computer', group: 'decide', ref: 'c1', at: 1_700_000_003_000, botId: 'b1', text: 'Terminal' },
+        { id: 'model:m1', kind: 'model', group: 'fix', ref: 'm1', at: 1_700_000_002_000, botId: 'b2', text: '' },
+        { id: 'paused:p1', kind: 'paused', group: 'fix', ref: 'p1', at: 1_700_000_001_000, botId: 'b2', text: '' },
+      ],
+    },
+  })
+  const resZh = reduceLiveActivity(mixed, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'zh',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.deepEqual(resZh.payload.waitGroups, [
+    { kind: 'approval', count: 1, label: '审批' },
+    { kind: 'handoff', count: 1, label: '交接' },
+    { kind: 'view', count: 1, label: '表单' },
+    { kind: 'other', count: 3, label: '其他' },
+  ])
+  // Even with only 1 known kind + multiple unknown kinds, there must still be only one Other tile.
+  const mostlyUnknown = baseTeam({
+    inbox: {
+      count: 4,
+      counts: { decide: 2, fix: 2, suggest: 0 },
+      items: [
+        { id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_004_000, botId: 'b1', tool: 'run_command', text: 'deploy' },
+        { id: 'computer:c1', kind: 'computer', group: 'decide', ref: 'c1', at: 1_700_000_003_000, botId: 'b1', text: 'Terminal' },
+        { id: 'model:m1', kind: 'model', group: 'fix', ref: 'm1', at: 1_700_000_002_000, botId: 'b2', text: '' },
+        { id: 'paused:p1', kind: 'paused', group: 'fix', ref: 'p1', at: 1_700_000_001_000, botId: 'b2', text: '' },
+      ],
+    },
+  })
+  const resUnknown = reduceLiveActivity(mostlyUnknown, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.deepEqual(resUnknown.payload.waitGroups, [
+    { kind: 'approval', count: 1, label: 'Approval' },
+    { kind: 'other', count: 3, label: 'Other' },
+  ])
 })

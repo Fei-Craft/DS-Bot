@@ -1,3 +1,4 @@
+import UIKit
 import ActivityKit
 import SwiftUI
 import WidgetKit
@@ -17,39 +18,15 @@ struct DsBotLiveActivityWidget: Widget {
       let accent = DsBotTone.accent(for: state, dark: true)
 
       return DynamicIsland {
-        DynamicIslandExpandedRegion(.leading) {
-          DsBotMarkBadge(accent: accent, size: 40)
-            .padding(.leading, 4)
-            .padding(.top, 2)
-        }
-        DynamicIslandExpandedRegion(.trailing) {
-          VStack(alignment: .trailing, spacing: 4) {
-            DsBotElapsedView(state: state, isStale: stale, dark: true, fontSize: 16, compact: false)
-            if state.badgeCount > 0 {
-              Text("+\(state.badgeCount)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(Color.white.opacity(0.9))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(accent.opacity(0.28)))
-            }
-          }
-          .padding(.trailing, 4)
-          .padding(.top, 4)
-        }
         DynamicIslandExpandedRegion(.center) {
-          DsBotExpandedCenterView(state: state, isStale: stale)
-        }
-        DynamicIslandExpandedRegion(.bottom) {
-          DsBotExpandedBottomView(state: state, isStale: stale, accent: accent)
+          DsBotIslandExpandedBody(state: state, isStale: stale, accent: accent)
         }
       } compactLeading: {
-        DsBotMarkBadge(accent: accent, size: 22)
+        DsBotIslandStatusGlyph(state: state, accent: accent)
       } compactTrailing: {
-        DsBotCompactTrailingView(state: state, isStale: stale, accent: accent)
+        DsBotIslandCompactTrailing(state: state, isStale: stale, accent: accent)
       } minimal: {
-        DsBotMinimalView(state: state, accent: accent)
+        DsBotIslandStatusGlyph(state: state, accent: accent)
       }
       .widgetURL(state.deepLinkURL)
       .keylineTint(accent)
@@ -148,7 +125,7 @@ private enum DsBotTone {
     }
   }
 
-  private static func parseHex(_ raw: String) -> Color? {
+  static func parseHex(_ raw: String) -> Color? {
     var hex = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if hex.hasPrefix("#") { hex.removeFirst() }
     guard hex.count == 6 || hex.count == 8, let value = UInt64(hex, radix: 16) else { return nil }
@@ -202,62 +179,6 @@ private struct DsBotElapsedView: View {
 }
 
 @available(iOS 16.2, *)
-private struct DsBotCompactTrailingView: View {
-  let state: DsBotLiveAttributes.ContentState
-  let isStale: Bool
-  let accent: Color
-
-  var body: some View {
-    if isStale && state.isRunning {
-      Image(systemName: "pause.fill")
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(Color.white.opacity(0.55))
-        .accessibilityLabel(state.staleLabel)
-    } else if state.isWaiting {
-      Text(state.chip.isEmpty ? "Action" : state.chip)
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(accent)
-        .lineLimit(1)
-        .minimumScaleFactor(0.75)
-        .frame(maxWidth: 68, alignment: .trailing)
-    } else if state.isRunning, let since = state.sinceDate, since < Date.distantFuture {
-      Text(timerInterval: since...Date.distantFuture, countsDown: false)
-        .font(.system(size: 12, weight: .semibold, design: .rounded))
-        .monospacedDigit()
-        .multilineTextAlignment(.trailing)
-        .foregroundStyle(accent)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .frame(minWidth: 34, idealWidth: 46, maxWidth: 64, alignment: .trailing)
-    } else {
-      Image(systemName: DsBotTone.symbol(for: state))
-        .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(accent)
-        .accessibilityLabel(state.chip)
-    }
-  }
-}
-
-@available(iOS 16.2, *)
-private struct DsBotMinimalView: View {
-  let state: DsBotLiveAttributes.ContentState
-  let accent: Color
-
-  var body: some View {
-    DsBotMarkBadge(accent: accent, size: 20)
-      .overlay(alignment: .topTrailing) {
-        if state.isWaiting || state.kind == "failed" || state.badgeCount > 0 {
-          Circle()
-            .fill(state.kind == "failed" ? Color.red : (state.isWaiting ? Color.orange : Color.white))
-            .frame(width: 6, height: 6)
-            .offset(x: 1, y: -1)
-        }
-      }
-      .accessibilityLabel(state.chip)
-  }
-}
-
-@available(iOS 16.2, *)
 private struct DsBotPrivacyText: View {
   let sensitive: String
   let fallback: String
@@ -287,58 +208,581 @@ private struct DsBotPrivacyText: View {
   }
 }
 
+// MARK: - Dynamic Island · stage visuals
+
 @available(iOS 16.2, *)
-private struct DsBotExpandedCenterView: View {
-  let state: DsBotLiveAttributes.ContentState
-  let isStale: Bool
+private struct DsBotCharacterGlyph: View {
+  let character: String
+  let accent: Color
+  let size: CGFloat
+  var colorHex: String? = nil
 
   var body: some View {
-    let title = state.title.isEmpty ? "DS Bot" : state.title
-    let detail = state.resolvedDetail(isStale: isStale, privacyRedacted: false)
-    let safeDetail = state.resolvedDetail(isStale: isStale, privacyRedacted: true)
-    VStack(alignment: .leading, spacing: 3) {
-      DsBotPrivacyText(sensitive: title, fallback: "DS Bot", allowPreview: state.preview)
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(Color.white)
-        .lineLimit(1)
-      DsBotPrivacyText(sensitive: detail, fallback: safeDetail, allowPreview: state.preview)
-        .font(.system(size: 13, weight: .regular))
-        .foregroundStyle(Color.white.opacity(0.74))
-        .lineLimit(2)
+    Group {
+      if let hex = colorHex, let ink = DsBotTone.parseHex(hex), dsBotAvatarShapes[character] != nil {
+        DsBotAvatarMark(shape: character, ink: ink)
+      } else {
+        Image(systemName: DsBotGlyph.characterSymbol(character))
+          .font(.system(size: size * 0.78, weight: .semibold))
+          .foregroundStyle(accent)
+      }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+/// The Bot's real avatar silhouette (same 100-unit path data as the app's character
+/// marks): body in the Bot's ink, decal paints on top, eyes cut out.
+@available(iOS 16.2, *)
+private struct DsBotAvatarMark: View {
+  let shape: String
+  let ink: Color
+
+  var body: some View {
+    Canvas { context, canvasSize in
+      guard let def = dsBotAvatarShapes[shape] else { return }
+      let scale = min(canvasSize.width, canvasSize.height) / 100
+      let t = CGAffineTransform(scaleX: scale, y: scale)
+      let bodyPath = dsBotSVGPath(def.path).applying(t)
+      context.fill(bodyPath, with: .color(ink), style: FillStyle(eoFill: true))
+      if !def.paints.isEmpty {
+        var clipped = context
+        clipped.clip(to: bodyPath)
+        for paint in def.paints {
+          let hex = paint.hex.hasPrefix("#") ? paint.hex : "#\(paint.hex)"
+          clipped.opacity = paint.opacity
+          clipped.fill(dsBotSVGPath(paint.path).applying(t), with: .color(DsBotTone.parseHex(hex) ?? Color.white))
+        }
+      }
+      if !def.eyes.isEmpty {
+        var eyes = Path()
+        for eye in def.eyes {
+          let cx = CGFloat(eye.cx), cy = CGFloat(eye.cy), w = CGFloat(eye.w), h = CGFloat(eye.h)
+          let rect = CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+          let capsule = Path(roundedRect: rect, cornerSize: CGSize(width: w / 2, height: w / 2))
+          let rotate = CGAffineTransform(translationX: cx, y: cy)
+            .rotated(by: CGFloat(eye.tilt) * .pi / 180)
+            .translatedBy(x: -cx, y: -cy)
+          eyes.addPath(capsule.applying(rotate))
+        }
+        var cut = context
+        cut.blendMode = .destinationOut
+        cut.fill(eyes.applying(t), with: .color(.black))
+      }
+    }
+  }
+}
+
+/// Tiny SVG path parser for the avatar path data (only M, l and z appear).
+private func dsBotSVGPath(_ d: String) -> Path {
+  var path = Path()
+  var tokens: [String] = []
+  var num = ""
+  for ch in d {
+    if ch.isLetter {
+      if !num.isEmpty { tokens.append(num); num = "" }
+      tokens.append(String(ch))
+    } else if ch == " " || ch == "," {
+      if !num.isEmpty { tokens.append(num); num = "" }
+    } else if (ch == "-" || ch == "+") && !num.isEmpty {
+      tokens.append(num)
+      num = String(ch)
+    } else if ch == "." && num.contains(".") {
+      tokens.append(num)
+      num = "."
+    } else {
+      num.append(ch)
+    }
+  }
+  if !num.isEmpty { tokens.append(num) }
+
+  var i = 0
+  var command = "M"
+  var point = CGPoint.zero
+  var start = CGPoint.zero
+  while i < tokens.count {
+    let token = tokens[i]
+    if token.count == 1, let first = token.first, first.isLetter {
+      command = String(first)
+      i += 1
+      if command == "z" || command == "Z" {
+        path.closeSubpath()
+        point = start
+      }
+      continue
+    }
+    guard i + 1 < tokens.count, let x = Double(tokens[i]), let y = Double(tokens[i + 1]) else { i += 1; continue }
+    let dx = CGFloat(x), dy = CGFloat(y)
+    switch command {
+    case "M", "L":
+      point = CGPoint(x: dx, y: dy)
+      if command == "M" { start = point; path.move(to: point); command = "L" } else { path.addLine(to: point) }
+    case "m", "l":
+      point = CGPoint(x: point.x + dx, y: point.y + dy)
+      if command == "m" { start = point; path.move(to: point); command = "l" } else { path.addLine(to: point) }
+    default:
+      i += 2
+      continue
+    }
+    i += 2
+  }
+  return path
+}
+
+@available(iOS 16.2, *)
+private struct DsBotPrivacyCharacterGlyph: View {
+  let character: String
+  let accent: Color
+  let size: CGFloat
+  var colorHex: String? = nil
+  let allowPreview: Bool
+
+  var body: some View {
+    if allowPreview {
+      Inner(character: character, accent: accent, size: size, colorHex: colorHex)
+        .privacySensitive()
+    } else {
+      DsBotMarkBadge(accent: accent, size: size)
+    }
+  }
+
+  private struct Inner: View {
+    let character: String
+    let accent: Color
+    let size: CGFloat
+    let colorHex: String?
+    @Environment(\.redactionReasons) private var reasons
+
+    var body: some View {
+      if reasons.contains(.privacy) {
+        DsBotMarkBadge(accent: accent, size: size).unredacted()
+      } else {
+        DsBotCharacterGlyph(character: character, accent: accent, size: size, colorHex: colorHex)
+      }
+    }
   }
 }
 
 @available(iOS 16.2, *)
-private struct DsBotExpandedBottomView: View {
+private struct DsBotIslandTime: View {
+  let state: DsBotLiveAttributes.ContentState
+  let isStale: Bool
+  let accent: Color
+  var size: CGFloat = 14
+
+  var body: some View {
+    if state.kind == "waiting" {
+      EmptyView()
+    } else if isStale && state.isRunning {
+      Image(systemName: "pause.fill")
+        .font(.system(size: size * 0.72, weight: .semibold))
+        .foregroundStyle(Color.white.opacity(0.55))
+        .accessibilityLabel(state.staleLabel)
+    } else if state.kind == "done" || state.kind == "failed" {
+      Image(systemName: state.kind == "done" ? "checkmark" : "exclamationmark.triangle.fill")
+        .font(.system(size: size, weight: .semibold))
+        .foregroundStyle(accent)
+    } else if let since = state.sinceDate {
+      let now = Date()
+      let elapsed = now.timeIntervalSince(since)
+      if elapsed >= -60, elapsed < 43_200 {
+        let clamped = min(since, now)
+        Text(timerInterval: clamped...Date.distantFuture, countsDown: false)
+          .font(.system(size: size, weight: .bold, design: .rounded))
+          .monospacedDigit()
+          .foregroundStyle(accent)
+          .lineLimit(1)
+          .frame(maxWidth: max(68, size * 3), alignment: .trailing)
+      }
+    }
+  }
+}
+
+@available(iOS 16.2, *)
+private struct DsBotIslandCompactTrailing: View {
   let state: DsBotLiveAttributes.ContentState
   let isStale: Bool
   let accent: Color
 
   var body: some View {
-    let label = isStale && state.isRunning ? state.staleLabel : state.chip
-    if !label.isEmpty {
-      HStack(spacing: 6) {
-        HStack(spacing: 4) {
-          Image(systemName: isStale && state.isRunning ? "pause.fill" : DsBotTone.symbol(for: state))
-            .font(.system(size: 10, weight: .semibold))
-          Text(label)
-            .font(.system(size: 11, weight: .semibold))
-            .lineLimit(1)
-        }
+    if isStale && state.isRunning {
+      Image(systemName: "pause.fill")
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(Color.white.opacity(0.55))
+        .accessibilityLabel(state.staleLabel)
+    } else if state.kind == "waiting" {
+      Text("\(max(1, state.badgeCount + 1))")
+        .font(.system(size: 14, weight: .bold, design: .rounded))
+        .monospacedDigit()
         .foregroundStyle(accent)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(Capsule().fill(accent.opacity(0.18)))
-
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 4)
-      .padding(.top, 2)
+    } else if state.isRunning, let since = state.sinceDate {
+      let now = Date()
+      let clamped = min(since, now)
+      Text(timerInterval: clamped...Date.distantFuture, countsDown: false)
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(accent)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .frame(maxWidth: 46, alignment: .trailing)
+    } else if state.isEnding {
+      // The leading glyph already carries the done/failed mark.
+      EmptyView()
+    } else {
+      Image(systemName: DsBotGlyph.stageSymbol(state.stage ?? state.kind))
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(accent)
     }
   }
 }
+
+/// Compact/minimal presentation glyph: the current step (thinking, command, ...),
+/// not the Bot's avatar.
+@available(iOS 16.2, *)
+private struct DsBotIslandStatusGlyph: View {
+  let state: DsBotLiveAttributes.ContentState
+  let accent: Color
+
+  var body: some View {
+    Image(systemName: DsBotGlyph.stageSymbol(state.stage ?? state.kind))
+      .font(.system(size: 15, weight: .semibold))
+      .foregroundStyle(accent)
+      .frame(width: 22, height: 22)
+  }
+}
+
+@available(iOS 16.2, *)
+private struct DsBotIslandExpandedBody: View {
+  let state: DsBotLiveAttributes.ContentState
+  let isStale: Bool
+  let accent: Color
+
+  var body: some View {
+    if state.kind == "waiting" {
+      DsBotIslandWaitingBody(state: state, isStale: isStale, accent: accent)
+    } else {
+      DsBotIslandStageBody(state: state, isStale: isStale, accent: accent)
+    }
+  }
+}
+
+@available(iOS 16.2, *)
+private struct DsBotIslandStageBody: View {
+  let state: DsBotLiveAttributes.ContentState
+  let isStale: Bool
+  let accent: Color
+
+  var body: some View {
+    let stage = state.stage ?? state.kind
+    let staleRunning = isStale && state.isRunning
+    let title = state.title.isEmpty ? "DS Bot" : state.title
+    let label: String = {
+      if let value = state.stageLabel, !value.isEmpty { return value }
+      return state.chip
+    }()
+    let detail = state.resolvedDetail(isStale: isStale, privacyRedacted: false)
+    let safeDetail = state.resolvedDetail(isStale: isStale, privacyRedacted: true)
+    let showDetail = (!detail.isEmpty && detail != label) || (!safeDetail.isEmpty && safeDetail != label)
+    let steps = state.steps ?? []
+
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 6) {
+        DsBotPrivacyCharacterGlyph(
+          character: state.character,
+          accent: accent,
+          size: 22,
+          colorHex: state.avatarColor,
+          allowPreview: state.preview
+        )
+        DsBotPrivacyText(sensitive: title, fallback: "DS Bot", allowPreview: state.preview)
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Color.white)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+        Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 13)
+        HStack(spacing: 4) {
+          Image(systemName: staleRunning ? "pause.fill" : DsBotGlyph.stageSymbol(stage))
+            .font(.system(size: 11, weight: .semibold))
+          Text(label)
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1)
+        }
+        .foregroundStyle(accent)
+        .opacity(staleRunning ? 0.65 : 1.0)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(accent.opacity(0.16)))
+        Spacer(minLength: 2)
+        DsBotIslandTime(state: state, isStale: isStale, accent: accent, size: 22)
+      }
+      if steps.count > 1 {
+        DsBotStepRail(steps: steps, accent: accent)
+      }
+      if showDetail || state.badgeCount > 0 {
+        HStack(spacing: 6) {
+          if showDetail {
+            DsBotPrivacyText(sensitive: detail, fallback: safeDetail, allowPreview: state.preview)
+              .font(.system(size: 12.5))
+              .foregroundStyle(Color.white.opacity(0.55))
+              .lineLimit(1)
+          }
+          Spacer(minLength: 4)
+          if state.badgeCount > 0, let others = state.othersText, !others.isEmpty {
+            Text(others)
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(accent.opacity(0.92))
+              .lineLimit(1)
+          }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.bottom, 14)
+  }
+}
+
+@available(iOS 16.2, *)
+private struct DsBotIslandWaitingLeadRow: View {
+  let state: DsBotLiveAttributes.ContentState
+  let accent: Color
+
+  var body: some View {
+    if state.preview {
+      Inner(state: state, accent: accent)
+        .privacySensitive()
+    } else {
+      RedactedRow(state: state, accent: accent)
+    }
+  }
+
+  private struct RedactedRow: View {
+    let state: DsBotLiveAttributes.ContentState
+    let accent: Color
+
+    var body: some View {
+      let fallback = {
+        if let stage = state.stageLabel, !stage.isEmpty { return stage }
+        if !state.publicText.isEmpty { return state.publicText }
+        return state.chip
+      }()
+      HStack(spacing: 5) {
+        DsBotMarkBadge(accent: accent, size: 18)
+        if !fallback.isEmpty {
+          Text(fallback)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Color.white.opacity(0.8))
+            .lineLimit(1)
+        }
+        Spacer(minLength: 2)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(Color.white.opacity(0.3))
+      }
+    }
+  }
+
+  private struct Inner: View {
+    let state: DsBotLiveAttributes.ContentState
+    let accent: Color
+    @Environment(\.redactionReasons) private var reasons
+
+    var body: some View {
+      if reasons.contains(.privacy) {
+        RedactedRow(state: state, accent: accent).unredacted()
+      } else {
+        let leadName = state.leadName ?? ""
+        let leadText = state.leadText ?? state.stageLabel ?? ""
+        HStack(spacing: 5) {
+          DsBotCharacterGlyph(character: state.character, accent: accent, size: 18, colorHex: state.avatarColor)
+          if !leadName.isEmpty {
+            Text(leadName)
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(Color.white)
+              .lineLimit(1)
+          }
+          if !leadName.isEmpty && !leadText.isEmpty {
+            Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 12)
+          }
+          if !leadText.isEmpty {
+            Text(leadText)
+              .font(.system(size: 12.5))
+              .foregroundStyle(Color.white.opacity(0.8))
+              .lineLimit(1)
+          }
+          Spacer(minLength: 2)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.3))
+        }
+      }
+    }
+  }
+}
+
+@available(iOS 16.2, *)
+private struct DsBotIslandWaitingBody: View {
+  let state: DsBotLiveAttributes.ContentState
+  let isStale: Bool
+  let accent: Color
+
+  var body: some View {
+    let count = max(1, state.badgeCount + 1)
+    let groups = state.waitGroups ?? []
+    let suffix = (state.waitSuffix?.isEmpty == false) ? state.waitSuffix! : state.chip
+
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text("\(count)")
+          .font(.system(size: 28, weight: .heavy, design: .rounded))
+          .monospacedDigit()
+          .foregroundStyle(accent)
+        Text(suffix)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(Color.white)
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        if let bots = state.waitBotsText, !bots.isEmpty {
+          Text(bots)
+            .font(.system(size: 11))
+            .foregroundStyle(Color.white.opacity(0.5))
+            .lineLimit(1)
+        }
+      }
+      if groups.count > 1 {
+        HStack(spacing: 5) {
+          ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+            HStack(spacing: 3) {
+              Image(systemName: DsBotGlyph.waitKindSymbol(group.kind))
+                .font(.system(size: 9.5, weight: .bold))
+              Text("\(group.count)")
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .monospacedDigit()
+              Text(group.label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+            }
+            .foregroundStyle(accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(accent.opacity(0.14)))
+          }
+          Spacer(minLength: 0)
+        }
+      }
+      DsBotIslandWaitingLeadRow(state: state, accent: accent)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.bottom, 4)
+  }
+}
+
+@available(iOS 16.2, *)
+private struct DsBotStepRail: View {
+  let steps: [String]
+  let accent: Color
+
+  var body: some View {
+    if steps.count > 1 {
+      HStack(spacing: 3) {
+        ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+          if index > 0 {
+            Capsule().fill(Color.white.opacity(0.18)).frame(width: 5, height: 1.5)
+          }
+          ZStack {
+            Circle().fill(index == steps.count - 1 ? accent : Color.white.opacity(0.10))
+            Image(systemName: DsBotGlyph.stageSymbol(step))
+              .font(.system(size: 6.5, weight: .bold))
+              .foregroundStyle(index == steps.count - 1 ? Color.black.opacity(0.78) : Color.white.opacity(0.55))
+          }
+          .frame(width: 13, height: 13)
+        }
+      }
+    }
+  }
+}
+
+private enum DsBotGlyph {
+  private static let characterCandidates: [String: [String]] = [
+    "whale": ["fish.fill"],
+    "star": ["star.fill"],
+    "moon": ["moon.fill"],
+    "cloud": ["cloud.fill"],
+    "spark": ["sparkles"],
+    "bear": ["teddybear.fill", "pawprint.fill"],
+    "puppy": ["dog.fill", "pawprint.fill"],
+    "kitty": ["cat.fill", "pawprint.fill"],
+    "bunny": ["rabbit.fill", "hare.fill", "pawprint.fill"],
+    "octopus": ["octopus.fill", "aqi.medium"],
+    "sprout": ["leaf.fill"],
+    "bloom": ["camera.macro", "seal.fill"],
+    "acorn": ["leaf.fill"],
+    "squircle": ["app.fill"],
+    "gumdrop": ["drop.fill"],
+    "peanut": ["peanut", "capsule.fill"],
+    "saucer": ["flying.saucer.fill", "circle.circle.fill"],
+    "beacon": ["light.beacon.max.fill", "lightbulb.fill"],
+    "pebbles": ["circle.grid.2x2.fill"],
+    "plus": ["plus"],
+    "magnet": ["magnet"],
+    "ring": ["circle.inset.filled"],
+    "gem": ["diamond.fill"],
+    "room": ["person.2.fill"],
+    "agent": ["sparkle"],
+    "inbox": ["tray.full.fill"],
+    "bot": ["fish.fill"],
+  ]
+
+  private static let stageCandidates: [String: [String]] = [
+    "thinking": ["brain", "brain.head.profile", "ellipsis.bubble"],
+    "search": ["magnifyingglass"],
+    "browse": ["safari", "globe"],
+    "command": ["terminal.fill", "terminal", "chevron.left.forwardslash.chevron.right"],
+    "read": ["doc.text", "doc.text.fill"],
+    "write": ["square.and.pencil", "pencil.line", "pencil"],
+    "memory": ["archivebox", "archivebox.fill"],
+    "send": ["paperplane.fill", "paperplane"],
+    "waiting": ["hand.raised.fill", "hourglass"],
+    "done": ["checkmark", "checkmark.circle.fill"],
+    "failed": ["exclamationmark.triangle.fill", "exclamationmark.triangle"],
+    "working": ["bolt.fill", "circle.fill"],
+  ]
+
+  private static let waitKindCandidates: [String: [String]] = [
+    "approval": ["hand.raised.fill", "checkmark.seal.fill"],
+    "question": ["questionmark.bubble.fill", "questionmark.circle.fill"],
+    "secret": ["key.fill"],
+    "connector": ["link", "plug"],
+    "handoff": ["safari.fill", "globe"],
+    "view": ["doc.text.fill", "rectangle.on.rectangle"],
+    "blocked": ["exclamationmark.triangle.fill"],
+    "mail": ["envelope.fill"],
+    "other": ["ellipsis"],
+  ]
+
+  static func waitKindSymbol(_ kind: String) -> String {
+    for name in waitKindCandidates[kind] ?? [] where UIImage(systemName: name) != nil {
+      return name
+    }
+    return "ellipsis"
+  }
+
+  static func characterSymbol(_ character: String) -> String {
+    for name in characterCandidates[character] ?? [] where UIImage(systemName: name) != nil {
+      return name
+    }
+    return "fish.fill"
+  }
+
+  static func stageSymbol(_ stage: String?) -> String {
+    for name in stageCandidates[stage ?? ""] ?? [] where UIImage(systemName: name) != nil {
+      return name
+    }
+    return "circle.fill"
+  }
+}
+
+// MARK: - Lock Screen
 
 @available(iOS 16.2, *)
 private struct DsBotLockScreenView: View {

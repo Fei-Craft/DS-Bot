@@ -454,6 +454,11 @@ const MOBILE_ZH: Record<string, string> = {
   'Live Activity preview': '实时活动预览',
   'Working': '工作中',
   'Completed': '已完成',
+  'Sending a message': '发送消息',
+  'waiting for you': '项等你处理',
+  '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
+  'Stuck': '卡住',
+  'Other': '其它',
 }
 
 const systemZh = (): boolean => {

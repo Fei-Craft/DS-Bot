@@ -8462,6 +8462,9 @@ export function install(rt) {
         }
         return
       }
+      // Carry the verified revision onto the pending snapshot so a synchronous
+      // shutdown flush after this point preserves it instead of dropping revision.
+      pendingEntry.revision = resolvedRevision
       const payload = JSON.stringify({
         ...snapshot,
         ...(typeof resolvedRevision === 'string' && resolvedRevision !== '' ? { revision: resolvedRevision } : {}),
@@ -8479,8 +8482,15 @@ export function install(rt) {
         tempMayExist = true
         await writeTailTemp(temp, payload, checkChild)
         // replaceFile runs checkChild with no await before every rename attempt, Windows retries included.
-        await replaceFile(temp, target, checkChild, { sync: true })
-        tempMayExist = false
+        // Clear tempMayExist and pendingTailSnapshots synchronously inside onReplaced so no
+        // microtask gap remains between renameSync and a concurrent disposeChatTails().
+        await replaceFile(temp, target, checkChild, {
+          sync: true,
+          onReplaced: () => {
+            tempMayExist = false
+            if (pendingTailSnapshots.get(botId)?.seq === seq) pendingTailSnapshots.delete(botId)
+          },
+        })
       } catch (error) {
         // Remove our temp only while chat-tails is still the directory it was made in.
         if (tempMayExist && error?.code !== 'EEXIST' && guard?.isSame() && holdsTailLease(lease, `tail:${botId}`)) {
