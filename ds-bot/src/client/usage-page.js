@@ -15,6 +15,7 @@ import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, m
 import { memo } from './memo.js'
 import { DelayedLoading } from './delayed-loading.js'
 import { UsageQuotasCard } from './quota-strip.js'
+import { localAgentsInvalidationKey } from './agent-cards.js'
 
 // Usage page: the host's ledger as hourly rows, summed here by hour, day, week, or
 // month, over a preset range or days picked on a calendar. The overview stacks the
@@ -799,7 +800,7 @@ export function UsagePage({ roster, actions, focusId }) {
   }
   if (view.rows.length === 0) {
     return h('div', { className: 'bt-us', 'data-tour': 'usage-tabs' },
-      h(UsageQuotasCard, { key: 'quotas' }),
+      h(UsageQuotasCard, { key: 'quotas', invalidationKey: localAgentsInvalidationKey(roster) }),
       h('div', { className: 'bt-us-empty' },
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
         h('b', null, view.scanning ? t('Reading your chats…') : t('No usage yet.')),
@@ -883,7 +884,7 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(all.models)
     body = [
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
-        h(UsageQuotasCard, { key: 'quotas' }),
+        h(UsageQuotasCard, { key: 'quotas', invalidationKey: localAgentsInvalidationKey(roster) }),
         h(Stats, { key: 'stats', range, total: all.total, previous: all.previous }),
         h(Chart, { key: 'chart', range, columns, series, tipSeries, by, onBy: setBy, onPick: pick }),
         h('div', { key: 'pair', className: 'bt-us-pair' },

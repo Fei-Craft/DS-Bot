@@ -24,6 +24,7 @@ async function loadPage() {
   const code = await loadClientBundle(`
     export { LocalAgentsPage } from './src/client/local-agents-page.js'
     export { LocalAgentMenuList, CliList, localAgentsInvalidationKey, useLocalAgents, mergeLocalAgents } from './src/client/agent-cards.js'
+    export { UsageQuotasCard } from './src/client/quota-strip.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -2520,5 +2521,67 @@ test('LocalAgentsPage invalidates cached client quota and refetches when another
   tree = render('2#local-codex-cli@work:Codex CLI (Work)')
   assert.match(textOf(tree), /95%/, 'hover popover must show new account quota (95%), not stale 15%')
   assert.equal(textOf(tree).includes('15%'), false, 'stale quota from previous configDir must not linger')
+  harness.unmount()
+})
+
+test('UsageQuotasCard reloads on invalidationKey and invalidates shared quota cache when configGen bumps without mounting LocalAgentsPage (R40 P2)', async (t) => {
+  const { harness, UsageQuotasCard } = await loadPage()
+  let round = 0
+  let quotaRound = 0
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true, supportsQuota: true, configGen: 0,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: round === 1 ? 'Work' : 'Work Rebound',
+          displayName: round === 1 ? 'Codex CLI (Work)' : 'Codex CLI (Work Rebound)', available: true, signedIn: true, enabled: true,
+          supportsQuota: true, configGen: round === 1 ? 10 : 11, quota: null,
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, loginState: 'signed-in', accountLabel: 'me@example.com' },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: round === 1 ? 'Work' : 'Work Rebound', enabled: true, loginState: 'signed-in', accountLabel: round === 1 ? 'old@work.dev' : 'new@work.dev' },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      if (payload?.route === 'local-codex-cli@work') {
+        quotaRound += 1
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: quotaRound === 1 ? 0.12 : 0.88 }] }] }
+      }
+      return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.9 }] }] }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+
+  const render = (invalidationKey) => harness.render(harness.React.createElement(UsageQuotasCard, { invalidationKey }))
+  let tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  assert.match(textOf(tree), /12%/)
+  assert.match(textOf(tree), /old@work\.dev/)
+
+  // Window B rebinds Work to another account -> roster revision + configGen bump while UsageQuotasCard is open.
+  tree = render('2#local-codex-cli@work:Codex CLI (Work Rebound)')
+  await flush(10)
+  tree = render('2#local-codex-cli@work:Codex CLI (Work Rebound)')
+  await flush(10)
+  tree = render('2#local-codex-cli@work:Codex CLI (Work Rebound)')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 2)
+  assert.match(textOf(tree), /88%/, 'UsageQuotasCard must invalidate old cached quota when configGen bumps')
+  assert.match(textOf(tree), /new@work\.dev/, 'UsageQuotasCard must reflect updated account identity')
+  assert.equal(textOf(tree).includes('12%'), false, 'stale quota from old account must not appear')
   harness.unmount()
 })

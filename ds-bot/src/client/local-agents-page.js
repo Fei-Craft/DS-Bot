@@ -9,7 +9,7 @@ import { AccountRow, accountGroups, signedInOf, uniquePaths } from './local-agen
 import { CopyIcon, PlusIcon, TrashIcon } from './icons.js'
 import { call } from './api.js'
 import { t } from './i18n.js'
-import { QuotaHoverRow, invalidateClientQuotas, useAutoQuotas } from './quota-strip.js'
+import { QuotaHoverRow, invalidateClientQuotas, syncClientQuotaConfigGens, useAutoQuotas } from './quota-strip.js'
 import { SearchInput, SelectMenu, Switch } from './ui/controls.js'
 
 const withLiveRemainingLabel = (cooldown, nowMs) => {
@@ -490,7 +490,6 @@ export function LocalAgentsPage({ run, readOnly = false, invalidationKey = '' })
   const latestViewRef = useRef(null)
   const latestLoadPromiseRef = useRef(null)
   const droppedRoutesRef = useRef(new Set())
-  const routeConfigGenRef = useRef(new Map())
   const refreshRoutesRef = useRef(null)
 
   // Only a host that does not know the endpoint falls back to the copy-command sign-in; any
@@ -522,25 +521,12 @@ export function LocalAgentsPage({ run, readOnly = false, invalidationKey = '' })
       if (mine !== loadSeq.current) return next
       latestViewRef.current = next
       droppedRoutesRef.current.clear()
-      const prevGens = routeConfigGenRef.current
-      const nextGens = new Map()
-      const changedQuotaRoutes = []
-      const refetchQuotaRoutes = []
-      for (const entry of [...(next?.detected ?? []), ...(next?.profiles ?? [])]) {
-        if (typeof entry?.route !== 'string' || entry.route === '') continue
-        if (typeof entry.configGen === 'number') {
-          nextGens.set(entry.route, entry.configGen)
-          if (prevGens.has(entry.route) && prevGens.get(entry.route) !== entry.configGen) {
-            changedQuotaRoutes.push(entry.route)
-            if (entry.enabled !== false && entry.signedIn !== false && entry.supportsQuota === true) {
-              refetchQuotaRoutes.push(entry.route)
-            }
-          }
-        }
-      }
-      routeConfigGenRef.current = nextGens
+      const entries = [...(next?.detected ?? []), ...(next?.profiles ?? [])]
+      const changedQuotaRoutes = syncClientQuotaConfigGens(entries)
       if (changedQuotaRoutes.length > 0) {
-        invalidateClientQuotas(changedQuotaRoutes)
+        const refetchQuotaRoutes = entries
+          .filter(entry => changedQuotaRoutes.includes(entry?.route) && entry.enabled !== false && entry.signedIn !== false && entry.supportsQuota === true)
+          .map(entry => entry.route)
         if (refetchQuotaRoutes.length > 0) refreshRoutesRef.current?.(refetchQuotaRoutes, false)
       }
       setView(next)

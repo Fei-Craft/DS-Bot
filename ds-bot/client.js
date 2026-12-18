@@ -85735,10 +85735,23 @@ var lastQuotaWarmAt = 0;
 var quotaWarmDisabled = false;
 var routeMinSeq = /* @__PURE__ */ new Map();
 var routeInvalidatedAt = /* @__PURE__ */ new Map();
+var routeConfigGens = /* @__PURE__ */ new Map();
 var quotaCache = /* @__PURE__ */ new Map();
 var quotaInFlight = /* @__PURE__ */ new Map();
 var quotaListeners = /* @__PURE__ */ new Set();
 var minSeqFor = (route) => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0);
+function syncClientQuotaConfigGens(entries3) {
+  const changed = [];
+  for (const entry of entries3 ?? []) {
+    if (typeof entry?.route !== "string" || entry.route === "") continue;
+    if (typeof entry.configGen !== "number") continue;
+    const prev = routeConfigGens.get(entry.route);
+    if (prev !== void 0 && prev !== entry.configGen) changed.push(entry.route);
+    routeConfigGens.set(entry.route, entry.configGen);
+  }
+  if (changed.length > 0) invalidateClientQuotas(changed);
+  return changed;
+}
 var notifyQuotaListeners = () => {
   for (const listener of [...quotaListeners]) listener();
 };
@@ -85748,42 +85761,45 @@ function seedQuotaEntry(route, value) {
   if (invalidatedAt > 0 && (typeof value.fetchedAt !== "number" || value.fetchedAt < invalidatedAt)) {
     return false;
   }
+  const configGen = routeConfigGens.get(route);
   const existing = quotaCache.get(route)?.result;
   if (existing === void 0 || existing === null || (value.fetchedAt ?? 0) > (existing.fetchedAt ?? 0)) {
-    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now() });
+    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now(), configGen });
     return true;
   }
   return false;
 }
 function readSharedQuota(route, { refresh = false } = {}) {
   if (!route) return Promise.resolve(null);
+  const expectedConfigGen = routeConfigGens.get(route);
   const existingFlight = quotaInFlight.get(route);
-  if (existingFlight !== void 0 && (!refresh || existingFlight.refresh)) {
+  if (existingFlight !== void 0 && (!refresh || existingFlight.refresh) && (expectedConfigGen === void 0 || existingFlight.configGen === expectedConfigGen)) {
     return existingFlight.promise;
   }
   const cached = quotaCache.get(route);
-  if (!refresh && cached !== void 0 && Date.now() - cached.updatedAt < CLIENT_CACHE_TTL_MS) {
+  if (!refresh && cached !== void 0 && Date.now() - cached.updatedAt < CLIENT_CACHE_TTL_MS && (expectedConfigGen === void 0 || cached.configGen === void 0 || cached.configGen === expectedConfigGen)) {
     return Promise.resolve(cached.result);
   }
   if (refresh) routeMinSeq.set(route, nextQuotaSeq++);
   const seq = nextQuotaSeq++;
+  const configGenMatches = () => expectedConfigGen === void 0 || routeConfigGens.get(route) === void 0 || routeConfigGens.get(route) === expectedConfigGen;
   const promise = call("local-agent-quota", { route, ...refresh ? { refresh: true } : {} }).then((result) => {
-    if (seq >= minSeqFor(route)) {
-      quotaCache.set(route, { result, updatedAt: Date.now() });
+    if (seq >= minSeqFor(route) && configGenMatches()) {
+      quotaCache.set(route, { result, updatedAt: Date.now(), configGen: expectedConfigGen });
     }
     return result;
   }, () => {
     const prev = quotaCache.get(route)?.result;
     const next = prev?.status === "ok" ? { ...prev, stale: true, staleError: "probe-failed" } : { status: "error", fetchedAt: null, groups: [], unsupportedReason: null, error: "probe-failed" };
-    if (seq >= minSeqFor(route)) {
-      quotaCache.set(route, { result: next, updatedAt: Date.now() });
+    if (seq >= minSeqFor(route) && configGenMatches()) {
+      quotaCache.set(route, { result: next, updatedAt: Date.now(), configGen: expectedConfigGen });
     }
     return next;
   }).finally(() => {
     if (quotaInFlight.get(route)?.promise === promise) quotaInFlight.delete(route);
     notifyQuotaListeners();
   });
-  quotaInFlight.set(route, { promise, refresh, seq });
+  quotaInFlight.set(route, { promise, refresh, seq, configGen: expectedConfigGen });
   notifyQuotaListeners();
   return promise;
 }
@@ -86455,8 +86471,9 @@ function QuotaHoverRow({
     onMouseLeave: scheduleClose
   }, children, portal);
 }
-function UsageQuotasCard() {
+function UsageQuotasCard({ invalidationKey = "" } = {}) {
   const [agents, setAgents] = (0, import_react73.useState)(null);
+  const refreshRoutesRef = (0, import_react73.useRef)(null);
   (0, import_react73.useEffect)(() => {
     let active = true;
     Promise.all([
@@ -86465,13 +86482,20 @@ function UsageQuotasCard() {
       call("local-agent-accounts").catch(() => null)
     ]).then(([view, accountsView]) => {
       if (!active || !view || view.available === false) return;
-      setAgents(collectQuotaTargets(view, accountsView));
+      const changedRoutes = syncClientQuotaConfigGens([...view.detected ?? [], ...view.profiles ?? []]);
+      const nextTargets = collectQuotaTargets(view, accountsView);
+      setAgents(nextTargets);
+      if (changedRoutes.length > 0) {
+        const targetSet = new Set(nextTargets.map((item) => item.route));
+        const refetch = changedRoutes.filter((route) => targetSet.has(route));
+        if (refetch.length > 0) refreshRoutesRef.current?.(refetch, false);
+      }
     }).catch(() => {
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [invalidationKey]);
   const routes = (0, import_react73.useMemo)(() => (agents ?? []).map((a) => a.route), [agents]);
   const initialByRoute = (0, import_react73.useMemo)(() => {
     const map = {};
@@ -86480,7 +86504,8 @@ function UsageQuotasCard() {
     }
     return map;
   }, [agents]);
-  const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute);
+  const { quotas, loadingByRoute, refreshAll, refreshRoutes } = useAutoQuotas(routes, initialByRoute);
+  refreshRoutesRef.current = refreshRoutes;
   if (!agents || agents.length === 0) return null;
   const visible = agents.filter((item) => {
     const q2 = quotas[item.route];
@@ -93811,7 +93836,6 @@ function LocalAgentsPage({ run: run2, readOnly = false, invalidationKey = "" }) 
   const latestViewRef = (0, import_react87.useRef)(null);
   const latestLoadPromiseRef = (0, import_react87.useRef)(null);
   const droppedRoutesRef = (0, import_react87.useRef)(/* @__PURE__ */ new Set());
-  const routeConfigGenRef = (0, import_react87.useRef)(/* @__PURE__ */ new Map());
   const refreshRoutesRef = (0, import_react87.useRef)(null);
   const loadAccounts = () => {
     const mine = ++accountsSeq.current;
@@ -93840,25 +93864,10 @@ function LocalAgentsPage({ run: run2, readOnly = false, invalidationKey = "" }) 
       if (mine !== loadSeq.current) return next;
       latestViewRef.current = next;
       droppedRoutesRef.current.clear();
-      const prevGens = routeConfigGenRef.current;
-      const nextGens = /* @__PURE__ */ new Map();
-      const changedQuotaRoutes = [];
-      const refetchQuotaRoutes = [];
-      for (const entry of [...next?.detected ?? [], ...next?.profiles ?? []]) {
-        if (typeof entry?.route !== "string" || entry.route === "") continue;
-        if (typeof entry.configGen === "number") {
-          nextGens.set(entry.route, entry.configGen);
-          if (prevGens.has(entry.route) && prevGens.get(entry.route) !== entry.configGen) {
-            changedQuotaRoutes.push(entry.route);
-            if (entry.enabled !== false && entry.signedIn !== false && entry.supportsQuota === true) {
-              refetchQuotaRoutes.push(entry.route);
-            }
-          }
-        }
-      }
-      routeConfigGenRef.current = nextGens;
+      const entries3 = [...next?.detected ?? [], ...next?.profiles ?? []];
+      const changedQuotaRoutes = syncClientQuotaConfigGens(entries3);
       if (changedQuotaRoutes.length > 0) {
-        invalidateClientQuotas(changedQuotaRoutes);
+        const refetchQuotaRoutes = entries3.filter((entry) => changedQuotaRoutes.includes(entry?.route) && entry.enabled !== false && entry.signedIn !== false && entry.supportsQuota === true).map((entry) => entry.route);
         if (refetchQuotaRoutes.length > 0) refreshRoutesRef.current?.(refetchQuotaRoutes, false);
       }
       setView(next);
@@ -104537,7 +104546,7 @@ function UsagePage({ roster, actions, focusId }) {
     return (0, import_react103.createElement)(
       "div",
       { className: "bt-us", "data-tour": "usage-tabs" },
-      (0, import_react103.createElement)(UsageQuotasCard, { key: "quotas" }),
+      (0, import_react103.createElement)(UsageQuotasCard, { key: "quotas", invalidationKey: localAgentsInvalidationKey(roster) }),
       (0, import_react103.createElement)(
         "div",
         { className: "bt-us-empty" },
@@ -104646,7 +104655,7 @@ function UsagePage({ roster, actions, focusId }) {
       (0, import_react103.createElement)(
         "div",
         { key: "sheet", className: "bt-us-sheet" },
-        (0, import_react103.createElement)(UsageQuotasCard, { key: "quotas" }),
+        (0, import_react103.createElement)(UsageQuotasCard, { key: "quotas", invalidationKey: localAgentsInvalidationKey(roster) }),
         (0, import_react103.createElement)(Stats, { key: "stats", range, total: all.total, previous: all.previous }),
         (0, import_react103.createElement)(Chart, { key: "chart", range, columns: columns2, series, tipSeries, by, onBy: setBy, onPick: pick2 }),
         (0, import_react103.createElement)(
