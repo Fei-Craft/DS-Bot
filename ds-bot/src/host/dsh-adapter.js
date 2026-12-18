@@ -7,6 +7,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, DISPATCH_FLUSH_TIMEOUT_MS, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, REPLY_KIND, SOURCE_KIND, TEXT_KEPT } from './constants.js'
 import { boundedDispatchStage, dispatchStageTimeout, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
 import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-db.js'
+import { pendingCards } from './pending-cards.js'
 import { isContextOnlySource } from './context-messages.js'
 import { headOf, textOf } from './text.js'
 import { serviceOf } from './services.js'
@@ -4125,34 +4126,18 @@ export function install(rt) {
     retryTimer.unref?.()
   }
 
-  const ownSessionCard = (map, sessionId) => (
-    map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, sessionId)
-      ? map[sessionId]
-      : undefined
-  )
-
   const hasUnownedOrOwnSessionCard = (coordDb, work, sessionIds) => {
-    const questions = rt.state?.questions
-    const views = rt.state?.views
-    if (!questions && !views) return false
-    let openQuestionWaits
+    if (!rt.state) return false
     for (const sid of sessionIds) {
       if (typeof sid !== 'string' || sid === '') continue
-      const q = ownSessionCard(questions, sid)
-      const v = ownSessionCard(views, sid)
-      if (q === undefined && v === undefined) continue
-      const targets = [
-        ...(q !== undefined ? [typeof q?.id === 'string' && q.id !== '' ? `question:${q.id}` : 'question'] : []),
-        ...(v !== undefined ? [typeof v?.id === 'string' && v.id !== '' ? `view:${v.id}` : 'view'] : []),
-      ]
-      if (openQuestionWaits === undefined) {
-        openQuestionWaits = typeof coordDb?.listWaits === 'function'
-          ? coordDb.listWaits({ status: 'open', kind: 'user_question', limit: 200 })
-          : []
-      }
-      for (const targetId of targets) {
-        const ownerWait = openQuestionWaits.find(w => w.targetId === targetId)
-        if (ownerWait === undefined || ownerWait.workId === work?.workId) return true
+      for (const kind of ['question', 'view']) {
+        for (const card of pendingCards(rt.state, kind, sid)) {
+          // Check every queued card. Older cards may only have an owner in the wait table.
+          const owner = card.workId ?? coordDb?.findUserQuestionWaitsByCard?.({
+            cardKind: kind, cardId: card.id, exactCardOnly: true,
+          })?.[0]?.workId
+          if (owner === undefined || owner === work?.workId) return true
+        }
       }
     }
     return false

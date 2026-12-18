@@ -2375,7 +2375,7 @@ test('IM group display views are sent as room lines and unowned completions with
     await s.flush()
     assert.ok(s.fake.sent.some(job => job.text.includes('70%')))
     assert.ok(s.fake.sent.every(job => job.chat.key === 'g1'))
-    assert.match(await show({ title: 'Details', view: { type: 'form', id: 'details', fields: [{ id: 'name', label: 'Name' }] } }), /user's answer arrives/)
+    assert.match(await show({ title: 'Details', view: { type: 'form', id: 'details', fields: [{ id: 'name', label: 'Name' }] } }), /answer_to_pending_view/)
     await s.flush()
     s.fake.sent.length = 0
     const imOrigin = s.rt.captureImOrigin('r1')

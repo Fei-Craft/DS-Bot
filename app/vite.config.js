@@ -137,6 +137,7 @@ const EAGER_IMPORTERS = new Set([
   'ds-bot/src/client/sidebar.js',
   'ds-bot/src/client/turn-error.js',
   'ds-bot/src/client/error-boundary.js',
+  'ds-bot/src/client/team-core/actions.js',
   'ds-bot/src/client/transcript-tail.js',
   'app/ui/src/api.js',
   'app/ui/src/app.js',
@@ -155,6 +156,7 @@ const EAGER_IMPORTERS = new Set([
 const SCOPED_LAZY_ALIASES = new Map([
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
+  ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
@@ -165,6 +167,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['feedback.js', lazyTarget('feedback-lazy.js')],
   ['file-save.js', lazyTarget('file-save-lazy.js')],
   ['secret-card.js', lazyTarget('secret-card-lazy.js')],
+  ['session-recovery-card.js', lazyTarget('session-recovery-card-lazy.js')],
   ['computer.js', lazyTarget('computer-lazy.js')],
   ['questions.js', lazyTarget('questions-lazy.js')],
   ['learning-card.js', lazyTarget('learning-card-lazy.js')],
@@ -179,10 +182,12 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([
   ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],
+  ['classic-adapter.js', lazyTarget('classic-adapter-lazy.js')],
   ['classic-controls.js', lazyTarget('classic-lazy.js')],
   ['classic-feedback.js', lazyTarget('classic-lazy.js')],
   ['classic-goal-island.js', lazyTarget('classic-lazy.js')],
@@ -236,6 +241,7 @@ const EAGER_CSS_SPECS = [
   ['queue-dock.js', ['QUEUE_CSS']],
   ['text-annotation.js', ['ANNOTATION_CSS']],
   ['secret-card.js', ['SECRET_CSS']],
+  ['session-recovery-card.js', ['SESSION_RECOVERY_CSS']],
   ['connectors.js', ['CONNECTOR_CSS']],
   ['model-menu.js', ['MODEL_CSS']],
   ['folder-menu.js', ['FOLDER_CSS']],
@@ -406,7 +412,11 @@ export function createOwnPrimitivesPlugin(paths = {}) {
       }
       if (isEagerImporter(imp)) {
         for (const [suffix, target] of scopedLazy) {
-          if ((norm === `./${suffix}` && fromClient) || norm.endsWith(`/ds-bot/src/client/${suffix}`)) {
+          if (
+            (norm === `./${suffix}` && fromClient)
+            || (norm === `../${suffix}` && impDir.endsWith('/ds-bot/src/client/team-core'))
+            || norm.endsWith(`/ds-bot/src/client/${suffix}`)
+          ) {
             return target
           }
         }
@@ -456,7 +466,7 @@ export default defineConfig({
             { name: 'vendor-deep-view', test: /node_modules[\\/](@dagrejs[\\/]dagre|jsonrepair)[\\/]/, priority: 23 },
             {
               name: 'ds-bot-core',
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|open-window|diagnostics|i18n|text|icons|inks|motion|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|card-hold|request-registry|transcript-tail|approval-match|ui[\\/](?:deep-view|dialog|layers|hover|scroll-fade|index)|avatar[\\/]stage)|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|group-replies|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|open-window|diagnostics|i18n|text|icons|inks|motion|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|card-hold|request-registry|transcript-tail|approval-match|ui[\\/](?:deep-view-row|dialog|layers|hover|scroll-fade|index)|avatar[\\/]stage)|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|group-replies|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {

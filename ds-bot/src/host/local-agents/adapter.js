@@ -46,7 +46,12 @@ const MEMORY_UPDATE_REPLAY_BYTES = 8 * 1024
 // `session/prompt` is sent or trail a finished turn and must not suppress unread rollback.
 const TURN_CONFIRMING_EVENTS = new Set(['text', 'thought', 'activity', 'call', 'permission', 'usage', 'done'])
 
+// A running prompt with no active tool stalls after 10 minutes of silence; a
+// finished, idle CLI session stays warm for 45 minutes between turns so normal
+// breaks during real tasks do not trigger unnecessary cold starts.
 const IDLE_CLOSE_MS = 10 * 60_000
+const IDLE_SESSION_CLOSE_MS = 45 * 60_000
+const hasUnackedCancel = live => live?.engineSession !== undefined && live.engine?.hasPendingCancel?.(live.engineSession) === true
 // A turn whose CLI reports a tool call still running (a long build or test run)
 // is not idle; only one silent this long is treated as stalled.
 const ACTIVE_TOOL_CLOSE_MS = 60 * 60_000
@@ -380,6 +385,8 @@ export class LocalAgentAdapter extends LlmAdapter {
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
     const current = this.modelEpochOf(route)
     if (epoch !== undefined && epoch !== current) return false
+    const discovered = (models ?? []).filter(model => model.id !== 'default')
+    if (discovered.length === 0) return false
     const scoped = this.specOf(route)?.modelScopedThoughtLevels
     const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
     if (scoped && cwd !== undefined) this.modelCatalogCwds.set(route, cwd)
@@ -388,17 +395,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.bumpModelEpoch(route)
       this.probes.delete(route)
     }
-    const listed = (models ?? []).filter(model => model.id !== 'default')
-      .map(model => ({
-        provider: route,
-        id: model.id,
-        name: model.name ?? model.id,
-        // Every consumer of `reasoning.efforts` — the client's left-to-right
-        // effort bar and this adapter's cheapest-level pick in ask() — assumes a
-        // weak-to-strong list, while CLIs report their own order (Grok lists
-        // xhigh first). The list is normalized here, once, at the intake.
-        ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
-      }))
+    const listed = discovered.map(model => ({
+      provider: route,
+      id: model.id,
+      name: model.name ?? model.id,
+      // Every consumer of `reasoning.efforts` — the client's left-to-right
+      // effort bar and this adapter's cheapest-level pick in ask() — assumes a
+      // weak-to-strong list, while CLIs report their own order (Grok lists
+      // xhigh first). The list is normalized here, once, at the intake.
+      ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
+    }))
     this.modelCache.set(route, listed)
     if (scoped && cwd !== undefined && epoch === undefined) this.workspaceModelProbes.get(route)?.delete(`${cwd}\u0000default`)
     // Only the selected model's live options are authoritative; other entries
@@ -812,6 +818,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       mute: false,
     }
     const idleCloseMs = this.deps.idleCloseMs ?? IDLE_CLOSE_MS
+    const idleSessionCloseMs = this.deps.idleSessionCloseMs ?? this.deps.idleCloseMs ?? IDLE_SESSION_CLOSE_MS
     const activeToolCloseMs = Math.max(idleCloseMs, this.deps.activeToolCloseMs ?? ACTIVE_TOOL_CLOSE_MS)
     // An engine whose CLI retries a dead model stream quietly (Antigravity waits
     // out its own ten-minute timeout, then backs off and retries without an ACP
@@ -828,6 +835,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const arm = (ms) => {
       const setClockTimeout = this.deps.setTimeout ?? setTimeout
       live.idle = setClockTimeout(() => {
+        live.idle = undefined
         if (live.dead) return
         quietMs += ms
         if (live.state === 'suspended') {
@@ -835,23 +843,36 @@ export class LocalAgentAdapter extends LlmAdapter {
           return
         }
         const running = live.state === 'running'
-        const toolRunning = running && live.engine.toolRunning?.(live.engineSession) === true
+        if (!running) {
+          if (live.openPromise !== undefined || live.mcpInitPromise !== undefined) {
+            live.scheduleIdle()
+            return
+          }
+          const deadlineMs = hasUnackedCancel(live) ? idleCloseMs : idleSessionCloseMs
+          if (!(deadlineMs > 0)) return
+          if (quietMs < deadlineMs) {
+            arm(deadlineMs - quietMs)
+            return
+          }
+          void this.closeLive(live, { idle: true })
+          return
+        }
+        if (!(idleCloseMs > 0)) return
+        const toolRunning = live.engine.toolRunning?.(live.engineSession) === true
         if (toolRunning && quietMs < activeToolCloseMs) {
           toolWasRunning = true
           arm(Math.min(idleCloseMs, activeToolCloseMs - quietMs))
           return
         }
-        if (running && !toolRunning && toolWasRunning) {
+        if (!toolRunning && toolWasRunning) {
           live.scheduleIdle()
           return
         }
-        if (running && !toolRunning && quietMs < turnIdleMs) {
+        if (!toolRunning && quietMs < turnIdleMs) {
           arm(Math.min(idleCloseMs, turnIdleMs - quietMs))
           return
         }
-        const error = running
-          ? new LlmError(`${live.spec.name} stalled: no activity before the local-agent idle timeout.`, 'LOCAL_AGENT_EXIT')
-          : undefined
+        const error = new LlmError(`${live.spec.name} stalled: no activity before the local-agent idle timeout.`, 'LOCAL_AGENT_EXIT')
         void this.closeLive(live, { idle: true, error })
       }, ms)
       live.idle.unref?.()
@@ -859,10 +880,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.scheduleIdle = () => {
       const clearClockTimeout = this.deps.clearTimeout ?? clearTimeout
       clearClockTimeout(live.idle)
+      live.idle = undefined
       quietMs = 0
       toolWasRunning = false
-      if (live.dead || !(idleCloseMs > 0)) return
-      arm(idleCloseMs)
+      const deadlineMs = live.state === 'idle' && !hasUnackedCancel(live) ? idleSessionCloseMs : idleCloseMs
+      if (live.dead || !(deadlineMs > 0)) return
+      arm(deadlineMs)
     }
     live.push = (event) => {
       if (live.dead) return
@@ -881,7 +904,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.observe(live, event)
       if (event?.type === 'models') return
       if (live.mute && live.state === 'idle' && (event?.type === 'text' || event?.type === 'thought' || event?.type === 'activity' || event?.type === 'status')) return
-      live.scheduleIdle()
+      if (live.state !== 'idle') live.scheduleIdle()
       const waiter = live.waiters.shift()
       if (waiter !== undefined) waiter(event)
       else live.events.push(event)
@@ -1397,11 +1420,13 @@ export class LocalAgentAdapter extends LlmAdapter {
   stopTurn(live, reason) {
     live.state = 'idle'
     live.stopped = true
-    // A stopped turn may hold the longer running-tool deadline; idle again starts the idle one.
-    live.scheduleIdle?.()
     live.queue.length = 0
     this.clearCancelledEvents(live)
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
+    // A stopped turn may hold the longer running-tool deadline; idle again starts
+    // the idle one (staying on the shorter idleCloseMs while an ACP cancel is
+    // unacknowledged, then extending to idleSessionCloseMs in arm() once settled).
+    live.scheduleIdle?.()
     live.mcp?.failAll(new Error(reason))
     for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true })
     live.pending.clear()
@@ -1486,6 +1511,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     const wrapped = this.registerClosingSession(key, run)
     await wrapped
     if (prev.length > 0) await Promise.allSettled(prev)
+  }
+
+  hasWarmSession(sessionId) {
+    const live = this.live.get(String(sessionId))
+    return live !== undefined
+      && !live.dead
+      && live.state === 'idle'
+      && live.engineSession !== undefined
+      && live.engineSession.dead !== true
+      && !hasUnackedCancel(live)
+      && live.idle !== undefined
   }
 
   isForkUnsupported(route) {
@@ -2126,6 +2162,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           : undefined,
         system: live.spec.kind === 'claude' ? instructions : undefined,
       }), {
+        signal: live.spec.kind === 'acp' && live.spec.sessionPerProcess === true ? options.signal : undefined,
         onOpenError: async (error) => {
           if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
         },
@@ -3280,6 +3317,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
             break
           }
+          live.scheduleIdle?.()
           yield { type: 'finish', reason: { kind: 'stop' } }
           return
         }
@@ -3301,6 +3339,8 @@ export class LocalAgentAdapter extends LlmAdapter {
               this.stopTurn(live, 'secret access changed for this conversation')
             }
             await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
+          } else {
+            live.scheduleIdle?.()
           }
           throw llmError
         }
@@ -3656,7 +3696,10 @@ export class LocalAgentAdapter extends LlmAdapter {
   async openEngineSession(live, sessionId, buildOpenArgs, { onOpenError, signal } = {}) {
     const isSharedAcp = usesSharedAcpPeer(live)
     for (let attempt = 0; ; attempt += 1) {
-      signal?.throwIfAborted()
+      if (signal?.aborted) {
+        if (!live.dead && live.engineSession === undefined && live.openPromise === undefined) live.scheduleIdle?.()
+        signal.throwIfAborted()
+      }
       if (live.dead) {
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed before opening.`, 'LOCAL_AGENT_EXIT'), live)
       }
@@ -3699,6 +3742,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.spec.kind === 'acp' && signal !== undefined) {
         openArgs.signal = signal
       }
+      const clearClockTimeout = this.deps.clearTimeout ?? clearTimeout
+      clearClockTimeout(live.idle)
+      live.idle = undefined
       const openAttempt = live.engine.open(sessionId, openArgs)
       live.openPromise = openAttempt
       const clearOpenPromise = () => {
@@ -3722,10 +3768,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           }, () => {
             clearOpenPromise()
           })
+          if (!live.dead && live.engineSession === undefined) live.scheduleIdle?.()
           throw error
         }
         clearOpenPromise()
         if (onOpenError !== undefined) await onOpenError(error)
+        if (!live.dead && live.engineSession === undefined && live.openPromise === undefined) live.scheduleIdle?.()
         throw toLlmError(error, live)
       }
       clearOpenPromise()
@@ -3739,8 +3787,19 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
       }
+      if (signal?.aborted) {
+        if (!live._closeLiveAwaitsOpen) {
+          if (!isSharedAcp || live._releaseMcpOnClose !== false) {
+            await live.engine.closeSession?.(opened).catch(() => {})
+          }
+          live.engine.forget?.(sessionId, { expectedSession: opened })
+          if (live.spec.kind === 'codex') await live.engine.close?.().catch(() => {})
+        }
+        if (!live.dead && live.engineSession === undefined) live.scheduleIdle?.()
+        throw signal.reason ?? new Error('aborted')
+      }
       live.engineSession = opened
-      if (signal?.aborted) throw signal.reason ?? new Error('aborted')
+      live.scheduleIdle?.()
       const latestPreset = this.deps.presetFor(sessionId)
       const latestReview = this.deps.reviewFor?.(sessionId) === true
       if (latestPreset === effectivePreset && latestReview === effectiveReview) return live.engineSession
@@ -3854,6 +3913,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         signal?.throwIfAborted()
         if (ended && (!compaction || condensed)) {
           live.state = 'idle'
+          live.scheduleIdle?.()
           this.flushContext(live)
           return { text, usage }
         }
@@ -3887,6 +3947,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             break
           case 'quiet':
             live.state = 'idle'
+            live.scheduleIdle?.()
             this.flushContext(live)
             return { text, usage }
           case 'usage': add(event.usage); break
@@ -3897,6 +3958,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             break
           case 'error': {
             live.state = 'idle'
+            live.scheduleIdle?.()
             const llmError = toLlmError(event.error, live)
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true
@@ -3977,9 +4039,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       probeDir = this.deps.probeCwd()
       session = await engine.open(sideId, {
         cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model: record.model, ephemeral: true,
+        ...(spec.kind === 'acp' && spec.sessionPerProcess === true ? { signal: effectiveSignal } : {}),
         instructions: spec.kind === 'codex' ? system : undefined,
         system: spec.kind === 'claude' ? system : undefined,
-      }).catch(error => { throw toLlmError(error, { spec, route }) })
+      }).catch((error) => {
+        effectiveSignal.throwIfAborted()
+        throw toLlmError(error, { spec, route })
+      })
       effectiveSignal.throwIfAborted()
       const side = { state: 'running', pending: new Map(), spec, route }
       // A decision needs no long thinking: the least the model offers, when it lists any.

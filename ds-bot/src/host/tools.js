@@ -25,6 +25,7 @@ import { absoluteLinks } from './links.js'
 import { splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
+import { serviceOf } from './services.js'
 import { splitRef, unquote } from './text.js'
 import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
@@ -1810,6 +1811,7 @@ export function install(rt) {
       done: { type: 'boolean', description: 'true ticks the item, false unticks it; defaults to true (action "check")' },
     },
     output,
+    isConcurrencySafe: args => args?.action === 'list',
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
@@ -1983,7 +1985,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'ask_user',
-    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
+    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; match the answer_to_pending_question reply by card ID.',
     parameters: {
       revises: { type: 'string', description: 'ID of your pending decision to update. Give the reason in detail and all new options, or [] to withdraw.' },
       question: { type: 'string', required: true, description: 'One short question' },
@@ -2172,7 +2174,7 @@ export function install(rt) {
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_view')
-      return 'The view is on screen; the user\'s answer arrives as their next message.'
+      return `The view is on screen. Look for answer_to_pending_view with this card ID. Other chat messages do not submit it. Card ID: ${pending.id}`
     },
   }))
 
@@ -3362,7 +3364,7 @@ export function install(rt) {
     return next()
   })
 
-  const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
+  const systemPrompt = serviceOf(ctx, 'systemPrompt')
   const assemblyOverrides = new WeakMap()
   const canAssignProp = (obj, prop) => {
     let cur = obj
@@ -3649,6 +3651,7 @@ export function install(rt) {
     description: 'List shared MCP servers, skills, and packs, plus the capabilities attached to you.',
     parameters: {},
     output,
+    isConcurrencySafe: () => true,
     async execute(_args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)

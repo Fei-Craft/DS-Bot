@@ -164,6 +164,32 @@ test('group activity separates progress blocks in one assistant event', async (t
   assert.equal(value.rows.at(-1)?.text, 'I found the build logs.\nReading the log headers.')
 })
 
+test('an earlier card does not hide a new live group turn (#2186)', async t => {
+  const sid = 'group-member'
+  const records = [{ type: 'event', event: { seq: 1, type: 'turn/start', time: 101, data: { turn: 2 } } }]
+  const { ctx, call, stop } = start({
+    team: {
+      ...TEAM,
+      rooms: { room: { id: 'room', name: 'Group', members: ['m1'], sessions: { m1: sid } } },
+      questions: { [sid]: { id: 'still-open', question: 'Which format?', options: [{ label: 'PDF' }] } },
+    },
+    page: async () => ({ records }),
+  })
+  t.after(stop)
+  await call('state', {})
+  const emit = event => {
+    for (const listener of ctx.listeners.get('session/event')) {
+      if (listener.length >= 2) listener({ id: sid }, event)
+    }
+  }
+  const status = async () => (await call('session-page', { groupActivity: { roomId: 'room', botId: 'm1', since: 101 } })).value.status
+  emit(records[0].event)
+  assert.equal(await status(), 'running')
+  records.push({ type: 'event', event: { seq: 2, type: 'turn/end', time: 102, data: { turn: 2, reason: { kind: 'completed' } } } })
+  emit(records[1].event)
+  assert.equal(await status(), 'input')
+})
+
 test('group activity pins the clicked turn when a newer turn is already in the window', async (t) => {
   const event = (seq, type, turn, data = {}) => ({ type: 'event', event: { seq, type, time: 100 + seq, data: { turn, ...data } } })
   const { call, stop } = start({
