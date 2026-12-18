@@ -24,12 +24,17 @@ export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL
 // Automatic loop/runaway pauses: stop visibly so the user can steer or click Continue,
 // without auto-waking queued inbox messages behind them.
 export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+// Host-originated structural recovery failures that require user intervention or retry
+// once bounded automatic retries are exhausted (e.g. a stalled part rollover).
+export const HOST_BLOCKING_CODES = new Set(['PART_SWITCH_FAILED'])
 // Failures where the session itself cannot safely run a deferred coordination handback
 // without user repair/unpause or fresh part recovery (which already ran via `switched`).
 const UNRECOVERABLE_SESSION_FAILURE_CODES = new Set([
   ...BLOCKING_CODES,
   ...PAUSED_CODES,
+  ...HOST_BLOCKING_CODES,
   'CONTEXT_WINDOW_EXCEEDED',
+  'IMAGE_REQUEST_TOO_LARGE',
   REQUEST_TOO_LARGE,
   TOOL_HISTORY_INVALID,
   INPUT_CONTENT_BLOCKED,
@@ -135,6 +140,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
   }).catch((error) => {
     rt.warn('ds-bot: reply delivery failed: %s', error)
+    if (error?.delivered === true) return
     rt.forgetDelivery?.(exchangeId)
     rt.answerMissed?.(source.exchangeId)
     const said = `${name} could not send its reply to you (${failureLine(turnFailure(error))}); what it had answered:\n`
@@ -185,7 +191,7 @@ export const stripWrittenCalls = text => text
 
 // Under DSH's PTC presentation the model calls only this tool; the program's sub-calls
 // are the tools it really runs.
-const PROGRAM_TOOL = 'run_code'
+const PROGRAM_TOOLS = new Set(['run_code', 'cua_run_code'])
 // DSH's delegation tools, named by the tool instance: a spawn child and a fork.
 const SUBAGENT_TOOLS = new Set(['subagent', 'subagent_fork'])
 // A settled child's closing text, or why it ended without one. A child that did
@@ -1282,7 +1288,7 @@ export function install(rt) {
             }
           } else if (ev?.type === 'tool/call') {
             const name = String(ev.data?.name ?? '')
-            if (name !== PROGRAM_TOOL) {
+            if (!PROGRAM_TOOLS.has(name)) {
               entry.toolCount = (entry.toolCount ?? 0) + 1
               if (name !== '') (entry.toolNames ??= []).push(name)
               if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -1366,7 +1372,10 @@ export function install(rt) {
         removedAny = true
       }
     }
-    if (removedAny) markSessionInboxDirty(agent.session)
+    if (removedAny) {
+      markSessionInboxDirty(agent.session)
+      rt.finishLateRoomExchange?.(exchangeId)
+    }
   }
 
   // Per DSH Agent, the turn one of its Sessions is running, for the phone.
@@ -1626,11 +1635,12 @@ export function install(rt) {
     if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
     else if (entry.turn !== undefined) setActivity(id, 'thinking')
   }
-  const startCall = (id, entry, callId, name, args, seq) => {
+  const startCall = (id, entry, callId, name, args, seq, since = Date.now()) => {
     if (typeof callId === 'string') {
       (entry.calls ??= new Map()).set(callId, {
         name,
         args,
+        since: Number.isFinite(since) ? since : Date.now(),
         ...(typeof seq === 'number' && Number.isInteger(seq) ? { seq } : {}),
       })
     }
@@ -1686,7 +1696,17 @@ export function install(rt) {
     }
     const doing = localActivityOf(text)
     if (doing === undefined) return
-    entry.localDoing = event.waiting === true ? { ...doing, waiting: true } : doing
+    const waiting = event.waiting === true
+    // ACP status refreshes rewrite the description (and may carry event.time)
+    // without starting a new run. Keep since unless this is a new activity, the
+    // first local doing, or a waiting-phase switch.
+    const restart = event.type === 'activity'
+      || entry.localDoing === undefined
+      || (entry.localDoing.waiting === true) !== waiting
+    const since = !restart && Number.isFinite(entry.localDoing?.since)
+      ? entry.localDoing.since
+      : (Number.isFinite(event.time) ? event.time : Date.now())
+    entry.localDoing = waiting ? { ...doing, waiting: true, since } : { ...doing, since }
     showCall(id, entry)
     if (event.type === 'activity') {
       if (event.failed !== true) {
@@ -1709,7 +1729,7 @@ export function install(rt) {
   }
 
   const markExchangeTurn = (sessionId, turn) => {
-    const turns = state.exchangeTurns[sessionId] ??= []
+    const turns = (state.exchangeTurns ??= {})[sessionId] ??= []
     if (!turns.includes(turn)) {
       turns.push(turn)
       if (turns.length > 400) turns.splice(0, turns.length - 400)
@@ -1717,7 +1737,10 @@ export function install(rt) {
     }
   }
   const unmarkExchangeTurn = (sessionId, turn) => {
-    const turns = state.exchangeTurns[sessionId] ?? []
+    // `state.exchangeTurns` is absent on minimal/legacy states: an unguarded read here
+    // throws synchronously out of the user/message handler, dropping the rest of the
+    // message's bookkeeping (coordination continuation claims included) mid-turn.
+    const turns = (state.exchangeTurns ??= {})[sessionId] ?? []
     if (!turns.includes(turn)) return
     state.exchangeTurns[sessionId] = turns.filter(other => other !== turn)
     void rt.save().catch(() => {})
@@ -1727,6 +1750,7 @@ export function install(rt) {
   const expectsReply = info => info.role === 'request'
   const isHiddenBotWorkTurn = (botId, info) => info !== undefined
     && ((info.role === 'request' && info.audience !== 'user')
+      || info.role === 'room'
       || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
   const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
 
@@ -1812,6 +1836,9 @@ export function install(rt) {
           by: 'system',
           cascadeChildren: true,
           captureExecution: true,
+          // #3975-R3/P1-1: a deleted Bot's own works must never zombie-re-anchor reports onto
+          // its dead foreground row; per-bot granularity keeps foreign cascade victims intact.
+          deletingBotId: botId,
           summary: text,
           resultMeta: {
             role: 'reply',
@@ -1852,6 +1879,7 @@ export function install(rt) {
       if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
       return
     }
+    if (entry.userInput === true) return
     const work = rt.workOf?.(info)
     const internalWork = !answersUser(info) && rt.ownsWork?.(rt.selfOf(sessionId), work)
       && rt.workAsker(work)?.senderSessionId !== undefined
@@ -1913,8 +1941,13 @@ export function install(rt) {
   const doingOf = (entry, groupSessionId) => {
     const call = [...(entry.calls?.values() ?? [])].at(-1)
     const sanitize = value => rt.redactGroupVault?.(groupSessionId, value) ?? value
-    if (call === undefined) return sanitize(entry.localDoing ?? {})
-    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name }
+    if (call === undefined) {
+      if (entry.localDoing === undefined) return {}
+      const { since, ...local } = entry.localDoing
+      return { ...sanitize(local), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
+    }
+    const toolSince = Number.isFinite(call.since) ? { toolSince: call.since } : {}
+    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
     const said = sanitize(entry.step)?.replace(/\s+/g, ' ').trim().slice(0, 160)
     let args
     try { args = JSON.parse(call.args || '{}') } catch { args = {} }
@@ -1925,7 +1958,7 @@ export function install(rt) {
     let site
     try { site = url && new URL(url).host } catch { site = undefined }
     const target = path?.split(/[\\/]/).filter(Boolean).at(-1) ?? first(['query', 'pattern']) ?? site
-    return { tool: call.name, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
+    return { tool: call.name, ...toolSince, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
   }
 
   const workView = () => {
@@ -2079,8 +2112,15 @@ export function install(rt) {
 
   const blockBot = (id, session, failure) => {
     const bot = rt.botOf(rt.selfOf(id))
-    if (bot === undefined || !BLOCKING_CODES.has(failure.code)) return false
+    if (bot === undefined || failure?.code === undefined) return false
     const roomId = (rt.groupOwners.get(id) ?? rt.pastOwners?.get(id))?.roomId
+    // In a group chat, the member's underlying DSH session is hidden from the user, so
+    // automatic pauses (`TURN_PAUSED_SWITCH_LIMIT`, `TURN_PAUSED_LOOP`) must also surface
+    // via `bot.blocked` / Inbox so the member never goes silently dark.
+    const blocksSession = BLOCKING_CODES.has(failure.code)
+      || HOST_BLOCKING_CODES.has(failure.code)
+      || (roomId !== undefined && PAUSED_CODES.has(failure.code))
+    if (!blocksSession) return false
     if (roomId !== undefined) {
       const room = rt.roomOf(roomId)
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
@@ -2098,9 +2138,11 @@ export function install(rt) {
     void rt.save().catch(() => {})
     return true
   }
+  rt.blockBot = blockBot
   const unblockBot = (bot, sessionId, roomId) => {
     const blocked = bot?.blocked
     if (blocked == null || blocked.roomId !== roomId || (roomId !== undefined && blocked.sessionId !== sessionId)) return
+    if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId) === true) return
     delete bot.blocked
     void rt.save().catch(() => {})
   }
@@ -2188,6 +2230,10 @@ export function install(rt) {
     'ABORTED_BEFORE_DISPATCH', // the call never started (cancelled / superseded)
     'CUA_USER_DENIED', // ComputerUseDenied: the user did not allow the app (computer/index.js)
     'CUA_SESSION_RESTARTED', // ComputerUseSessionRestarted: host restarted the driver session (computer/index.js)
+    'USER_ACTIVE', // DSH 0.3.0 CUA: user moved mouse / pressed key during system input
+    'SYSTEM_INPUT_DENIED', // DSH 0.3.0 CUA: user denied explicit system input
+    'SYSTEM_INPUT_APPROVAL_DENIED', // compatibility alias
+    'SYSTEM_INPUT_APPROVAL_CANCELLED', // DSH 0.3.0 CUA: system input approval card dismissed
   ])
   const isNonRunawayToolError = (info) => {
     const code = info?.code
@@ -2389,6 +2435,7 @@ export function install(rt) {
   // answers the user's last message, which is not sent again. A greeting on its way, or
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
   async function resumeBot(bot, { sessionId, roomId } = {}) {
+    if (rt.readOnly?.() !== undefined) return
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
     const targetId = sessionId ?? (roomId === undefined || roomId === blocked?.roomId ? blocked?.sessionId : undefined)
@@ -2396,25 +2443,109 @@ export function install(rt) {
       ?? (sessionId === undefined ? blocked?.roomId : undefined)
     if (targetRoom !== undefined) {
       const room = rt.roomOf(targetRoom)
-      const memberSession = targetId ?? room?.sessions?.[bot.id]
-      if (room?.sessions?.[bot.id] !== memberSession || memberSession === undefined || !room.members.includes(bot.id)) {
+      const currentRoomSession = room?.sessions?.[bot.id]
+      const targetIsPendingSwitch = typeof targetId === 'string' && targetId !== ''
+        && rt.state?.switching?.[targetId]?.botId === bot.id
+        && rt.state?.switching?.[targetId]?.roomId === targetRoom
+        && rt.state?.switching?.[targetId]?.archiveOnly !== true
+        && rt.state?.switching?.[targetId]?.orphanOnly !== true
+      const pendingPartSwitch = room !== undefined
+        && !rt.deletingRooms?.has(targetRoom)
+        && room.members.includes(bot.id)
+        && currentRoomSession === undefined
+        && rt.hasPendingPartSwitch?.(bot.id, targetRoom) === true
+        && (targetId === undefined || targetIsPendingSwitch)
+      let memberSession = targetIsPendingSwitch && currentRoomSession !== undefined
+        ? currentRoomSession
+        : (targetId ?? currentRoomSession)
+      const checkLiveGroupMember = (expectedSession) => {
+        if (rt.readOnly?.() !== undefined) return undefined
+        const liveRoom = rt.roomOf(targetRoom)
+        const liveBot = rt.botOf(bot.id)
+        if (liveRoom === undefined || liveRoom !== room || liveBot === undefined || liveBot !== bot
+          || rt.deletingRooms?.has(targetRoom)
+          || !liveRoom.members.includes(liveBot.id)) {
+          return undefined
+        }
+        if (expectedSession !== undefined && liveRoom.sessions?.[liveBot.id] !== expectedSession) {
+          return undefined
+        }
+        return { liveRoom, liveBot }
+      }
+      if (pendingPartSwitch) {
+        if (typeof rt.ensureGroupMemberSession !== 'function') return
+        const ensured = await rt.ensureGroupMemberSession(room, bot)
+        memberSession = ensured?.id
+        if (memberSession === undefined) return
+        const liveAfterEnsure = checkLiveGroupMember(memberSession)
+        if (liveAfterEnsure === undefined) return
+        if (liveAfterEnsure.liveBot.blocked?.roomId === targetRoom
+          && liveAfterEnsure.liveBot.blocked.code === 'PART_SWITCH_FAILED'
+          && liveAfterEnsure.liveBot.blocked.sessionId !== memberSession) {
+          liveAfterEnsure.liveBot.blocked = { ...liveAfterEnsure.liveBot.blocked, sessionId: memberSession }
+          await rt.save().catch(() => {})
+          if (checkLiveGroupMember(memberSession) === undefined) return
+        }
+      } else if (room === undefined || rt.deletingRooms?.has(targetRoom) || currentRoomSession !== memberSession || memberSession === undefined || !room.members.includes(bot.id)) {
         if (targetId === undefined || blocked?.sessionId === targetId) unblockBot(bot, blocked?.sessionId, targetRoom)
         return
       }
-      await rt.retryRoomMember(room, bot, memberSession)
+      const partRecovery = await rt.retryStalledPartSwitches?.({ botId: bot.id, roomId: targetRoom, sessionId: memberSession })
+      const liveAfterRecovery = checkLiveGroupMember(memberSession)
+      if (liveAfterRecovery === undefined) return
+      const { liveRoom, liveBot } = liveAfterRecovery
+      if (partRecovery?.attempted === true) {
+        if (partRecovery.recovered !== true) return
+        if (liveBot.blocked?.roomId === targetRoom && HOST_BLOCKING_CODES.has(liveBot.blocked.code)) {
+          delete liveBot.blocked
+          await rt.save().catch(() => {})
+          if (checkLiveGroupMember(memberSession) === undefined) return
+        }
+        await rt.reconcileWedgedRoomWorks?.(targetRoom, liveBot.id)
+        if (checkLiveGroupMember(memberSession) === undefined) return
+        void rt.kickScheduler?.({ botId: liveBot.id })?.catch?.(() => {})
+        void rt.recoverPendingRoomLedgerDispatches?.(targetRoom)?.catch?.(() => {})
+        if (partRecovery.wokeSession !== true) {
+          await rt.retryRoomMember(liveRoom, liveBot, memberSession)
+        }
+        return
+      }
+      await rt.reconcileWedgedRoomWorks?.(targetRoom, liveBot.id)
+      if (checkLiveGroupMember(memberSession) === undefined) return
+      await rt.retryRoomMember(liveRoom, liveBot, memberSession)
       return
     }
     if (sessionId !== undefined && sessionId !== currentId) return
+    const partRecovery = await rt.retryStalledPartSwitches?.({ botId: bot.id, sessionId: currentId })
+    if (rt.readOnly?.() !== undefined || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId) return
+    if (partRecovery?.attempted === true) {
+      const dmBlockedByOther = blocked?.roomId === undefined && blocked?.code !== undefined && !HOST_BLOCKING_CODES.has(blocked.code)
+      const hasForegroundDmFailure = dmBlockedByOther || bot.failures?.[currentId] !== undefined || runawayGuards.has(currentId)
+      if (partRecovery.recovered !== true) {
+        if (partRecovery.backgroundOnly !== true || !hasForegroundDmFailure) return
+      } else {
+        if (bot.blocked?.roomId === undefined && HOST_BLOCKING_CODES.has(bot.blocked?.code)) {
+          delete bot.blocked
+          await rt.save().catch(() => {})
+          if (rt.readOnly?.() !== undefined || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId) return
+        }
+        void rt.kickScheduler?.({ botId: bot.id })?.catch?.(() => {})
+        if (partRecovery.wokeSession === true || (partRecovery.backgroundOnly === true && !hasForegroundDmFailure)) return
+      }
+    }
     // A runaway pause keeps a compact note of what kept failing: the Continue below must
     // carry it to the model or it repeats the same calls and pauses again in a ping-pong
     // (#3003). Read it before the guard clears, then reset the counters for the retry.
     const pauseNote = runawayGuards.get(currentId)?.pauseNote
     clearRunawayGuard(currentId)
     rt.clearAutoSwitchChain?.(currentId)
+    rt.clearPartSwitchBackoff?.(currentId)
     rt.clearToolHistoryRecovery?.(currentId)
     if (await rt.releaseKickoff(bot)) return
+    if (rt.readOnly?.() !== undefined || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId) return
     if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return
-    const code = (blocked?.roomId === undefined ? blocked?.code : undefined) ?? bot.failures?.[currentId]?.code
+    const blockedCode = blocked?.roomId === undefined && !HOST_BLOCKING_CODES.has(blocked?.code) ? blocked?.code : undefined
+    const code = blockedCode ?? bot.failures?.[currentId]?.code
     const text = PAUSED_CODES.has(code)
       ? (pauseNote === undefined || code !== 'TURN_PAUSED_LOOP'
           ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
@@ -2538,10 +2669,10 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const callId = event.data?.callId
         const rawArgs = String(event.data?.arguments ?? '')
-        startCall(id, entry, callId, name, rawArgs, event.seq)
+        startCall(id, entry, callId, name, rawArgs, event.seq, event.time)
         // A program is as quick as the tools it runs, so its sub-calls decide `worked`;
-        // still track `run_code` in `pendingArgs` so repeated failing programs pause.
-        if (name === PROGRAM_TOOL) {
+        // still track `run_code` / `cua_run_code` in `pendingArgs` so repeated failing programs pause.
+        if (PROGRAM_TOOLS.has(name)) {
           if (callId !== undefined) {
             guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: true })
           }
@@ -2562,7 +2693,7 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const subCallId = event.data?.subCallId
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
-        startCall(id, entry, subCallId, name, rawArgs)
+        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -2626,9 +2757,9 @@ export function install(rt) {
       case 'tool/result': {
         // Ignore compaction/pruning replacement records appended later for already-settled calls.
         if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') break
-        endCall(id, entry, event.data?.callId)
         const message = event.data?.message
         const callId = message?.toolCallId ?? message?.source?.callId ?? event.data?.callId
+        endCall(id, entry, callId)
         const guard = runawayGuards.get(id)
         const meta = guard?.pendingArgs.get(callId)
         if (meta !== undefined) {
@@ -2691,7 +2822,7 @@ export function install(rt) {
         // A model that could not be applied before is tried again now that a turn has
         // proved its Session can be reached; the first try may have come too early (#1937).
         if (rt.readOnly?.() === undefined) void rt.retryModel?.(rt.selfOf?.(id))
-        const quietStart = entry.pending === undefined && entry.carry === undefined && hasQuietEngineSwitchFor(id)
+        const quietStart = entry.pending === undefined && entry.carry === undefined && entry.pendingUserInput !== true && hasQuietEngineSwitchFor(id)
         if (!quietStart) setActivity(id, 'thinking')
         entry.turn = event.data.turn
         bumpTurnGen(id)
@@ -2723,7 +2854,8 @@ export function install(rt) {
         entry.retrying = false
         entry.answers = false
         entry.opened = false
-        entry.userInput = false
+        entry.userInput = entry.pendingUserInput === true
+        entry.pendingUserInput = false
         entry.steeredAt = undefined
         entry.carried = false
         const claimedPending = entry.pending
@@ -2753,6 +2885,9 @@ export function install(rt) {
           entry.opened = true
           entry.carried = true
           entry.userInput = Boolean(entry.userInput || carry.userInput)
+          if (entry.userInput === true && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+            unmarkExchangeTurn(id, entry.turn)
+          }
           if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
           if (carry.info !== undefined && claimedPending !== undefined
             && claimedPending.exchangeId !== carry.info.exchangeId
@@ -2787,7 +2922,7 @@ export function install(rt) {
         if (source?.kind === SOURCE_KIND && typeof source.exchangeId === 'string' && source.exchangeId !== '') {
           rt.forgetDelivery?.(source.exchangeId)
         }
-        if (source?.handoff !== true && (source?.kind === 'user' || (source?.kind === SOURCE_KIND && source.role === 'continue'))) {
+        if (source?.handoff !== true && source?.resume !== true && (source?.kind === 'user' || (source?.kind === SOURCE_KIND && source.role === 'continue'))) {
           clearRunawayGuard(id)
           rt.clearAutoSwitchChain?.(id)
         }
@@ -2859,7 +2994,8 @@ export function install(rt) {
           entry.hadUserMessage = true
           entry.quietHandoffPending = false
         }
-        if (entry.turn !== undefined && (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
+        const isHumanUserInput = source?.kind === 'user' || source?.kind === REPLY_KIND
+        if (entry.turn !== undefined && (isHumanUserInput || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
           if (bare(source)) {
             if (entry.answers) break
             setActivity(id, undefined)
@@ -2868,9 +3004,13 @@ export function install(rt) {
             if (bare(entry.info)) {
               unmarkExchangeTurn(id, entry.turn)
               entry.info = undefined
+            } else if (isHumanUserInput && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+              unmarkExchangeTurn(id, entry.turn)
             }
             if (activity[id] === undefined) setActivity(id, 'thinking')
           }
+        } else if (isHumanUserInput && Number.isInteger(event.data?.turn) && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+          unmarkExchangeTurn(id, event.data.turn)
         }
         if (source?.kind === SOURCE_KIND && source.role === 'post' && rt.roomOf(id)) {
           const roomId = rt.roomOf(id).id
@@ -3020,7 +3160,11 @@ export function install(rt) {
           }
           const own = rt.chatOwners.get(id)
           if (own !== undefined && !rt.taskOwners?.has(id)) {
-            entry.userInput = true
+            // Input in the gap before this session's turn starts is claimed at
+            // turn/start (`pendingUserInput`); input inside a live turn unmarks it
+            // right away so a human line can never sit in a hidden turn.
+            if (entry.turn === undefined) entry.pendingUserInput = true
+            else entry.userInput = true
             if (Number.isInteger(entry.turn)) unmarkExchangeTurn(id, entry.turn)
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
@@ -3251,7 +3395,7 @@ export function install(rt) {
           const explicitPassOnly = workToolCount === 0 && rawReply !== '' && (/^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i.test(rawReply))
           if (groupOwner !== undefined && info?.resumed === true) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'restarted' }, since)
           else if (groupOwner !== undefined && !explicitPassOnly) rt.unblockTasks?.(groupOwner.roomId, groupOwner.botId)
-          if (owner !== undefined && !rt.taskOwners?.has(id) && (info === undefined || info.role === 'continue')) rt.userAnswered(owner)
+          if (owner !== undefined && !rt.taskOwners?.has(id) && (info === undefined || info.role === 'continue' || userInput)) rt.userAnswered(owner)
         } else {
           const guard = runawayGuards.get(id)
           if (guard !== undefined) {
@@ -3471,7 +3615,7 @@ export function install(rt) {
             }
           } else if (!stopped && reason?.kind !== 'aborted') {
             roomWaiters.delete(info.exchangeId)
-            rt.finishLateRoomExchange?.(info.exchangeId)
+            rt.finishLateRoomExchange?.(info.exchangeId, { publishing: true })
             if (failure !== undefined) void rt.lateRoomFailure?.(id, info, failure)
             else {
               const split = groupReply()
@@ -3669,7 +3813,7 @@ export function install(rt) {
                 roomWaiters.delete(request.info.exchangeId)
                 if (waiter !== undefined) waiter.fail(failure)
                 else {
-                  rt.finishLateRoomExchange?.(request.info.exchangeId)
+                  rt.finishLateRoomExchange?.(request.info.exchangeId, { publishing: true })
                   void rt.lateRoomFailure?.(id, request.info, failure)
                 }
                 continue
@@ -3815,7 +3959,7 @@ export function install(rt) {
   const forgetSessionTurn = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const entry = live.get(sessionId)
-    if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined) live.delete(sessionId)
+    if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
     latestTurns.delete(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)

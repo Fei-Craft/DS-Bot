@@ -3,6 +3,7 @@
 // request shapes isolated from provider settings persistence in `providers.js`.
 
 import { maskSecrets } from '../shared/secret-mask.js'
+import { sanitizeMaxTokens } from './provider-schema.js'
 
 export const PROBE_TIMEOUT_MS = 20_000
 const MAX_PROBE_BODY_BYTES = 64 * 1024
@@ -176,7 +177,7 @@ function parseDeepSeekListing(body) {
     const caps = raw.capabilities && typeof raw.capabilities === 'object' ? raw.capabilities : undefined
     const name = nonEmpty(raw.name, raw.display_name, raw.displayName)
     const contextWindow = capacity(caps?.context_window, caps?.contextWindow, raw.contextWindow, raw.context_window, raw.context_length, raw.max_input_tokens)
-    const maxTokens = capacity(caps?.max_output_tokens, caps?.maxOutputTokens, raw.maxOutputTokens, raw.max_output_tokens, raw.maxTokens, raw.max_tokens)
+    const maxTokens = sanitizeMaxTokens(contextWindow, capacity(caps?.max_output_tokens, caps?.maxOutputTokens, raw.maxOutputTokens, raw.max_output_tokens, raw.maxTokens, raw.max_tokens))
     const rawMods = caps?.input_modalities ?? caps?.inputModalities ?? raw.inputModalities ?? raw.input_modalities ?? raw.input
     const inputModalities = Array.isArray(rawMods) ? rawMods.filter(item => item === 'text' || item === 'image') : []
     out.push({

@@ -28,6 +28,20 @@ export function groupBlockSession(rooms, botId, blocked) {
   return blocked.sessionId === undefined || blocked.sessionId === current ? current : undefined
 }
 
+export function pendingPartSwitchSession(switching, rooms, botId, blocked) {
+  if (blocked?.code !== 'PART_SWITCH_FAILED') return undefined
+  if (typeof blocked.roomId !== 'string' || blocked.roomId === '') return undefined
+  const room = own(rooms, blocked.roomId)
+  if (!Array.isArray(room?.members) || !room.members.includes(botId)) return undefined
+  if (switching == null || typeof switching !== 'object' || Array.isArray(switching)) return undefined
+  for (const [sid, entry] of Object.entries(switching)) {
+    if (entry != null && entry.archiveOnly !== true && entry.orphanOnly !== true && entry.botId === botId && entry.roomId === blocked.roomId) {
+      return sid
+    }
+  }
+  return undefined
+}
+
 // Safe, collision-free filename for an externalized segment handover note under
 // `<home>/segment-notes/`. Pure lowercase ASCII ids (not Windows reserved device names)
 // stay readable; anything else (uppercase on case-insensitive macOS/Windows, separators,
@@ -709,6 +723,14 @@ export function install(rt) {
       if (blocked?.roomId === undefined) continue
       const current = groupBlockSession(state.rooms, bot.id, blocked)
       if (current === undefined) {
+        if (pendingPartSwitchSession(state.switching, state.rooms, bot.id, blocked) !== undefined) {
+          if (blocked.sessionId !== undefined) {
+            const { sessionId: _retired, ...rest } = blocked
+            bot.blocked = rest
+            migrated = true
+          }
+          continue
+        }
         delete bot.blocked
         migrated = true
       } else if (blocked.sessionId === undefined) {
