@@ -324,35 +324,98 @@ export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused 
 const MAX_SETTLED_ROWS = 120
 export const settledRows = new Map()
 
+// One poller per (actions, room) while any unsettled relay row is mounted: the room's
+// progress is one request per tick regardless of how many rows wait on it. The entry
+// is dropped (and its timer cleared) as soon as the last row unsubscribes.
+const roomProgressPolls = new WeakMap()
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true
+  const tick = async () => {
+    poll.timer = undefined
+    if (poll.stopped) return
+    let result
+    let ok = false
+    try {
+      result = await actions.roomProgress(sessionId)
+      ok = Array.isArray(result)
+    } catch { ok = false }
+    if (poll.stopped) return
+    if (ok) {
+      poll.delay = 1000
+      poll.last = result
+      poll.hasLast = true
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue
+        try { listener(result) } catch { /* one row's failure does not stop the room */ }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 30_000)
+    }
+    if (poll.stopped) return
+    const hidden = typeof document !== 'undefined' && document.hidden === true
+    poll.timer = setTimeout(tick, hidden ? Math.max(5000, poll.delay) : poll.delay)
+  }
+  void tick()
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== 'function') return () => {}
+  let bySession = roomProgressPolls.get(actions)
+  if (bySession === undefined) { bySession = new Map(); roomProgressPolls.set(actions, bySession) }
+  let poll = bySession.get(sessionId)
+  if (poll === undefined) {
+    poll = { listeners: new Set(), timer: undefined, delay: 1000, last: undefined, hasLast: false, started: false, stopped: false }
+    bySession.set(sessionId, poll)
+  }
+  poll.listeners.add(listener)
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll)
+  else if (poll.hasLast) listener(poll.last)
+  return () => {
+    if (!poll.listeners.delete(listener)) return
+    if (poll.listeners.size > 0) return
+    poll.stopped = true
+    clearTimeout(poll.timer)
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId)
+      if (bySession.size === 0) roomProgressPolls.delete(actions)
+    }
+  }
+}
+
+// Rows that name the same range ask the host for the same slice at the same time;
+// share the in-flight promise and drop it as soon as it settles.
+const groupRowsInflight = new WeakMap()
+function groupRowsOnce(actions, sessionId, range) {
+  if (typeof actions?.groupRows !== 'function') return Promise.resolve(null)
+  let byKey = groupRowsInflight.get(actions)
+  if (byKey === undefined) { byKey = new Map(); groupRowsInflight.set(actions, byKey) }
+  const key = `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
+  const existing = byKey.get(key)
+  if (existing !== undefined) return existing
+  const shared = Promise.resolve()
+    .then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor))
+    .finally(() => {
+      if (byKey.get(key) === shared) byKey.delete(key)
+      if (byKey.size === 0) groupRowsInflight.delete(actions)
+    })
+  byKey.set(key, shared)
+  return shared
+}
+
 export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage, EarlierUser, Shimmer, workPhrase } = parts
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
     if (done) return undefined
-    let stop = false
-    let timer
+    let disposed = false
     let seen = ''
-    let delay = 1000
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId)
-        if (stop) return
-        if (Array.isArray(result)) {
-          delay = 1000
-          const entry = result.find(item => item.callId === callId) ?? result[0]
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
-          if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
-        } else {
-          delay = Math.min(delay * 2, 30_000)
-        }
-      } catch {
-        if (stop) return
-        delay = Math.min(delay * 2, 30_000)
-      }
-      timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return
+      const entry = result.find(item => item.callId === callId) ?? result[0]
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
+      if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
     }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive)
+    return () => { disposed = true; unsubscribe() }
   }, [done, sessionId, callId])
   const resultText = done ? contentText(content) : ''
   const range = done ? relayRange(resultText) : undefined
@@ -381,7 +444,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     let delay = 1000
     const tick = async () => {
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor)
+        const next = await groupRowsOnce(actions, sessionId, range)
         if (stop) return
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1000

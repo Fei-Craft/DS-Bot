@@ -456,7 +456,10 @@ export function relaysBefore(contexts, steps, step) {
 // never show in a one-to-one chat, so they do not break a run.
 // `order` lists the Session's turns; `peers` maps each relayed turn to its sender's id.
 // Returns null (unknown), 'folded', or { count, peerIds } for the run's first line.
-export function commRunOf(order, peers, turn, hiddenTurns = []) {
+// The indexed form of the same computation: each Session's outline and turn peers are
+// shared by every relayed trigger cell, so the normalized run table is built once per
+// snapshot and a cell only looks up its own turn (O(1) instead of scanning the outline).
+export function commRunIndex(order, peers, hiddenTurns = []) {
   const turns = []
   for (const entry of order) {
     const peer = peers[entry]
@@ -464,19 +467,37 @@ export function commRunOf(order, peers, turn, hiddenTurns = []) {
     if (hidden && peer === undefined) continue
     turns.push({ turn: entry, peer, hidden })
   }
-  const at = turns.findIndex(entry => entry.turn === turn)
-  if (at === -1 || turns[at].peer === undefined) return null
+  const at = new Map()
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index].turn
+    if (!at.has(turn)) at.set(turn, index)
+  }
+  // Run counts and peer lists from each index onward, so a lookup does not walk the run.
+  const countFrom = []
+  const peerIdsFrom = []
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const entry = turns[index]
+    if (entry.peer === undefined) continue
+    const next = entry.hidden && index + 1 < turns.length && turns[index + 1].peer !== undefined ? index + 1 : -1
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0)
+    const rest = next >= 0 ? peerIdsFrom[next] : []
+    peerIdsFrom[index] = [entry.peer, ...rest.filter(id => id !== entry.peer)]
+  }
+  return { turns, at, countFrom, peerIdsFrom }
+}
+
+export function commRunFromIndex(index, turn) {
+  const at = index.at.get(turn)
+  if (at === undefined) return null
+  const turns = index.turns
+  if (turns[at].peer === undefined) return null
   const previous = turns[at - 1]
   if (previous?.peer !== undefined && previous.hidden) return 'folded'
-  let count = 0
-  const peerIds = []
-  for (let index = at; index < turns.length; index += 1) {
-    const entry = turns[index]
-    if (entry.peer === undefined || (index > at && !turns[index - 1].hidden)) break
-    count += entry.hidden ? 2 : 1
-    if (!peerIds.includes(entry.peer)) peerIds.push(entry.peer)
-  }
-  return { count, peerIds }
+  return { count: index.countFrom[at], peerIds: index.peerIdsFrom[at] }
+}
+
+export function commRunOf(order, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn)
 }
 
 export function turnOutlineOf(list, id) {
