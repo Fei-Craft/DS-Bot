@@ -7,6 +7,7 @@ import { PAGE_LOADING } from '../../../ds-bot/src/client/motion.js'
 import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import {
   PLUGINS_BUNDLE_CONFIG_SLOT,
+  SETTINGS_GENERAL_GROUP_ITEM_SLOTS,
   SETTINGS_GENERAL_ITEM_SLOT,
   SETTINGS_SECTION_ICON_SLOT,
   SETTINGS_SECTION_SLOT,
@@ -18,6 +19,8 @@ import {
 } from './slots.js'
 
 export const SETTINGS_ACTION_SLOT = 'settings.action'
+
+const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
 
 const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'status', [PAGE_LOADING]: '' }, t('Loading…'))
 
@@ -160,7 +163,8 @@ function sectionLabel(entry) {
 export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
-  const itemEntries = useSlotEntries(registry, SETTINGS_GENERAL_ITEM_SLOT)
+  // Fixed 6-slot list: call count and order are constant across every render.
+  const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const bundleEntries = useSlotEntries(registry, PLUGINS_BUNDLE_CONFIG_SLOT)
   const settingsVersion = useSyncExternalStore(registry.subscribeSettings, registry.getSettingsVersion, registry.getSettingsVersion)
@@ -188,7 +192,8 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     }
     const visibleSectionEntries = effectiveEntries(sectionEntries, entry =>
       canShowEntry(entry) && (!entry.meta?.surface || entry.meta.surface === surfaceMode))
-    const visibleItemEntries = effectiveEntries(itemEntries, canShowEntry)
+    const visibleGeneralLists = ALL_GENERAL_SLOTS.map((slot, i) => [slot, effectiveEntries(groupItemLists[i], canShowEntry)])
+    const visibleItemEntries = visibleGeneralLists[0][1]
     const failedEnginePlugin = plugins.find(p => p.id === 'ds-bot.engine-settings' && p.status === 'error')
     const sections = visibleSectionEntries.map(entry => ({
       id: entry.id,
@@ -197,7 +202,11 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
     }
-    const items = visibleItemEntries.map(entry => ({ id: entry.id }))
+    const seenItems = new Map()
+    for (const [slot, list] of visibleGeneralLists) {
+      for (const entry of list) seenItems.set(entry.id, { id: entry.id, slot })
+    }
+    const items = [...seenItems.values()]
 
     const directory = createExtensionSettingsDirectory({
       registry, sectionEntries: visibleSectionEntries, itemEntries: visibleItemEntries, bundleEntries, plugins, readOnly,
@@ -206,9 +215,9 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     const byName = {
       [SETTINGS_SECTION_SLOT]: visibleSectionEntries,
       [SETTINGS_SECTION_ICON_SLOT]: iconEntries,
-      [SETTINGS_GENERAL_ITEM_SLOT]: visibleItemEntries,
       [SETTINGS_ACTION_SLOT]: actionEntries,
     }
+    for (const [slot, list] of visibleGeneralLists) byName[slot] = list
 
     return {
       ownWindow: true,
@@ -243,5 +252,5 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
           renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, actionEntries, bundleEntries, settingsVersion, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, ...groupItemLists, actionEntries, bundleEntries, settingsVersion, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
 }
