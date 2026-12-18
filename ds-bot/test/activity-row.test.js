@@ -762,22 +762,22 @@ test('ActivityIndicator displays real host workPhrase across all DM tools, isola
   const workOf = (sessions, extra = {}) => sel => sel({
     sessions,
     bots: extra.bots ?? {},
-    rooms: extra.rooms ?? { room: [{ botId: 'writer', since: 100, tool: 'write_file', note: 'Write the group minutes', toolAt: 105 }] },
+    rooms: extra.rooms ?? { room: [{ botId: 'writer', since: 100, tool: 'write_file', note: 'Write the group minutes', toolSince: 105 }] },
     turns: extra.turns ?? { 'private-part': 100 },
     steered: extra.steered ?? {},
   })
 
   // 1. All DM tool types surface real workPhrase when local useLive has no labeled tool.
-  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Run unit tests', toolAt: 120 } }) }), /Run unit tests/)
-  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'edit_file', target: 'turns.js', toolAt: 120 } }) }), /Writing changes · turns\.js/)
-  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'web_search', target: 'DS Bot #1274', toolAt: 120 } }) }), /Searching online · DS Bot #1274/)
-  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'read', target: 'dump.py', toolAt: 120 } }) }), /Opening a file · dump\.py/)
-  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'read_file', said: 'Checking the schema', toolAt: 120 } }) }), /Checking the schema/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Run unit tests', toolSince: 120 } }) }), /Run unit tests/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'edit_file', target: 'turns.js', toolSince: 120 } }) }), /Writing changes · turns\.js/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'web_search', target: 'DS Bot #1274', toolSince: 120 } }) }), /Searching online · DS Bot #1274/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'read', target: 'dump.py', toolSince: 120 } }) }), /Opening a file · dump\.py/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'read_file', said: 'Checking the schema', toolSince: 120 } }) }), /Checking the schema/)
   assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'subagent', note: 'Inspect auth middleware' } }, { turns: {} }) }), /Inspect auth middleware/)
 
   // 2. Unlabeled local useLive entry (e.g. MCP/custom ToolCell with label: null) falls back to host workPhrase;
   // a concrete local label still takes precedence.
-  const mcpWork = workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'mcp__github__get_issue', note: 'Fetch issue #1274', toolAt: 120 } })
+  const mcpWork = workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'mcp__github__get_issue', note: 'Fetch issue #1274', toolSince: 120 } })
   assert.match(renderLabel({
     useWork: mcpWork,
     useLive: sel => sel({ 'private-part': { 'tool:c1': { label: null, state: 'working', at: Date.now() + 60_000 } } }),
@@ -789,64 +789,64 @@ test('ActivityIndicator displays real host workPhrase across all DM tools, isola
 
   // 3. Concurrent group work and archived DM parts never leak into the active DM session.
   assert.doesNotMatch(renderLabel({
-    useWork: workOf({}, { bots: { writer: { roomId: 'room', since: 100, tool: 'write_file', note: 'Write the group minutes', toolAt: 105 } } }),
+    useWork: workOf({}, { bots: { writer: { roomId: 'room', since: 100, tool: 'write_file', note: 'Write the group minutes', toolSince: 105 } } }),
   }), /Write the group minutes/)
   assert.doesNotMatch(renderLabel({
-    useWork: workOf({ 'old-part': { botId: 'writer', since: 50, tool: 'read_file', note: 'Old part work', toolAt: 60 } }),
+    useWork: workOf({ 'old-part': { botId: 'writer', since: 50, tool: 'read_file', note: 'Old part work', toolSince: 60 } }),
   }), /Old part work/)
   assert.doesNotMatch(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 50, tool: 'bash', note: 'Stale turn tool', toolAt: 60 } }, { turns: { 'private-part': 100 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 50, tool: 'bash', note: 'Stale turn tool', toolSince: 60 } }, { turns: { 'private-part': 100 } }),
   }), /Stale turn tool/)
 
   // 4. Legacy snapshot without work.sessions falls back to work.bots only when unambiguous and matching session/since.
   const legacyWork = (botEntry, turns = { 'private-part': 100 }) => sel => sel({ bots: { writer: botEntry }, turns, steered: {} })
-  assert.match(renderLabel({ useWork: legacyWork({ since: 100, tool: 'bash', note: 'Legacy DM bash', toolAt: 110 }) }), /Legacy DM bash/)
+  assert.match(renderLabel({ useWork: legacyWork({ since: 100, tool: 'bash', note: 'Legacy DM bash', toolSince: 110 }) }), /Legacy DM bash/)
   assert.doesNotMatch(renderLabel({ useWork: legacyWork({ roomId: 'room', since: 100, tool: 'write_file', note: 'Write the group minutes' }) }), /Write the group minutes/)
   assert.doesNotMatch(renderLabel({ useWork: legacyWork({ since: 50, tool: 'bash', note: 'Wrong since' }) }), /Wrong since/)
   assert.doesNotMatch(renderLabel({ sessionId: 'old-part', useWork: legacyWork({ since: 100, tool: 'bash', note: 'Current part only' }) }), /Current part only/)
   assert.doesNotMatch(renderLabel({ useWork: legacyWork({ since: 100, tool: 'bash', note: 'Ambiguous parts' }, { 'private-part': 100, 'old-part': 100 }) }), /Ambiguous parts/)
 
   // 5. Silent/UI tools do not surface generic tool phrases, and streaming final text hides host-only tool activity.
-  assert.doesNotMatch(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'ask_user', note: 'Ask question', toolAt: 120 } }) }), /Ask question/)
-  assert.doesNotMatch(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'task', note: 'Old task', toolAt: 120 } }) }), /Old task/)
+  assert.doesNotMatch(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'ask_user', note: 'Ask question', toolSince: 120 } }) }), /Ask question/)
+  assert.doesNotMatch(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'task', note: 'Old task', toolSince: 120 } }) }), /Old task/)
   assert.equal(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Run unit tests', toolAt: 120 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Run unit tests', toolSince: 120 } }),
     useLive: sel => sel({ 'private-part': { reply: { text: true, at: 130 } } }),
   }), '')
 
   // 6. Mid-turn steer (work.steered) takes precedence over older/unconfirmed host tools, while a post-steer host tool or local tool wins.
   assert.doesNotMatch(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Pre-steer command', toolAt: 200 } }, { steered: { 'private-part': 500 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Pre-steer command', toolSince: 200 } }, { steered: { 'private-part': 500 } }),
   }), /Pre-steer command/)
   assert.match(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
   }), /Post-steer build/)
   assert.doesNotMatch(renderLabel({
     useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Untimed host tool' } }, { steered: { 'private-part': 500 } }),
   }), /Untimed host tool/)
   assert.match(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Pre-steer command', toolAt: 200 } }, { steered: { 'private-part': 500 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Pre-steer command', toolSince: 200 } }, { steered: { 'private-part': 500 } }),
     useLive: sel => sel({ 'private-part': { 'tool:c2': { label: 'Post-steer local tool', state: 'working', at: 600 } } }),
   }), /Post-steer local tool/)
 
   // 6b. Pre-steer or slow-clock ToolCell (at < inputAt) must not mask a host-clock-verified post-steer host tool.
   assert.match(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
     useLive: sel => sel({ 'private-part': { 'tool:old': { label: 'Pre-steer stale cell', state: 'working', at: 200 } } }),
   }), /Post-steer build/)
   assert.match(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
     useLive: sel => sel({ 'private-part': { 'tool:skew': { label: 'Slow-clock cell', state: 'working', at: 400 } } }),
   }), /Post-steer build/)
   // Active group relay cell still suppresses the row even when its client timestamp predates inputAt.
   assert.equal(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
     useLive: sel => sel({ 'private-part': { 'tool:relay': { label: null, relay: true, at: 200 } } }),
   }), '')
 
   // 7. Local CLI waiting status continues to use localActivityNote and preserve waiting state.
   assert.match(renderLabel({
-    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolAt: 120 } }),
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolSince: 120 } }),
   }), /Waiting on subagent · Probe Reader/)
 
   // 8. Mid-turn folder switch (work.turns[sid] !== switching entry.since) still shows "Switching working folder".
@@ -863,7 +863,7 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
   assert.equal(dmHostWork({
     sessionId: 'b1-p2',
     bot,
-    work: { sessions: { 'b1-p2': { botId: 'b1', since: 100, tool: 'bash', toolAt: 120 } }, turns: { 'b1-p2': 100 } },
+    work: { sessions: { 'b1-p2': { botId: 'b1', since: 100, tool: 'bash', toolSince: 120 } }, turns: { 'b1-p2': 100 } },
   })?.tool, 'bash')
   assert.equal(dmHostWork({
     sessionId: 'b1-p2',
@@ -903,10 +903,10 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
   })?.label, 'Delegating to Writer')
 
   // isSteerNewer compares host clock against host clock for host-sourced notes.
-  assert.equal(isSteerNewer(0, { source: 'local', hostToolAt: 100 }), false)
-  assert.equal(isSteerNewer(500, { source: 'local', hostToolAt: 200 }), true)
-  assert.equal(isSteerNewer(500, { source: 'local', hostToolAt: 500 }), false)
-  assert.equal(isSteerNewer(500, { source: 'local', hostToolAt: 600 }), false)
+  assert.equal(isSteerNewer(0, { source: 'local', hostToolSince: 100 }), false)
+  assert.equal(isSteerNewer(500, { source: 'local', hostToolSince: 200 }), true)
+  assert.equal(isSteerNewer(500, { source: 'local', hostToolSince: 500 }), false)
+  assert.equal(isSteerNewer(500, { source: 'local', hostToolSince: 600 }), false)
   assert.equal(isSteerNewer(500, { source: 'local', hostSince: 500 }), true)
   assert.equal(isSteerNewer(500, { source: 'local', hostSince: 600 }), false)
 
@@ -999,7 +999,7 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
     target: 'turns.js',
     waiting: false,
     since: 1_000,
-    toolAt: 1_200,
+    toolSince: 1_200,
     extraIgnored: 'tick-1',
   })
   assert.deepEqual({ ...first }, {
@@ -1009,7 +1009,7 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
     target: 'turns.js',
     waiting: false,
     since: 1_000,
-    toolAt: 1_200,
+    toolSince: 1_200,
   })
   const sameTick = selectHostWork(first, {
     botId: 'b1',
@@ -1019,13 +1019,13 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
     target: 'turns.js',
     waiting: false,
     since: 1_000,
-    toolAt: 1_200,
+    toolSince: 1_200,
     extraIgnored: 'tick-2',
   })
   assert.strictEqual(sameTick, first, 'identical projected host work fields must reuse the previous reference')
-  const changedToolAt = selectHostWork(first, { ...first, toolAt: 1_300 })
-  assert.notStrictEqual(changedToolAt, first)
-  assert.equal(changedToolAt.toolAt, 1_300)
+  const changedToolSince = selectHostWork(first, { ...first, toolSince: 1_300 })
+  assert.notStrictEqual(changedToolSince, first)
+  assert.equal(changedToolSince.toolSince, 1_300)
   assert.equal(selectHostWork(first, { ...first, switching: true }), null)
   assert.equal(selectHostWork(first, { ...first, tool: 'ask_user' }), null)
   assert.equal(selectHostWork(first, { ...first, roomId: 'r1' }), null)
@@ -1154,7 +1154,7 @@ test('ActivityIndicator anchors mid-turn folder switch elapsed time to moveAt an
       useLive: sel => sel(liveState),
       useWork: sel => sel({
         turns: { 'private-part': 8_000 },
-        sessions: { 'private-part': { botId: 'writer', since: 8_000, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolAt: 8_500 } },
+        sessions: { 'private-part': { botId: 'writer', since: 8_000, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolSince: 8_500 } },
         steered: {},
       }),
       actions: { clearLive() {}, reportError() {} },

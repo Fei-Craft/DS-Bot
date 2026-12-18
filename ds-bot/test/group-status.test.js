@@ -624,7 +624,7 @@ test('recorded Cursor ACP anonymous MCP placeholder defers counting until provid
   assert.deepEqual(result().replies.map(reply => [reply.kind, reply.name]), [['working', 'Writer']])
 })
 
-test('work.sessions isolates DM work from concurrent group turns, DM subagents, and archived parts with host toolAt (#1274)', async (t) => {
+test('work.sessions isolates DM work from concurrent group turns, DM subagents, and archived parts with host toolSince (#1274)', async (t) => {
   const host = await start()
   t.after(host.stop)
 
@@ -640,13 +640,13 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   assert.equal(state.work.sessions?.b?.since, 1_200)
   assert.equal(state.work.sessions?.b?.tool, 'bash')
   assert.equal(state.work.sessions?.b?.note, 'Run unit tests')
-  assert.equal(state.work.sessions?.b?.toolAt, 1_300)
+  assert.equal(state.work.sessions?.b?.toolSince, 1_300)
   assert.equal(state.work.sessions?.gb, undefined, 'group sessions stay in work.rooms, never work.sessions')
   assert.equal(state.work.bots.b.roomId, undefined, 'DM takes priority over group in Bot-wide summary')
   assert.equal(state.work.bots.b.tool, 'bash')
   assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.tool, 'write_file')
   assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.note, 'Write the group minutes')
-  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.toolAt, 1_100)
+  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.toolSince, 1_100)
 
   // 2. DM turn ends while group turn keeps running: work.sessions clears DM cleanly without leaking group work.
   host.emit('b', 'tool/result', { callId: 'd1' }, { time: 1_400 })
@@ -685,10 +685,10 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   state = (await host.call('state', {})).value
   assert.equal(state.work.sessions?.b?.tool, 'edit_file')
   assert.equal(state.work.sessions?.b?.target, 'turns.js')
-  assert.equal(state.work.sessions?.b?.toolAt, 2_100)
+  assert.equal(state.work.sessions?.b?.toolSince, 2_100)
   assert.equal(state.work.sessions?.['b-old']?.tool, 'read_file')
   assert.equal(state.work.sessions?.['b-old']?.note, 'Old part read')
-  assert.equal(state.work.sessions?.['b-old']?.toolAt, 2_050)
+  assert.equal(state.work.sessions?.['b-old']?.toolSince, 2_050)
   assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part wins over archived DM part even when archived part appears earlier in live map')
 
   // Order B: current part inserted into `live` BEFORE archived part.
@@ -700,7 +700,7 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   state = (await host.call('state', {})).value
   assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part still wins when archived part appears later in live map')
 
-  // 5. Real DSH tool/result ({ message: { toolCallId } } without top-level callId) clears active tool & toolAt
+  // 5. Real DSH tool/result ({ message: { toolCallId } } without top-level callId) clears active tool & toolSince
   // while the turn is still running; replacement tool/result records leave active calls untouched.
   host.emit('b', 'tool/result', { message: { toolCallId: 'cur-1', role: 'tool', content: [{ type: 'text', text: 'patched' }] } }, { time: 2_250, surfaceOp: { op: 'replace' } })
   state = (await host.call('state', {})).value
@@ -710,11 +710,11 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   host.emit('b', 'tool/result', { message: { toolCallId: 'cur-1', role: 'tool', content: [{ type: 'text', text: 'patched' }] } }, { time: 2_300 })
   state = (await host.call('state', {})).value
   assert.equal(state.work.sessions?.b?.tool, undefined, 'real DSH tool/result clears tool while turn is still open')
-  assert.equal(state.work.sessions?.b?.toolAt, undefined, 'real DSH tool/result clears toolAt while turn is still open')
+  assert.equal(state.work.sessions?.b?.toolSince, undefined, 'real DSH tool/result clears toolSince while turn is still open')
   assert.equal(host.rt.liveOf('b').calls?.size, 0, 'real DSH tool/result removes call from entry.calls')
   assert.equal(state.activity.b, 'thinking')
 
-  // Also verify message.source.callId fallback and overlapping tool calls falling back to the remaining active call & toolAt.
+  // Also verify message.source.callId fallback and overlapping tool calls falling back to the remaining active call & toolSince.
   host.emit('b', 'tool/call', { callId: 'cur-2', name: 'read_file', arguments: JSON.stringify({ file_path: 'src/a.js' }) }, { time: 2_320 })
   host.emit('b', 'tool/call', { callId: 'cur-3', name: 'bash', arguments: JSON.stringify({ description: 'Check lint' }) }, { time: 2_330 })
   assert.equal(host.rt.liveOf('b').calls?.size, 2)
@@ -723,7 +723,7 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
     botId: 'b',
     since: 2_000,
     tool: 'bash',
-    toolAt: 2_330,
+    toolSince: 2_330,
     note: 'Check lint',
   }, 'sessionWorkView exposes exact live DM turn fields without dead keys')
 
@@ -733,44 +733,50 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
     botId: 'b',
     since: 2_000,
     tool: 'read_file',
-    toolAt: 2_320,
+    toolSince: 2_320,
     target: 'a.js',
-  }, 'finishing newer overlapping tool call restores earlier active call and its toolAt')
+  }, 'finishing newer overlapping tool call restores earlier active call and its toolSince')
 
   host.emit('b', 'tool/result', { message: { source: { callId: 'cur-2' }, role: 'tool', content: [{ type: 'text', text: 'done' }] } }, { time: 2_340 })
   state = (await host.call('state', {})).value
   assert.deepEqual(state.work.sessions?.b, { botId: 'b', since: 2_000 })
   assert.equal(host.rt.liveOf('b').calls?.size, 0)
 
-  // 6. Local CLI repeated `status` heartbeats keep their original toolAt (even across a mid-turn steer),
-  // while a fresh `activity` execution with identical text after steeredAt advances toolAt > steeredAt.
+  // 6. Local CLI `status` description refreshes keep their original toolSince (#3958, even across a mid-turn steer),
+  // while a fresh `activity` execution (even with identical text) or a waiting-phase switch advances toolSince > steeredAt.
   host.emit('b', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'start' }] }, { time: 2_350 })
   host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test', time: 2_400 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_400)
+  assert.equal(state.work.sessions?.b?.toolSince, 2_400)
   host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test', time: 2_450 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_400, 'identical local status heartbeat preserves its first host timestamp')
+  assert.equal(state.work.sessions?.b?.toolSince, 2_400, 'identical local status heartbeat preserves its first host timestamp')
 
   // Mid-turn steer commits at t = 2_500.
   host.emit('b', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'steer' }] }, { time: 2_500 })
   state = (await host.call('state', {})).value
   assert.equal(state.work.steered?.b, 2_500)
 
-  // A repeated status heartbeat after steer must stay pinned to pre-steer toolAt (<= steeredAt).
-  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test', time: 2_550 })
+  // A follow-up status description refresh after steer must stay pinned to pre-steer toolSince (<= steeredAt).
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test --reporter=spec', time: 2_550 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_400, 'post-steer repeated status heartbeat cannot defeat steeredAt')
+  assert.equal(state.work.sessions?.b?.note, 'Run npm test --reporter=spec')
+  assert.equal(state.work.sessions?.b?.toolSince, 2_400, 'post-steer status refresh keeps running call toolSince and cannot defeat steeredAt')
 
-  // A fresh `activity` tool execution with the SAME text after steer advances toolAt > steeredAt.
+  // A fresh `activity` tool execution with the SAME text after steer advances toolSince > steeredAt.
   host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Run npm test', time: 2_600 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_600, 'fresh post-steer activity with identical text advances toolAt past steeredAt')
+  assert.equal(state.work.sessions?.b?.toolSince, 2_600, 'fresh post-steer activity with identical text advances toolSince past steeredAt')
 
-  // Distinct status text advances toolAt as well.
-  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Read src/schema.js', time: 2_650 })
+  // Switching into the waiting phase restarts toolSince; subsequent waiting refreshes keep that start time.
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: 'Waiting on subagent · Probe', waiting: true, time: 2_650 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_650, 'new local status text advances host timestamp')
+  assert.equal(state.work.sessions?.b?.waiting, true)
+  assert.equal(state.work.sessions?.b?.toolSince, 2_650, 'waiting-phase transition advances toolSince')
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: 'Waiting on 2 subagents', waiting: true, time: 2_680 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.note, 'Waiting on 2 subagents')
+  assert.equal(state.work.sessions?.b?.toolSince, 2_650, 'subsequent waiting status refresh preserves waiting phase toolSince')
 
   host.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } }, { time: 2_700 })
   host.emit('b-old', 'turn/end', { turn: 2, reason: { kind: 'completed' } }, { time: 2_700 })
@@ -813,7 +819,7 @@ test('switchJobs filters background task switches and preserves active fresh-par
   ]
   state = (await host.call('state', {})).value
   assert.equal(state.work.sessions?.b?.tool, 'bash')
-  assert.equal(state.work.sessions?.b?.toolAt, 3_150)
+  assert.equal(state.work.sessions?.b?.toolSince, 3_150)
   assert.equal(state.work.sessions?.b?.switching, undefined)
   assert.equal(state.work.bots?.b?.tool, 'bash')
   assert.equal(state.work.bots?.b?.switching, undefined)
@@ -837,14 +843,14 @@ test('switchJobs filters background task switches and preserves active fresh-par
   host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'cancelled' } }, { time: 3_290 })
 
   // 4. Foreground DM switch job still finishing cleanup after fresh part starts a live turn with a tool:
-  // work.sessions[freshId] and work.bots[botId] must keep the fresh part's live tool/toolAt!
+  // work.sessions[freshId] and work.bots[botId] must keep the fresh part's live tool/toolSince!
   host.rt.botOf('b').sessionId = 'b-part-2'
   host.rt.chatOwners.set('b-part-2', 'b')
   host.emit('b-part-2', 'turn/start', { turn: 1 }, { time: 3_300 })
   host.emit('b-part-2', 'tool/call', { callId: 'fresh-1', name: 'edit_file', arguments: JSON.stringify({ file_path: 'src/app.js' }) }, { time: 3_350 })
   state = (await host.call('state', {})).value
   assert.equal(state.work.sessions?.['b-part-2']?.tool, 'edit_file', 'finishing switch must not overwrite fresh part live turn')
-  assert.equal(state.work.sessions?.['b-part-2']?.toolAt, 3_350)
+  assert.equal(state.work.sessions?.['b-part-2']?.toolSince, 3_350)
   assert.equal(state.work.sessions?.['b-part-2']?.switching, undefined)
   assert.equal(state.work.bots?.b?.tool, 'edit_file', 'finishing switch must not overwrite fresh part in work.bots')
   assert.equal(state.work.bots?.b?.switching, undefined)

@@ -1601,13 +1601,13 @@ test('#3204: only a profile update gets a visible event in the passive context c
 test('pending group member shows its room work while its DM runs concurrently, and ignores legacy task entries (#1274)', () => {
   const running = call('group_relay', 'activity-round', { running: true })
   const work = {
-    sessions: { writer: { botId: 'writer', since: 100, tool: 'read_file', note: 'Review the private outline', toolAt: 110 } },
-    bots: { writer: { since: 100, tool: 'read_file', note: 'Review the private outline', toolAt: 110 } },
+    sessions: { writer: { botId: 'writer', since: 100, tool: 'read_file', note: 'Review the private outline', toolSince: 110 } },
+    bots: { writer: { since: 100, tool: 'read_file', note: 'Review the private outline', toolSince: 110 } },
     rooms: {
-      other: [{ botId: 'writer', since: 100, tool: 'bash', note: 'Other group build', toolAt: 110 }],
+      other: [{ botId: 'writer', since: 100, tool: 'bash', note: 'Other group build', toolSince: 110 }],
       room: [
         { botId: 'chief', since: 100 },
-        { botId: 'writer', since: 100, tool: 'write_file', note: 'Write the group minutes', toolAt: 110 },
+        { botId: 'writer', since: 100, tool: 'write_file', note: 'Write the group minutes', toolSince: 110 },
       ],
     },
   }

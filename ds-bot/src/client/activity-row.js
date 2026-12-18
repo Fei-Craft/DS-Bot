@@ -74,7 +74,7 @@ export function selectHostWork(prev, entry) {
   const target = typeof entry.target === 'string' ? entry.target : ''
   const waiting = entry.waiting === true
   const since = validTime(entry.since)
-  const toolAt = validTime(entry.toolAt)
+  const toolSince = validTime(entry.toolSince)
   if (
     prev !== null
     && prev.tool === tool
@@ -83,11 +83,11 @@ export function selectHostWork(prev, entry) {
     && prev.target === target
     && prev.waiting === waiting
     && prev.since === since
-    && prev.toolAt === toolAt
+    && prev.toolSince === toolSince
   ) {
     return prev
   }
-  return { tool, said, note, target, waiting, since, toolAt }
+  return { tool, said, note, target, waiting, since, toolSince }
 }
 
 // Convert a host DM work entry into an activity note. Local CLI actions (`cli`,
@@ -119,8 +119,8 @@ export function isSteerNewer(inputAt, selected) {
   if (!(inputAt > 0)) return false
   if (!selected) return true
   if (selected.source === 'local') {
-    const hostToolAt = validTime(selected.hostToolAt)
-    if (hostToolAt !== undefined) return inputAt > hostToolAt
+    const hostToolSince = validTime(selected.hostToolSince)
+    if (hostToolSince !== undefined) return inputAt > hostToolSince
     const hostSince = validTime(selected.hostSince)
     return hostSince === undefined || inputAt >= hostSince
   }
@@ -383,7 +383,7 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     if (!note) return null
     return {
       ...note,
-      ...(hostWork.toolAt !== undefined ? { hostToolAt: hostWork.toolAt } : {}),
+      ...(hostWork.toolSince !== undefined ? { hostToolSince: hostWork.toolSince } : {}),
       ...(hostWork.since !== undefined ? { hostSince: hostWork.since } : {}),
     }
   }, [hostWork])
