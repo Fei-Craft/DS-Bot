@@ -132,6 +132,7 @@ export function createRequestStore({
       }
       if (isActiveStatus(record.status) && now - record.createdAt > PENDING_TTL_MS) {
         record.status = 'timed_out'
+        delete record.dispatchPhase
         record.updatedAt = now
         delete record.replyTokenHash
         delete record.replyTokenExpiresAt
@@ -213,7 +214,7 @@ export function createRequestStore({
             ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey !== '' ? { idempotencyKey: item.idempotencyKey } : {}),
             ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
             ...(sanitizeRunUuid(item.runUuid, { redact }) ? { runUuid: sanitizeRunUuid(item.runUuid, { redact }) } : {}),
-            ...(typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
+            ...(isActiveStatus(status) && typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
             ...(typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' ? { syncToolCallId: item.syncToolCallId } : {}),
             ...(typeof item.expectsCallback === 'boolean' ? { expectsCallback: item.expectsCallback } : {}),
             messagePreview: String(item.messagePreview ?? ''),
@@ -283,7 +284,7 @@ export function createRequestStore({
       ...(rec.idempotencyKey ? { idempotencyKey: rec.idempotencyKey } : {}),
       ...(rec.requestFingerprint ? { requestFingerprint: rec.requestFingerprint } : {}),
       ...(sanitizeRunUuid(rec.runUuid, { redact }) ? { runUuid: sanitizeRunUuid(rec.runUuid, { redact }) } : {}),
-      ...(rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
+      ...(isActiveStatus(rec.status) && rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
       ...(rec.syncToolCallId ? { syncToolCallId: rec.syncToolCallId } : {}),
       ...(typeof rec.expectsCallback === 'boolean' ? { expectsCallback: rec.expectsCallback } : {}),
       messagePreview: redact(rec.messagePreview),

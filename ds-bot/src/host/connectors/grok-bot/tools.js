@@ -223,7 +223,27 @@ export function createGrokBotTools({
     }
   }
 
-  async function formatDedupedResult({ existing, idempotencyKey, target, wait, waitSec, exec }) {
+  function callerLogicalKey(agentId, botId) {
+    const logicalAddress = typeof rt.logicalAddressOf === 'function' ? rt.logicalAddressOf(agentId) : undefined
+    if (typeof logicalAddress === 'string' && logicalAddress !== '') return logicalAddress
+    const groupOwner = rt.groupOwners?.get?.(agentId)
+    const roomId = typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId
+    if (typeof roomId === 'string' && roomId !== '') return `room:${roomId}:${botId}`
+    return `foreground:${botId}`
+  }
+
+  function recordLogicalKey(record) {
+    if (typeof record?.logicalAddress === 'string' && record.logicalAddress !== '') return record.logicalAddress
+    if (typeof record?.roomId === 'string' && record.roomId !== '') return `room:${record.roomId}:${record.botId}`
+    return `foreground:${record?.botId ?? ''}`
+  }
+
+  async function formatDedupedResult({ existing, idempotencyKey, target, wait, waitSec, exec, callerLogicalAddress }) {
+    const sameSession = callerLogicalAddress === recordLogicalKey(existing)
+    if (!sameSession) {
+      const safeRun = sanitizeRunUuid(existing.runUuid, { redact })
+      return `Deduplicated by idempotency_key "${idempotencyKey}" (request_id: ${existing.id}, status: ${existing.status}${safeRun ? `, runUuid: ${safeRun}` : ''}). This request belongs to another conversation of this Bot; callback delivery stays bound to its originating session and no duplicate webhook was sent.`
+    }
     const combined = exec?.signal
       ? AbortSignal.any([getDisposeSignal(), exec.signal])
       : getDisposeSignal()
@@ -308,6 +328,7 @@ export function createGrokBotTools({
 
         const initialTarget = resolveTarget(targetSelector)
         const fingerprint = fingerprintRequest({ targetId: initialTarget.id, message, extraContext })
+        const callerLogicalAddress = callerLogicalKey(agentId, bot.id)
         const idemSlotKey = idempotencyKey !== '' ? `${bot.id}\0${idempotencyKey}` : ''
 
         // Synchronous in-flight check + reservation BEFORE any `await` so
@@ -322,12 +343,12 @@ export function createGrokBotTools({
             }
             const leaderRecord = await inFlight.recordReady
             if (leaderRecord) {
-              return formatDedupedResult({ existing: leaderRecord, idempotencyKey, target: initialTarget, wait, waitSec, exec })
+              return formatDedupedResult({ existing: leaderRecord, idempotencyKey, target: initialTarget, wait, waitSec, exec, callerLogicalAddress })
             }
             // Leader failed before persisting a record; re-check committed store or fall through to error.
             const retryRec = await store.serializeForRequest(idemSlotKey, () => store.findByIdempotencyKey(bot.id, idempotencyKey))
             if (retryRec) {
-              return formatDedupedResult({ existing: retryRec, idempotencyKey, target: initialTarget, wait, waitSec, exec })
+              return formatDedupedResult({ existing: retryRec, idempotencyKey, target: initialTarget, wait, waitSec, exec, callerLogicalAddress })
             }
             throw new Error(`Concurrent request with idempotency_key "${idempotencyKey}" failed before dispatch.`)
           }
@@ -358,7 +379,7 @@ export function createGrokBotTools({
               throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
             }
             settleLeader(existingCommitted)
-            return formatDedupedResult({ existing: existingCommitted, idempotencyKey, target: initialTarget, wait, waitSec, exec })
+            return formatDedupedResult({ existing: existingCommitted, idempotencyKey, target: initialTarget, wait, waitSec, exec, callerLogicalAddress })
           }
 
           await host.secrets?.load?.()
@@ -682,9 +703,12 @@ export function createGrokBotTools({
               }
               await store.persistNow()
               rt.notifyLive?.()
+              const callbackNote = canCallback
+                ? ' Any valid callback will still be accepted and delivered.'
+                : ' This target is in one-way mode, so no callback will arrive.'
               return {
                 uncertain: true,
-                text: `Dispatch outcome unknown for Grok Bot "${target.name}" (request_id: ${requestId}): ${safeErr}. The remote routine may still be running; do not blindly resend without checking grok_bot_status${idempotencyKey ? ` (or reusing idempotency_key "${idempotencyKey}")` : ''}. Any valid callback will still be accepted and delivered.`,
+                text: `Dispatch outcome unknown for Grok Bot "${target.name}" (request_id: ${requestId}): ${safeErr}. The remote routine may still be running; do not blindly resend without checking grok_bot_status${idempotencyKey ? ` (or reusing idempotency_key "${idempotencyKey}")` : ''}.${callbackNote}`,
               }
             })
             if (postFailOutcome.settled) return postFailOutcome.text
@@ -831,6 +855,7 @@ export function createGrokBotTools({
 
           const snapshot = store.snapshotRecord(rec)
           rec.status = 'canceled'
+          delete rec.dispatchPhase
           rec.completedAt = Date.now()
           rec.updatedAt = rec.completedAt
           delete rec.replyTokenHash

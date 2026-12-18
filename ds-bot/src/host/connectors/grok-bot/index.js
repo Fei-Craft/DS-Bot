@@ -369,6 +369,7 @@ export function install(rt, host) {
 
       const terminalStatus = status === 'failed' ? 'failed' : (status === 'canceled' ? 'canceled' : 'completed')
       record.status = terminalStatus
+      delete record.dispatchPhase
       record.completedAt = receivedAt
       if (reply) record.reply = clampText(redact(reply), MAX_REPLY_CHARS)
       if (error) record.error = clampText(redact(error), MAX_PROGRESS_CHARS)

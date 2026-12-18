@@ -1893,4 +1893,110 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     await envPostTimeout.api.dispose()
     await rm(homePostTimeout, { recursive: true, force: true })
   }
+
+  // 15. P1 + P2: Cross-session idempotency must not hijack waiter or leak reply,
+  // queued cancel clears dispatchPhase so history pruning still applies,
+  // and one-way unknown dispatch must not promise a callback.
+  const homeCross = await mkdtemp(join(tmpdir(), 'dsb-grok-cross-session-'))
+  let crossLastPayload = null
+  let failOneWayUnknown = false
+  const envCross = createFakeEnv({
+    home: homeCross,
+    config: {
+      callbackPort: 0,
+      resolveDns: false,
+      sendWebhook: async ({ payload }) => {
+        crossLastPayload = payload
+        if (failOneWayUnknown) {
+          const err = new Error('HTTP 503 Service Unavailable')
+          err.dispatchState = 'unknown'
+          throw err
+        }
+        return { ok: true, status: 200, runUuid: 'cross-run-1' }
+      },
+    },
+  })
+  // Wire group session sess-m1-g1 for the same Bot m1
+  envCross.rt.groupOwners.set('sess-m1-g1', { roomId: 'g1', botId: 'm1' })
+  envCross.rt.selfOf = (agentId) => (agentId === 'sess-m1' || agentId === 'sess-m1-g1' || agentId === 'm1' ? 'm1' : undefined)
+  envCross.rt.logicalAddressOf = (agentId) => (agentId === 'sess-m1-g1' ? 'room:g1:m1' : 'foreground:m1')
+  try {
+    await envCross.api.connect({
+      name: 'CrossTarget',
+      webhookUrl: targetAUrl,
+      secret: keyA,
+      callback: { enabled: true, publicBaseUrl: 'https://cb.example.com', requireSignature: false },
+    })
+    const sendC = envCross.tools.get('grok_bot_send')
+    const cancelC = envCross.tools.get('grok_bot_cancel')
+    const cbInfoC = envCross.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }).grokBot.callback
+
+    // DM sends with idempotency_key + wait=false
+    await sendC.execute(
+      { message: 'Private DM task', idempotency_key: 'cross-k', wait: false },
+      { agent: { id: 'sess-m1' } },
+    )
+    const dmReqId = crossLastPayload.request_id
+    const dmToken = crossLastPayload.callback.reply_token
+
+    // Group session calls with same idempotency_key + wait=true -> must return metadata immediately (no waiter attached!)
+    const groupDedupActive = await sendC.execute(
+      { message: 'Private DM task', idempotency_key: 'cross-k', wait: true, timeout_seconds: 10 },
+      { agent: { id: 'sess-m1-g1' } },
+    )
+    assert.ok(groupDedupActive.includes('another conversation'))
+    assert.ok(!groupDedupActive.includes('Private DM secret answer'))
+
+    // Terminal callback arrives -> must deliver asynchronously to foreground:m1, NOT sync_pending
+    const cbRespC = await fetch(`http://127.0.0.1:${cbInfoC.boundPort}/v1/grok-bot/callback/${dmReqId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': dmToken },
+      body: JSON.stringify({ request_id: dmReqId, status: 'completed', reply: 'Private DM secret answer' }),
+    })
+    assert.equal(cbRespC.status, 200)
+    for (let i = 0; i < 30 && envCross.delivered.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(envCross.delivered.length, 1, 'originating DM session must still receive async callback')
+    assert.equal(envCross.delivered[0].logicalAddress, 'foreground:m1')
+
+    // Even after completion, group dedup must NOT leak the DM callback body
+    const groupDedupDone = await sendC.execute(
+      { message: 'Private DM task', idempotency_key: 'cross-k', wait: false },
+      { agent: { id: 'sess-m1-g1' } },
+    )
+    assert.ok(groupDedupDone.includes('another conversation'))
+    assert.ok(!groupDedupDone.includes('Private DM secret answer'))
+
+    // Queued record canceled via grok_bot_cancel clears dispatchPhase
+    envCross.api._internals.requests.set('queued-cancel-1', {
+      id: 'queued-cancel-1',
+      targetId: 'crosstarget',
+      targetName: 'CrossTarget',
+      botId: 'm1',
+      status: 'pending',
+      dispatchPhase: 'queued',
+      expectsCallback: true,
+      createdAt: Date.now() - 1000,
+      updatedAt: Date.now() - 1000,
+      progress: [],
+    })
+    await cancelC.execute({ request_id: 'queued-cancel-1' }, { agent: { id: 'sess-m1' } })
+    const canceledQueuedRec = envCross.api._internals.requests.get('queued-cancel-1')
+    assert.equal(canceledQueuedRec.status, 'canceled')
+    assert.equal(canceledQueuedRec.dispatchPhase, undefined, 'canceling queued request must clear dispatchPhase so history pruning applies')
+
+    // One-way unknown dispatch must NOT promise async callback delivery
+    await envCross.api.set({ callback: { enabled: false } })
+    failOneWayUnknown = true
+    const owUnknownText = await sendC.execute(
+      { message: 'One-way 503 test', idempotency_key: 'ow-503-k' },
+      { agent: { id: 'sess-m1' } },
+    )
+    assert.ok(owUnknownText.includes('one-way mode, so no callback will arrive'), `unexpected text: ${owUnknownText}`)
+    assert.ok(!owUnknownText.includes('Any valid callback will still be accepted'))
+  } finally {
+    await envCross.api.dispose()
+    await rm(homeCross, { recursive: true, force: true })
+  }
 })
