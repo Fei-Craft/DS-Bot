@@ -9,6 +9,7 @@ import { call } from './api.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { t } from './i18n.js'
 import { MiddleEllipsis } from './ui/controls.js'
+import { HoverTip } from './ui/hover.js'
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
@@ -237,18 +238,20 @@ function CopyButton({ text, label, className, compact = false }) {
   }
   const shown = state === 'copied' ? t('Copied') : state === 'failed' ? t('Copy failed') : label
   const cls = `${className} bt-la-copybtn`
-  return h('button', {
+  const useTip = compact && typeof window !== 'undefined'
+  const button = h('button', {
     type: 'button',
     className: state === 'failed' ? `${cls} bt-danger` : cls,
     'data-copied': state === 'copied' ? '' : undefined,
     'aria-label': shown,
-    title: shown,
+    title: useTip ? undefined : shown,
     onClick: copy,
   },
   h(state === 'copied' ? CheckIcon : CopyIcon),
-  compact
-    ? (state === 'idle' ? null : h('span', null, shown))
+  compact && state === 'idle'
+    ? h('span', { className: 'bt-sr-only' }, shown)
     : h('span', null, shown))
+  return useTip ? h(HoverTip, { label: shown, disabled: state !== 'idle', className: 'bt-la-copytip' }, button) : button
 }
 
 // The CLI's own sign-in, shown under the account's row. The host owns the process: closing the
@@ -388,34 +391,35 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
 
   let body
   if (retry) {
-    body = h('div', { className: 'bt-la-login-line', role: 'alert' }, shown === 'expired' ? t('Sign-in timed out')
+    body = h('div', { className: failure ? 'bt-la-login-status bt-danger' : 'bt-la-login-status', role: 'alert' }, shown === 'expired' ? t('Sign-in timed out')
       : shown === 'cancelled' ? t('Sign-in was cancelled')
         : lost ? t('Could not check sign-in status.')
           : shown === 'idle' ? t('Sign-in is no longer active.')
             : shown === 'unknown' ? t('Sign-in status is unknown.') : (error || detail || t('Sign-in failed')))
   } else if (shown === 'done') {
-    body = h('div', { className: 'bt-la-login-line', role: 'status' }, t('Signed in'))
+    body = h('div', { className: 'bt-la-login-status', role: 'status' }, t('Signed in'))
   } else if (challenge === null) {
-    body = h('div', { className: 'bt-la-login-line', role: 'status' }, t('Starting sign-in…'))
+    body = h('div', { className: 'bt-la-login-status', role: 'status' }, t('Starting sign-in…'))
   } else {
     body = [
-      h('div', { key: 'hint', className: 'bt-la-login-line' }, hint),
+      h('div', { key: 'head', className: 'bt-la-login-head' },
+        h('div', { className: 'bt-la-login-line' }, hint),
+        challenge.userCode
+          ? h('div', { className: 'bt-la-login-code' },
+            h('span', { className: 'bt-la-code-label' }, t('Your code')),
+            h('div', { className: 'bt-la-code-chip' },
+              h('code', { className: 'bt-la-usercode' }, String(challenge.userCode)),
+              h(CopyButton, { text: String(challenge.userCode), label: t('Copy code'), className: 'bt-la-mini', compact: true })))
+          : null),
       url === null
         ? h('div', { key: 'bad', className: 'bt-error', role: 'alert' }, t('The sign-in link was not recognized.'))
-        : [
-          h('div', { key: 'link', className: 'bt-la-login-link' },
-            h('a', { className: 'bt-send bt-la-open', href: url, target: '_blank', rel: 'noopener noreferrer' },
-              h(ArrowUpRightIcon), h('span', null, t('Open sign-in page'))),
-            h(CopyButton, { text: url, label: t('Copy link'), className: 'bt-soft bt-soft-sm bt-la-copylink' })),
-          h('div', { key: 'slot', className: 'bt-la-linkslot' },
-            h(MiddleEllipsis, { text: url, className: 'bt-la-path', title: url })),
-        ],
-      challenge.userCode
-        ? h('div', { key: 'code', className: 'bt-la-login-code' },
-          h('span', { className: 'bt-note' }, t('Your code')),
-          h('code', { className: 'bt-la-usercode' }, String(challenge.userCode)),
-          h(CopyButton, { text: String(challenge.userCode), label: t('Copy code'), className: 'bt-la-mini', compact: true }))
-        : null,
+        : h('div', { key: 'link', className: 'bt-la-login-link' },
+          h('a', { className: 'bt-send bt-la-open', href: url, target: '_blank', rel: 'noopener noreferrer' },
+            h(ArrowUpRightIcon), h('span', null, t('Open sign-in page'))),
+          h('div', { className: 'bt-la-url-bar' },
+            h('div', { className: 'bt-la-linkslot' },
+              h(MiddleEllipsis, { text: url, className: 'bt-la-path', title: url })),
+            h(CopyButton, { text: url, label: t('Copy link'), className: 'bt-la-copylink', compact: true }))),
       challenge.acceptsCode === true
         ? h('div', { key: 'paste', className: 'bt-la-login-paste' },
           h('input', {
@@ -441,9 +445,11 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
 
   // The bottom bar holds the live wait state and the way out on one line, so the panel
   // reads as one compact card instead of loose pieces floating in empty space.
-  const waitNote = expiresAt === null
+  const remaining = expiresAt === null ? null : clock(expiresAt - now)
+  const waitNote = remaining === null
     ? t('Waiting for sign-in…')
-    : `${t('Waiting for sign-in…')} ${t('Expires in {time}', { time: clock(expiresAt - now) })}`
+    : `${t('Waiting for sign-in…')} · ${remaining}`
+  const waitTitle = remaining === null ? undefined : t('Expires in {time}', { time: remaining })
   const signing = !retry && shown !== 'done' && challenge !== null
 
   return h('div', {
@@ -456,22 +462,22 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     onKeyDown: (event) => { if (event.key === 'Escape') { event.stopPropagation(); cancel() } },
   },
   replacing && !retry && shown !== 'done'
-    ? h('div', { className: 'bt-note bt-danger', role: 'status' }, t('Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.'))
+    ? h('div', { className: 'bt-la-login-warn', role: 'status' }, t('Finishing sign-in ends and clears the CLI sessions on this account: Bots, group chats, tasks, Classic and archived sessions.'))
     : null,
   body,
   cancelError !== '' ? h('div', { className: 'bt-error', role: 'alert' }, cancelError) : null,
   h('div', { className: 'bt-la-login-foot' },
     signing
-      ? h('span', { className: 'bt-la-wait', role: 'status' }, h('i', { className: 'bt-la-pulse', 'aria-hidden': true }), h('span', null, waitNote))
+      ? h('span', { className: 'bt-la-wait', role: 'status', title: waitTitle }, h('i', { className: 'bt-la-pulse', 'aria-hidden': true }), h('span', null, waitNote))
       : h('span', null),
     // Until the host confirms the stop, the only way out is to retry the stop.
     cancelError !== ''
-      ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: cancelling, onClick: cancel }, t('Try again'))
+      ? h('button', { type: 'button', className: 'bt-send bt-la-foot-btn', disabled: cancelling, onClick: cancel }, t('Try again'))
       : h('span', { className: 'bt-la-foot-actions' },
-        retry ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: cancelling, onClick: begin }, t('Try again')) : null,
+        retry ? h('button', { type: 'button', className: 'bt-send bt-la-foot-btn', disabled: cancelling, onClick: begin }, t('Try again')) : null,
         h('button', {
           type: 'button',
-          className: signing ? 'bt-la-ghost' : 'bt-soft bt-soft-sm',
+          className: 'bt-la-ghost',
           disabled: cancelling,
           onClick: shown === 'done' ? onClose : cancel,
         }, retry || shown === 'done' ? t('Close') : t('Cancel')))))
