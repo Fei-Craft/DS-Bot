@@ -134,15 +134,20 @@ export function createDeliveryManager({
         secrets: getKnownSecrets?.() ?? [],
         hostRedact: host.secrets?.redact,
       })
-      const roomTarget = record.roomId
-        ? {
-          roomId: record.roomId,
-          logicalAddress: roomMemberAddress(record.roomId, record.botId),
-        }
-        : {}
+      // Preserve exact originating logical address (`task:...`, `room:...`, `foreground:...`)
+      // so background task callbacks never fall back to foreground DM (threads.js hard invariant).
+      const routeTarget = {}
+      if (typeof record.roomId === 'string' && record.roomId !== '') {
+        routeTarget.roomId = record.roomId
+      }
+      if (typeof record.logicalAddress === 'string' && record.logicalAddress !== '') {
+        routeTarget.logicalAddress = record.logicalAddress
+      } else if (routeTarget.roomId) {
+        routeTarget.logicalAddress = roomMemberAddress(routeTarget.roomId, record.botId)
+      }
       const deliveredId = await rt.deliver({
         toId: record.botId,
-        ...roomTarget,
+        ...routeTarget,
         role: 'connector-callback',
         fromName: `Grok Bot (${record.targetName})`,
         text: deliveryText,

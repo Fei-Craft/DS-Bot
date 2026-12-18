@@ -347,6 +347,7 @@ export function createGrokBotTools({
           const { callbackUrl } = resolvedCallbackEndpoints(requestId)
           const groupOwner = rt.groupOwners?.get?.(agentId)
           const roomId = typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId
+          const logicalAddress = typeof rt.logicalAddressOf === 'function' ? rt.logicalAddressOf(agentId) : undefined
 
           const shouldWait = wait && canCallback
           const sendLease = rt.teamWriteLease?.()
@@ -358,6 +359,7 @@ export function createGrokBotTools({
             botId: bot.id,
             sessionId: typeof agentId === 'string' && agentId !== '' ? agentId : bot.sessionId,
             ...(typeof roomId === 'string' && roomId !== '' ? { roomId } : {}),
+            ...(typeof logicalAddress === 'string' && logicalAddress !== '' ? { logicalAddress } : {}),
             ...(idempotencyKey !== '' ? { idempotencyKey, requestFingerprint: fingerprint } : {}),
             messagePreview: message.slice(0, 140),
             status: 'pending',
@@ -413,7 +415,6 @@ export function createGrokBotTools({
             sender: {
               bot_id: bot.id,
               bot_name: bot.name ?? bot.id,
-              session_id: record.sessionId ?? bot.id,
             },
             message,
             ...(extraContext !== undefined ? { extra_context: extraContext } : {}),
@@ -432,7 +433,11 @@ export function createGrokBotTools({
               )
             }
             if (typeof rt.assertTeamWriteLease === 'function') {
-              rt.assertTeamWriteLease(sendLease)
+              try {
+                rt.assertTeamWriteLease(sendLease)
+              } catch (leaseError) {
+                throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
+              }
             }
             dispatchResult = await trackRun(sendWebhookFn({
               webhookUrl: target.webhookUrl,

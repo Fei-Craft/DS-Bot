@@ -810,6 +810,78 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     )
     const afterRetry = await sendTool.execute({ message: 'Retryable pre-dispatch', idempotency_key: 'retry-idem-1' }, { agent: { id: 'sess-m1' } })
     assert.ok(afterRetry.includes('Sent to Grok Bot'))
+    // Outbound sender payload must not leak internal session_id
+    assert.equal(captured.sender.session_id, undefined)
+
+    // Background task session preserves exact `task:` logicalAddress (never falls back to foreground DM)
+    const taskDeliveries = []
+    env.rt.logicalAddressOf = (sid) => (sid === 'sess-task-9' ? 'task:task-9' : undefined)
+    env.rt.selfOf = (agentId) => (
+      agentId === 'sess-task-9' || agentId === 'sess-g1'
+        ? 'm1'
+        : env.rt.state.bots.find(b => b.sessionId === agentId || b.id === agentId)?.id
+    )
+    env.rt.deliver = async (msg) => {
+      taskDeliveries.push(msg)
+      return 'exch-task-9'
+    }
+    await sendTool.execute({ message: 'From background task' }, { agent: { id: 'sess-task-9' } })
+    const taskReqId = captured.request_id
+    assert.equal(env.api._internals.requests.get(taskReqId).logicalAddress, 'task:task-9')
+    const tCb = await fetch(captured.callback.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': captured.callback.reply_token },
+      body: JSON.stringify({ request_id: taskReqId, status: 'completed', reply: 'Task reply' }),
+    })
+    assert.equal(tCb.status, 200)
+    for (let i = 0; i < 30 && taskDeliveries.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(taskDeliveries.length, 1)
+    assert.equal(taskDeliveries[0].logicalAddress, 'task:task-9')
+
+    // Remote client cannot reveal or rotate callback secret (including trailing-space action)
+    await assert.rejects(
+      () => env.api.connect({ action: 'reveal-callback-secret ' }, { remote: true }),
+      /only available on this computer/,
+    )
+    await assert.rejects(
+      () => env.api.connect({ action: 'rotate-callback-secret' }, { remote: true }),
+      /only available on this computer/,
+    )
+    // Verify channel.js remote gate also blocks array-coerced `id: ['grok-bot']` and trailing-space action
+    const { install: installChannel } = await import('../src/host/channel.js')
+    const { install: installConnectors } = await import('../src/host/connectors/index.js')
+    const chEvents = []
+    const chRt = {
+      ...env.rt,
+      refresh: async () => {},
+      teamTools: [],
+      ctx: {
+        effect: () => {},
+        on: () => () => {},
+        plugin: () => {},
+        server: { post: () => {}, get: () => {} },
+      },
+      secretValue: (k) => env.secrets.get(k),
+      loadSecrets: async () => {},
+      secretEndpoint: async () => ({}),
+      secrets: { has: () => false },
+      groupVaultUnavailable: () => false,
+      redactSecrets: (t) => t,
+      phoneServe: (fn) => { chEvents.push(fn) },
+      onLive: () => () => {},
+    }
+    installConnectors(chRt)
+    installChannel(chRt)
+    const remoteHandler = chEvents.at(-1)
+    assert.equal(typeof remoteHandler, 'function')
+    const rArr = await remoteHandler('connector-connect', { id: ['grok-bot'], action: 'reveal-callback-secret' })
+    assert.equal(rArr.ok, false)
+    assert.equal(rArr.error?.code, 'bot/refused')
+    const rSpace = await remoteHandler('connector-connect', { id: 'grok-bot', action: 'rotate-callback-secret ' })
+    assert.equal(rSpace.ok, false)
+    assert.equal(rSpace.error?.code, 'bot/refused')
   } finally {
     await env.api.dispose()
     await mockGrok.close()

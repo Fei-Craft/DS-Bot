@@ -1591,14 +1591,14 @@ export function install(rt) {
         case 'mail-rule-set':
         case 'mail-send-answer':
         case 'mail-sign-in-code':
-          if (remote && endpoint === 'connector-connect' && body?.id === 'grok-bot') {
+          if (remote && endpoint === 'connector-connect' && String(body?.id ?? '') === 'grok-bot') {
             const grokAction = typeof body?.action === 'string' ? body.action.trim() : ''
             if (grokAction !== '' && grokAction !== 'add-target' && grokAction !== 'update-target' && grokAction !== 'test-target') {
               return fail('Callback signing secret is only available on this computer', 'bot/refused')
             }
           }
           await rt.load()
-          return ok(await rt.connectorEndpoint(endpoint, body))
+          return ok(await rt.connectorEndpoint(endpoint, body, { remote }))
         case 'api-set':
         case 'api-token-create':
         case 'api-token-update':

@@ -1337,7 +1337,7 @@ export function install(rt) {
   }
 
   const endpoints = {
-    async 'connector-connect'(body) {
+    async 'connector-connect'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'github' && options === null) throw new Error('No such connector')
       if (entry.id === 'x') {
@@ -1357,7 +1357,7 @@ export function install(rt) {
         rejectSecretRefText(body.webhookUrl)
         rejectSecretRefText(body.authMode)
         rejectSecretRefText(body.callback?.publicBaseUrl)
-        const extra = await grokBotApi.connect(body)
+        const extra = await grokBotApi.connect(body, { remote: meta?.remote === true })
         return extra ? { ...connectorsView(), ...extra } : connectorsView()
       }
       if (entry.auth.kind === 'none') {
@@ -1667,10 +1667,10 @@ export function install(rt) {
     },
   })
 
-  const connectorEndpoint = async (endpoint, body) => {
+  const connectorEndpoint = async (endpoint, body, meta = {}) => {
     await rt.loadSecrets()
     if (endpoint.startsWith('mail-')) return mailApi.endpoint(endpoint, body)
-    return endpoints[endpoint](body ?? {})
+    return endpoints[endpoint](body ?? {}, meta)
   }
 
   ctx.effect(() => {

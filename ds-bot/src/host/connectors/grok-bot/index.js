@@ -900,9 +900,12 @@ export function install(rt, host) {
     })
   }
 
-  async function connect(body = {}) {
+  async function connect(body = {}, { remote = false } = {}) {
     if (!isHostWritable()) throw new Error(rt.readOnly())
     const action = typeof body.action === 'string' ? body.action.trim() : 'add-target'
+    if (remote && (action === 'reveal-callback-secret' || action === 'rotate-callback-secret')) {
+      throw Object.assign(new Error('Callback signing secret is only available on this computer'), { code: 'bot/refused' })
+    }
     if (action === 'reveal-callback-secret') return revealCallbackSecret()
     if (action === 'rotate-callback-secret') return rotateCallbackSecret()
     if (action === 'test-target') return testTarget(body)
