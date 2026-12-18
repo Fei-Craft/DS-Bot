@@ -13,6 +13,13 @@ const SHELL_CENTER = ':is([class*="_centerCol"],.dshDesktopConversationSurface)'
 const COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-collapsed]`
 const COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`
 
+// Agent mode withdraws the shell styles. The slot uses display:contents,
+// so its flex parent must wrap when the expanded return button is present.
+export const DSH_RETURN_CSS = `
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+`
+
 // Maps DSH's private `--dsh-*` tokens onto DS Bot's `--bt-*` contract at the exact
 // DOM element level where DSH declares each token (CSS custom properties resolve var()
 // on the declaring element before inheritance), and adapts DSH's own shell frame.
