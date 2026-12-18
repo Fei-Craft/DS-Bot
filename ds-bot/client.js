@@ -118362,23 +118362,23 @@ var toolTone = (status) => {
   if (status === "failed") return "danger";
   return "muted";
 };
-function TimelineNode({ tone = "muted", ring = false, head, meta = null, children = null }) {
+function TimelineNode({ tone = "muted", head, meta = null, children = null }) {
   return (0, import_react136.createElement)(
     "li",
     { className: "bt-ga-item", "data-tone": tone },
     (0, import_react136.createElement)(
       "span",
       { className: "bt-ga-rail", "aria-hidden": true },
-      (0, import_react136.createElement)("span", { className: "bt-ga-node", "data-tone": tone, "data-ring": ring ? "" : void 0 })
+      (0, import_react136.createElement)("span", { className: "bt-ga-node", "data-tone": tone })
     ),
     (0, import_react136.createElement)(
       "div",
-      { className: "bt-ga-content" },
+      { className: "bt-ga-row", "data-tone": tone },
       (0, import_react136.createElement)(
         "div",
-        { className: "bt-ga-item-head" },
-        (0, import_react136.createElement)("div", { className: "bt-ga-item-title" }, head),
-        meta ? (0, import_react136.createElement)("div", { className: "bt-ga-item-meta" }, meta) : null
+        { className: "bt-ga-row-head" },
+        (0, import_react136.createElement)("div", { className: "bt-ga-row-title" }, head),
+        meta ? (0, import_react136.createElement)("div", { className: "bt-ga-row-meta" }, meta) : null
       ),
       children
     )
@@ -118429,28 +118429,16 @@ function GroupActivityPanel({ selection, room: room2, bot, actions, useWork, use
   const finished = snapshot?.finishedAt;
   const tone = snapshot ? statusTone(snapshot.status) : "muted";
   const isLive = snapshot ? LIVE.has(snapshot.status) : false;
-  const markState = snapshot?.status === "approval" || snapshot?.status === "input" ? "alert" : snapshot?.status === "failed" ? "failed" : isLive ? "working" : "idle";
-  const durationNode = Number.isFinite(finished) && Number.isFinite(started) ? (0, import_react136.createElement)("span", { className: "bt-ga-dur" }, elapsedLabel(Math.max(0, finished - started))) : Number.isFinite(started) ? (0, import_react136.createElement)(Elapsed, { at: started, dot: false, className: "bt-ga-dur" }) : null;
-  const startedNode = Number.isFinite(started) ? (0, import_react136.createElement)("time", { className: "bt-ga-time", dateTime: new Date(started).toISOString() }, dayLabel(started)) : null;
-  const timelineNodes = [];
+  const durationNode = Number.isFinite(finished) && Number.isFinite(started) ? (0, import_react136.createElement)("span", { className: "bt-ga-bar-meta" }, elapsedLabel(Math.max(0, finished - started))) : Number.isFinite(started) ? (0, import_react136.createElement)(Elapsed, { at: started, dot: false, className: "bt-ga-bar-meta" }) : null;
+  const startedNode = Number.isFinite(started) ? (0, import_react136.createElement)("time", { className: "bt-ga-origin-time", dateTime: new Date(started).toISOString() }, dayLabel(started)) : null;
+  const originItems = [];
   if (snapshot?.trigger) {
-    timelineNodes.push((0, import_react136.createElement)(TimelineNode, {
-      key: "trigger",
-      tone: "origin",
-      ring: true,
-      head: (0, import_react136.createElement)("span", { className: "bt-ga-kicker" }, t("Group message")),
-      meta: startedNode
-    }, (0, import_react136.createElement)("p", { className: "bt-ga-quote" }, snapshot.trigger)));
+    originItems.push({ key: "trigger", label: t("Group message"), text: snapshot.trigger, time: startedNode });
   }
   if (snapshot?.goal) {
-    timelineNodes.push((0, import_react136.createElement)(TimelineNode, {
-      key: "goal",
-      tone: "origin",
-      ring: !snapshot.trigger,
-      head: (0, import_react136.createElement)("span", { className: "bt-ga-kicker" }, t("Assignment")),
-      meta: !snapshot.trigger ? startedNode : null
-    }, (0, import_react136.createElement)("p", { className: "bt-ga-quote" }, snapshot.goal)));
+    originItems.push({ key: "goal", label: t("Assignment"), text: snapshot.goal, time: snapshot.trigger ? null : startedNode });
   }
+  const timelineNodes = [];
   if (snapshot?.truncated) {
     timelineNodes.push((0, import_react136.createElement)(TimelineNode, {
       key: "truncated",
@@ -118474,14 +118462,6 @@ function GroupActivityPanel({ selection, room: room2, bot, actions, useWork, use
       meta: row.status ? (0, import_react136.createElement)("span", { className: "bt-ga-status", "data-tone": rowTone }, t(TOOL_STATUS[row.status] ?? row.status)) : null
     }, row.text ? (0, import_react136.createElement)("p", { className: "bt-ga-text" }, row.text) : null));
   }
-  if (snapshot && rows2.length === 0) {
-    timelineNodes.push((0, import_react136.createElement)(TimelineNode, {
-      key: "empty",
-      tone: isLive ? "live" : "muted",
-      head: (0, import_react136.createElement)("span", { className: "bt-ga-muted" }, t("No execution steps recorded yet.")),
-      meta: !snapshot.trigger && !snapshot.goal ? startedNode : null
-    }));
-  }
   if (approvals.length) {
     timelineNodes.push((0, import_react136.createElement)(TimelineNode, {
       key: "approvals",
@@ -118500,6 +118480,7 @@ function GroupActivityPanel({ selection, room: room2, bot, actions, useWork, use
       head: (0, import_react136.createElement)("span", { className: "bt-ga-kicker", "data-tone": "danger" }, t("Recent error"))
     }, (0, import_react136.createElement)("p", { className: "bt-ga-error" }, snapshot.recentError)));
   }
+  const showEmpty = snapshot && timelineNodes.length === 0;
   return (0, import_react136.createElement)(
     "section",
     {
@@ -118508,31 +118489,46 @@ function GroupActivityPanel({ selection, room: room2, bot, actions, useWork, use
     },
     (0, import_react136.createElement)(
       "header",
-      { className: "bt-ga-head" },
-      (0, import_react136.createElement)(BotMark, { bot, size: 28, state: markState, live: isLive }),
+      { className: "bt-ga-bar" },
+      (0, import_react136.createElement)(
+        "span",
+        { className: "bt-ga-bar-status", role: "status", "data-tone": tone },
+        (0, import_react136.createElement)("span", { className: "bt-ga-bar-dot", "data-tone": tone, "aria-hidden": true }),
+        (0, import_react136.createElement)("span", { className: "bt-ga-bar-label" }, snapshot ? t(STATUS[snapshot.status] ?? snapshot.status) : t("Loading…"))
+      ),
       (0, import_react136.createElement)(
         "div",
-        { className: "bt-ga-head-text" },
-        (0, import_react136.createElement)("h2", { className: "bt-ga-name" }, t("Activity for {name}", { name: bot.name })),
-        (0, import_react136.createElement)(
-          "div",
-          { className: "bt-ga-sub" },
-          (0, import_react136.createElement)(
-            "span",
-            { className: "bt-ga-pill", "data-tone": tone, role: "status" },
-            (0, import_react136.createElement)("span", { className: "bt-ga-pill-dot", "data-tone": tone, "aria-hidden": true }),
-            snapshot ? t(STATUS[snapshot.status] ?? snapshot.status) : t("Loading…")
-          ),
-          Number.isInteger(snapshot?.step) ? (0, import_react136.createElement)("span", { className: "bt-ga-meta-step" }, t("Step {step}", { step: snapshot.step })) : null,
-          durationNode
-        )
+        { className: "bt-ga-bar-end" },
+        Number.isInteger(snapshot?.step) ? (0, import_react136.createElement)("span", { className: "bt-ga-bar-meta" }, t("Step {step}", { step: snapshot.step })) : null,
+        durationNode
       )
     ),
+    originItems.length ? (0, import_react136.createElement)(
+      "div",
+      { className: "bt-ga-origins" },
+      originItems.map((item) => (0, import_react136.createElement)(
+        "div",
+        { key: item.key, className: "bt-ga-origin" },
+        (0, import_react136.createElement)(
+          "div",
+          { className: "bt-ga-origin-top" },
+          (0, import_react136.createElement)("span", { className: "bt-ga-origin-label" }, item.label),
+          item.time
+        ),
+        (0, import_react136.createElement)("p", { className: "bt-ga-origin-text" }, item.text)
+      ))
+    ) : null,
+    error ? (0, import_react136.createElement)("div", { className: "bt-ga-banner", role: "alert" }, error) : null,
     (0, import_react136.createElement)(
       "div",
-      { className: "bt-ga-body" },
-      error ? (0, import_react136.createElement)("p", { className: "bt-ga-error", role: "alert" }, error) : null,
-      timelineNodes.length ? (0, import_react136.createElement)("ol", { className: "bt-ga-timeline" }, timelineNodes) : null
+      { className: "bt-ga-scroll" },
+      timelineNodes.length ? (0, import_react136.createElement)("ol", { className: "bt-ga-timeline" }, timelineNodes) : null,
+      showEmpty ? (0, import_react136.createElement)(
+        "div",
+        { className: "bt-ga-empty" },
+        (0, import_react136.createElement)("div", { className: "bt-ga-empty-title" }, isLive ? t("Running") : t("No execution steps recorded yet.")),
+        isLive ? (0, import_react136.createElement)("div", { className: "bt-ga-empty-note" }, t("No execution steps recorded yet.")) : null
+      ) : null
     ),
     (0, import_react136.createElement)(
       "footer",
@@ -118541,7 +118537,7 @@ function GroupActivityPanel({ selection, room: room2, bot, actions, useWork, use
       (0, import_react136.createElement)("button", {
         key: "chat",
         type: "button",
-        className: "bt-soft bt-ga-chat",
+        className: "bt-ga-btn bt-ga-chat",
         onClick: () => {
           close?.();
           actions.openSession(bot.id);
@@ -118554,56 +118550,63 @@ var GROUP_ACTIVITY_CSS = `
 .bt-activity-open{max-width:100%;border:0;background:none;border-radius:8px;padding:3px 6px;font:inherit;text-align:start;cursor:pointer}
 .bt-activity-open:hover{background:var(--bt-hover)}
 .bt-activity-open:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-group-activity-panel{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-.bt-ga-head{flex:none;display:flex;align-items:center;gap:10px;padding:14px 16px 12px;border-bottom:.5px solid var(--bt-line);min-width:0}
-.bt-ga-head>.bt-mark{flex:none}
-.bt-ga-head-text{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
-.bt-ga-name{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-ga-sub{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;line-height:16px;font-weight:400;color:var(--bt-ink-2)}
-.bt-ga-pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-ink);font-size:11px;line-height:16px;font-weight:500;white-space:nowrap}
-.bt-ga-pill[data-tone=live]{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:var(--bt-ink)}
-.bt-ga-pill[data-tone=warn]{background:color-mix(in srgb,var(--bt-star) 14%,transparent);color:var(--bt-warn)}
-.bt-ga-pill[data-tone=danger]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
-.bt-ga-pill-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--bt-ink-3)}
-.bt-ga-pill-dot[data-tone=live]{background:var(--bt-green)}
-.bt-ga-pill-dot[data-tone=warn]{background:var(--bt-star)}
-.bt-ga-pill-dot[data-tone=danger]{background:var(--bt-danger)}
-.bt-ga-meta-step,.bt-ga-dur{color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-ga-meta-step::before,.bt-ga-dur::before{content:"·";margin-right:7px;opacity:.55}
-.bt-ga-body{flex:1;min-height:0;overflow:auto;padding:16px 16px 18px;font-size:13px;line-height:18px;overflow-wrap:anywhere}
-.bt-ga-timeline{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-.bt-ga-item{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;padding-bottom:16px}
-.bt-ga-item:last-child{padding-bottom:0}
-.bt-ga-rail{position:relative;display:flex;justify-content:center;padding-top:5px}
-.bt-ga-item:not(:last-child)>.bt-ga-rail::after{content:"";position:absolute;top:17px;bottom:-5px;left:50%;width:1px;transform:translateX(-.5px);background:var(--bt-line-2)}
-.bt-ga-node{position:relative;z-index:1;width:8px;height:8px;border-radius:50%;box-sizing:border-box;background:var(--bt-ink-3)}
-.bt-ga-node[data-ring]{background:var(--bt-main);border:2px solid var(--bt-ink-3)}
-.bt-ga-node[data-tone=live]{background:var(--bt-green);box-shadow:0 0 0 3px color-mix(in srgb,var(--bt-green) 22%,transparent)}
-.bt-ga-node[data-tone=done]{background:var(--bt-green);opacity:.72}
-.bt-ga-node[data-tone=warn]{background:var(--bt-star);box-shadow:0 0 0 3px color-mix(in srgb,var(--bt-star) 22%,transparent)}
-.bt-ga-node[data-tone=danger]{background:var(--bt-danger);box-shadow:0 0 0 3px color-mix(in srgb,var(--bt-danger) 20%,transparent)}
-.bt-ga-content{min-width:0;display:flex;flex-direction:column;gap:5px}
-.bt-ga-item-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}
-.bt-ga-item-title{display:inline-flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}
-.bt-ga-item-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-ga-kicker{font-size:12px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
-.bt-ga-kicker[data-tone=warn]{color:var(--bt-warn)}
-.bt-ga-kicker[data-tone=danger]{color:var(--bt-danger)}
-.bt-ga-tool{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:18px;font-weight:500;color:var(--bt-ink);padding:1px 6px;border-radius:6px;background:var(--bt-tag-bg)}
+.bt-group-activity-panel{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--bt-main);color:var(--bt-ink);overflow:hidden}
+.bt-ga-bar{flex:none;display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 14px;border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
+.bt-ga-bar-status{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:18px;font-weight:500;color:var(--bt-ink)}
+.bt-ga-bar-status[data-tone=warn]{color:var(--bt-warn)}
+.bt-ga-bar-status[data-tone=danger]{color:var(--bt-danger)}
+.bt-ga-bar-status[data-tone=muted]{color:var(--bt-ink-2)}
+.bt-ga-bar-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--bt-ink-3)}
+.bt-ga-bar-dot[data-tone=live]{background:var(--bt-accent);box-shadow:0 0 0 3px var(--bt-accent-soft)}
+.bt-ga-bar-dot[data-tone=warn]{background:var(--bt-star)}
+.bt-ga-bar-dot[data-tone=danger]{background:var(--bt-danger)}
+.bt-ga-bar-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-ga-bar-end{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex:none}
+.bt-ga-bar-meta{font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-ga-origins{flex:none;display:flex;flex-direction:column;border-bottom:.5px solid var(--bt-line)}
+.bt-ga-origin{display:flex;flex-direction:column;gap:2px;padding:10px 14px 11px;box-sizing:border-box}
+.bt-ga-origin+.bt-ga-origin{border-top:.5px solid var(--bt-line)}
+.bt-ga-origin-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.bt-ga-origin-label{font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-ga-origin-time{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-ga-origin-text{margin:0;font-size:13px;line-height:19px;font-weight:500;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:96px;overflow:auto}
+.bt-ga-banner{flex:none;padding:6px 14px;border-bottom:.5px solid var(--bt-line);font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
+.bt-ga-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:10px 10px 24px;box-sizing:border-box;overflow-wrap:anywhere}
+.bt-ga-timeline{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.bt-ga-item{position:relative;display:grid;grid-template-columns:22px minmax(0,1fr);gap:2px}
+.bt-ga-rail{position:relative;display:flex;justify-content:center;padding-top:12px}
+.bt-ga-item:not(:last-child)>.bt-ga-rail::after{content:"";position:absolute;top:16px;bottom:-12px;left:50%;width:1.5px;transform:translateX(-.75px);background:color-mix(in srgb,var(--bt-ink) 18%,transparent)}
+.bt-ga-node{position:relative;z-index:1;width:7px;height:7px;border-radius:50%;box-sizing:border-box;background:var(--bt-ink-2);box-shadow:0 0 0 2px var(--bt-main)}
+.bt-ga-node[data-tone=live]{background:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-main),0 0 0 4.5px var(--bt-accent-soft)}
+.bt-ga-node[data-tone=done]{background:var(--bt-ink-2)}
+.bt-ga-node[data-tone=warn]{background:var(--bt-main);border:1.75px solid var(--bt-star);box-shadow:0 0 0 2px var(--bt-main)}
+.bt-ga-node[data-tone=danger]{background:var(--bt-danger);box-shadow:0 0 0 2px var(--bt-main)}
+.bt-ga-row{min-width:0;display:flex;flex-direction:column;gap:3px;padding:7px 8px;border-radius:8px;transition:background-color .12s ease}
+.bt-ga-row:hover{background:var(--bt-hover)}
+.bt-ga-row-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.bt-ga-row-title{display:inline-flex;align-items:baseline;gap:7px;min-width:0;flex-wrap:wrap}
+.bt-ga-row-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-ga-tool{font-family:var(--bt-mono);font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
 .bt-ga-kind{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
 .bt-ga-step{font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
-.bt-ga-status{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
-.bt-ga-status[data-tone=live]{color:var(--bt-green)}
+.bt-ga-kicker{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
+.bt-ga-kicker[data-tone=warn]{color:var(--bt-warn)}
+.bt-ga-kicker[data-tone=danger]{color:var(--bt-danger)}
+.bt-ga-status{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
+.bt-ga-status[data-tone=live]{color:var(--bt-accent)}
 .bt-ga-status[data-tone=danger]{color:var(--bt-danger)}
-.bt-ga-status[data-tone=done]{color:var(--bt-ink-3)}
-.bt-ga-quote{margin:0;padding:8px 11px;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);color:var(--bt-ink);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:132px;overflow:auto}
-.bt-ga-text{margin:0;color:var(--bt-ink-2);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:160px;overflow:auto}
+.bt-ga-text{margin:0;color:var(--bt-ink-2);font-size:12px;line-height:17px;white-space:pre-wrap;max-height:160px;overflow:auto}
 .bt-ga-muted{font-size:12px;line-height:18px;color:var(--bt-ink-3)}
-.bt-ga-error{margin:0;padding:8px 11px;border-radius:10px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);color:var(--bt-danger);font-size:12.5px;line-height:18px;white-space:pre-wrap}
-.bt-ga-approvals{padding-top:2px}
-.bt-ga-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px 14px;border-top:.5px solid var(--bt-line)}
-.bt-ga-foot .bt-member-stop{margin-right:auto;height:32px;padding:0 12px;font-size:13px}
-.bt-ga-chat{height:32px;padding:0 14px;font-size:13px}
+.bt-ga-error{margin:0;padding:1px 0 1px 8px;border-left:2px solid var(--bt-danger);color:var(--bt-danger);font-size:12px;line-height:17px;white-space:pre-wrap}
+.bt-ga-approvals{padding-top:4px}
+.bt-ga-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:36px 20px;text-align:center}
+.bt-ga-empty-title{font-size:13px;font-weight:500;color:var(--bt-ink)}
+.bt-ga-empty-note{max-width:260px;font-size:12px;line-height:18px;color:var(--bt-ink-2)}
+.bt-ga-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;min-height:44px;padding:8px 12px;border-top:.5px solid var(--bt-line);box-sizing:border-box}
+.bt-ga-foot .bt-member-stop{margin-right:auto;height:26px;padding:0 10px;border-radius:8px;font-size:12px}
+.bt-ga-btn{height:26px;padding:0 10px;border:1px solid var(--bt-line-2);border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;transition:background-color .12s ease,border-color .12s ease}
+.bt-ga-btn:hover:not(:disabled){background:var(--bt-hover)}
+.bt-ga-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-1px}
 `;
 
 // src/client/panel-focus.js
