@@ -391,6 +391,15 @@ test('a search opens every matched group and the manual state returns when it cl
   assert.deepEqual(modelNames(cleared), ['DeepSeek Flash', 'Relay K3'])
 })
 
+test('a filtered local model group keeps a labeled badge and heading together', () => {
+  const current = 'local-acp-custom/default'
+  const groups = groupModels([{ ref: current, provider: 'local-acp-custom', providerName: 'Custom', name: 'Default' }])
+  const tree = ModelGroupList({ groups, current, filtering: true, badgeLabel: 'DEV' })
+  const [heading] = nodes(tree, node => node.props?.className === 'bt-model-group bt-model-group-with-logo')
+  assert.equal(heading.children[0].props.badgeLabel, 'DEV')
+  assert.equal(heading.children[1], 'Custom')
+})
+
 test('a reopened menu starts from the default, not the choices of the menu still leaving', () => {
   // The leaving menu lives through its exit animation and the reopen can land on the same
   // rows; the new opening number must read the default instead of the old choices.

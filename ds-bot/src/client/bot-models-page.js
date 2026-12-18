@@ -111,7 +111,9 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
         h('span', { className: 'bt-set-copy bt-bm-copy' },
           h('span', { className: 'bt-bm-name' },
             h('span', null, bot.name),
-            local ? h('span', { className: 'bt-tag bt-bm-agent' }, h(AgentBadge, { engine: routeOf(modelRefOf(bot)), size: 13 }), t('Local agent')) : null,
+            local ? h('span', { className: 'bt-tag bt-bm-agent' },
+              h(AgentBadge, { engine: routeOf(modelRefOf(bot)), badgeLabel: bot.badgeLabel, size: 13, className: 'bt-bm-agent-badge' }),
+              h('span', null, t('Local agent'))) : null,
             entry === undefined ? null : h('span', { className: 'bt-bm-out', 'data-state': entry.status }, resultLine(entry))),
           h('span', { className: 'bt-set-hint bt-bm-model' }, modelLine(bot, roster))))
     }))
@@ -135,7 +137,8 @@ export const BOT_MODELS_CSS = `
 .bt-bm-check input:focus-visible+.bt-bm-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-bm-copy{gap:2px}
 .bt-bm-name{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
-.bt-bm-agent{display:inline-flex;align-items:center;gap:4px}
+.bt-tag.bt-bm-agent{display:inline-flex;align-items:center;gap:4px;max-width:100%}
+.bt-bm-agent>span{overflow:hidden;text-overflow:ellipsis}
 .bt-bm-model{overflow-wrap:anywhere}
 .bt-bm-out{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-bm-out[data-state=updated]{color:var(--bt-green)}

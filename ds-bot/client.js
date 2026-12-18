@@ -601,6 +601,9 @@ var init_zh = __esm({
       "No agent CLIs found": "没有找到 Agent CLI",
       "Custom agents": "自定义 Agent",
       "ACP-compatible agents, added by command.": "按命令添加的 ACP 兼容 Agent。",
+      "Badge label": "徽标短标签",
+      "Use at most {count} characters for the badge label.": "徽标短标签最多可填写 {count} 个字符。",
+      "Badge label is too long.": "徽标短标签过长。",
       "Add agent": "添加 Agent",
       Profiles: "账号配置",
       "Add profile": "添加配置",
@@ -4982,6 +4985,9 @@ var init_ja = __esm({
       "Refresh": "更新",
       "No agent CLIs found": "エージェント CLI が見つかりません",
       "Custom agents": "カスタムエージェント",
+      "Badge label": "バッジラベル",
+      "Use at most {count} characters for the badge label.": "バッジラベルは {count} 文字以内で入力してください。",
+      "Badge label is too long.": "バッジラベルが長すぎます。",
       "ACP-compatible agents, added by command.": "コマンドで追加された ACP 互換エージェント。",
       "Add agent": "エージェントを追加",
       "Profiles": "プロファイル",
@@ -9635,6 +9641,9 @@ var init_ko = __esm({
       Refresh: "새로고침",
       "No agent CLIs found": "Agent CLI를 찾을 수 없음",
       "Custom agents": "사용자 지정 Agent",
+      "Badge label": "배지 라벨",
+      "Use at most {count} characters for the badge label.": "배지 라벨은 {count}자 이내로 입력하세요.",
+      "Badge label is too long.": "배지 라벨이 너무 깁니다.",
       "ACP-compatible agents, added by command.": "명령어로 추가한 ACP 호환 Agent입니다.",
       "Add agent": "Agent 추가",
       Profiles: "프로필",
@@ -14328,6 +14337,9 @@ var init_es = __esm({
       Refresh: "Actualizar",
       "No agent CLIs found": "No se encontraron CLIs de agentes",
       "Custom agents": "Agentes personalizados",
+      "Badge label": "Etiqueta de la insignia",
+      "Use at most {count} characters for the badge label.": "Usa como máximo {count} caracteres para la etiqueta de la insignia.",
+      "Badge label is too long.": "La etiqueta de la insignia es demasiado larga.",
       "ACP-compatible agents, added by command.": "Agentes compatibles con ACP, añadidos por comando.",
       "Add agent": "Añadir agente",
       Profiles: "Perfiles",
@@ -19016,6 +19028,9 @@ var init_fr = __esm({
       "Refresh": "Actualiser",
       "No agent CLIs found": "Aucun CLI d’agent trouvé",
       "Custom agents": "Agents personnalisés",
+      "Badge label": "Texte du badge",
+      "Use at most {count} characters for the badge label.": "Utilisez au maximum {count} caractères pour le texte du badge.",
+      "Badge label is too long.": "Le texte du badge est trop long.",
       "ACP-compatible agents, added by command.": "Agents compatibles ACP, ajoutés par commande.",
       "Add agent": "Ajouter un agent",
       "Profiles": "Profils",
@@ -23669,6 +23684,9 @@ var init_de = __esm({
       Refresh: "Aktualisieren",
       "No agent CLIs found": "Keine Agent-CLIs gefunden",
       "Custom agents": "Benutzerdefinierte Agenten",
+      "Badge label": "Badge-Text",
+      "Use at most {count} characters for the badge label.": "Der Badge-Text darf höchstens {count} Zeichen enthalten.",
+      "Badge label is too long.": "Der Badge-Text ist zu lang.",
       "ACP-compatible agents, added by command.": "ACP-kompatible Agenten, per Befehl hinzugefügt.",
       "Add agent": "Agent hinzufügen",
       Profiles: "Profile",
@@ -51209,6 +51227,33 @@ var AGENT_LOGOS = {
 var PREFIX = "local-";
 var CUSTOM_PREFIX = `${PREFIX}acp-`;
 var PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+var AGENT_BADGE_LABEL_LIMIT = 3;
+var BADGE_LABEL_STORAGE_LIMIT = 64;
+var badgeLabelSegmenter = new Intl.Segmenter(void 0, { granularity: "grapheme" });
+var badgeLabelGraphemes = (text) => badgeLabelSegmenter.segment(text);
+var BADGE_LABEL_IGNORED_RE = /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]|(?!\u200d)\p{Cf}/gu;
+var BADGE_LABEL_INVISIBLE_RE = /^[\p{Cf}\p{Mn}\p{Me}\s]*$/u;
+function parseBadgeLabel(value) {
+  let text = value.replace(BADGE_LABEL_IGNORED_RE, "").trim();
+  if (BADGE_LABEL_INVISIBLE_RE.test(text)) text = "";
+  const segments = Array.from(badgeLabelGraphemes(text));
+  let end = 0;
+  let tooLong = false;
+  for (const { index, segment } of segments.slice(0, AGENT_BADGE_LABEL_LIMIT)) {
+    const next = index + segment.length;
+    if (next > BADGE_LABEL_STORAGE_LIMIT) {
+      tooLong = true;
+      break;
+    }
+    end = next;
+  }
+  const tooManyGraphemes = segments.length > AGENT_BADGE_LABEL_LIMIT;
+  return {
+    label: text.slice(0, end).trimEnd(),
+    fits: !tooManyGraphemes && !tooLong,
+    reason: tooLong ? "length" : tooManyGraphemes ? "graphemes" : null
+  };
+}
 function splitProfileRoute(route) {
   if (typeof route !== "string") return null;
   const at3 = route.indexOf("@");
@@ -51295,16 +51340,16 @@ var badgeColor = (hex) => {
   const full2 = `#${String(hex ?? "").replace(/^#/, "")}`;
   return isHex(full2) && luminance(full2) < 0.05 ? "var(--bt-ink, currentColor)" : full2;
 };
-function AgentBadge({ engine, size = 15 }) {
+function AgentBadge({ engine, badgeLabel, size = 15, className = "bt-agent-badge" }) {
   const logo = logoOf(engine);
-  const style = { flexShrink: 0, marginLeft: 4, verticalAlign: -2 };
+  const style = { flexShrink: 0, marginLeft: className === "bt-agent-badge" ? 4 : void 0, verticalAlign: -2 };
   if (logo?.kind === "image") {
-    return (0, import_react16.createElement)("img", { src: logo.src, width: size, height: size, alt: "", title: logo.title, className: "bt-agent-badge", style: { ...style, borderRadius: 4 } });
+    return (0, import_react16.createElement)("img", { src: logo.src, width: size, height: size, alt: "", title: logo.title, className, style: { ...style, borderRadius: 4 } });
   }
   if (logo?.kind === "path") {
     return (0, import_react16.createElement)(
       "svg",
-      { width: size, height: size, viewBox: "0 0 24 24", className: "bt-agent-badge", role: "img", "aria-label": logo.title, style: { ...style, color: badgeColor(logo.hex) } },
+      { width: size, height: size, viewBox: "0 0 24 24", className, role: "img", "aria-label": logo.title, style: { ...style, color: badgeColor(logo.hex) } },
       (0, import_react16.createElement)("title", null, logo.title),
       (0, import_react16.createElement)("path", { d: logo.d, fill: "currentColor" })
     );
@@ -51312,18 +51357,22 @@ function AgentBadge({ engine, size = 15 }) {
   const badge = badgeOf(engine);
   if (badge === void 0) return null;
   const [glyph, ink] = badge;
+  const viewWidth = badgeLabel ? Math.max(20, Array.from(badgeLabelGraphemes(badgeLabel)).length * 11 + 6) : 20;
+  const width = size * viewWidth / 20;
   return (0, import_react16.createElement)(
     "svg",
     {
-      width: size,
+      width,
       height: size,
-      viewBox: "0 0 20 20",
-      className: "bt-agent-badge",
-      "aria-hidden": true,
-      style: { ...style, color: inkFill(ink) }
+      viewBox: `0 0 ${viewWidth} 20`,
+      className,
+      role: badgeLabel ? "img" : void 0,
+      "aria-label": badgeLabel || void 0,
+      "aria-hidden": !badgeLabel || void 0,
+      style: { ...style, color: inkFill(ink), ...badgeLabel ? { width, height: size, boxShadow: "none", background: "transparent", filter: "none" } : {} }
     },
-    (0, import_react16.createElement)("rect", { x: 1, y: 1, width: 18, height: 18, rx: 5, fill: "currentColor", fillOpacity: 0.16, stroke: "currentColor", strokeWidth: 1.4 }),
-    (0, import_react16.createElement)("text", { x: 10, y: 13.6, textAnchor: "middle", fontSize: 7.5, fontWeight: 700, fill: "currentColor" }, glyph)
+    (0, import_react16.createElement)("rect", { x: 1, y: 1, width: viewWidth - 2, height: 18, rx: 5, fill: "currentColor", fillOpacity: 0.16, stroke: "currentColor", strokeWidth: 1.4 }),
+    (0, import_react16.createElement)("text", { x: viewWidth / 2, y: 13.6, textAnchor: "middle", fontSize: badgeLabel ? 10.5 : 7.5, fontWeight: 700, fill: "currentColor" }, badgeLabel || glyph)
   );
 }
 
@@ -69651,7 +69700,7 @@ function useLocalAgents(wanted) {
   const agents = view === null ? [] : [
     ...view.detected,
     ...profiles,
-    ...view.custom.filter((agent) => agent.available !== false).map((agent) => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null }))
+    ...view.custom.filter((agent) => agent.available !== false).map((agent) => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, badgeLabel: agent.badgeLabel, signedIn: null }))
   ];
   return { agents, known: view !== null, scanning, refresh: () => load("local-agent-refresh") };
 }
@@ -69661,7 +69710,8 @@ var shortVersion = (version2) => {
   if (/^(?:error|warn(?:ing)?):/iu.test(clean) || !/\d/.test(clean)) return "";
   return clean.replace(/\s*\([^)]*\)\s*$/u, "").replace(/^[a-z][\w-]*\s+(?=v?\d)/iu, "").trim();
 };
-function AgentLogo({ route, name = "", size = 28, className = "bt-cli-logo" }) {
+function AgentLogo({ route, name = "", badgeLabel, size = 28, className = "bt-cli-logo" }) {
+  if (badgeLabel) return (0, import_react43.createElement)(AgentBadge, { engine: route, badgeLabel, size, className });
   const logo = agentAvatar(route)?.image;
   if (logo) return (0, import_react43.createElement)("img", { className, src: logo, width: size, height: size, alt: "" });
   return (0, import_react43.createElement)(
@@ -69697,7 +69747,7 @@ function CliCard({ agent, selected, onPick }) {
     (0, import_react43.createElement)(
       "button",
       { type: "button", className: "bt-cli-pick", "aria-pressed": selected, onClick: onPick },
-      (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 28 }),
+      (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 28 }),
       (0, import_react43.createElement)(
         "span",
         { className: "bt-cli-copy" },
@@ -69742,7 +69792,7 @@ function localAgentModelsFor(rosterModels, agent) {
     providerName: agent.name
   }];
 }
-function mergeLocalAgents(agents, rosterModels, currentEngine) {
+function mergeLocalAgents(agents, rosterModels, currentEngine, currentBadgeLabel) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
   for (const agent of agents ?? []) {
@@ -69759,7 +69809,9 @@ function mergeLocalAgents(agents, rosterModels, currentEngine) {
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
     fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null });
   }
-  for (const entry of fallbackRoutes.values()) out.push(entry);
+  for (const entry of fallbackRoutes.values()) {
+    out.push(entry.route === currentEngine && currentBadgeLabel ? { ...entry, badgeLabel: currentBadgeLabel } : entry);
+  }
   return out;
 }
 function filterLocalAgents(agents, rosterModels, query) {
@@ -69771,7 +69823,7 @@ function filterLocalAgents(agents, rosterModels, query) {
       result.push({ agent, models: models2 });
       continue;
     }
-    const agentHay = `${agent.name ?? ""} ${agent.route ?? ""}`.toLowerCase();
+    const agentHay = `${agent.name ?? ""} ${agent.route ?? ""} ${agent.badgeLabel ?? ""}`.toLowerCase();
     if (tokens.every((token) => agentHay.includes(token))) {
       result.push({ agent, models: models2 });
       continue;
@@ -69801,10 +69853,10 @@ function CliGroupSignIn({ command }) {
     onClick: copy2
   }, copied ? t("Copied") : t("Sign in"));
 }
-function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose }) {
+function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, currentBadgeLabel, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose }) {
   const [state, setState] = (0, import_react43.useState)({ opening, manual: NO_MANUAL });
   const expandedRef = (0, import_react43.useRef)("");
-  const merged = mergeLocalAgents(agents, rosterModels, currentEngine);
+  const merged = mergeLocalAgents(agents, rosterModels, currentEngine, currentBadgeLabel);
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const filtering = trimmed2.length > 0;
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed2) : [];
@@ -69865,7 +69917,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
         filtering ? (0, import_react43.createElement)(
           "div",
           { className: "bt-model-group bt-cli-group-head", role: "presentation" },
-          (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
+          (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react43.createElement)("span", { className: "bt-menu-label" }, agent.name),
           statusLabel ? (0, import_react43.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ) : (0, import_react43.createElement)(
@@ -69879,7 +69931,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
             onClick: () => toggle(agent.route, open)
           },
           (0, import_react43.createElement)(MenuCaret),
-          (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
+          (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react43.createElement)("span", { className: "bt-menu-label" }, agent.name),
           statusLabel ? (0, import_react43.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ),
@@ -69946,13 +69998,13 @@ function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact
       summary ? (0, import_react43.createElement)(
         "div",
         { className: "bt-runmode-target" },
-        local ? (0, import_react43.createElement)(AgentLogo, { route: routeOf(target), name: info.provider, size: 16, className: "bt-runmode-logo" }) : null,
+        local ? (0, import_react43.createElement)(AgentLogo, { route: routeOf(target), name: info.provider, badgeLabel: agent?.badgeLabel, size: 16, className: "bt-runmode-logo" }) : null,
         (0, import_react43.createElement)("span", { className: "bt-runmode-target-text" }, summary)
       ) : null
     ) : (0, import_react43.createElement)(
       "div",
       { className: "bt-runmode-head" },
-      local ? (0, import_react43.createElement)(AgentLogo, { route: routeOf(target), name: info.provider, size: 22, className: "bt-runmode-logo" }) : null,
+      local ? (0, import_react43.createElement)(AgentLogo, { route: routeOf(target), name: info.provider, badgeLabel: agent?.badgeLabel, size: 22, className: "bt-runmode-logo" }) : null,
       (0, import_react43.createElement)(
         "div",
         { className: "bt-runmode-heading" },
@@ -70206,14 +70258,15 @@ function groupOpen({ id, index, currentId, filtering, manual }) {
   return currentId === void 0 ? index === 0 : id === currentId;
 }
 var toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open });
-function ModelGroupList({ groups, current: current2, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
+function ModelGroupList({ groups, current: current2, currentId, defaultModel, onPick, manual, onToggle, filtering = false, badgeLabel }) {
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list);
     const open = groupOpen({ id, index, currentId, filtering, manual });
+    const logo = badgeLabel && id === routeOf(current2) ? (0, import_react44.createElement)(AgentLogo, { route: id, badgeLabel, size: 16, className: "bt-model-cli-logo" }) : null;
     return (0, import_react44.createElement)(
       import_react44.Fragment,
       { key: `group:${id || provider}` },
-      filtering ? (0, import_react44.createElement)("div", { className: "bt-model-group", role: "presentation" }, provider) : (0, import_react44.createElement)(
+      filtering ? (0, import_react44.createElement)("div", { className: logo ? "bt-model-group bt-model-group-with-logo" : "bt-model-group", role: "presentation" }, logo, provider) : (0, import_react44.createElement)(
         "button",
         {
           type: "button",
@@ -70224,6 +70277,7 @@ function ModelGroupList({ groups, current: current2, currentId, defaultModel, on
           onClick: () => onToggle(id, open)
         },
         (0, import_react44.createElement)(Caret),
+        logo,
         (0, import_react44.createElement)("span", { className: "bt-menu-label" }, provider)
       ),
       open ? list.map((model) => (0, import_react44.createElement)(
@@ -70255,7 +70309,7 @@ function filterModelGroups(models2, query) {
     return tokens.every((token) => hay.includes(token));
   })]).filter(([, list]) => list.length > 0);
 }
-function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0 }) {
+function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0, badgeLabel }) {
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const groups = filterModelGroups(roster.models, trimmed2);
   const [state, setState] = (0, import_react44.useState)({ opening, manual: NO_MANUAL2 });
@@ -70269,6 +70323,7 @@ function ModelRows({ roster, current: current2, onPick, query = "", filtering = 
     onPick,
     filtering: filtering || trimmed2.length > 0,
     manual,
+    badgeLabel,
     onToggle: (id, open) => setState((previous) => ({ opening, manual: toggledGroup(manualFor(previous, opening), id, open) }))
   });
 }
@@ -70402,7 +70457,7 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
       onClick,
       "data-empty": !shown || void 0
     },
-    local ? (0, import_react44.createElement)(AgentLogo, { route: routeOf(current2), name: shown?.provider ?? "", size: 16, className: "bt-model-cli-logo" }) : null,
+    local ? (0, import_react44.createElement)(AgentLogo, { route: routeOf(current2), name: shown?.provider ?? "", badgeLabel: picker.bot.badgeLabel, size: 16, className: "bt-model-cli-logo" }) : null,
     (0, import_react44.createElement)(
       "span",
       { className: "bt-model-copy" },
@@ -70430,9 +70485,9 @@ var modelEngineTabs = (picker) => {
     )
   );
 };
-var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
+var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine, bot }, menu) => {
   const inLocal = allowEngineSwitch && tab === "local";
-  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0 : models2.length > 0;
+  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine, bot.badgeLabel).length > 0 : models2.length > 0;
   return show2 ? (0, import_react44.createElement)(
     "div",
     { className: "bt-model-search", role: "presentation" },
@@ -70463,6 +70518,7 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
         rosterModels: roster.models,
         current: current2,
         currentEngine,
+        currentBadgeLabel: picker.bot.badgeLabel,
         query,
         opening,
         readingRoute,
@@ -70482,7 +70538,7 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
       (0, import_react44.createElement)("span", { className: "bt-menu-label" }, unsetLabel),
       (0, import_react44.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react44.createElement)(CheckIcon) : null)
     ) : null,
-    models2.length > 0 ? (0, import_react44.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local && !allowEngineSwitch ? null : (0, import_react44.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
+    models2.length > 0 ? (0, import_react44.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening, badgeLabel: local ? picker.bot.badgeLabel : void 0 }) : local && !allowEngineSwitch ? null : (0, import_react44.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
     reading && !allowEngineSwitch ? (0, import_react44.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
   );
 };
@@ -70925,6 +70981,7 @@ var MODEL_CSS = `
 .bt-effort-track:hover .bt-effort-knob,.bt-effort-track[data-dragging] .bt-effort-knob{scale:1.08}
 .bt-model-group{flex:none;padding:8px 8px 2px;font-size:11px;line-height:14px;font-weight:500;color:var(--bt-ink-3);text-transform:none}
 .bt-model-group:first-child{padding-top:2px}
+.bt-model-group-with-logo{display:flex;align-items:center;gap:6px}
 /* A heading that opens and closes its group: the same type as the plain headings other
 menus use, with the menu item's hover, focus ring and a caret that points at the state. */
 .bt-model-group-toggle{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;margin:0;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);font:inherit;font-size:11px;line-height:14px;font-weight:500;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -83571,7 +83628,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react69.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.role ? (0, import_react69.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
+      (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine, badgeLabel: bot.badgeLabel }) : null, bot.role ? (0, import_react69.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react69.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react69.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react69.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
@@ -85841,7 +85898,12 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
             "span",
             { className: "bt-bm-name" },
             (0, import_react70.createElement)("span", null, bot.name),
-            local ? (0, import_react70.createElement)("span", { className: "bt-tag bt-bm-agent" }, (0, import_react70.createElement)(AgentBadge, { engine: routeOf(modelRefOf(bot)), size: 13 }), t("Local agent")) : null,
+            local ? (0, import_react70.createElement)(
+              "span",
+              { className: "bt-tag bt-bm-agent" },
+              (0, import_react70.createElement)(AgentBadge, { engine: routeOf(modelRefOf(bot)), badgeLabel: bot.badgeLabel, size: 13, className: "bt-bm-agent-badge" }),
+              (0, import_react70.createElement)("span", null, t("Local agent"))
+            ) : null,
             entry === void 0 ? null : (0, import_react70.createElement)("span", { className: "bt-bm-out", "data-state": entry.status }, resultLine(entry))
           ),
           (0, import_react70.createElement)("span", { className: "bt-set-hint bt-bm-model" }, modelLine(bot, roster))
@@ -85866,7 +85928,8 @@ var BOT_MODELS_CSS = `
 .bt-bm-check input:focus-visible+.bt-bm-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-bm-copy{gap:2px}
 .bt-bm-name{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
-.bt-bm-agent{display:inline-flex;align-items:center;gap:4px}
+.bt-tag.bt-bm-agent{display:inline-flex;align-items:center;gap:4px;max-width:100%}
+.bt-bm-agent>span{overflow:hidden;text-overflow:ellipsis}
 .bt-bm-model{overflow-wrap:anywhere}
 .bt-bm-out{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-bm-out[data-state=updated]{color:var(--bt-green)}
@@ -91560,6 +91623,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const local = mode === "local";
   const chosen = local ? agentModel : model;
   const chosenEffort = local ? agentEffort : effort;
+  const chosenBadgeLabel = local ? localAgents.agents.find((agent) => agent.route === routeOf(chosen))?.badgeLabel : void 0;
   useEscape(onBack);
   useCloseLayer(onBack);
   const fallbackName = freshBotName(roster, t("New Bot"));
@@ -91698,7 +91762,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       "div",
       { className: "bt-field" },
       (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react83.createElement)(ReadingModels) : null),
-      (0, import_react83.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
+      (0, import_react83.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort, badgeLabel: chosenBadgeLabel }, roster, actions, wide: true, portalRef, onPick: (ref) => {
         if (local) {
           if (ref !== agentModel) {
             setAgentModel(ref);
@@ -95043,17 +95107,34 @@ var import_react89 = require("react");
 init_i18n();
 function AgentForm({ initial, submit, close }) {
   const [name, setName] = (0, import_react89.useState)(initial?.name ?? "");
+  const [badgeLabel, setBadgeLabel] = (0, import_react89.useState)(initial?.badgeLabel ?? "");
   const [command, setCommand] = (0, import_react89.useState)(initial?.command ?? "");
   const [args, setArgs] = (0, import_react89.useState)((initial?.args ?? []).join(" "));
   const [error, setError] = (0, import_react89.useState)("");
   const save = () => {
-    const payload = { name, command, args: args.split(/\s+/).filter(Boolean) };
+    const { label, fits, reason } = parseBadgeLabel(badgeLabel);
+    if (!fits) {
+      setError(reason === "length" ? t("Badge label is too long.") : t("Use at most {count} characters for the badge label.", { count: AGENT_BADGE_LABEL_LIMIT }));
+      return;
+    }
+    const payload = { name, command, args: args.split(/\s+/).filter(Boolean), badgeLabel: label };
     submit(payload).then(() => close()).catch((failure) => setError(failure?.message ?? String(failure)));
   };
   return (0, import_react89.createElement)(
     "div",
     { className: "bt-set-form" },
-    (0, import_react89.createElement)("label", { className: "bt-set-field" }, (0, import_react89.createElement)("span", null, t("Name")), (0, import_react89.createElement)("input", { className: "bt-input", value: name, autoFocus: true, onChange: (event) => setName(event.target.value) })),
+    (0, import_react89.createElement)(
+      "div",
+      { className: "bt-set-form-row" },
+      (0, import_react89.createElement)("label", { className: "bt-set-field" }, (0, import_react89.createElement)("span", null, t("Name")), (0, import_react89.createElement)("input", { className: "bt-input", value: name, autoFocus: true, onChange: (event) => setName(event.target.value) })),
+      (0, import_react89.createElement)("label", { className: "bt-set-field" }, (0, import_react89.createElement)("span", null, t("Badge label")), (0, import_react89.createElement)("input", {
+        className: "bt-input",
+        value: badgeLabel,
+        placeholder: t("Optional"),
+        spellCheck: false,
+        onChange: (event) => setBadgeLabel(event.target.value)
+      }))
+    ),
     (0, import_react89.createElement)(
       "div",
       { className: "bt-set-form-row" },
@@ -95157,7 +95238,7 @@ function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove
   const row = (0, import_react89.createElement)(
     "div",
     { className: "bt-set-row bt-la-row" },
-    (0, import_react89.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 32, className: "bt-cli-logo bt-la-logo" }),
+    (0, import_react89.createElement)(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 32, className: "bt-cli-logo bt-la-logo" }),
     (0, import_react89.createElement)(
       "div",
       { className: "bt-set-copy bt-la-copy" },
@@ -106525,7 +106606,7 @@ function BotsPage({ roster, actions, run: run2 }) {
           { className: "bt-set-bot" },
           (0, import_react106.createElement)(BotAvatar, { bot, size: 28, badge: false, live: false }),
           (0, import_react106.createElement)("span", { className: "bt-row-title" }, bot.name),
-          bot.engine ? (0, import_react106.createElement)(AgentBadge, { engine: bot.engine }) : null,
+          bot.engine ? (0, import_react106.createElement)(AgentBadge, { engine: bot.engine, badgeLabel: bot.badgeLabel }) : null,
           bot.role ? (0, import_react106.createElement)("span", { className: "bt-tag" }, bot.role) : null,
           isMainOf(roster, bot.id) ? (0, import_react106.createElement)("span", { className: "bt-tag" }, t("Main Bot")) : null,
           bot.hidden && !isMainOf(roster, bot.id) ? (0, import_react106.createElement)("span", { className: "bt-tag" }, t("Hidden")) : null,
@@ -112747,7 +112828,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       { className: "bt-pill-swap" },
       (0, import_react118.createElement)("span", { className: "bt-pill-goal" }, (0, import_react118.createElement)("span", { className: "bt-pill-ico", "aria-hidden": true }, (0, import_react118.createElement)(GoalIcon)), (0, import_react118.createElement)("span", { className: "bt-pill-title" }, view.title)),
       (0, import_react118.createElement)("span", { className: "bt-pill-name" }, name)
-    ) : (0, import_react118.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react118.createElement)(AgentBadge, { engine: bot.engine }) : null),
+    ) : (0, import_react118.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react118.createElement)(AgentBadge, { engine: bot.engine, badgeLabel: bot.badgeLabel }) : null),
     goalShown && view?.number !== void 0 ? (0, import_react118.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
     (0, import_react118.createElement)(MemoryNotice, { shown: memoryNotice }),
     (0, import_react118.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react118.createElement)(GoArrow))

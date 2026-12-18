@@ -4,6 +4,7 @@
 // settings.
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { AgentLogo } from './agent-cards.js'
+import { AGENT_BADGE_LABEL_LIMIT, parseBadgeLabel } from './agent-routes.js'
 import { AccountRow, accountGroups, signedInOf, uniquePaths } from './local-agent-accounts.js'
 import { PlusIcon, TrashIcon } from './icons.js'
 import { call } from './api.js'
@@ -14,15 +15,28 @@ import { SelectMenu } from './ui/controls.js'
 
 function AgentForm({ initial, submit, close }) {
   const [name, setName] = useState(initial?.name ?? '')
+  const [badgeLabel, setBadgeLabel] = useState(initial?.badgeLabel ?? '')
   const [command, setCommand] = useState(initial?.command ?? '')
   const [args, setArgs] = useState((initial?.args ?? []).join(' '))
   const [error, setError] = useState('')
   const save = () => {
-    const payload = { name, command, args: args.split(/\s+/).filter(Boolean) }
+    const { label, fits, reason } = parseBadgeLabel(badgeLabel)
+    if (!fits) {
+      setError(reason === 'length'
+        ? t('Badge label is too long.')
+        : t('Use at most {count} characters for the badge label.', { count: AGENT_BADGE_LABEL_LIMIT }))
+      return
+    }
+    const payload = { name, command, args: args.split(/\s+/).filter(Boolean), badgeLabel: label }
     submit(payload).then(() => close()).catch(failure => setError(failure?.message ?? String(failure)))
   }
   return h('div', { className: 'bt-set-form' },
-    h('label', { className: 'bt-set-field' }, h('span', null, t('Name')), h('input', { className: 'bt-input', value: name, autoFocus: true, onChange: event => setName(event.target.value) })),
+    h('div', { className: 'bt-set-form-row' },
+      h('label', { className: 'bt-set-field' }, h('span', null, t('Name')), h('input', { className: 'bt-input', value: name, autoFocus: true, onChange: event => setName(event.target.value) })),
+      h('label', { className: 'bt-set-field' }, h('span', null, t('Badge label')), h('input', {
+        className: 'bt-input', value: badgeLabel, placeholder: t('Optional'), spellCheck: false,
+        onChange: event => setBadgeLabel(event.target.value),
+      }))),
     h('div', { className: 'bt-set-form-row' },
       h('label', { className: 'bt-set-field' }, h('span', null, t('Command')), h('input', { className: 'bt-input bt-la-code-input', value: command, placeholder: 'my-agent', spellCheck: false, onChange: event => setCommand(event.target.value) })),
       h('label', { className: 'bt-set-field' }, h('span', null, t('Arguments')), h('input', { className: 'bt-input bt-la-code-input', value: args, placeholder: 'acp', spellCheck: false, onChange: event => setArgs(event.target.value) }))),
@@ -110,7 +124,7 @@ export function AgentSignInRow({ agent, account = null, ...rest }) {
 function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove }) {
   const command = [agent.command, ...(agent.args ?? [])].join(' ').trim()
   const row = h('div', { className: 'bt-set-row bt-la-row' },
-    h(AgentLogo, { route: agent.route, name: agent.name, size: 32, className: 'bt-cli-logo bt-la-logo' }),
+    h(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 32, className: 'bt-cli-logo bt-la-logo' }),
     h('div', { className: 'bt-set-copy bt-la-copy' },
       h('span', { className: 'bt-la-head' }, h('span', { className: 'bt-la-name' }, agent.name))),
     h('div', { className: 'bt-set-control bt-la-actions' },

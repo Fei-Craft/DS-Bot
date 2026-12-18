@@ -481,7 +481,7 @@ function BotsPage({ roster, actions, run }) {
         h('span', { className: 'bt-set-bot' },
           h(BotAvatar, { bot, size: 28, badge: false, live: false }),
           h('span', { className: 'bt-row-title' }, bot.name),
-          bot.engine ? h(AgentBadge, { engine: bot.engine }) : null,
+          bot.engine ? h(AgentBadge, { engine: bot.engine, badgeLabel: bot.badgeLabel }) : null,
           bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null,
           isMainOf(roster, bot.id) ? h('span', { className: 'bt-tag' }, t('Main Bot')) : null,
           bot.hidden && !isMainOf(roster, bot.id) ? h('span', { className: 'bt-tag' }, t('Hidden')) : null,

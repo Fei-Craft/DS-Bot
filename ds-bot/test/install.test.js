@@ -475,6 +475,61 @@ test('a custom agent keeps the local agents adapter live after install', async (
   assert.equal(entry.adapter.disposed, false, 'the adapter survives install')
 })
 
+test('custom ACP badge labels follow their route in the local agent list and team state', async (t) => {
+  const model = 'local-acp-a1/default'
+  const { call, stop, rt } = start({
+    version: 1,
+    mainBotId: 'b1',
+    bots: { b1: { id: 'b1', name: 'Mine', model }, b2: { id: 'b2', name: 'Other', model: 'local-acp-a2/default' } },
+    localAgents: {
+      custom: [
+        { id: 'a1', name: 'My Agent', command: 'node', args: [] },
+        { id: 'a2', name: 'Other Agent', command: 'node', args: [], badgeLabel: 'ALT' },
+      ],
+      sessions: {},
+    },
+  })
+  t.after(stop)
+  const request = async (endpoint, payload) => {
+    const result = await call(endpoint, payload)
+    assert.equal(result.ok, true, result.error?.message)
+    return result.value
+  }
+  const botView = async id => (await request('state')).bots.find(bot => bot.id === id)
+  const agentView = async id => (await request('local-agents')).custom.find(agent => agent.id === id)
+  assert.equal((await botView('b1')).badgeLabel, undefined)
+  assert.equal((await botView('b2')).badgeLabel, 'ALT')
+  const added = await request('local-agent-add', { name: 'New', command: 'node', badgeLabel: ' NEW ' })
+  assert.equal((await agentView(added.id)).badgeLabel, 'NEW')
+
+  const updated = await request('local-agent-update', { id: 'a1', badgeLabel: '  代\u202e码🛠️Z  ' })
+  assert.equal(updated.badgeLabel, '代码🛠️')
+  assert.equal(updated.route, 'local-acp-a1')
+  assert.equal((await botView('b1')).badgeLabel, '代码🛠️')
+  assert.equal((await botView('b2')).badgeLabel, 'ALT')
+  assert.equal(rt.state.bots.b1.model, model)
+  await request('local-agent-update', { id: 'a1', name: 'Renamed' })
+  assert.equal((await agentView('a1')).badgeLabel, '代码🛠️')
+
+  const tooLong = await call('local-agent-update', { id: 'a1', badgeLabel: 'A' + 'B' + 'C' + '\u0301'.repeat(63) })
+  assert.equal(tooLong.ok, false)
+  assert.equal(tooLong.error?.message, 'Badge label is too long.')
+  const bounded = await call('local-agent-update', { id: 'a1', badgeLabel: 'A' + 'e' + '\u0301'.repeat(70) })
+  assert.equal(bounded.ok, false)
+  assert.equal(bounded.error?.message, 'Badge label is too long.')
+  assert.equal((await agentView('a1')).badgeLabel, '代码🛠️')
+
+  await request('local-agent-update', { id: 'a1', badgeLabel: 'A\u200bB' })
+  assert.equal((await agentView('a1')).badgeLabel, 'AB')
+  await request('local-agent-update', { id: 'a1', badgeLabel: '\u200b\u0301' })
+  assert.equal((await agentView('a1')).badgeLabel, '')
+  assert.equal((await botView('b1')).badgeLabel, undefined)
+
+  await request('local-agent-update', { id: 'a1', badgeLabel: '  ' })
+  assert.equal((await agentView('a1')).badgeLabel, '')
+  assert.equal((await botView('b1')).badgeLabel, undefined)
+})
+
 // Local-agent routes have their own prefix (#1059): a Bot on DSH's own OpenCode
 // provider stays there, and DS Bot never registers a name another provider has.
 test('a Bot on DSH\'s opencode provider is not taken for a local agent', async (t) => {

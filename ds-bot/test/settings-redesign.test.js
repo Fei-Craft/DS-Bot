@@ -413,6 +413,38 @@ test('Create Bot shows the host default when the inherited preset is unavailable
   })
 })
 
+test('Create Bot uses the selected custom agent badge in the model picker', async (t) => {
+  const code = await loadBundle("export { CreateBot } from './src/client/create-bot.js'")
+  const fetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = fetch })
+  globalThis.fetch = async (_url, { body }) => {
+    assert.equal(JSON.parse(body).endpoint, 'local-agents')
+    return {
+      ok: true,
+      json: async () => ({ ok: true, value: {
+        detected: [], profiles: [], custom: [{ route: 'local-acp-custom', name: 'Custom', badgeLabel: 'DEV' }],
+      } }),
+    }
+  }
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const draw = () => harness.render(harness.React.createElement(mod.exports.CreateBot, {
+      roster: baseRoster, actions: {}, inline: true,
+    }))
+    findAll(draw(), node => node.type === 'button' && textOf(node) === 'Local agent')[0].props.onClick()
+    draw()
+    await new Promise(resolve => setImmediate(resolve))
+    findAll(draw(), node => node.props.className === 'bt-cli-pick')[0].props.onClick()
+    const [trigger] = findAll(draw(), node => node.props.className === 'bt-model-trigger')
+    assert.equal(findAll(trigger, node => node.type === 'svg' && node.props['aria-label'] === 'DEV').length, 1)
+    harness.unmount()
+  })
+})
+
 test('group settings distinguish user mentions from admin assignments', async () => {
   const code = await loadBundle(`
     export { GroupSettingsForm } from './src/client/group-settings.js'

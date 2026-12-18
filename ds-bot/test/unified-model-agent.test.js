@@ -77,10 +77,10 @@ const sandbox = {
   },
   document: { activeElement: null, body: {} },
   navigator: { clipboard: { writeText: async () => {} } },
-  fetch: async (url) => {
-    const key = String(url).split('/').pop()
+  fetch: async (_url, { body }) => {
+    const key = JSON.parse(body).endpoint
     const payload = fetchResponses[key] ?? { detected: [], profiles: [], custom: [] }
-    return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: payload }) }
   },
   setTimeout, clearTimeout, btoa, unescape, encodeURIComponent,
 }
@@ -89,6 +89,7 @@ const bundle = await build({
   stdin: {
     contents: `
       export * from './src/shared/agent-routes.js'
+      export * from './src/client/agent-badge.js'
       export * from './src/client/agent-cards.js'
       export * from './src/client/model-menu.js'
     `,
@@ -106,7 +107,7 @@ runInNewContext(bundle.outputFiles[0].text, {
 const {
   botEngineOf, engineOfRef, isEngineSwitch,
   localAgentModelsFor, mergeLocalAgents, filterLocalAgents,
-  LocalAgentMenuList, EngineSwitchConfirm, AGENT_CARDS_CSS,
+  AgentBadge, LocalAgentMenuList, EngineSwitchConfirm, AGENT_CARDS_CSS,
   ModelMenu, MODEL_CSS, engineSwitchPatch,
 } = mod.exports
 
@@ -180,6 +181,11 @@ test('localAgentModelsFor, mergeLocalAgents and filterLocalAgents support fallba
   // mergeLocalAgents keeps current CLI visible even while discovery has not returned yet.
   const merged = mergeLocalAgents([], rosterModels, 'local-gemini-cli')
   assert.deepEqual(plain(merged.map(a => a.route)), ['local-claude-code', 'local-gemini-cli'])
+  const customRoute = 'local-acp-custom'
+  const customModel = { ref: `${customRoute}/default`, providerName: 'Custom' }
+  assert.equal(mergeLocalAgents([], [], customRoute, 'DEV')[0].badgeLabel, 'DEV')
+  assert.equal(mergeLocalAgents([], [customModel], customRoute, 'DEV')[0].badgeLabel, 'DEV')
+  assert.equal(mergeLocalAgents([{ route: customRoute, badgeLabel: '' }], [customModel], customRoute, 'DEV')[0].badgeLabel, '')
 
   // Query matching CLI name keeps all models of that CLI; query matching one model keeps only that model.
   assert.deepEqual(plain(filterLocalAgents(agents, rosterModels, 'claude').map(g => g.models.map(m => m.ref))), [
@@ -199,7 +205,10 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
         { route: 'local-codex-cli', name: 'Codex', signedIn: false, signIn: 'codex login' },
       ],
       profiles: [],
-      custom: [],
+      custom: [
+        { route: 'local-acp-first', name: 'First launcher', badgeLabel: 'CB' },
+        { route: 'local-acp-second', name: 'Second launcher', badgeLabel: 'DEV' },
+      ],
     },
   }
   const updates = []
@@ -246,6 +255,11 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
 
   const localList = nodes(view.tree, n => n.type === LocalAgentMenuList)[0]
   assert.ok(localList, 'renders LocalAgentMenuList on Local agents tab')
+  const listView = mount(localList.type, localList.props)
+  const badges = Array.from(listView.tree).flatMap(group => nodes(renderTree(group), n => n.type === 'svg' && n.props.className === 'bt-cli-menu-logo'))
+  assert.deepEqual(badges.map(badge => badge.props['aria-label']), ['CB', 'DEV'])
+  assert.deepEqual(badges.map(badge => nodes(badge, n => n.type === 'text')[0].children[0]), ['CB', 'DEV'])
+  listView.unmount()
   // Expanding Claude Code probes its models.
   localList.props.onExpand('local-claude-code')
   assert.deepEqual(probed, ['local-claude-code'])
@@ -289,6 +303,20 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
   view.rerender({ ...props, bot: { id: 'other', name: 'Other', model: 'ds/chat' } })
   assert.equal(confirm(), undefined)
   view.unmount()
+})
+
+test('Bot badge shows the custom label as text and leaves the generic mark and built-in logos intact', () => {
+  const label = AgentBadge({ engine: 'local-acp-custom', badgeLabel: '<CB' })
+  const generic = AgentBadge({ engine: 'local-acp-custom', badgeLabel: '' })
+  const emoji = AgentBadge({ engine: 'local-acp-custom', badgeLabel: '1️⃣' })
+  assert.equal(nodes(label, node => node.type === 'text')[0].children[0], '<CB')
+  assert.equal(label.props['aria-label'], '<CB')
+  assert.ok(label.props.width > label.props.height, 'longer labels get more space')
+  assert.equal(nodes(generic, node => node.type === 'text')[0].children[0], 'AC')
+  assert.equal(generic.props.width, generic.props.height)
+  assert.equal(nodes(emoji, node => node.type === 'text')[0].children[0], '1️⃣')
+  assert.equal(emoji.props.width, generic.props.width)
+  assert.equal(AgentBadge({ engine: 'local-codex-cli' }).type, 'img')
 })
 
 test('CLI Bot switches same-CLI models directly and stages confirmation when returning to built-in models', () => {

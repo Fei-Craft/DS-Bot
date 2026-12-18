@@ -24,6 +24,7 @@ import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
 import { sideAppRoutes } from './side-app.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
+import { CUSTOM_PREFIX } from './local-agents/engines.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
@@ -571,13 +572,18 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
+      const engine = rt.localAgentBadge?.(bot.model ?? bot.appliedModel)
+      const badgeLabel = engine?.startsWith(CUSTOM_PREFIX)
+        ? state.localAgents?.custom?.find(agent => agent.id === engine.slice(CUSTOM_PREFIX.length))?.badgeLabel
+        : undefined
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(kickoff ? { waiting: true } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
-        ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
+        ...(engine !== undefined ? { engine } : {}),
+        ...(badgeLabel ? { badgeLabel } : {}),
         ...botTailOf(bot.id),
       }
     }),

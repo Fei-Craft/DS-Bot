@@ -229,19 +229,22 @@ export const toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open })
 // The provider headings and the models under the open ones. A search shows the plain
 // headings of every matched group, with nothing to collapse: every result is visible.
 // Kept apart from the state so a test can open and close a group the way its heading does.
-export function ModelGroupList({ groups, current, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
+export function ModelGroupList({ groups, current, currentId, defaultModel, onPick, manual, onToggle, filtering = false, badgeLabel }) {
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list)
     const open = groupOpen({ id, index, currentId, filtering, manual })
+    const logo = badgeLabel && id === routeOf(current)
+      ? h(AgentLogo, { route: id, badgeLabel, size: 16, className: 'bt-model-cli-logo' })
+      : null
     return h(Fragment, { key: `group:${id || provider}` },
       filtering
-        ? h('div', { className: 'bt-model-group', role: 'presentation' }, provider)
+        ? h('div', { className: logo ? 'bt-model-group bt-model-group-with-logo' : 'bt-model-group', role: 'presentation' }, logo, provider)
         : h('button', {
             type: 'button', role: 'menuitem', className: 'bt-model-group bt-model-group-toggle',
             'aria-expanded': open, 'data-open': open ? '' : undefined,
             onClick: () => onToggle(id, open),
           },
-          h(Caret), h('span', { className: 'bt-menu-label' }, provider)),
+          h(Caret), logo, h('span', { className: 'bt-menu-label' }, provider)),
       open ? list.map(model => h('button', {
         key: model.ref, type: 'button', role: 'menuitemradio', 'aria-checked': model.ref === current, 'aria-description': model.ref,
         onClick: () => onPick(model.ref),
@@ -274,14 +277,14 @@ export function filterModelGroups(models, query) {
   })]).filter(([, list]) => list.length > 0)
 }
 
-export function ModelRows({ roster, current, onPick, query = '', filtering = false, opening = 0 }) {
+export function ModelRows({ roster, current, onPick, query = '', filtering = false, opening = 0, badgeLabel }) {
   const trimmed = typeof query === 'string' ? query.trim() : ''
   const groups = filterModelGroups(roster.models, trimmed)
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   if (groups.length === 0) return h('div', { className: 'bt-model-none', role: 'status' }, t('No matching models.'))
   const manual = manualFor(state, opening)
   return h(ModelGroupList, {
-    groups, current, currentId: currentGroupId(groups, current), defaultModel: roster.defaultModel, onPick, filtering: filtering || trimmed.length > 0, manual,
+    groups, current, currentId: currentGroupId(groups, current), defaultModel: roster.defaultModel, onPick, filtering: filtering || trimmed.length > 0, manual, badgeLabel,
     onToggle: (id, open) => setState(previous => ({ opening, manual: toggledGroup(manualFor(previous, opening), id, open) })),
   })
 }
@@ -395,7 +398,7 @@ const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick
     'data-missing': shown !== undefined && !shown.served && hasCatalog ? '' : undefined, onClick,
     'data-empty': !shown || undefined,
   },
-  local ? h(AgentLogo, { route: routeOf(current), name: shown?.provider ?? '', size: 16, className: 'bt-model-cli-logo' }) : null,
+  local ? h(AgentLogo, { route: routeOf(current), name: shown?.provider ?? '', badgeLabel: picker.bot.badgeLabel, size: 16, className: 'bt-model-cli-logo' }) : null,
   h('span', { className: 'bt-model-copy' },
     h(wide ? 'span' : Fragment, wide ? { className: 'bt-model-label' } : null,
     h('span', { className: 'bt-model-name' }, shown?.name ?? emptyLabel),
@@ -419,10 +422,10 @@ const modelEngineTabs = (picker) => {
 // the input the step starts from before the first row and lands on the first (or, going
 // up, the last) menuitemradio, matching how the trigger behaves. Escape is left to
 // bubble so the menu's window handler closes it from the input too.
-const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
+const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine, bot }, menu) => {
   const inLocal = allowEngineSwitch && tab === 'local'
   const show = inLocal
-    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
+    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine, bot.badgeLabel).length > 0
     : models.length > 0
   return show ? h('div', { className: 'bt-model-search', role: 'presentation' },
     h('input', {
@@ -446,6 +449,7 @@ const modelScroll = (picker, pick, unsetLabel, close) => {
         rosterModels: roster.models,
         current,
         currentEngine,
+        currentBadgeLabel: picker.bot.badgeLabel,
         query,
         opening,
         readingRoute,
@@ -459,7 +463,7 @@ const modelScroll = (picker, pick, unsetLabel, close) => {
     unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
       h('span', { className: 'bt-menu-label' }, unsetLabel),
       h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
-    models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
+    models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening, badgeLabel: local ? picker.bot.badgeLabel : undefined })
       : local && !allowEngineSwitch ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
     reading && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
 }
@@ -887,6 +891,7 @@ export const MODEL_CSS = `
 .bt-effort-track:hover .bt-effort-knob,.bt-effort-track[data-dragging] .bt-effort-knob{scale:1.08}
 .bt-model-group{flex:none;padding:8px 8px 2px;font-size:11px;line-height:14px;font-weight:500;color:var(--bt-ink-3);text-transform:none}
 .bt-model-group:first-child{padding-top:2px}
+.bt-model-group-with-logo{display:flex;align-items:center;gap:6px}
 /* A heading that opens and closes its group: the same type as the plain headings other
 menus use, with the menu item's hover, focus ring and a caret that points at the state. */
 .bt-model-group-toggle{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;margin:0;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);font:inherit;font-size:11px;line-height:14px;font-weight:500;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}

@@ -1,6 +1,7 @@
 // Local agent discovery, CLI logos, CLI pickers and the engine-switch confirmation shared
 // by Create Bot, Bot details and Bot settings.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { AgentBadge } from './agent-badge.js'
 import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
 import { call } from './api.js'
 import { runModeNotes } from './bot-draft.js'
@@ -44,7 +45,7 @@ export function useLocalAgents(wanted) {
   const agents = view === null ? [] : [
     ...view.detected,
     ...profiles,
-    ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })),
+    ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, badgeLabel: agent.badgeLabel, signedIn: null })),
   ]
   return { agents, known: view !== null, scanning, refresh: () => load('local-agent-refresh') }
 }
@@ -62,7 +63,8 @@ export const shortVersion = (version) => {
     .trim()
 }
 
-export function AgentLogo({ route, name = '', size = 28, className = 'bt-cli-logo' }) {
+export function AgentLogo({ route, name = '', badgeLabel, size = 28, className = 'bt-cli-logo' }) {
+  if (badgeLabel) return h(AgentBadge, { engine: route, badgeLabel, size, className })
   const logo = agentAvatar(route)?.image
   if (logo) return h('img', { className, src: logo, width: size, height: size, alt: '' })
   return h('span', { className: `${className} bt-cli-mono`, style: { width: size, height: size }, 'aria-hidden': true },
@@ -89,7 +91,7 @@ function CliCard({ agent, selected, onPick }) {
   }
   return h('div', { className: 'bt-cli', 'data-selected': selected ? '' : undefined },
     h('button', { type: 'button', className: 'bt-cli-pick', 'aria-pressed': selected, onClick: onPick },
-      h(AgentLogo, { route: agent.route, name: agent.name, size: 28 }),
+      h(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 28 }),
       h('span', { className: 'bt-cli-copy' },
         h('span', { className: 'bt-cli-name' }, agent.name),
         cliMeta(agent)),
@@ -130,7 +132,7 @@ export function localAgentModelsFor(rosterModels, agent) {
 
 // Keeps the Bot's current local CLI visible while the async local-agents scan is still in flight,
 // and appends any already-registered CLI routes present in roster.models.
-export function mergeLocalAgents(agents, rosterModels, currentEngine) {
+export function mergeLocalAgents(agents, rosterModels, currentEngine, currentBadgeLabel) {
   const seen = new Set()
   const out = []
   for (const agent of agents ?? []) {
@@ -147,7 +149,9 @@ export function mergeLocalAgents(agents, rosterModels, currentEngine) {
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
     fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null })
   }
-  for (const entry of fallbackRoutes.values()) out.push(entry)
+  for (const entry of fallbackRoutes.values()) {
+    out.push(entry.route === currentEngine && currentBadgeLabel ? { ...entry, badgeLabel: currentBadgeLabel } : entry)
+  }
   return out
 }
 
@@ -162,7 +166,7 @@ export function filterLocalAgents(agents, rosterModels, query) {
       result.push({ agent, models })
       continue
     }
-    const agentHay = `${agent.name ?? ''} ${agent.route ?? ''}`.toLowerCase()
+    const agentHay = `${agent.name ?? ''} ${agent.route ?? ''} ${agent.badgeLabel ?? ''}`.toLowerCase()
     if (tokens.every(token => agentHay.includes(token))) {
       result.push({ agent, models })
       continue
@@ -194,10 +198,10 @@ function CliGroupSignIn({ command }) {
 }
 
 // Expandable CLI groups inside the unified ModelMenu's Local agents tab.
-export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose }) {
+export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, currentBadgeLabel, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose }) {
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   const expandedRef = useRef('')
-  const merged = mergeLocalAgents(agents, rosterModels, currentEngine)
+  const merged = mergeLocalAgents(agents, rosterModels, currentEngine, currentBadgeLabel)
   const trimmed = typeof query === 'string' ? query.trim() : ''
   const filtering = trimmed.length > 0
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed) : []
@@ -246,7 +250,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
       h('div', { className: 'bt-cli-group-row' },
         filtering
           ? h('div', { className: 'bt-model-group bt-cli-group-head', role: 'presentation' },
-              h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
+              h(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 16, className: 'bt-cli-menu-logo' }),
               h('span', { className: 'bt-menu-label' }, agent.name),
               statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null)
           : h('button', {
@@ -256,7 +260,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
               onClick: () => toggle(agent.route, open),
             },
             h(MenuCaret),
-            h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
+            h(AgentLogo, { route: agent.route, name: agent.name, badgeLabel: agent.badgeLabel, size: 16, className: 'bt-cli-menu-logo' }),
             h('span', { className: 'bt-menu-label' }, agent.name),
             statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null),
         agent.signedIn === false && agent.signIn ? h(CliGroupSignIn, { command: agent.signIn }) : null),
@@ -304,10 +308,10 @@ export function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, 
     ? h('div', { className: 'bt-runmode-head' },
         h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
         summary ? h('div', { className: 'bt-runmode-target' },
-          local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 16, className: 'bt-runmode-logo' }) : null,
+          local ? h(AgentLogo, { route: routeOf(target), name: info.provider, badgeLabel: agent?.badgeLabel, size: 16, className: 'bt-runmode-logo' }) : null,
           h('span', { className: 'bt-runmode-target-text' }, summary)) : null)
     : h('div', { className: 'bt-runmode-head' },
-        local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 22, className: 'bt-runmode-logo' }) : null,
+        local ? h(AgentLogo, { route: routeOf(target), name: info.provider, badgeLabel: agent?.badgeLabel, size: 22, className: 'bt-runmode-logo' }) : null,
         h('div', { className: 'bt-runmode-heading' },
           h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
           summary ? h('div', { className: 'bt-runmode-target' }, summary) : null)),
