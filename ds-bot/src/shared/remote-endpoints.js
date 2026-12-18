@@ -84,6 +84,10 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'side-app-preview',
   'side-app-opened',
   'side-app-bytes',
+  // Reads a repository's history out of this computer's own working folders.
+  'git-repo',
+  'git-log',
+  'git-commit',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
   // Dry-runs an arbitrary unsaved draft check script; stays on this computer.
