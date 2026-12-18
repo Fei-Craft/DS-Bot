@@ -38,7 +38,7 @@ const NON_RETRYABLE_ALWAYS_CODES = new Set([
   'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL',
   'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
   'INVALID_REQUEST', 'CONTENT_POLICY', 'CONTENT_REFUSED', INPUT_CONTENT_BLOCKED, 'CONTEXT_WINDOW_EXCEEDED',
-  REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
+  'IMAGE_REQUEST_TOO_LARGE', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
   'NO_ADAPTER', 'UNKNOWN_MODEL', 'HOSTED_ENGINE_ROUTE',
   'ABORTED', 'CLIENT_UPGRADE_REQUIRED', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
   'UNSUPPORTED_OPTION', 'UNSUPPORTED_REASONING_EFFORT', 'INVALID_CONFIG',
@@ -186,6 +186,20 @@ export function install(rt) {
   const scheduledTurns = new WeakMap()
   const effortSteps = new Map()
   const effortReplays = new Map()
+  const effortReplayDiscards = new Map()
+  const holdEffortReplayDiscard = (messageId) => {
+    if (messageId === undefined) return () => {}
+    effortReplayDiscards.set(messageId, (effortReplayDiscards.get(messageId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (effortReplayDiscards.get(messageId) ?? 0) - 1
+      if (remaining > 0) effortReplayDiscards.set(messageId, remaining)
+      else effortReplayDiscards.delete(messageId)
+    }
+  }
+  rt.isEffortReplayDiscard = messageId => messageId !== undefined && effortReplayDiscards.has(messageId)
 
   function releaseEffortReplay(replay) {
     if (effortReplays.get(replay.agent.id) === replay) effortReplays.delete(replay.agent.id)
@@ -202,8 +216,11 @@ export function install(rt) {
     if (replay.pending.size === 0) releaseEffortReplay(replay)
     let removed = false
     for (const { message } of messages) {
+      const releaseDiscard = holdEffortReplayDiscard(message?.id)
       try { removed = agent.inbox.remove(message.id) || removed } catch (error) {
         if (!lifetime.signal.aborted) rt.warn('ds-bot: removing cancelled recovery input in %s failed: %s', agent.id, error)
+      } finally {
+        releaseDiscard()
       }
     }
     const settle = error => {
@@ -272,7 +289,12 @@ export function install(rt) {
       for (const message of messages) {
         if (claimed.has(message.id)) continue
         replay.removing = message.id
-        if (agent.inbox.remove(message.id)) stopped.add(message.id)
+        const releaseDiscard = holdEffortReplayDiscard(message?.id)
+        try {
+          if (agent.inbox.remove(message.id)) stopped.add(message.id)
+        } finally {
+          releaseDiscard()
+        }
       }
     } finally {
       replay.removing = undefined
@@ -395,6 +417,8 @@ export function install(rt) {
   ctx.on?.('agent/inbox/discarded', ({ agent, message }) => {
     const replay = effortReplays.get(agent.id)
     if (replay?.pending.has(message.id) && replay.removing !== message.id && !rt.isMovingInboxMessage?.(message.id)) {
+      const releaseDiscard = holdEffortReplayDiscard(message.id)
+      queueMicrotask(releaseDiscard)
       finishEffortReplay(replay, { messageId: message.id })
     }
   })
@@ -1045,11 +1069,20 @@ export function install(rt) {
       const record = (await listedSessions())?.get(sessionId)
       if (record === undefined || !record.persisted || record.live) return undefined
       if (ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined) return undefined
+      // DSH 0.3.0 moved zero-I/O projection reads onto `sessionProjections.getProjectionsFromCache`;
+      // fall back to 0.2.2's `sessionProjectionCache.cachedSnapshot` when absent.
+      const projections = serviceOf(ctx, 'sessionProjections')
       const cache = serviceOf(ctx, 'sessionProjectionCache')
-      if (cache?.cachedSnapshot !== undefined) {
-        const selection = cache.cachedSnapshot(record.header, ['modelSelection'])?.values?.modelSelection
-        if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
+      let cached
+      try {
+        cached = typeof projections?.getProjectionsFromCache === 'function'
+          ? projections.getProjectionsFromCache(record.header, ['modelSelection'])
+          : (typeof cache?.cachedSnapshot === 'function' ? cache.cachedSnapshot(record.header, ['modelSelection']) : undefined)
+      } catch {
+        cached = undefined
       }
+      const selection = cached?.values?.modelSelection
+      if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
       if (typeof rt.observeSession === 'function') {
         const selection = await rt.observeSession(sessionId, observed => observed.projections?.values?.modelSelection, { projectionMode: 'all' })
         if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
@@ -1744,6 +1777,7 @@ export function install(rt) {
     closing = true
     lifetime.abort()
     for (const replay of effortReplays.values()) finishEffortReplay(replay)
+    effortReplayDiscards.clear()
     if (adaptersSyncTimer !== undefined) {
       clearTimeout(adaptersSyncTimer)
       adaptersSyncTimer = undefined
