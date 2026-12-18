@@ -3404,7 +3404,18 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Reply filtering": "回复过滤",
+      "Reply filter model": "回复判断模型",
+      "AI reply filter": "AI 回复判断",
+      "Skip intermediate progress and internal Bot chatter before sending to IM": "外发到 IM 前自动跳过中间进度与 Bot 之间的内部协作消息",
+      "Additional filter instructions (optional)": "补充判断提示词（可选）",
+      "e.g. Only send final conclusions or errors; skip file paths": "例如：只发最终结论或报错，不发带文件路径的过程说明",
+      "Choose a reply filter model": "请选择回复判断模型",
+      "Choose a model API for IM reply filtering": "请为 IM 回复判断选择一个模型 API",
+      "AI reply filtering must be on or off": "AI 回复判断只能设为开启或关闭",
+      "Filter instructions must be text": "补充判断提示词必须是文本",
+      "Filter instructions must be 500 characters or fewer": "补充判断提示词不能超过 500 个字符"
     };
     HOST_ERRORS = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
@@ -8025,7 +8036,18 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Reply filtering": "返信フィルタリング",
+      "Reply filter model": "返信判定モデル",
+      "AI reply filter": "AI 返信フィルター",
+      "Skip intermediate progress and internal Bot chatter before sending to IM": "IM へ送信する前に途中の進捗や Bot 間の内部やり取りをスキップします",
+      "Additional filter instructions (optional)": "追加の判定指示（任意）",
+      "e.g. Only send final conclusions or errors; skip file paths": "例：最終結論とエラーのみ送信し、ファイルパスを含む途中経過は省略する",
+      "Choose a reply filter model": "返信判定モデルを選択してください",
+      "Choose a model API for IM reply filtering": "IM 返信フィルタリング用のモデル API を選択してください",
+      "AI reply filtering must be on or off": "AI 返信フィルターはオンまたはオフにしてください",
+      "Filter instructions must be text": "フィルター指示はテキストで入力してください",
+      "Filter instructions must be 500 characters or fewer": "フィルター指示は 500 文字以内で入力してください"
     };
     HOST_ERRORS_JA = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -12653,7 +12675,18 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Reply filtering": "답장 필터링",
+      "Reply filter model": "답장 판단 모델",
+      "AI reply filter": "AI 답장 필터",
+      "Skip intermediate progress and internal Bot chatter before sending to IM": "IM으로 보내기 전에 중간 진행 상황과 Bot 간 내부 대화를 건너뜁니다",
+      "Additional filter instructions (optional)": "추가 필터 지침(선택 사항)",
+      "e.g. Only send final conclusions or errors; skip file paths": "예: 최종 결론이나 오류만 보내고 파일 경로는 생략",
+      "Choose a reply filter model": "답장 판단 모델을 선택하세요",
+      "Choose a model API for IM reply filtering": "IM 답장 필터링에 사용할 모델 API를 선택하세요",
+      "AI reply filtering must be on or off": "AI 답장 필터링은 켜짐 또는 꺼짐이어야 합니다",
+      "Filter instructions must be text": "필터 지침은 텍스트여야 합니다",
+      "Filter instructions must be 500 characters or fewer": "필터 지침은 500자 이하여야 합니다"
     };
     HOST_ERRORS_KO = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -17282,7 +17315,18 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reply filtering": "Filtrado de respuestas",
+      "Reply filter model": "Modelo de filtro de respuestas",
+      "AI reply filter": "Filtro de respuestas con IA",
+      "Skip intermediate progress and internal Bot chatter before sending to IM": "Omitir avances intermedios y charlas internas entre Bots antes de enviar a IM",
+      "Additional filter instructions (optional)": "Instrucciones adicionales de filtrado (opcional)",
+      "e.g. Only send final conclusions or errors; skip file paths": "p. ej., Enviar solo conclusiones finales o errores; omitir rutas de archivos",
+      "Choose a reply filter model": "Elige un modelo de filtro de respuestas",
+      "Choose a model API for IM reply filtering": "Elige una API de modelo para el filtrado de respuestas de IM",
+      "AI reply filtering must be on or off": "El filtrado de respuestas con IA debe estar activado o desactivado",
+      "Filter instructions must be text": "Las instrucciones de filtrado deben ser texto",
+      "Filter instructions must be 500 characters or fewer": "Las instrucciones de filtrado deben tener 500 caracteres o menos"
     };
     HOST_ERRORS_ES = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -21867,7 +21911,18 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reply filtering": "Filtrage des réponses",
+      "Reply filter model": "Modèle de filtrage des réponses",
+      "AI reply filter": "Filtre de réponses IA",
+      "Skip intermediate progress and internal Bot chatter before sending to IM": "Ignorer les étapes intermédiaires et les échanges internes entre Bots avant l’envoi vers la messagerie",
+      "Additional filter instructions (optional)": "Instructions de filtrage supplémentaires (facultatif)",
+      "e.g. Only send final conclusions or errors; skip file paths": "ex. Envoyer uniquement les conclusions finales ou les erreurs ; omettre les chemins de fichiers",
+      "Choose a reply filter model": "Choisissez un modèle de filtrage des réponses",
+      "Choose a model API for IM reply filtering": "Choisissez une API de modèle pour le filtrage des réponses de messagerie",
+      "AI reply filtering must be on or off": "Le filtrage des réponses IA doit être activé ou désactivé",
+      "Filter instructions must be text": "Les instructions de filtrage doivent être du texte",
+      "Filter instructions must be 500 characters or fewer": "Les instructions de filtrage ne doivent pas dépasser 500 caractères"
     };
     HOST_ERRORS_FR = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -26495,7 +26550,18 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reply filtering": "Antwortfilterung",
+      "Reply filter model": "Antwortfilter-Modell",
+      "AI reply filter": "KI-Antwortfilter",
+      "Skip intermediate progress and internal Bot chatter before sending to IM": "Zwischenschritte und interne Bot-Absprachen vor dem Senden an IM überspringen",
+      "Additional filter instructions (optional)": "Zusätzliche Filteranweisungen (optional)",
+      "e.g. Only send final conclusions or errors; skip file paths": "z. B. Nur Endergebnisse oder Fehler senden; Dateipfade weglassen",
+      "Choose a reply filter model": "Wähle ein Antwortfilter-Modell",
+      "Choose a model API for IM reply filtering": "Wähle eine Modell-API für die IM-Antwortfilterung",
+      "AI reply filtering must be on or off": "Die KI-Antwortfilterung muss ein- oder ausgeschaltet sein",
+      "Filter instructions must be text": "Filteranweisungen müssen Text sein",
+      "Filter instructions must be 500 characters or fewer": "Filteranweisungen dürfen höchstens 500 Zeichen lang sein"
     };
     HOST_ERRORS_DE = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -91892,6 +91958,92 @@ function useRun() {
   };
   return { busy, error, run: run2 };
 }
+function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readOnly, confirm, ask }) {
+  const savedPrompt = chat.aiFilterPrompt ?? "";
+  const [draft, setDraft] = (0, import_react84.useState)(savedPrompt);
+  (0, import_react84.useEffect)(() => {
+    setDraft(savedPrompt);
+  }, [savedPrompt]);
+  const trimmed2 = draft.trim();
+  const dirty = trimmed2 !== savedPrompt;
+  const commitPrompt = () => {
+    if (busy || readOnly || !dirty) return;
+    void run2(actions.imChat(conn.id, { chatKey, aiFilterPrompt: trimmed2 }));
+  };
+  const filterOn = chat.aiFilter === true;
+  return (0, import_react84.createElement)(
+    "div",
+    { className: "bt-im-chat-item" },
+    (0, import_react84.createElement)(
+      "div",
+      { className: "bt-set-row bt-im-chat" },
+      (0, import_react84.createElement)(
+        "span",
+        { className: "bt-set-copy bt-im-chat-name" },
+        (0, import_react84.createElement)("span", { className: "bt-im-name" }, chatName(conn, chatKey, chat)),
+        (0, import_react84.createElement)("span", { className: "bt-tag" }, chat.kind === "group" ? t("Group") : t("Direct"))
+      ),
+      (0, import_react84.createElement)(
+        "span",
+        { className: "bt-set-control" },
+        chat.kind === "group" ? (0, import_react84.createElement)(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t("Bound to"), disabled: busy || readOnly, onPick: (target) => run2(actions.imChat(conn.id, { chatKey, target })) }) : null,
+        (0, import_react84.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", "data-confirm": confirm === `c:${chatKey}` || void 0, disabled: busy || readOnly, onClick: () => ask(`c:${chatKey}`, () => actions.imChat(conn.id, { chatKey, remove: true })) }, confirm === `c:${chatKey}` ? t("Remove?") : t("Remove"))
+      )
+    ),
+    (0, import_react84.createElement)(
+      "div",
+      { className: "bt-set-row bt-im-chat-filter" },
+      (0, import_react84.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react84.createElement)("span", { className: "bt-im-filter-label" }, t("AI reply filter")),
+        (0, import_react84.createElement)("span", { className: "bt-set-hint" }, t("Skip intermediate progress and internal Bot chatter before sending to IM"))
+      ),
+      (0, import_react84.createElement)(
+        "span",
+        { className: "bt-set-control" },
+        (0, import_react84.createElement)(Switch, { on: filterOn, label: t("AI reply filter"), disabled: busy || readOnly, onChange: (on2) => run2(actions.imChat(conn.id, { chatKey, aiFilter: on2 })) })
+      )
+    ),
+    (0, import_react84.createElement)(
+      Collapse,
+      { open: filterOn },
+      (0, import_react84.createElement)(
+        "div",
+        { className: "bt-im-filter-box" },
+        (0, import_react84.createElement)(
+          "div",
+          { className: "bt-im-filter-head" },
+          (0, import_react84.createElement)("span", { className: "bt-set-hint" }, t("Additional filter instructions (optional)")),
+          dirty ? (0, import_react84.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: busy || readOnly,
+            onMouseDown: (event) => event.preventDefault(),
+            onClick: commitPrompt
+          }, t("Save")) : null
+        ),
+        (0, import_react84.createElement)("textarea", {
+          className: "bt-input bt-input-area bt-im-filter-input",
+          rows: 2,
+          maxLength: 500,
+          disabled: readOnly,
+          "aria-label": t("Additional filter instructions (optional)"),
+          placeholder: t("e.g. Only send final conclusions or errors; skip file paths"),
+          value: draft,
+          onChange: (event) => setDraft(event.target.value),
+          onBlur: commitPrompt,
+          onKeyDown: (event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              commitPrompt();
+            }
+          }
+        })
+      )
+    )
+  );
+}
 function DetailView({ conn, status, roster, actions, onBack }) {
   const readOnly = Boolean(roster?.readOnly);
   const shown = platformOf(conn.platform);
@@ -91963,22 +92115,19 @@ function DetailView({ conn, status, roster, actions, onBack }) {
       (0, import_react84.createElement)(
         "div",
         { className: "bt-set-card" },
-        chats.map(([key, chat]) => (0, import_react84.createElement)(
-          "div",
-          { key, className: "bt-set-row bt-im-chat" },
-          (0, import_react84.createElement)(
-            "span",
-            { className: "bt-set-copy bt-im-chat-name" },
-            (0, import_react84.createElement)("span", { className: "bt-im-name" }, chatName(conn, key, chat)),
-            (0, import_react84.createElement)("span", { className: "bt-tag" }, chat.kind === "group" ? t("Group") : t("Direct"))
-          ),
-          (0, import_react84.createElement)(
-            "span",
-            { className: "bt-set-control" },
-            chat.kind === "group" ? (0, import_react84.createElement)(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t("Bound to"), disabled: busy || readOnly, onPick: (target) => run2(actions.imChat(conn.id, { chatKey: key, target })) }) : null,
-            (0, import_react84.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", "data-confirm": confirm === `c:${key}` || void 0, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t("Remove?") : t("Remove"))
-          )
-        ))
+        chats.map(([key, chat]) => (0, import_react84.createElement)(ChatItem, {
+          key,
+          conn,
+          chatKey: key,
+          chat,
+          roster,
+          actions,
+          run: run2,
+          busy,
+          readOnly,
+          confirm,
+          ask
+        }))
       )
     ) : null,
     (0, import_react84.createElement)(
@@ -92035,6 +92184,7 @@ function ImPage({ roster, actions }) {
   const { busy, error, run: run2 } = useRun();
   const list = roster.im?.connections ?? [];
   const statuses = roster.imStatus ?? {};
+  const prefs = roster.prefs ?? {};
   const platforms = (roster.im?.platforms ?? []).map(platformOf);
   const back = () => setView(null);
   if (view?.add && !readOnly) return (0, import_react84.createElement)(AddView, { key: view.add, platform: view.add, roster, actions, onBack: back });
@@ -92056,6 +92206,35 @@ function ImPage({ roster, actions }) {
       { className: "bt-set-section" },
       (0, import_react84.createElement)("h3", null, t("Your IM bots")),
       (0, import_react84.createElement)("div", { className: "bt-set-card" }, list.map((conn) => (0, import_react84.createElement)(BotRow3, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => setView({ conn: conn.id }) })))
+    ) : null,
+    list.length > 0 ? (0, import_react84.createElement)(
+      "section",
+      { className: "bt-set-section" },
+      (0, import_react84.createElement)("h3", null, t("Reply filtering")),
+      (0, import_react84.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react84.createElement)(
+          "div",
+          { className: "bt-set-row bt-set-model" },
+          (0, import_react84.createElement)("span", { className: "bt-set-copy" }, t("Reply filter model")),
+          (0, import_react84.createElement)(
+            "span",
+            { className: "bt-set-control bt-im-control" },
+            (0, import_react84.createElement)(ModelMenu, {
+              bot: { id: "im-reply-model", name: t("Reply filter model"), model: prefs.imReplyModel || prefs.defaultBotModel || roster.defaultModel },
+              roster: { ...roster, models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
+              actions,
+              run: run2,
+              wide: true,
+              withEfforts: false,
+              disabled: readOnly,
+              onPick: (ref) => run2(actions.setPrefs({ imReplyModel: ref }))
+            }),
+            prefs.imReplyModel ? (0, import_react84.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ imReplyModel: null })) }, t("Follow team default")) : null
+          )
+        )
+      )
     ) : null,
     (0, import_react84.createElement)(
       "section",
@@ -92135,8 +92314,14 @@ var IM_CSS = `
 .bt-im-qr-done svg{width:40px;height:40px}
 .bt-im-qr-caption{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center}
 .bt-im-qr-box[data-state=error] .bt-im-qr-caption{color:var(--bt-danger);max-width:320px}
+.bt-im-chat-item{display:flex;flex-direction:column}
 .bt-im-chat-name{flex-direction:row;align-items:center;gap:8px}
 .bt-im-chat .bt-set-control{gap:8px}
+.bt-im-chat-filter{padding-top:2px}
+.bt-im-filter-label{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-im-filter-box{display:flex;flex-direction:column;gap:6px;padding:0 12px 12px}
+.bt-im-filter-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.bt-im-filter-input{min-height:56px;background:var(--bt-main)}
 .bt-im-danger:hover{color:var(--bt-danger)}
 .bt-im-danger[data-confirm]{color:var(--bt-danger);background:var(--bt-danger-soft)}
 .bt-im-remove{justify-content:center;color:var(--bt-danger)}
@@ -101488,7 +101673,7 @@ var SEARCH_ENTRIES = [
   { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
   // Connect
   { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack ai reply filter model 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯 回复过滤 AI判断" },
   { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
   { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
   { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },

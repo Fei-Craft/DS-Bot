@@ -3350,6 +3350,17 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Reply filtering": "回复过滤",
+  "Reply filter model": "回复判断模型",
+  "AI reply filter": "AI 回复判断",
+  "Skip intermediate progress and internal Bot chatter before sending to IM": "外发到 IM 前自动跳过中间进度与 Bot 之间的内部协作消息",
+  "Additional filter instructions (optional)": "补充判断提示词（可选）",
+  "e.g. Only send final conclusions or errors; skip file paths": "例如：只发最终结论或报错，不发带文件路径的过程说明",
+  "Choose a reply filter model": "请选择回复判断模型",
+  "Choose a model API for IM reply filtering": "请为 IM 回复判断选择一个模型 API",
+  "AI reply filtering must be on or off": "AI 回复判断只能设为开启或关闭",
+  "Filter instructions must be text": "补充判断提示词必须是文本",
+  "Filter instructions must be 500 characters or fewer": "补充判断提示词不能超过 500 个字符",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

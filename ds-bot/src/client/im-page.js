@@ -11,7 +11,8 @@ import { MaskedInput } from './secret-card.js'
 import { Switch } from './bot-settings.js'
 import { Segmented, stepMenuFocus } from './motion.js'
 import { BotAvatar } from './mark.js'
-import { Caret, useAnchoredMenu } from './model-menu.js'
+import { isLocalRoute } from './agent-routes.js'
+import { Caret, Collapse, ModelMenu, useAnchoredMenu } from './model-menu.js'
 import { CheckIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 
@@ -299,6 +300,63 @@ function useRun() {
   return { busy, error, run }
 }
 
+function ChatItem({ conn, chatKey, chat, roster, actions, run, busy, readOnly, confirm, ask }) {
+  const savedPrompt = chat.aiFilterPrompt ?? ''
+  const [draft, setDraft] = useState(savedPrompt)
+  useEffect(() => {
+    setDraft(savedPrompt)
+  }, [savedPrompt])
+  const trimmed = draft.trim()
+  const dirty = trimmed !== savedPrompt
+  const commitPrompt = () => {
+    if (busy || readOnly || !dirty) return
+    void run(actions.imChat(conn.id, { chatKey, aiFilterPrompt: trimmed }))
+  }
+  const filterOn = chat.aiFilter === true
+  return h('div', { className: 'bt-im-chat-item' },
+    h('div', { className: 'bt-set-row bt-im-chat' },
+      h('span', { className: 'bt-set-copy bt-im-chat-name' },
+        h('span', { className: 'bt-im-name' }, chatName(conn, chatKey, chat)),
+        h('span', { className: 'bt-tag' }, chat.kind === 'group' ? t('Group') : t('Direct'))),
+      h('span', { className: 'bt-set-control' },
+        chat.kind === 'group'
+          ? h(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t('Bound to'), disabled: busy || readOnly, onPick: target => run(actions.imChat(conn.id, { chatKey, target })) })
+          : null,
+        h('button', { type: 'button', className: 'bt-mini bt-im-danger', 'data-confirm': confirm === `c:${chatKey}` || undefined, disabled: busy || readOnly, onClick: () => ask(`c:${chatKey}`, () => actions.imChat(conn.id, { chatKey, remove: true })) }, confirm === `c:${chatKey}` ? t('Remove?') : t('Remove')))),
+    h('div', { className: 'bt-set-row bt-im-chat-filter' },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-im-filter-label' }, t('AI reply filter')),
+        h('span', { className: 'bt-set-hint' }, t('Skip intermediate progress and internal Bot chatter before sending to IM'))),
+      h('span', { className: 'bt-set-control' },
+        h(Switch, { on: filterOn, label: t('AI reply filter'), disabled: busy || readOnly, onChange: on => run(actions.imChat(conn.id, { chatKey, aiFilter: on })) }))),
+    h(Collapse, { open: filterOn },
+      h('div', { className: 'bt-im-filter-box' },
+        h('div', { className: 'bt-im-filter-head' },
+          h('span', { className: 'bt-set-hint' }, t('Additional filter instructions (optional)')),
+          dirty ? h('button', {
+            type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly,
+            onMouseDown: event => event.preventDefault(),
+            onClick: commitPrompt,
+          }, t('Save')) : null),
+        h('textarea', {
+          className: 'bt-input bt-input-area bt-im-filter-input',
+          rows: 2,
+          maxLength: 500,
+          disabled: readOnly,
+          'aria-label': t('Additional filter instructions (optional)'),
+          placeholder: t('e.g. Only send final conclusions or errors; skip file paths'),
+          value: draft,
+          onChange: event => setDraft(event.target.value),
+          onBlur: commitPrompt,
+          onKeyDown: (event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              commitPrompt()
+            }
+          },
+        }))))
+}
+
 function DetailView({ conn, status, roster, actions, onBack }) {
   const readOnly = Boolean(roster?.readOnly)
   const shown = platformOf(conn.platform)
@@ -339,15 +397,9 @@ function DetailView({ conn, status, roster, actions, onBack }) {
     chats.length > 0 ? h('section', { className: 'bt-set-section' },
       h('h3', null, t('Chats')),
       h('div', { className: 'bt-set-card' },
-        chats.map(([key, chat]) => h('div', { key, className: 'bt-set-row bt-im-chat' },
-          h('span', { className: 'bt-set-copy bt-im-chat-name' },
-            h('span', { className: 'bt-im-name' }, chatName(conn, key, chat)),
-            h('span', { className: 'bt-tag' }, chat.kind === 'group' ? t('Group') : t('Direct'))),
-          h('span', { className: 'bt-set-control' },
-            chat.kind === 'group'
-              ? h(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t('Bound to'), disabled: busy || readOnly, onPick: target => run(actions.imChat(conn.id, { chatKey: key, target })) })
-              : null,
-            h('button', { type: 'button', className: 'bt-mini bt-im-danger', 'data-confirm': confirm === `c:${key}` || undefined, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t('Remove?') : t('Remove'))))))) : null,
+        chats.map(([key, chat]) => h(ChatItem, {
+          key, conn, chatKey: key, chat, roster, actions, run, busy, readOnly, confirm, ask,
+        })))) : null,
     h('div', { className: 'bt-set-card' },
       h('button', { type: 'button', className: 'bt-set-row bt-im-remove', 'data-confirm': confirm === 'conn' || undefined, disabled: busy || readOnly, onClick: () => ask('conn', () => Promise.resolve(actions.imRemove(conn.id)).then(onBack)) },
         confirm === 'conn' ? t('Remove this IM bot? Its accounts and chats are removed too.') : t('Remove IM bot'))))
@@ -383,6 +435,7 @@ export function ImPage({ roster, actions }) {
   const { busy, error, run } = useRun()
   const list = roster.im?.connections ?? []
   const statuses = roster.imStatus ?? {}
+  const prefs = roster.prefs ?? {}
   const platforms = (roster.im?.platforms ?? []).map(platformOf)
   const back = () => setView(null)
 
@@ -399,6 +452,19 @@ export function ImPage({ roster, actions }) {
     list.length > 0 ? h('section', { className: 'bt-set-section' },
       h('h3', null, t('Your IM bots')),
       h('div', { className: 'bt-set-card' }, list.map(conn => h(BotRow, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => setView({ conn: conn.id }) })))) : null,
+    list.length > 0 ? h('section', { className: 'bt-set-section' },
+      h('h3', null, t('Reply filtering')),
+      h('div', { className: 'bt-set-card' },
+        h('div', { className: 'bt-set-row bt-set-model' },
+          h('span', { className: 'bt-set-copy' }, t('Reply filter model')),
+          h('span', { className: 'bt-set-control bt-im-control' },
+            h(ModelMenu, {
+              bot: { id: 'im-reply-model', name: t('Reply filter model'), model: prefs.imReplyModel || prefs.defaultBotModel || roster.defaultModel },
+              roster: { ...roster, models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) },
+              actions, run, wide: true, withEfforts: false, disabled: readOnly,
+              onPick: ref => run(actions.setPrefs({ imReplyModel: ref })),
+            }),
+            prefs.imReplyModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ imReplyModel: null })) }, t('Follow team default')) : null)))) : null,
     h('section', { className: 'bt-app-section', 'data-tour': 'im-platforms' },
       h('div', { className: 'bt-app-section-head' }, h('h3', null, list.length > 0 ? t('Add an IM bot') : t('Choose a platform'))),
       h('div', { className: 'bt-app-grid' }, platforms.map(platform => h(PlatformTile, {
@@ -468,8 +534,14 @@ export const IM_CSS = `
 .bt-im-qr-done svg{width:40px;height:40px}
 .bt-im-qr-caption{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center}
 .bt-im-qr-box[data-state=error] .bt-im-qr-caption{color:var(--bt-danger);max-width:320px}
+.bt-im-chat-item{display:flex;flex-direction:column}
 .bt-im-chat-name{flex-direction:row;align-items:center;gap:8px}
 .bt-im-chat .bt-set-control{gap:8px}
+.bt-im-chat-filter{padding-top:2px}
+.bt-im-filter-label{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-im-filter-box{display:flex;flex-direction:column;gap:6px;padding:0 12px 12px}
+.bt-im-filter-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.bt-im-filter-input{min-height:56px;background:var(--bt-main)}
 .bt-im-danger:hover{color:var(--bt-danger)}
 .bt-im-danger[data-confirm]{color:var(--bt-danger);background:var(--bt-danger-soft)}
 .bt-im-remove{justify-content:center;color:var(--bt-danger)}

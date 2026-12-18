@@ -3833,6 +3833,17 @@ export const FR = {
   "Title": "Titre",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Reply filtering": "Filtrage des réponses",
+  "Reply filter model": "Modèle de filtrage des réponses",
+  "AI reply filter": "Filtre de réponses IA",
+  "Skip intermediate progress and internal Bot chatter before sending to IM": "Ignorer les étapes intermédiaires et les échanges internes entre Bots avant l’envoi vers la messagerie",
+  "Additional filter instructions (optional)": "Instructions de filtrage supplémentaires (facultatif)",
+  "e.g. Only send final conclusions or errors; skip file paths": "ex. Envoyer uniquement les conclusions finales ou les erreurs ; omettre les chemins de fichiers",
+  "Choose a reply filter model": "Choisissez un modèle de filtrage des réponses",
+  "Choose a model API for IM reply filtering": "Choisissez une API de modèle pour le filtrage des réponses de messagerie",
+  "AI reply filtering must be on or off": "Le filtrage des réponses IA doit être activé ou désactivé",
+  "Filter instructions must be text": "Les instructions de filtrage doivent être du texte",
+  "Filter instructions must be 500 characters or fewer": "Les instructions de filtrage ne doivent pas dépasser 500 caractères",
 }
 
 export const HOST_ERRORS_FR = [

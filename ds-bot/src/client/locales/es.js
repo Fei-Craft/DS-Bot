@@ -3866,6 +3866,17 @@ export const ES = {
   "Title": "Título",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Reply filtering": "Filtrado de respuestas",
+  "Reply filter model": "Modelo de filtro de respuestas",
+  "AI reply filter": "Filtro de respuestas con IA",
+  "Skip intermediate progress and internal Bot chatter before sending to IM": "Omitir avances intermedios y charlas internas entre Bots antes de enviar a IM",
+  "Additional filter instructions (optional)": "Instrucciones adicionales de filtrado (opcional)",
+  "e.g. Only send final conclusions or errors; skip file paths": "p. ej., Enviar solo conclusiones finales o errores; omitir rutas de archivos",
+  "Choose a reply filter model": "Elige un modelo de filtro de respuestas",
+  "Choose a model API for IM reply filtering": "Elige una API de modelo para el filtrado de respuestas de IM",
+  "AI reply filtering must be on or off": "El filtrado de respuestas con IA debe estar activado o desactivado",
+  "Filter instructions must be text": "Las instrucciones de filtrado deben ser texto",
+  "Filter instructions must be 500 characters or fewer": "Las instrucciones de filtrado deben tener 500 caracteres o menos",
 }
 
 export const HOST_ERRORS_ES = [
