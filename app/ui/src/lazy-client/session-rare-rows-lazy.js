@@ -10,6 +10,7 @@ const loadRareRows = createChunkLoader(
 const LazyCompactionRow = createRetryableLazy(loadRareRows, m => m.CompactionRow)
 const LazySessionEventRow = createRetryableLazy(loadRareRows, m => m.SessionEventRow)
 const LazyTurnTriggerRow = createRetryableLazy(loadRareRows, m => m.TurnTriggerRow)
+const LazyTurnProcessBar = createRetryableLazy(loadRareRows, m => m.TurnProcessBar)
 const LazyContextInjectionRow = createRetryableLazy(loadRareRows, m => m.ContextInjectionRow)
 const LazyTurnStatusRow = createRetryableLazy(loadRareRows, m => m.TurnStatusRow)
 const LazyModelRetryRow = createRetryableLazy(loadRareRows, m => m.ModelRetryRow)
@@ -25,6 +26,14 @@ export function SessionEventRow(props) {
 }
 export function TurnTriggerRow(props) {
   return h(Suspense, { fallback: null }, h(LazyTurnTriggerRow, props))
+}
+export function TurnProcessBar(props) {
+  const fallback = h('div', {
+    className: 'dsb-turn-proc-head',
+    'data-bt-vrow': props.wrapVirtualRow === 'committed' ? props.group.key : undefined,
+    'aria-hidden': true,
+  })
+  return h(Suspense, { fallback }, h(LazyTurnProcessBar, props))
 }
 export function ContextInjectionRow(props) {
   return h(Suspense, { fallback: null }, h(LazyContextInjectionRow, props))

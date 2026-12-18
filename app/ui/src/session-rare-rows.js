@@ -7,9 +7,9 @@ import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
-import { clockLabel, messageClock } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, elapsedLabel, messageClock } from '../../../ds-bot/src/client/text.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
 import { DeliveredImage } from './delivered-image.js'
@@ -122,6 +122,41 @@ export const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
       hasTime ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
       h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
     body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
+})
+
+export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, wrapVirtualRow, children }) {
+  const [override, setOverride] = useState(() => overrides?.get(group.key) ?? null)
+  const open = override ?? Boolean(group.running || group.errored)
+  const toggle = () => {
+    overrides?.set(group.key, !open)
+    setOverride(!open)
+  }
+  const duration = !group.running && !group.errored && Number.isFinite(group.durationMs) && group.durationMs > 0
+    ? elapsedLabel(Math.max(1000, group.durationMs))
+    : ''
+  const primaryLabel = group.running
+    ? t('Working…')
+    : (group.stopped ? t('Stopped') : (group.failed || group.errored ? t('Failed') : t('Completed')))
+
+  return h('div', {
+    className: wrapVirtualRow ? 'dsb-turn-proc dsb-vrow' : 'dsb-turn-proc',
+    'data-bt-vrow': wrapVirtualRow === 'committed' ? group.key : undefined,
+    'data-turn-process': String(group.turn),
+    'data-open': open ? '' : undefined,
+    'data-running': group.running ? '' : undefined,
+    'data-errored': group.errored ? '' : undefined,
+  },
+  h('button', {
+    type: 'button',
+    className: 'dsb-turn-proc-head',
+    'aria-expanded': open,
+    onClick: toggle,
+  },
+  group.running ? h('span', { className: 'dsb-turn-proc-dot', 'aria-hidden': true }) : null,
+  h('span', { className: 'dsb-turn-proc-label' }, primaryLabel),
+  duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
+  h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
+  open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
 })
 
 export const ContextInjectionRow = memo(function ContextInjectionRow({ row }) {

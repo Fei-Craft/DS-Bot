@@ -3593,6 +3593,61 @@ test('Chat hides stale QueueDock rows on the exact frame session-follow steers o
   }
 })
 
+test('long Classic transcripts mount a window of intact process groups and can scroll back to earlier turns', () => {
+  const sessionId = 'classic-long'
+  const turns = 100
+  const events = []
+  const append = (type, data) => events.push({ type, data, seq: events.length + 1, time: 1000 + events.length })
+  const reply = (turn, text) => append('assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text }] } })
+  for (let turn = 1; turn <= turns; turn += 1) {
+    append('turn/start', { turn })
+    append('user/message', { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Question ${turn}.` }] })
+    reply(turn, `Process ${turn}.`)
+    reply(turn, `Answer ${turn}.`)
+    append('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const log = { ...emptyLog(), header: { id: sessionId }, cursor: events.length, events }
+  const scroller = {
+    ...field,
+    querySelector: () => null,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+  }
+  const inst = mount(SessionTranscript, {
+    log,
+    sessionId,
+    classic: true,
+    roster: { prefs: {}, bots: [], rooms: [], byId: {}, roomsById: {} },
+    actions: {},
+    scrollerRef: { current: scroller },
+    following: true,
+  })
+  const group = (tree, turn) => all(tree, node => node.props?.['data-bt-vrow'] === `turn-process:${turn}`)
+  try {
+    inst.render()
+    let tree = inst.render()
+    assert.equal(group(tree, turns).length, 1)
+    assert.equal(group(tree, 1).length, 0)
+    assert.match(textOf(tree), /Answer 100\./)
+
+    tree = inst.render({ ...inst.props, following: false })
+    assert.equal(group(tree, turns).length, 0)
+    const [firstGroup] = group(tree, 1)
+    const [toggle] = all(firstGroup, node => node.props?.className === 'dsb-turn-proc-head')
+    assert.equal(toggle.props['aria-expanded'], false)
+    assert.match(textOf(tree), /Answer 1\./)
+    assert.doesNotMatch(textOf(tree), /Process 1\./)
+
+    toggle.props.onClick()
+    tree = inst.render()
+    assert.match(textOf(group(tree, 1)), /Process 1\./)
+    assert.match(textOf(tree), /Answer 1\./)
+  } finally {
+    inst.unmount()
+  }
+})
+
 test('virtualized transcript anchoring ignores offscreen vrows and avoids double-compensation across EarlierParts, scroll anchoring, and clamping', () => {
   const makeRow = (key, top, height, connected = true) => ({
     key,
