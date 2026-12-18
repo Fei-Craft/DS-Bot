@@ -51,6 +51,7 @@ export const LEARNING = {
 // durable rule/preference, corrected the Bot, or steered across >= 3 substantive turns.
 const SIGNAL_RULE_EN = /\b(?:always|never|don't|do\s+not|stop\s+(?:doing|using|adding|creating|leaving)|from\s+now\s+on|next\s+time|remember\s+(?:this|that|to)|make\s+sure|instead\s+of|must\b|should\s+(?:always|never)|convention|standing\s+rule|agents\.md|save\s+(?:this|that|it)?\s*(?:as\s+)?(?:a|this)\s+skill|turn\s+(?:this|that)\s+into\s+a\s+skill|retire\s+(?:the\s+)?skill)\b/i
 const SIGNAL_RULE_ZH = /(?:不要再|别再|严禁|禁止|绝不|必须|一律|以后都|以后|下次|记住|默认不|不要用|不要加|不要留|改为|改成|规范|红线|原则上|写进\s*AGENTS|记到\s*AGENTS|更新\s*AGENTS|保存.*技能|沉淀.*技能|停用.*技能|删掉.*技能)/
+const SIGNAL_RULE_OTHER = /(?:必ず|常に|毎回|しないで|今後は|今後|ルール|忘れないで|スキルにして|항상|절대|매번|규칙|하지\s*마|앞으로|스킬로)|\b(?:immer|niemals|bitte\s+nicht|ab\s+sofort|regel|toujours|jamais|règle|désormais|siempre|nunca|regla|a\s+partir\s+de\s+ahora)\b/iu
 const SIGNAL_CORRECTION_EN = /\b(?:that'?s\s+wrong|you\s+missed|not\s+what\s+i\s+asked|wrong\s+(?:file|branch|approach|way)|why\s+did\s+you|i\s+already\s+told\s+you|please\s+don't|stop\s+it)\b/i
 const SIGNAL_CORRECTION_ZH = /(?:不对|错了|搞错了|不是这样|不是让你|怎么又|我说过|重来|别这样|太乱了|不要自作主张|擅自)/
 const TRIVIAL_ACK_RE = /^(?:ok(?:ay)?|yes|no|sure|done|lgtm|continue|go\s+ahead|ship\s+it|looks?\s+good|thanks?|thx|好的?|行|继续|可以|收到|嗯|没问题|通过|合吧|直接合)[.!?。！？\s]*$/i
@@ -67,15 +68,29 @@ const hasTaskEphemeral = (text, { strict = false } = {}) => {
   return AGENTS_BARE_ISSUE_RE.test(outsideCode) && !COLOR_CONTEXT_RE.test(outsideCode)
 }
 
-export function hasLearningSignal(records) {
-  if (!Array.isArray(records) || records.length === 0) return false
-  let substantiveOwnerTurns = 0
+export function countSubstantiveOwnerTurns(records) {
+  if (!Array.isArray(records) || records.length === 0) return 0
+  let count = 0
   for (const item of records) {
     const isOwner = typeof item?.owner === 'boolean' ? item.owner : String(item?.text ?? '').startsWith('User: ')
     if (!isOwner) continue
     const body = String(item?.text ?? '').replace(/^User:\s*/i, '').trim()
     if (body === '') continue
-    if (SIGNAL_RULE_EN.test(body) || SIGNAL_RULE_ZH.test(body) || SIGNAL_CORRECTION_EN.test(body) || SIGNAL_CORRECTION_ZH.test(body)) {
+    const minLen = CJK_RE.test(body) ? 12 : 25
+    if (body.length >= minLen && !TRIVIAL_ACK_RE.test(body)) count += 1
+  }
+  return count
+}
+
+export function hasLearningSignal(records, { priorSubstantive = 0 } = {}) {
+  if (!Array.isArray(records) || records.length === 0) return false
+  let substantiveOwnerTurns = Math.max(0, Number(priorSubstantive) || 0)
+  for (const item of records) {
+    const isOwner = typeof item?.owner === 'boolean' ? item.owner : String(item?.text ?? '').startsWith('User: ')
+    if (!isOwner) continue
+    const body = String(item?.text ?? '').replace(/^User:\s*/i, '').trim()
+    if (body === '') continue
+    if (SIGNAL_RULE_EN.test(body) || SIGNAL_RULE_ZH.test(body) || SIGNAL_RULE_OTHER.test(body) || SIGNAL_CORRECTION_EN.test(body) || SIGNAL_CORRECTION_ZH.test(body)) {
       return true
     }
     const minLen = CJK_RE.test(body) ? 12 : 25
@@ -548,6 +563,7 @@ export function install(rt) {
     saved.cursors ??= {}
     saved.agentsCursors ??= {}
     saved.hygieneLastRun ??= {}
+    saved.signalCarry ??= {}
     saved.proposals ??= {}
     saved.settled ??= {}
     saved.declined ??= []
@@ -719,6 +735,12 @@ export function install(rt) {
     for (const [id, proposal] of Object.entries(store.proposals ?? {})) {
       if (proposal?.botId !== undefined && rt.botOf(proposal.botId) === undefined) {
         delete store.proposals[id]
+        pruned = true
+      }
+    }
+    for (const botId of Object.keys(store.signalCarry ?? {})) {
+      if (rt.botOf(botId) === undefined) {
+        delete store.signalCarry[botId]
         pruned = true
       }
     }
@@ -931,14 +953,37 @@ export function install(rt) {
       ? await rt.readSessionFolder(sessionId)
       : rt.sessionFolder((await rt.resolveAgent(sessionId)).session)
     if (!reported) return undefined
-    const folder = await rt.real(reported)
-    if (!await canAccessProjectFolder(folder, botId)) return undefined
-    if (!await exists(join(folder, '.git')) && !await exists(join(folder, 'AGENTS.md'))) return undefined
-    return folder
+    const startFolder = await rt.real(reported)
+    if (!await canAccessProjectFolder(startFolder, botId)) return undefined
+    if (await exists(join(startFolder, '.git')) || await exists(join(startFolder, 'AGENTS.md'))) {
+      return startFolder
+    }
+    // Match DSH project-root discovery: when a session runs inside a Git subdirectory,
+    // walk upward to the enclosing `.git` root (authorizing each ancestor along the way).
+    let current = dirname(startFolder)
+    const ancestors = []
+    let gitRoot
+    for (let depth = 0; depth < 32 && current !== startFolder; depth += 1) {
+      if (!await canAccessProjectFolder(current, botId)) return undefined
+      ancestors.push(current)
+      if (await exists(join(current, '.git'))) {
+        gitRoot = current
+        break
+      }
+      const parent = dirname(current)
+      if (parent === current) break
+      current = parent
+    }
+    if (gitRoot === undefined) return undefined
+    for (const dir of ancestors) {
+      if (await exists(join(dir, 'AGENTS.md'))) return dir
+    }
+    return gitRoot
   }
 
   const hygieneFolderAliases = new Map()
   const hygieneSkippedFolders = new Set()
+  const hygieneBlockedBotFolders = new Map()
   const hygieneWorkDirOf = (bot) => {
     if (typeof bot?.workDir === 'string' && bot.workDir !== '') return bot.workDir
     if (bot?.private === true) return undefined
@@ -961,6 +1006,7 @@ export function install(rt) {
       const raw = hygieneWorkDirOf(bot)
       if (raw === undefined) continue
       if (waitingFor(bot.id).length > 0) continue
+      if ((hygieneBlockedBotFolders.get(`${bot.id}\0${raw}`) ?? 0) > now) continue
       if (checked.has(raw) || hygieneSkippedFolders.has(raw)) continue
       checked.add(raw)
       const lastRaw = lastByFolder[raw]
@@ -988,6 +1034,7 @@ export function install(rt) {
     running = (async () => {
       const store = data()
       if (!active() || stuck !== undefined) return 0
+      const beforeSnapshot = JSON.stringify(store)
       pruneOrphanProposals(store)
       let made = 0
       let succeeded = 0
@@ -1023,11 +1070,22 @@ export function install(rt) {
           if (!active()) break
           const records = read.flatMap(entry => entry.work)
           const ownerSpoke = hasOwnerRecord(records)
-          const signalPassed = settings.requireSignal === false || hasLearningSignal(records)
+          const carryNow = Date.now()
+          const carryEntry = store.signalCarry[botId]
+          const carryWindowMs = Math.max(settings.agentsHygieneIntervalMs || 0, 7 * 24 * 60 * 60_000)
+          const priorSubstantive = carryEntry && typeof carryEntry.at === 'number' && carryNow - carryEntry.at < carryWindowMs
+            ? (Number(carryEntry.count) || 0)
+            : 0
+          const signalPassed = settings.requireSignal === false || hasLearningSignal(records, { priorSubstantive })
           if (!ownerSpoke || !signalPassed) {
+            if (ownerSpoke && settings.requireSignal !== false) {
+              const added = countSubstantiveOwnerTurns(records)
+              if (added > 0) store.signalCarry[botId] = { count: Math.min(2, priorSubstantive + added), at: carryNow }
+            }
             finishPendingBot(botId, read, notedAtStart)
             continue
           }
+          delete store.signalCarry[botId]
           const skipSkill = isLocalAgentBot(bot)
           // Best-effort project folder lookup shared by AGENTS.md queuing and skill
           // deduplication; a folder lookup failure must never block skill review.
@@ -1244,6 +1302,8 @@ export function install(rt) {
             continue
           }
           if (typeof rt.isPrivatePathBlocked === 'function' && await rt.isPrivatePathBlocked(folder, bot.id)) {
+            const cooldown = Math.max(settings.retryMs, settings.intervalMs)
+            hygieneBlockedBotFolders.set(`${bot.id}\0${rawDir}`, now + cooldown)
             continue
           }
           if (checkedFolders.has(folder)) {
@@ -1325,7 +1385,7 @@ export function install(rt) {
         failedRunUntil = 0
       }
       pruneSettled(store)
-      await persist()
+      if (JSON.stringify(store) !== beforeSnapshot) await persist()
       if (allFailed && !stopped) failedRunUntil = Date.now() + settings.retryMs
       return made
     })().finally(() => { running = undefined })
@@ -1509,6 +1569,7 @@ export function install(rt) {
             await persist()
           } else {
             if (current !== undefined) throw new Error(`A skill named ${proposal.name} exists now`)
+            // `teamLearnedMax` caps automatic skill creation; manual re-attachment in Capabilities UI remains user-controlled.
             if (settings.teamLearnedMax > 0 && teamLearnedCountOf(skillsOf()) >= settings.teamLearnedMax) {
               throw new Error(`The team already keeps ${settings.teamLearnedMax} learned skills; retire or remove one before approving another`)
             }

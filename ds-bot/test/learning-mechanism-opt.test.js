@@ -953,3 +953,93 @@ test('pending AGENTS.md edits respect private folder authorization, default team
   assert.equal(proposals.length, 1)
   assert.equal(proposals[0].folder, realpathSync(teamWs))
 })
+
+test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and multilingual rules pass signal gate, and privacy-blocked hygiene backs off without rewriting state', async (t) => {
+  // 1. Multilingual explicit rule detection (Japanese, Korean, German, French, Spanish).
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: 今後は必ずテストを実行してください。' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: Bitte immer zuerst Lint ausführen.' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: 항상 배포 전에 체크리스트를 확인해.' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: Toujours lancer les tests avant de pousser.' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: Siempre ejecuta las pruebas antes de subir.' }]), true)
+
+  // 2. Git subdirectory session resolves enclosing .git root AGENTS.md for both Phase 2 and Phase 3.
+  const gitRoot = projectFolder(t, { agents: '# Root Repo\n- ROOT_GIT_RULE_VISIBLE\n' })
+  const subDir = join(gitRoot, 'packages', 'sub')
+  mkdirSync(subDir, { recursive: true })
+  const envSub = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always verify root workspace rules from packages/sub.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: [noneReply, noneReply],
+  })
+  t.after(() => envSub.stop())
+  envSub.rt.readSessionFolder = async sid => (sid === 'b2' ? subDir : undefined)
+  await envSub.call('state')
+  await finishTurn(envSub.ctx, 'b2')
+  await envSub.rt.learningRun()
+  assert.equal(envSub.requests.length, 2, 'subdir session must trigger both root AGENTS.md review and skill review')
+  assert.match(envSub.requests[0].messages[0].content[0].text, /ROOT_GIT_RULE_VISIBLE/)
+  assert.match(envSub.requests[1].messages[0].content[0].text, /ROOT_GIT_RULE_VISIBLE/)
+
+  // 3. Three substantive owner turns spread across 3 separate idle passes accumulate via signalCarry
+  // and trigger learning on the 3rd pass instead of being discarded forever.
+  const histCarry = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Let us inspect the deployment manifest layout carefully for staging.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Checked.' }] } } } },
+    ],
+  }
+  const envCarry = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: histCarry,
+    replies: [noneReply],
+  })
+  t.after(() => envCarry.stop())
+  await envCarry.call('state')
+  await finishTurn(envCarry.ctx, 'b2')
+  await envCarry.rt.learningRun()
+  assert.equal(envCarry.requests.length, 0, 'pass 1 (1 substantive turn) must skip LLM and carry count=1')
+  assert.equal(envCarry.learningState().signalCarry.b2.count, 1)
+
+  histCarry.b2.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Compare the environment variables between canary and production clusters.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Compared.' }] } } } },
+  )
+  await finishTurn(envCarry.ctx, 'b2')
+  await envCarry.rt.learningRun()
+  assert.equal(envCarry.requests.length, 0, 'pass 2 (2 cumulative substantive turns) must skip LLM and carry count=2')
+  assert.equal(envCarry.learningState().signalCarry.b2.count, 2)
+
+  histCarry.b2.push(
+    { event: { seq: 14, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Verify the rollback checklist steps against the release artifact directory.' }] } } },
+    { event: { seq: 15, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Verified.' }] } } } },
+  )
+  await finishTurn(envCarry.ctx, 'b2')
+  await envCarry.rt.learningRun()
+  assert.equal(envCarry.requests.length, 1, 'pass 3 (3rd cumulative substantive turn across passes) must pass signal gate')
+  assert.equal(envCarry.learningState().signalCarry?.b2, undefined, 'signalCarry must clear after firing')
+
+  // 4. Privacy-blocked hygiene folder backs off so learningDue() flips false and no-op pass does not rewrite state.json.
+  const blockedFolder = projectFolder(t, { agents: '# Private\n- Dead `scripts/gone.mjs` on 2024-01-01.\n' })
+  const seedBlocked = JSON.parse(JSON.stringify(TEAM))
+  seedBlocked.bots.b2.workDir = blockedFolder
+  const envBlocked = start({
+    seed: seedBlocked,
+    replies: [noneReply],
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000, retryMs: 60_000, intervalMs: 60_000 } },
+  })
+  t.after(() => envBlocked.stop())
+  envBlocked.rt.isPrivatePathBlocked = async () => true
+  await envBlocked.call('state')
+  assert.equal(envBlocked.rt.learningDue(), true)
+  const statePath = join(envBlocked.home, 'learning', 'state.json')
+  const existedBefore = existsSync(statePath)
+  await envBlocked.rt.learningRun()
+  assert.equal(envBlocked.requests.length, 0)
+  assert.equal(envBlocked.rt.learningDue(), false, 'privacy-blocked hygiene folder must back off instead of spinning every tick')
+  assert.equal(existsSync(statePath), existedBefore, 'no-op hygiene pass must not rewrite state.json')
+})
