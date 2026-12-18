@@ -28,6 +28,20 @@ export function groupBlockSession(rooms, botId, blocked) {
   return blocked.sessionId === undefined || blocked.sessionId === current ? current : undefined
 }
 
+export function pendingPartSwitchSession(switching, rooms, botId, blocked) {
+  if (blocked?.code !== 'PART_SWITCH_FAILED') return undefined
+  if (typeof blocked.roomId !== 'string' || blocked.roomId === '') return undefined
+  const room = own(rooms, blocked.roomId)
+  if (!Array.isArray(room?.members) || !room.members.includes(botId)) return undefined
+  if (switching == null || typeof switching !== 'object' || Array.isArray(switching)) return undefined
+  for (const [sid, entry] of Object.entries(switching)) {
+    if (entry != null && entry.archiveOnly !== true && entry.orphanOnly !== true && entry.botId === botId && entry.roomId === blocked.roomId) {
+      return sid
+    }
+  }
+  return undefined
+}
+
 // Safe, collision-free filename for an externalized segment handover note under
 // `<home>/segment-notes/`. Pure lowercase ASCII ids (not Windows reserved device names)
 // stay readable; anything else (uppercase on case-insensitive macOS/Windows, separators,
@@ -614,9 +628,18 @@ export function install(rt) {
     // Migrate legacy `state.browser.active` if present and no slot value is saved yet.
     if (!state.plugins.slots.browser && typeof state.browser?.active === 'string' && state.browser.active.trim()) {
       const legacyActive = state.browser.active.trim()
-      state.plugins.slots.browser = ['readonly', 'refs', 'script', 'task'].includes(legacyActive)
-        ? `builtin:${legacyActive}`
-        : legacyActive
+      state.plugins.slots.browser = ['refs', 'script', 'task', 'bot-browser'].includes(legacyActive)
+        ? 'builtin:bot-browser'
+        : legacyActive === 'readonly'
+          ? 'builtin:readonly'
+          : legacyActive
+      migrated = true
+    }
+    // Normalize retired Playwright built-in slot IDs to unified `builtin:bot-browser`.
+    if (typeof state.plugins.slots.browser === 'string'
+      && ['builtin:refs', 'builtin:script', 'builtin:task'].includes(state.plugins.slots.browser.trim())) {
+      state.plugins.slots.browser = 'builtin:bot-browser'
+      migrated = true
     }
     if (state.capabilities === null || typeof state.capabilities !== 'object' || Array.isArray(state.capabilities)) {
       state.capabilities = { items: {} }
@@ -709,6 +732,14 @@ export function install(rt) {
       if (blocked?.roomId === undefined) continue
       const current = groupBlockSession(state.rooms, bot.id, blocked)
       if (current === undefined) {
+        if (pendingPartSwitchSession(state.switching, state.rooms, bot.id, blocked) !== undefined) {
+          if (blocked.sessionId !== undefined) {
+            const { sessionId: _retired, ...rest } = blocked
+            bot.blocked = rest
+            migrated = true
+          }
+          continue
+        }
         delete bot.blocked
         migrated = true
       } else if (blocked.sessionId === undefined) {

@@ -46,8 +46,10 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.pull-number != ''
     runs-on: ubuntu-latest
+    # Own lane: comment and body-edit runs share pr-triage-labels-<pr> and would
+    # cancel a pending relay write, and no later event re-evaluates a fork review.
     concurrency:
-      group: pr-triage-labels-${{ needs.resolve.outputs.pull-number }}
+      group: pr-triage-fork-apply-${{ needs.resolve.outputs.pull-number }}
       cancel-in-progress: false
     permissions:
       contents: read

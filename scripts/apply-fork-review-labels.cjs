@@ -87,37 +87,49 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   const { pr, review, submittedAt } = candidate;
   const headSha = pr.head.sha;
   const issueParams = { ...context.repo, issue_number: pullNumber, per_page: 100 };
-  const [reviews, comments, timeline] = await Promise.all([
-    github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pullNumber, per_page: 100 }),
-    github.paginate(github.rest.issues.listComments, issueParams),
-    github.paginate(github.rest.issues.listEventsForTimeline, issueParams),
-  ]);
+  const listReviews = () => github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pullNumber, per_page: 100 });
+  const listComments = () => github.paginate(github.rest.issues.listComments, issueParams);
+  const listTimeline = () => github.paginate(github.rest.issues.listEventsForTimeline, issueParams);
 
   // A delayed relay must not overwrite newer verdicts or manual decisions.
-  if (timeline.some((event) => {
-    if (!(Date.parse(event.created_at) >= submittedAt)) return false;
-    if (event.event === 'base_ref_changed') return true;
-    return (event.event === 'labeled' || event.event === 'unlabeled') &&
-      event.actor?.type === 'User' && REVIEW_STATUS_LABELS.includes(event.label?.name);
-  })) return;
-  if (reviews.some((other) => {
-    const time = Date.parse(other.submitted_at);
-    if (!(time > submittedAt || (time === submittedAt && other.id > review.id))) return false;
-    // A later inline-thread reply is COMMENTED with an empty body and no Review:
-    // header. That is not a verdict; only a parsed marker or a native approve /
-    // request-changes submission supersedes the relayed review.
-    if (getReviewMarker(other, headSha)) return true;
-    return other.user?.id === review.user.id &&
-      (other.state === 'APPROVED' || other.state === 'CHANGES_REQUESTED');
-  })) return;
-  if (comments.some((comment) => {
-    if (!(Date.parse(comment.created_at) >= submittedAt)) return false;
-    const parsed = parseTrustedReview(comment);
-    return parsed && matchesReviewHead(parsed, headSha, null);
-  })) return;
+  const isSuperseded = (reviews, comments, timeline) => {
+    if (timeline.some((event) => {
+      if (!(Date.parse(event.created_at) >= submittedAt)) return false;
+      if (event.event === 'base_ref_changed') return true;
+      return (event.event === 'labeled' || event.event === 'unlabeled') &&
+        event.actor?.type === 'User' && REVIEW_STATUS_LABELS.includes(event.label?.name);
+    })) return true;
+    if (reviews.some((other) => {
+      const time = Date.parse(other.submitted_at);
+      if (!(time > submittedAt || (time === submittedAt && other.id > review.id))) return false;
+      // A later inline-thread reply is COMMENTED with an empty body and no Review:
+      // header. That is not a verdict; only a parsed marker or a native approve /
+      // request-changes submission supersedes the relayed review.
+      if (getReviewMarker(other, headSha)) return true;
+      return other.user?.id === review.user.id &&
+        (other.state === 'APPROVED' || other.state === 'CHANGES_REQUESTED');
+    })) return true;
+    if (comments.some((comment) => {
+      if (!(Date.parse(comment.created_at) >= submittedAt)) return false;
+      const parsed = parseTrustedReview(comment);
+      return parsed && matchesReviewHead(parsed, headSha, null);
+    })) return true;
+    return false;
+  };
+
+  const [reviews, comments, timeline] = await Promise.all([listReviews(), listComments(), listTimeline()]);
+  if (isSuperseded(reviews, comments, timeline)) return;
 
   const liveCandidate = await getForkReview({ github, context, run, pullNumber, reviewId });
   if (!liveCandidate || liveCandidate.pr.base.ref !== pr.base.ref) return;
+
+  // A retarget or manual label change can land while the live review is re-fetched;
+  // re-read right before writing so the relay never applies a stale verdict.
+  const [latestReviews, latestComments, latestTimeline] = await Promise.all([
+    listReviews(), listComments(), listTimeline(),
+  ]);
+  if (isSuperseded(latestReviews, latestComments, latestTimeline)) return;
+
   const { syncReviewLabels } = createLabelWriter({ github, core });
   const { owner, repo } = context.repo;
   await syncReviewLabels(owner, repo, pullNumber, liveCandidate.marker);
