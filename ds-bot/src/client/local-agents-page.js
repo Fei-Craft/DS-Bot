@@ -470,10 +470,10 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     return groups
       .map(group => ({
         ...group,
-        accounts: group.accounts.filter(account => matchesAccountQuery(group, account, queryTokens)),
+        accounts: group.accounts.filter(account => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens)),
       }))
       .filter(group => group.accounts.length > 0)
-  }, [groups, queryTokens])
+  }, [groups, queryTokens, loginOpenRoutes])
 
   // Prefetch quotas for every signed-in enabled quota-capable account as soon as
   // Settings → Models → Local agents loads.

@@ -93701,9 +93701,9 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     if (queryTokens.length === 0) return groups;
     return groups.map((group) => ({
       ...group,
-      accounts: group.accounts.filter((account) => matchesAccountQuery(group, account, queryTokens))
+      accounts: group.accounts.filter((account) => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens))
     })).filter((group) => group.accounts.length > 0);
-  }, [groups, queryTokens]);
+  }, [groups, queryTokens, loginOpenRoutes]);
   const { quotaRoutes, initialQuotas } = (0, import_react87.useMemo)(() => {
     const routes = [];
     const initial = {};

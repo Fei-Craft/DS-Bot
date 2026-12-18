@@ -16,6 +16,7 @@ function makeHost(t, {
   state: initialState,
   home: existingHome,
   onSave,
+  selfOf: customSelfOf,
 } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'dsb-la-t3-'))
   if (!existingHome) t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -54,7 +55,7 @@ function makeHost(t, {
     catalog: async () => {},
     botOf: id => rt.state.bots[id],
     roomOf: id => rt.state.rooms[id],
-    selfOf: () => undefined,
+    selfOf: customSelfOf ?? (() => undefined),
     warn: () => {},
   }
   install(rt, {
@@ -405,4 +406,136 @@ test('local-agent-account-refresh aborts stale probeSignIns so an older probe ca
   await slowAccounts
   const after = await rt.localAgentsEndpoint('local-agents', {})
   assert.equal(after.detected.find(d => d.route === 'local-codex-cli').signedIn, true)
+})
+
+test('renaming a global account waits on the route gate instead of falsely reporting LOCAL_AGENT_QUOTA', async (t) => {
+  let holdSave = false
+  let releaseSave
+  const { rt, getAdapter } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => {
+      if (!holdSave) return
+      holdSave = false
+      await new Promise(resolve => { releaseSave = resolve })
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const adapter = getAdapter()
+  let spawnCount = 0
+  adapter.deps.spawnEngine = (_kind, route) => {
+    spawnCount += 1
+    return {
+      route,
+      async open() {
+        const queue = []
+        let waiter
+        return {
+          acpSessionId: 'fake-cli-1',
+          dead: false,
+          push(ev) {
+            if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+            else queue.push(ev)
+          },
+          next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+        }
+      },
+      async prompt(sess) {
+        sess.push({ type: 'text', text: 'ok-after-gate' })
+        sess.push({ type: 'done' })
+      },
+      async closeSession(sess) { sess.dead = true },
+      async close() {},
+      forget() {},
+      abortSession() {},
+    }
+  }
+  assert.equal(adapter.deps.resolveQuotaRoute('local-codex-cli').route, 'local-codex-cli')
+
+  // Start alias rename and pause inside rt.save() while route gate is held.
+  holdSave = true
+  const renamePromise = rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', name: 'Renamed' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(adapter.hasRouteGate('local-codex-cli'), true, 'rename holds the route gate during save')
+
+  // Start ask() while gated: it must wait for the gate instead of immediately throwing LOCAL_AGENT_QUOTA.
+  let settledEarly = false
+  const askPromise = rt.localAgentAsk('s-gate', { route: 'local-codex-cli', model: 'default', prompt: 'hi' })
+    .finally(() => { settledEarly = true })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(settledEarly, false, 'ask() waits for the config gate rather than failing immediately with LOCAL_AGENT_QUOTA')
+  assert.equal(spawnCount, 0, 'engine does not spawn while route gate is held')
+
+  releaseSave()
+  await renamePromise
+  const answer = await askPromise
+  assert.equal(answer, 'ok-after-gate', 'ask() succeeds cleanly once alias rename finishes')
+})
+
+test('disabling a Bot bound account blocks implicit ask() and native fork even after failover to a sibling', async (t) => {
+  const sessionOwners = new Map([['s-failover', 'b1']])
+  const { rt } = makeHost(t, { selfOf: sid => sessionOwners.get(sid) })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+
+  // Bot b1 is bound to global Codex, but its session failed over to @work.
+  rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default' }
+  rt.state.localAgents.sessions['s-failover'] = { route: work.route, cliSessionId: 'cli-work-1', cwd: '/tmp' }
+
+  // Disable bound account A; sibling B remains enabled.
+  await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+
+  // Implicit ask(sessionId) must refuse because bound account A is disabled.
+  await assert.rejects(
+    rt.localAgentAsk('s-failover', { prompt: 'summarize' }),
+    err => err?.code === 'LOCAL_AGENT_MISSING' && /disabled/i.test(err.message),
+  )
+  // Native fork must return undefined (refusing to fork B's thread under disabled bound account A).
+  const forked = await rt.forkLocalAgentSession('s-failover', 's-child', { cwd: '/tmp' })
+  assert.equal(forked, undefined)
+})
+
+test('new profile is not registered before save succeeds, and failed save leaves no route or probe behind', async (t) => {
+  let holdSave = false
+  let releaseSave
+  const { rt, registered, failNextSave } = makeHost(t, {
+    onSave: async () => {
+      if (!holdSave) return
+      holdSave = false
+      await new Promise(resolve => { releaseSave = resolve })
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  holdSave = true
+  failNextSave()
+  const addPromise = rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Ephemeral' })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  // While save is pending (even after a concurrent refresh/scan), route must NOT be registered.
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(registered.has('local-codex-cli@ephemeral'), false, 'unpersisted profile is never published before save succeeds')
+
+  releaseSave()
+  await assert.rejects(addPromise, /disk full/)
+  assert.equal(registered.has('local-codex-cli@ephemeral'), false)
+  assert.equal(rt.state.localAgents.profiles.some(p => p.id === 'ephemeral'), false)
+})
+
+test('re-enabling clears LOCAL_AGENT_MISSING block for that route, and disabled bound routes skip askModels and quota probes', async (t) => {
+  const { rt, getAdapter } = makeHost(t)
+  await rt.localAgentsEndpoint('local-agents', {})
+  rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default' }
+
+  await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  const adapter = getAdapter()
+  const models = await adapter.askModels('local-codex-cli')
+  assert.deepEqual(models, [], 'disabled bound account must not launch CLI for model discovery')
+
+  const quota = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli' })
+  assert.equal(quota.status, 'unsupported')
+
+  // Simulate Bot blocked with LOCAL_AGENT_MISSING due to being disabled; re-enabling clears it.
+  rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_MISSING', provider: 'local-codex-cli' }
+  await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
+  assert.equal(rt.state.bots.b1.blocked, undefined, 're-enabling clears the disabled block on that route')
 })

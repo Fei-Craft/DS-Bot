@@ -1251,3 +1251,68 @@ test('mergeLocalAgents omits disabled routes from rosterModels fallback unless c
   const forBoundBot = mergeLocalAgents([{ route: 'local-codex-cli', name: 'Codex CLI' }], rosterModels, 'local-codex-cli@work', disabled)
   assert.deepEqual(forBoundBot.map(a => a.route), ['local-codex-cli', 'local-codex-cli@work'], 'currently bound Bot still sees its own disabled route')
 })
+
+test('filtering by a non-matching query keeps an account row with an open LoginPanel mounted and never cancels sign-in', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: false, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'staging', baseRoute: 'local-codex-cli', route: 'local-codex-cli@staging', name: 'Staging', displayName: 'Codex CLI (Staging)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/staging' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+    { id: 'qa', baseRoute: 'local-codex-cli', route: 'local-codex-cli@qa', name: 'QA', displayName: 'Codex CLI (QA)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/qa' },
+  ]
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: p.signedIn ? 'signed-in' : 'signed-out', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'KEEP-1111', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open LoginPanel on the unsigned Work row.
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush(8)
+  tree = render()
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel is open')
+
+  // Now filter by a query that does NOT match "Work" ("Staging").
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  search.props.onChange({ target: { value: 'Staging' } })
+  tree = render()
+  await flush(6)
+  tree = render()
+
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'active login panel stays mounted despite non-matching search query')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-cancel').length, 0, 'filtering must never silently cancel an active login')
+  harness.unmount()
+})
