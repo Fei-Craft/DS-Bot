@@ -172,13 +172,3 @@ export function OverviewIcon() {
     h('rect', { x: 3, y: 3, width: 6, height: 6, rx: 1.8 }), h('rect', { x: 11, y: 3, width: 6, height: 6, rx: 1.8 }),
     h('rect', { x: 3, y: 11, width: 6, height: 6, rx: 1.8 }), h('rect', { x: 11, y: 11, width: 6, height: 6, rx: 1.8 }))
 }
-// Vertical timeline with a side branch that forks out and merges back: Thread map Side App.
-export function ThreadMapIcon() {
-  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.55, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-    h('circle', { cx: 6, cy: 4.5, r: 2 }),
-    h('circle', { cx: 6, cy: 15.5, r: 2 }),
-    h('circle', { cx: 14, cy: 10, r: 2 }),
-    h('path', { d: 'M6 6.5v7' }),
-    h('path', { d: 'M6 7c0 2.1 2.2 3 6 3' }),
-    h('path', { d: 'M12 10c-3.8 0-6 .9-6 3' }))
-}

@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
 import type { TeamState } from '../connection.ts'
 import { pendingCountOf } from '../nav/pending.ts'
+import { createStreamingStore } from '../screens/chat/streaming-store.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
@@ -201,6 +202,43 @@ test('useTeamLink forwards hello and replay events to chat feed listeners in ord
   link.emit('stream', { phase: 'start', sessionId: 's1', attemptId: 'a1' })
   link.emit('stream', { text: 'Replay', sessionId: 's1', attemptId: 'a1' })
   assert.deepEqual(events, ['hello', 'stream', 'stream'])
+})
+
+test('a new connection resets the stream before it dispatches the events it buffered', async (t) => {
+  const hellos: ((value: { api: number; capabilities: string[]; boot: string; seq: number }) => void)[] = []
+  const link = mountUseTeamLink({
+    onStateCall: async () => ({ revision: 1, bots: [], rooms: [] }) as TeamState,
+    onHelloCall: () => new Promise(resolve => { hellos.push(resolve) }),
+  })
+  t.after(link.cleanup)
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+  const until = async (ready: () => boolean) => {
+    for (let attempt = 0; attempt < 50 && !ready(); attempt += 1) await settle()
+    assert.equal(ready(), true, 'the link did not reach the expected state')
+  }
+  link.render()
+  await until(() => hellos.length === 1)
+  const store = createStreamingStore('s1')
+  const seen: string[] = []
+  const off = link.render().onFeed((event: string, data: any) => { seen.push(event); store.feed(event, data) })
+  t.after(off)
+  // The first connection is up: a reply starts, and its `end` is lost with the link.
+  hellos.shift()!({ api: 1, capabilities: [], boot: 'boot-1', seq: 0 })
+  await settle()
+  link.emit('stream', { phase: 'start', sessionId: 's1', attemptId: 'old' })
+  link.emit('stream', { text: '如果想', sessionId: 's1', attemptId: 'old' })
+  assert.equal(store.getSnapshot(), '如果想')
+  link.dropLink()
+  await until(() => hellos.length === 1)
+  // The new connection already carries stream events before its handshake completes.
+  link.emit('stream', { phase: 'start', sessionId: 's1', attemptId: 'new' })
+  link.emit('stream', { text: '接着写', sessionId: 's1', attemptId: 'new' })
+  assert.equal(store.getSnapshot(), '如果想', 'nothing is dispatched before the handshake')
+  hellos.shift()!({ api: 1, capabilities: [], boot: 'boot-2', seq: 0 })
+  await settle()
+  // The reset came first: the new connection's own stream is on screen, the old one is gone.
+  assert.deepEqual(seen.slice(-3), ['hello', 'stream', 'stream'])
+  assert.equal(store.getSnapshot(), '接着写')
 })
 
 test('Android discovers file staging on a legacy host without blocking the handshake', async (t) => {

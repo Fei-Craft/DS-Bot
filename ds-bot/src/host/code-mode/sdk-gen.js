@@ -57,6 +57,9 @@ export const DEFAULT_PROGRAM_TOOLS = new Set([
   'remember',
   'forget',
   'recall',
+  'document_render',
+  'document_convert',
+  'document_recalculate',
   'office_render',
 ])
 
@@ -77,6 +80,7 @@ export const ADAPTED_RETURN_TYPES = {
 const MAIL_DATA_TOOLS = new Set(['mail_read', 'mail_search', 'mail_list'])
 const EXTRA_DATA_TOOLS = new Set([
   'read_browser',
+  'open_browser',
   'read_document',
   'list_connectors',
   'list_capabilities',
@@ -111,7 +115,7 @@ export function isProgramTool(tool, mode = 'script') {
   if (DEFAULT_PROGRAM_TOOLS.has(name)) return true
   if (name.startsWith('mcp__')) return true
   if (name.startsWith('browser_')) return true
-  if (name.startsWith('office_')) return true
+  if (name.startsWith('office_') || name.startsWith('document_')) return true
   if (name.startsWith('computer_')) return true
   if (MAIL_DATA_TOOLS.has(name) || EXTRA_DATA_TOOLS.has(name)) return true
   if (

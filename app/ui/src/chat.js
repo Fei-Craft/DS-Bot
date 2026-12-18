@@ -590,8 +590,10 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       return [...list, entry]
     })
     const targetId = composerSessionId
+    const pendingPlacement = entry.queued ? 'queued'
+      : (runningRef.current && !isRoomRef.current && sendMode === 'steer' ? 'steering' : 'transcript')
     const cancelSent = confirmed() ? undefined
-      : actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time })
+      : actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time, placement: pendingPlacement })
     let staged
     const dispatchSend = async (forceReupload) => {
       if (staged === undefined || forceReupload) {
