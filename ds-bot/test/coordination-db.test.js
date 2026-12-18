@@ -2489,3 +2489,224 @@ test('importLegacyState and addWait remain idempotent after deterministic legacy
   assert.equal(crossWorkSecretRes.imported.waits, 0)
   assert.equal(db2.listWaits({ kind: 'secret', targetId: 'secret:sec_cross_work', status: 'open' }).length, 1)
 })
+
+test('reconcileDeliveryStatus skips scoped notes on plain key ack and watermarks never cross unread scoped notes', (t) => {
+  const { db } = makeDb(t)
+  const fg = db.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg-wm' }).work
+
+  // seq=1 is a group-scoped note parked on fg; seq=2 is a plain DM row sharing the same idempotency key.
+  const scoped = db.receiveMessage({
+    workId: fg.workId,
+    kind: 'note',
+    dedupKey: 'scoped-k1',
+    dshIdempotencyKey: 'shared-dm-key',
+    bodyPreview: 'Group cancellation notice',
+    payload: { renderedText: 'Group cancellation notice', targetSessionId: 'sess-group-1' },
+    wake: false,
+  }).message
+  const plain = db.receiveMessage({
+    workId: fg.workId,
+    kind: 'revise',
+    dedupKey: 'plain-k1',
+    dshIdempotencyKey: 'shared-dm-key',
+    bodyPreview: 'Plain DM follow-up',
+    wake: false,
+  }).message
+  db.recordDirectDeliveryAttempt({ workId: fg.workId, idempotencyKey: 'shared-dm-key', sessionId: 'sess-fg-wm' })
+
+  const recPlain = db.reconcileDeliveryStatus({
+    workId: fg.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'shared-dm-key' },
+  })
+  assert.equal(recPlain.action, 'yielded')
+  assert.equal(db.getWork(fg.workId).status, 'idle')
+  const afterPlain = db.listInbox(fg.workId)
+  assert.equal(afterPlain.find(r => r.seq === scoped.seq).readAt, null, 'plain DM reconcile must not ack scoped note with same key')
+  assert.ok(afterPlain.find(r => r.seq === plain.seq).readAt !== null, 'plain DM row with matching key must be acked')
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, 0, 'contiguous watermark must not cross unread scoped note at seq=1')
+
+  // Wrong explicit targetSessionId must leave the scoped note unread.
+  db.reconcileDeliveryStatus({
+    workId: fg.workId,
+    targetSessionId: 'sess-group-other',
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'shared-dm-key' },
+  })
+  assert.equal(db.listInbox(fg.workId).find(r => r.seq === scoped.seq).readAt, null)
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, 0)
+
+  // Matching explicit targetSessionId acks the scoped note and advances contiguous watermark past seq=2.
+  db.reconcileDeliveryStatus({
+    workId: fg.workId,
+    targetSessionId: 'sess-group-1',
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'shared-dm-key' },
+  })
+  assert.ok(db.listInbox(fg.workId).find(r => r.seq === scoped.seq).readAt !== null)
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, plain.seq)
+
+  // When only a scoped note holds the key, plain reconcile must not mark it read.
+  const scopedOnly = db.receiveMessage({
+    workId: fg.workId,
+    kind: 'note',
+    dedupKey: 'scoped-only-k',
+    dshIdempotencyKey: 'only-scoped-key',
+    bodyPreview: 'Scoped only',
+    payload: { renderedText: 'Scoped only', targetSessionId: 'sess-group-2' },
+    wake: false,
+  }).message
+  db.recordDirectDeliveryAttempt({ workId: fg.workId, idempotencyKey: 'only-scoped-key', sessionId: 'sess-fg-wm' })
+  db.reconcileDeliveryStatus({
+    workId: fg.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'only-scoped-key' },
+  })
+  assert.equal(db.listInbox(fg.workId).find(r => r.seq === scopedOnly.seq).readAt, null)
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, plain.seq)
+
+  // Exact ackInboxSeq, range ackInbox, and dropUnreadInboxSeq must also stay below an earlier unread scoped note.
+  const later1 = db.receiveMessage({
+    workId: fg.workId,
+    kind: 'note',
+    dedupKey: 'later-1',
+    bodyPreview: 'Later note 1',
+    payload: { renderedText: 'Later note 1' },
+    wake: false,
+  }).message
+  db.ackInboxSeq(fg.workId, later1.seq)
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, plain.seq, 'ackInboxSeq on seq > unread scoped note must not cross it')
+
+  const later2 = db.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'later-2',
+    bodyPreview: 'Later req 2',
+    wake: false,
+  }).message
+  db.ackInbox(fg.workId, later2.seq)
+  assert.equal(db.listInbox(fg.workId).find(r => r.seq === scopedOnly.seq).readAt, null)
+  assert.ok(db.listInbox(fg.workId).find(r => r.seq === later2.seq).readAt !== null)
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, plain.seq, 'ackInbox must not advance watermark past unread scoped note')
+
+  // Acking the scoped note unlocks the contiguous watermark through later2.seq.
+  db.ackInboxSeq(fg.workId, scopedOnly.seq)
+  assert.equal(db.getWork(fg.workId).lastConsumedSeq, later2.seq)
+
+  // dropUnreadInboxSeq, yieldWork, and fallback reconcileDeliveryStatus (via lastDeliveredSeq)
+  // must also keep lastConsumedSeq below an earlier unread scoped note.
+  const fgFb = db.ensureForegroundWork({ botId: 'botB', sessionId: 'sess-fg-wm-b' }).work
+  const s1 = db.receiveMessage({
+    workId: fgFb.workId,
+    kind: 'note',
+    dedupKey: 'fb-scoped-1',
+    bodyPreview: 'Scoped 1',
+    payload: { renderedText: 'Scoped 1', targetSessionId: 'sess-group-b' },
+    wake: false,
+  }).message
+  const s2 = db.receiveMessage({
+    workId: fgFb.workId,
+    kind: 'request',
+    dedupKey: 'fb-req-2',
+    bodyPreview: 'Drop me',
+    wake: false,
+  }).message
+  assert.equal(db.dropUnreadInboxSeq(fgFb.workId, s2.seq), true)
+  assert.equal(db.getWork(fgFb.workId).lastConsumedSeq, 0, 'dropUnreadInboxSeq must not cross unread scoped note')
+  const s3 = db.receiveMessage({
+    workId: fgFb.workId,
+    kind: 'result',
+    dedupKey: 'fb-res-3',
+    bodyPreview: 'Batch result',
+    wake: true,
+  }).message
+  const claimFb = db.claimReady({ workId: fgFb.workId })
+  const { deliveryKey } = db.beginDeliveryAttempt({ workId: fgFb.workId, claimToken: claimFb.claimToken, throughSeq: s3.seq, sessionId: 'sess-fg-wm-b' })
+  db.reconcileDeliveryStatus({
+    workId: fgFb.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: deliveryKey },
+  })
+  assert.equal(db.listInbox(fgFb.workId).find(r => r.seq === s1.seq).readAt, null)
+  assert.ok(db.listInbox(fgFb.workId).find(r => r.seq === s3.seq).readAt !== null)
+  assert.equal(db.getWork(fgFb.workId).lastConsumedSeq, 0, 'fallback reconcileDeliveryStatus must not cross unread scoped note')
+  db.ackInboxSeq(fgFb.workId, s1.seq)
+  assert.equal(db.getWork(fgFb.workId).lastConsumedSeq, s3.seq)
+
+  // Without scoped notes, exact ackInboxSeq still advances contiguous watermark normally.
+  const plainWork = db.createWork({ botId: 'botA', kind: 'task', sessionId: 'sess-plain-wm' }).work
+  const r1 = db.receiveMessage({ workId: plainWork.workId, kind: 'note', bodyPreview: 'n1', wake: false }).message
+  const r2 = db.receiveMessage({ workId: plainWork.workId, kind: 'note', bodyPreview: 'n2', wake: false }).message
+  db.ackInboxSeq(plainWork.workId, r2.seq)
+  assert.equal(db.getWork(plainWork.workId).lastConsumedSeq, 0)
+  db.ackInboxSeq(plainWork.workId, r1.seq)
+  assert.equal(db.getWork(plainWork.workId).lastConsumedSeq, r2.seq)
+})
+
+test('listInbox filters by optional kind before ORDER BY and LIMIT', (t) => {
+  const { db } = makeDb(t)
+  const work = db.createWork({ workId: 'w-kind-filter', botId: 'botA', kind: 'task', sessionId: 'sess-kind-filter' }).work
+  db.transaction(() => {
+    for (let i = 0; i < 205; i += 1) {
+      db.receiveMessage({
+        workId: work.workId,
+        kind: 'request',
+        dedupKey: `req-${i}`,
+        bodyPreview: `req ${i}`,
+        wake: false,
+      })
+    }
+    db.receiveMessage({
+      workId: work.workId,
+      kind: 'note',
+      dedupKey: 'note-206',
+      bodyPreview: 'Note behind 205 requests',
+      payload: { renderedText: 'Note behind 205 requests' },
+      wake: false,
+    })
+  })
+  const notes = db.listInbox(work.workId, { unreadOnly: true, kind: 'note' })
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].seq, 206)
+  assert.equal(notes[0].kind, 'note')
+  assert.deepEqual(db.listInbox(work.workId, { unreadOnly: true, kind: 'note', includeNotes: false }), [])
+})
+
+test('recordDirectDeliveryAttempt excludes kind=note rows when stamping waking batch dsh_idempotency_key', (t) => {
+  const { db } = makeDb(t)
+  const work = db.createWork({ workId: 'w-begin-no-notes', botId: 'botA', kind: 'task', sessionId: 'sess-begin-no-notes' }).work
+  const noteA = db.receiveMessage({
+    workId: work.workId,
+    kind: 'note',
+    dedupKey: 'unscoped-note-a',
+    bodyPreview: 'Silent note A without dshIdempotencyKey',
+    payload: { renderedText: 'Silent note A without dshIdempotencyKey' },
+    wake: false,
+  }).message
+  const noteB = db.receiveMessage({
+    workId: work.workId,
+    kind: 'note',
+    dedupKey: 'unscoped-note-b',
+    bodyPreview: 'Silent note B without dshIdempotencyKey',
+    payload: { renderedText: 'Silent note B without dshIdempotencyKey' },
+    wake: false,
+  }).message
+  const wakingReq = db.receiveMessage({
+    workId: work.workId,
+    kind: 'request',
+    dedupKey: 'waking-req-1',
+    bodyPreview: 'Waking request',
+    wake: true,
+  }).message
+
+  assert.equal(noteA.dshIdempotencyKey, null)
+  assert.equal(noteB.dshIdempotencyKey, null)
+  assert.equal(wakingReq.dshIdempotencyKey, null)
+
+  db.recordDirectDeliveryAttempt({
+    workId: work.workId,
+    idempotencyKey: 'wake-batch-key-1',
+    sessionId: 'sess-begin-no-notes',
+    throughSeq: wakingReq.seq,
+  })
+
+  const rows = db.listInbox(work.workId)
+  assert.equal(rows.find(r => r.seq === noteA.seq)?.dshIdempotencyKey, null, 'unscoped note A must NOT receive waking batch dsh_idempotency_key')
+  assert.equal(rows.find(r => r.seq === noteB.seq)?.dshIdempotencyKey, null, 'unscoped note B must NOT receive waking batch dsh_idempotency_key')
+  assert.equal(rows.find(r => r.seq === wakingReq.seq)?.dshIdempotencyKey, 'wake-batch-key-1', 'waking request must still receive waking batch dsh_idempotency_key')
+})

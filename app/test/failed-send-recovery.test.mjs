@@ -12,7 +12,6 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 const stubs = {
   'cells.js': 'export const Bubbles = () => null\nexport const ThinkingRow = () => null\nexport const AgentActivityRow = () => null\nexport const EarlierParts = () => null\nexport const PartLine = () => null\nexport const NewDivider = () => null\nexport const unseenSince = () => false\nexport const ChatRows = (props) => ({ type: "chat-rows", props: { ...props, children: [] } })\nexport const Shimmer = () => null\nexport const Elapsed = () => null\nexport const workPhrase = () => ""\nexport const ToolCell = () => null\nexport const isBotTool = () => false\n',
@@ -40,6 +39,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
@@ -48,7 +48,6 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'stub' }
@@ -4461,6 +4460,7 @@ test('PR #3128 R61 P2-2: todo-island-lazy isolates chunk load failure in local c
     bundle: true,
     format: 'cjs',
     platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
     write: false,
     logLevel: 'silent',
     external: ['react', 'react-dom'],
@@ -4469,7 +4469,6 @@ test('PR #3128 R61 P2-2: todo-island-lazy isolates chunk load failure in local c
       setup(bundler) {
         bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
         bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-        bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
         bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
           const name = args.path.split('/').pop()
           return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'stub' }
@@ -4583,6 +4582,7 @@ test('PR #3128 R62 P2-2: delivered-image-lazy preserves original file card (Open
     bundle: true,
     format: 'cjs',
     platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
     write: false,
     logLevel: 'silent',
     external: ['react', 'react-dom'],
@@ -4591,7 +4591,6 @@ test('PR #3128 R62 P2-2: delivered-image-lazy preserves original file card (Open
       setup(bundler) {
         bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
         bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-        bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
         bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
           const name = args.path.split('/').pop()
           return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'stub' }

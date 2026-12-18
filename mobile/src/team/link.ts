@@ -465,6 +465,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         const { sameBoot, since } = noticeCursor.connect(helloResult)
         handshakeReady = true
+        // A new connection carries no stream state, and the phone link only forwards live
+        // events: an attempt whose `end` was missed while the link was down would stay on
+        // screen for good. Say so before this connection's buffered events are dispatched,
+        // so the reset can never land after the stream events it must not clear.
+        for (const handler of feedHandlers.current) handler('hello', helloResult)
         while (bufferedEvents.length > 0) {
           const queued = bufferedEvents.shift()!
           dispatchEvent(queued.event, queued.data)

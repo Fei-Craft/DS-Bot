@@ -258,22 +258,6 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
-  // --- Event probes, subscriptions & dead-letters ---
-  entry({
-    name: 'events',
-    scope: 'bot-home',
-    kind: 'dir',
-    owner: 'src/host/events/index.js',
-    writeDiscipline: 'dir-entries',
-    writeLeaseRequired: true,
-    recovery: 'Pull probe configs, runtime ETag/cursor snapshots, subscriptions, and dead-letters written via mode 0600 temp+flush+rename under assertTeamWriteLease; runtime cursors rebuild cleanly on next baseline.',
-    rebuildable: false,
-    hideFromBots: true,
-    moveWithData: true,
-    privacyTier: 'private-shared',
-    privacyShared: true,
-  }),
-
   // --- Memory store & write-ahead journal ---
   entry({
     name: 'memory',
@@ -650,6 +634,20 @@ export const STORAGE_MANIFEST = Object.freeze([
 
   // --- Learning, IM, UI panels, assets, spillover & legacy directories ---
   entry({
+    name: 'chat-map',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/privacy.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Legacy pre-plugin Thread Map directory kept fenced from cross-Bot reads and migrated on read by the standalone dsbot-thread-map plugin.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'private-shared',
+    privacyShared: true,
+  }),
+  entry({
     name: 'inflight.json',
     scope: 'bot-home',
     kind: 'file',
@@ -748,20 +746,6 @@ export const STORAGE_MANIFEST = Object.freeze([
     hideFromBots: false,
     moveWithData: true,
     privacyTier: 'bot-region',
-  }),
-  entry({
-    name: 'chat-map',
-    scope: 'bot-home',
-    kind: 'dir',
-    owner: 'src/host/chat-map.js',
-    writeDiscipline: 'dir-entries',
-    writeLeaseRequired: true,
-    recovery: 'Per-conversation Thread Map cache and follow-up to-dos (<scopeId>.json) written atomically; timeline nodes are rebuildable from Session history while manual to-dos persist.',
-    rebuildable: false,
-    hideFromBots: true,
-    moveWithData: true,
-    privacyTier: 'private-shared',
-    privacyShared: true,
   }),
   entry({
     name: 'avatars',

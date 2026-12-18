@@ -28,6 +28,20 @@ export function groupBlockSession(rooms, botId, blocked) {
   return blocked.sessionId === undefined || blocked.sessionId === current ? current : undefined
 }
 
+export function pendingPartSwitchSession(switching, rooms, botId, blocked) {
+  if (blocked?.code !== 'PART_SWITCH_FAILED') return undefined
+  if (typeof blocked.roomId !== 'string' || blocked.roomId === '') return undefined
+  const room = own(rooms, blocked.roomId)
+  if (!Array.isArray(room?.members) || !room.members.includes(botId)) return undefined
+  if (switching == null || typeof switching !== 'object' || Array.isArray(switching)) return undefined
+  for (const [sid, entry] of Object.entries(switching)) {
+    if (entry != null && entry.archiveOnly !== true && entry.orphanOnly !== true && entry.botId === botId && entry.roomId === blocked.roomId) {
+      return sid
+    }
+  }
+  return undefined
+}
+
 // Safe, collision-free filename for an externalized segment handover note under
 // `<home>/segment-notes/`. Pure lowercase ASCII ids (not Windows reserved device names)
 // stay readable; anything else (uppercase on case-insensitive macOS/Windows, separators,
@@ -61,7 +75,7 @@ export function install(rt) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
-  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
+  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
   let loaded = null
   let storeReady = false
   let hadPersistedTeam = false
@@ -709,6 +723,14 @@ export function install(rt) {
       if (blocked?.roomId === undefined) continue
       const current = groupBlockSession(state.rooms, bot.id, blocked)
       if (current === undefined) {
+        if (pendingPartSwitchSession(state.switching, state.rooms, bot.id, blocked) !== undefined) {
+          if (blocked.sessionId !== undefined) {
+            const { sessionId: _retired, ...rest } = blocked
+            bot.blocked = rest
+            migrated = true
+          }
+          continue
+        }
         delete bot.blocked
         migrated = true
       } else if (blocked.sessionId === undefined) {
@@ -874,7 +896,7 @@ export function install(rt) {
         && (origin.mixed === true || (typeof origin.connId === 'string' && typeof origin.chatKey === 'string'))
       if (!validOrigin) delete state.imReplyOrigins[key]
     }
-    for (const key of ['questions', 'views', 'questionBacklog', 'viewBacklog']) {
+    for (const key of ['questions', 'views', 'questionBacklog', 'viewBacklog', 'resolvedViews']) {
       if (!state[key] || typeof state[key] !== 'object' || Array.isArray(state[key])) state[key] = {}
     }
     if (state.closedCards === null || typeof state.closedCards !== 'object' || Array.isArray(state.closedCards)) state.closedCards = {}
@@ -1749,6 +1771,7 @@ export function install(rt) {
     if (state.questionBacklog) delete state.questionBacklog[sessionId]
     if (state.viewBacklog) delete state.viewBacklog[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
+    if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)

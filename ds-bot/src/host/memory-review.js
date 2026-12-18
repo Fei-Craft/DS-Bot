@@ -767,7 +767,11 @@ export function installReview(rt, memory) {
       if (!groupMembersActive(live.id)) pollGroupUntilIdle?.(seen)
       return
     }
-    const room = withKeptLines(joinLogs(seen.room, live), keptLines)
+    rt.ensureRoomLog?.(live)
+    const mergedRoom = withKeptLines(joinLogs(seen.room, live), keptLines)
+    const room = typeof rt.filterGroupLines === 'function'
+      ? { ...mergedRoom, log: rt.filterGroupLines(live.id, mergedRoom.log) }
+      : mergedRoom
     const members = live.members.map(id => rt.botOf(id)).filter(Boolean).map(bot => `${inlineUntrusted(bot.name)}${live.admin === bot.id ? ' (admin)' : ''}`)
     const updated = { ...seen, room }
     await reviewBatch({

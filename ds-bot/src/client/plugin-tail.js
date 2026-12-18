@@ -33,9 +33,15 @@ import { ViewTail } from './widget-cell.js'
  * the conversation tail, reading from `useSessionStatus` with `ctx.use.cards` available
  * so inline-drawn approvals never double-render (and fail open when `callId` is absent).
  */
+const interactionFromEntry = (entry) => entry?.pendingInteraction ?? (entry?.kind ? entry : undefined)
+
 export function InteractionTail({ ctx }) {
-  const raw = ctx.use.sessionStatus(map => map?.get?.(ctx.sessionId)?.pendingInteraction)
-    ?? ctx.pendingInteraction
+  // DSH 0.3.0 moved pending interactions off `uiSession.sessionStatus` onto
+  // `uiSession.pendingInteractions`. Read both unconditionally so hook order stays
+  // stable across 0.2.2 and 0.3.0 hosts.
+  const fromPending = ctx.use.pendingInteractions(map => interactionFromEntry(map?.get?.(ctx.sessionId)))
+  const fromStatus = ctx.use.sessionStatus(map => interactionFromEntry(map?.get?.(ctx.sessionId)))
+  const raw = fromPending ?? fromStatus ?? ctx.pendingInteraction
   const apv = interactionApprovalOf(raw)
   const drawn = ctx.use.cards(state => (apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false))
   const botName = ctx.use.roster(r => (ctx.botId ? (r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? '') : ''))
@@ -157,6 +163,7 @@ export function PluginTail({
   useWork,
   useUi,
   useSessionStatus,
+  usePendingInteractions,
   useSessions,
   pendingInteraction = null,
 }) {
@@ -181,6 +188,7 @@ export function PluginTail({
       useWork,
       useUi,
       useSessionStatus,
+      usePendingInteractions,
       useSessions,
     },
   })

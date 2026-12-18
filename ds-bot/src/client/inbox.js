@@ -4,7 +4,7 @@
 // Each waiting item pairs a quiet attribution eyebrow with the chat's own canonical
 // ViewCard in a single column so the user can triage top-to-bottom with zero nested boxes.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useOptionKeys as useBlueprintOptionKeys } from 'deep-view/react'
+import { useOptionKeys as useBlueprintOptionKeys } from '../deep-view/option-keys.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_TRAIL, Segmented, reducedMotion, spring } from './motion.js'
 import { Collapse } from './ui/popover.js'

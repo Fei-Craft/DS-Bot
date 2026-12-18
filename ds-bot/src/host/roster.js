@@ -277,7 +277,10 @@ export function install(rt) {
         const inventory = await presets.compositionInventory()
         return new Set((Array.isArray(inventory) ? inventory : [])
           .filter(entry => (entry?.rows ?? []).some(row => row?.enabled !== false
-            && (row?.moduleName === '@deepseek-ai/dsh-tool-executor-ptc' || row?.entryId === 'tool-executor-ptc')))
+            && (row?.moduleName === '@deepseek-ai/dsh-tool-registry-ptc'
+              || row?.moduleName === '@deepseek-ai/dsh-tool-executor-ptc'
+              || row?.entryId === 'tool-registry-ptc'
+              || row?.entryId === 'tool-executor-ptc')))
           .map(entry => entry.id))
       } catch {
         // The id-shape fallback below still keeps the deterministic order.
@@ -560,6 +563,7 @@ export function install(rt) {
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
   const deletingRooms = new Set()
   const botDeleteHooks = []
+  const roomDeleteHooks = []
   const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
@@ -1811,6 +1815,7 @@ export function install(rt) {
       state.questionBacklog,
       state.views,
       state.viewBacklog,
+      state.resolvedViews,
       state.closedCards,
       state.closedCardSeqs,
       state.exchangeTurns,
@@ -1959,7 +1964,7 @@ export function install(rt) {
       }
       rt.roomInbox.delete(room.id)
       rt.dropGroupLines(room.id)
-      noteCleanups.push(rt.chatMapDropScope?.(room.id))
+      for (const entry of [...roomDeleteHooks]) noteCleanups.push(Promise.resolve().then(() => entry.hook(room.id)))
       await Promise.allSettled(noteCleanups)
       await rt.purgeRemovedRoomTombstones?.().catch(error => rt.warn('ds-bot: could not purge room vault history: %s', error?.code ?? error?.name))
       await rt.archiveGroupMemory(roomForMemory)
@@ -2096,7 +2101,7 @@ export function install(rt) {
     try {
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
-      for (const hook of botDeleteHooks) await hook(id)
+      for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
       await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot' })
@@ -2135,6 +2140,7 @@ export function install(rt) {
           if (state.questionBacklog) delete state.questionBacklog[part]
           if (state.viewBacklog) delete state.viewBacklog[part]
           if (state.views !== undefined) delete state.views[part]
+          if (state.resolvedViews !== undefined) delete state.resolvedViews[part]
           if (state.closedCards !== undefined) delete state.closedCards[part]
           if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[part]
           delete state.exchangeTurns[part]
@@ -2248,11 +2254,32 @@ export function install(rt) {
     agentPresetCatalog,
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
-    onBotDelete: hook => { botDeleteHooks.unshift(hook) },
+    onBotDelete: (hook) => {
+      const entry = { hook }
+      botDeleteHooks.unshift(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botDeleteHooks.indexOf(entry)
+        if (idx >= 0) botDeleteHooks.splice(idx, 1)
+      }
+    },
+    onRoomDelete: (hook) => {
+      const entry = { hook }
+      roomDeleteHooks.unshift(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = roomDeleteHooks.indexOf(entry)
+        if (idx >= 0) roomDeleteHooks.splice(idx, 1)
+      }
+    },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection,
-    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingRooms,
+    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })

@@ -25,9 +25,39 @@ const DEFAULT_RESULT_FALLBACK_MS = 60_000
 // responds, and without a deadline team tools would look "reconnecting" for the
 // rest of the session.
 const DEFAULT_MCP_RECONNECT_TIMEOUT_MS = 10_000
+const DEFAULT_CANCEL_ACK_TIMEOUT_MS = 3_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
+const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
+const POST_KILL_CLOSE_MS = 250
+
+function closeClaudeChild(child) {
+  if (child === undefined || child === null) return undefined
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  terminateChild(child)
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return undefined
+  return new Promise((resolve) => {
+    let settled = false
+    let timer
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.off?.('exit', finish)
+      child.off?.('close', finish)
+      child.off?.('error', finish)
+      resolve()
+    }
+    child.once('exit', finish)
+    child.once('close', finish)
+    child.once('error', finish)
+    timer = setTimeout(finish, DEFAULT_FORCE_KILL_AFTER_MS + POST_KILL_CLOSE_MS)
+    timer.unref?.()
+    if (child.exitCode != null || child.signalCode != null) finish()
+  })
+}
 
 export class ClaudeEngine {
   constructor(route, engine, {
@@ -37,6 +67,7 @@ export class ClaudeEngine {
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
     mcpReconnectTimeoutMs = DEFAULT_MCP_RECONNECT_TIMEOUT_MS,
+    cancelAckTimeoutMs = DEFAULT_CANCEL_ACK_TIMEOUT_MS,
   } = {}) {
     this.route = route
     this.engine = engine
@@ -46,6 +77,7 @@ export class ClaudeEngine {
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
     this.mcpReconnectTimeoutMs = mcpReconnectTimeoutMs
+    this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.noPromptFile = false
     this.noPartialMessages = false
     this.noHookEvents = false
@@ -53,21 +85,30 @@ export class ClaudeEngine {
     this.noDisallowedTools = false
     this.forkSupported = undefined
     this.sessions = new Map()
+    this.closingChildren = new Set()
+  }
+
+  trackClosing(promise) {
+    if (promise === undefined || promise === null) return undefined
+    const tracked = Promise.resolve(promise).catch(() => {})
+    this.closingChildren.add(tracked)
+    tracked.finally(() => { this.closingChildren.delete(tracked) })
+    return tracked
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
-    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs })
+    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs, env })
   }
 
-  prompt(session, blocks) {
-    return session.prompt(blocks)
+  prompt(session, blocks, options) {
+    return session.prompt(blocks, options)
   }
 
   canSteer(session) {
@@ -112,9 +153,13 @@ export class ClaudeEngine {
 
   // The adapter stopped reading this session. A process takes its model and tool
   // server when it starts, so it leaves too; a later open resumes the CLI session.
-  forget(dshSessionId) {
-    this.sessions.get(dshSessionId)?.kill()
+  forget(dshSessionId, { expectedSession } = {}) {
+    const current = this.sessions.get(dshSessionId)
+    if (expectedSession !== undefined && current !== expectedSession) {
+      return expectedSession.kill?.()
+    }
     this.sessions.delete(dshSessionId)
+    return current?.kill()
   }
 
   async listModels() {
@@ -124,6 +169,11 @@ export class ClaudeEngine {
   async close() {
     for (const session of this.sessions.values()) session.kill()
     this.sessions.clear()
+    while (this.closingChildren.size > 0) {
+      const batch = [...this.closingChildren]
+      await Promise.allSettled(batch)
+      if (batch.every(entry => this.closingChildren.has(entry))) break
+    }
   }
 }
 
@@ -134,8 +184,11 @@ class ClaudeSession {
     this.events = []
     this.waiters = []
     this.dead = false
+    this.deadDuringCancel = false
     this.retired = false
     this.pendingPrompts = 0
+    this.cancelledPrompts = 0
+    this.pendingCancel = undefined
     this.settledTurn = false
     this.idWaiters = []
     this.turnCalls = new Set()
@@ -167,10 +220,13 @@ class ClaudeSession {
   }
 
   write(message) {
-    try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch { this.dead = true }
+    try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch {
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
+      this.dead = true
+    }
   }
 
-  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     if (this.child !== undefined) return this
     let bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
     if (bin instanceof Promise) {
@@ -266,7 +322,8 @@ class ClaudeSession {
     this.cwd = resumeId === undefined ? cwd : undefined
     let child
     try {
-      const specEnv = cleanEnv(this.engine.engine.env ?? this.engine.env ?? {})
+      const baseEnv = this.engine.engine.env ?? this.engine.env ?? {}
+      const specEnv = cleanEnv(env !== undefined && env !== null ? { ...baseEnv, ...env } : baseEnv)
       child = this.child = spawnAgent(bin, args, {
         // Team tools ride a loopback HTTP MCP server. Bun-backed claude.exe
         // routes even 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY unless loopback
@@ -335,8 +392,11 @@ class ClaudeSession {
       detectStderrFlags()
       this.cancelResultTimer()
       this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
       const failure = fail(`${this.engine.engine.name} stopped reading input: ${error.message}`)
+      if (this.deadDuringCancel) failure.cancelRecovery = true
       this.rejectStart?.(failure)
       this.rejectStart = undefined
       this.emit({ type: 'error', error: failure })
@@ -345,9 +405,12 @@ class ClaudeSession {
       if (this.retired) return
       this.cancelResultTimer()
       this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
       this.cleanupSystemFile()
       const failure = fail(`${this.engine.engine.name} could not start: ${error.message}`)
+      if (this.deadDuringCancel) failure.cancelRecovery = true
       this.rejectStart?.(failure)
       this.rejectStart = undefined
       this.emit({ type: 'error', error: failure })
@@ -356,7 +419,9 @@ class ClaudeSession {
       detectStderrFlags()
       this.cancelResultTimer()
       this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
     })
     // Wait for `close` (after stdout/stderr drain) before deciding whether to
     // synthesize completion or fail, so a buffered `result` line is never raced.
@@ -364,7 +429,9 @@ class ClaudeSession {
       detectStderrFlags()
       this.cancelResultTimer()
       this.clearMcpReconnect()
+      if (this.cancelledPrompts > 0) this.deadDuringCancel = true
       this.dead = true
+      this.settleCancel({ reset: true })
       this.cleanupSystemFile()
       if (this.retired || (this.pendingPrompts === 0 && this.settledTurn)) {
         for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
@@ -378,7 +445,9 @@ class ClaudeSession {
       for (const resolve of this.idWaiters.splice(0)) resolve(undefined)
       this.pendingPrompts = 0
       this.running = false
-      this.emit({ type: 'error', error: fail(`${this.engine.engine.name} exited ${signal === null ? `with code ${code}` : `on ${signal}`}`) })
+      const failure = fail(`${this.engine.engine.name} exited ${signal === null ? `with code ${code}` : `on ${signal}`}`)
+      if (this.deadDuringCancel) failure.cancelRecovery = true
+      this.emit({ type: 'error', error: failure })
     })
     // The CLI sends `system/init` only once the first message arrives on stdin,
     // and this engine writes that message after start resolves: waiting for init
@@ -427,7 +496,7 @@ class ClaudeSession {
         }
         break
       case 'stream_event': {
-        if (event.parent_tool_use_id != null) break
+        if (event.parent_tool_use_id != null || this.cancelledPrompts > 0) break
         const wasRetrying = this.retryingApi
         this.retryingApi = false
         if (wasRetrying && !this.engine.toolRunning(this)) this.emit({ type: 'idle' })
@@ -487,6 +556,7 @@ class ClaudeSession {
           }
           if (typeof event.message?.stop_reason === 'string') this.messageStopReason = event.message.stop_reason
         }
+        if (this.cancelledPrompts > 0) break
         if (usage !== undefined && topLevel) {
           if (typeof event.message?.id === 'string' && event.message.id !== '') this.turnCalls.add(event.message.id)
           this.recordTurnUsage(usage)
@@ -530,7 +600,7 @@ class ClaudeSession {
         }
         // Once the last open tool completes, restore the normal idle window and
         // clear any stale tool indicator (same as AcpEngine on terminal tool_call_update).
-        if (sawToolResult && hadOpenTool && !this.engine.toolRunning(this)) {
+        if (sawToolResult && hadOpenTool && this.cancelledPrompts === 0 && !this.engine.toolRunning(this)) {
           this.emit({ type: 'idle' })
         }
         break
@@ -556,6 +626,17 @@ class ClaudeSession {
                     ? 'AskUserQuestion is unavailable in headless mode. Use the ask_user tool (mcp__dsbot__ask_user) if available, or ask the user directly in plain text.'
                     : 'AskUserQuestion is unavailable in headless mode. Ask the user directly in plain text.',
                 },
+              },
+            })
+            break
+          }
+          if (this.cancelledPrompts > 0) {
+            this.write({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: requestId,
+                response: { behavior: 'deny', message: 'The turn was interrupted.' },
               },
             })
             break
@@ -589,6 +670,18 @@ class ClaudeSession {
       case 'result':
         this.cancelResultTimer()
         if (this.pendingPrompts === 0) break
+        if (this.cancelledPrompts > 0) {
+          this.resetTurnState()
+          this.pendingPrompts = Math.max(0, this.pendingPrompts - 1)
+          this.cancelledPrompts = Math.min(this.pendingPrompts, this.cancelledPrompts - 1)
+          this.running = this.pendingPrompts > 0
+          if (this.pendingPrompts === 0) {
+            this.settledTurn = true
+            this.pendingPermissions.clear()
+          }
+          if (this.cancelledPrompts === 0) this.settleCancel()
+          break
+        }
         // A resume of a conversation the CLI no longer has ends at once, before
         // init and with no turn.
         if (this.resumeId !== undefined && this.cliSessionId === undefined && event.is_error === true && (event.num_turns ?? 0) === 0) {
@@ -824,6 +917,7 @@ class ClaudeSession {
     this.resetTurnState()
     this.pendingPermissions.clear()
     this.running = false
+    let closing
     if (retireChild) {
       this.retired = true
       this.dead = true
@@ -831,9 +925,10 @@ class ClaudeSession {
       for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
       const child = this.child
       this.child = undefined
-      terminateChild(child)
+      closing = this.engine.trackClosing(closeClaudeChild(child))
     }
     this.emit({ type: 'done', reason: 'stop', usage })
+    return closing
   }
 
   // The CLI reports its session id with `system/init`, which arrives after
@@ -844,7 +939,67 @@ class ClaudeSession {
     return new Promise(resolve => { this.idWaiters.push(resolve) })
   }
 
-  prompt(blocks) {
+  settleCancel({ reset = false } = {}) {
+    if (reset) {
+      if (this.cancelledPrompts > 0) {
+        this.pendingPrompts = Math.max(0, this.pendingPrompts - this.cancelledPrompts)
+        this.cancelledPrompts = 0
+        this.running = this.pendingPrompts > 0
+      }
+    }
+    const pending = this.pendingCancel
+    if (pending !== undefined) {
+      this.pendingCancel = undefined
+      pending.resolve()
+    }
+  }
+
+  async waitForCancel(signal) {
+    signal?.throwIfAborted()
+    const pending = this.pendingCancel
+    if (pending === undefined || this.cancelledPrompts === 0) return
+    let timer
+    let onAbort
+    let timedOut = false
+    try {
+      await Promise.race([
+        pending.promise,
+        new Promise((resolve, reject) => {
+          onAbort = () => reject(signal.reason ?? new Error('aborted'))
+          signal?.addEventListener('abort', onAbort, { once: true })
+          timer = setTimeout(() => {
+            timedOut = true
+            resolve()
+          }, this.engine.cancelAckTimeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    if (timedOut && this.cancelledPrompts > 0) {
+      // stream-json carries no per-turn correlation ID on `result` lines;
+      // multiplexing a new prompt onto a wedged child whose interrupted result
+      // may still arrive later would permanently desync turn framing. Retire
+      // the child so the adapter resumes cleanly via `cliSessionId`.
+      this.retired = true
+      this.kill()
+      throw Object.assign(new Error(`${this.engine.engine.name} did not acknowledge cancel in time`), { code: 'LOCAL_AGENT_EXIT', cancelRecovery: true })
+    }
+    if (this.dead) {
+      throw Object.assign(new Error(`${this.engine.engine.name} exited while cancelling`), { code: 'LOCAL_AGENT_EXIT', cancelRecovery: true })
+    }
+    signal?.throwIfAborted()
+  }
+
+  async prompt(blocks, { signal, onDispatch } = {}) {
+    await this.waitForCancel(signal)
+    if (this.dead) {
+      throw Object.assign(
+        new Error(`${this.engine.engine.name} exited`),
+        { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
+      )
+    }
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -859,7 +1014,7 @@ class ClaudeSession {
     this.settledTurn = false
     this.running = true
     this.write({ type: 'user', message: { role: 'user', content: claudeContent(blocks) } })
-    return Promise.resolve()
+    if (!this.dead) onDispatch?.()
   }
 
   steer(input) {
@@ -868,12 +1023,20 @@ class ClaudeSession {
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
   compact() {
-    this.prompt([{ type: 'text', text: '/compact' }])
+    void this.prompt([{ type: 'text', text: '/compact' }]).catch((error) => {
+      this.emit({ type: 'error', error })
+    })
     return true
   }
 
   cancel() {
     this.cancelResultTimer()
+    if (this.pendingPrompts <= this.cancelledPrompts) return
+    this.cancelledPrompts = this.pendingPrompts
+    this.pendingCancel ??= Promise.withResolvers()
+    for (const event of this.events.splice(0)) {
+      if (event?.type === 'permission') event.reply?.(null)
+    }
     // The documented interrupt asks the turn to stop cleanly.
     this.write({ type: 'control_request', request: { subtype: 'interrupt' } })
   }
@@ -893,10 +1056,11 @@ class ClaudeSession {
     this.cancelResultTimer()
     this.clearMcpReconnect()
     this.dead = true
+    this.settleCancel({ reset: true })
     this.cleanupSystemFile()
     const child = this.child
     this.child = undefined
-    terminateChild(child)
+    return this.engine.trackClosing(closeClaudeChild(child))
   }
 }
 
