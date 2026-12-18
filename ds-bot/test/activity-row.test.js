@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, dmHostWork, hostWorkNote, isSteerNewer } from './src/client/activity-row.js'",
+      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, dmHostWork, selectHostWork, hostWorkNote, isSteerNewer } from './src/client/activity-row.js'",
       "export { clientErrors } from './src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -44,7 +44,7 @@ runInNewContext(outputFiles[0].text, {
   cancelAnimationFrame: id => clearTimeout(id),
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, dmHostWork, hostWorkNote, isSteerNewer, clientErrors } = module.exports
+const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, dmHostWork, selectHostWork, hostWorkNote, isSteerNewer, clientErrors } = module.exports
 
 // The shell renders its running status inside the flow, before the pending steering
 // rows, so hosting the row there puts it above an interjection's echo until the echo
@@ -988,6 +988,48 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
     bot: rotated,
     work: { steered: { b1: 1_500, 'b1-p2': 2_500 } },
   }), 2_500, 'logical bot.id resolves currentPart(bot) steeredAt without inheriting archived b1')
+
+  // selectHostWork reuses the prior object reference when fields match (no JSON.stringify churn)
+  // and allocates a fresh object when any projected field changes.
+  const first = selectHostWork(null, {
+    botId: 'b1',
+    tool: 'bash',
+    said: 'Running checks',
+    note: 'Run unit tests',
+    target: 'turns.js',
+    waiting: false,
+    since: 1_000,
+    toolAt: 1_200,
+    extraIgnored: 'tick-1',
+  })
+  assert.deepEqual({ ...first }, {
+    tool: 'bash',
+    said: 'Running checks',
+    note: 'Run unit tests',
+    target: 'turns.js',
+    waiting: false,
+    since: 1_000,
+    toolAt: 1_200,
+  })
+  const sameTick = selectHostWork(first, {
+    botId: 'b1',
+    tool: 'bash',
+    said: 'Running checks',
+    note: 'Run unit tests',
+    target: 'turns.js',
+    waiting: false,
+    since: 1_000,
+    toolAt: 1_200,
+    extraIgnored: 'tick-2',
+  })
+  assert.strictEqual(sameTick, first, 'identical projected host work fields must reuse the previous reference')
+  const changedToolAt = selectHostWork(first, { ...first, toolAt: 1_300 })
+  assert.notStrictEqual(changedToolAt, first)
+  assert.equal(changedToolAt.toolAt, 1_300)
+  assert.equal(selectHostWork(first, { ...first, switching: true }), null)
+  assert.equal(selectHostWork(first, { ...first, tool: 'ask_user' }), null)
+  assert.equal(selectHostWork(first, { ...first, roomId: 'r1' }), null)
+  assert.equal(selectHostWork(first, undefined), null)
 })
 
 test('ActivityIndicator anchors mid-turn folder switch elapsed time to moveAt and resurfaces waiting local CLI after 3s stream pause (#1274)', async () => {

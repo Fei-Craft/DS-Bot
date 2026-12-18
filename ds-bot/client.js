@@ -80655,34 +80655,44 @@ var drawPhrase = (pool) => t(pool[Math.min(pool.length - 1, Math.floor(Math.rand
 var rowVisible = ({ running, streaming, tools, relaying, bot, room: room2 }) => running && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
 var validTime = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
 var HOST_SILENT_TOOLS = /* @__PURE__ */ new Set(["task", "ask_user", "request_secret", "show_view", "group_relay"]);
-function dmHostWork({ sessionId, bot, work }) {
-  if (!bot || !work || typeof work !== "object") return void 0;
-  const start = validTime(work.turns?.[sessionId]);
-  if (work.sessions !== void 0 && work.sessions !== null) {
-    const entry2 = work.sessions[sessionId];
-    if (!entry2 || entry2.roomId !== void 0) return void 0;
-    if (entry2.botId !== void 0 && entry2.botId !== bot.id) return void 0;
-    const since2 = validTime(entry2.since);
-    if (entry2.switching !== true && start !== void 0 && since2 !== void 0 && since2 !== start) return void 0;
-    return entry2;
-  }
-  const part = currentPart(bot);
-  if (part !== sessionId) return void 0;
+function legacyBotWorkFallback({ sessionId, bot, work, start }) {
+  if (currentPart(bot) !== sessionId) return void 0;
   const entry = work.bots?.[bot.id];
   if (!entry || entry.roomId !== void 0) return void 0;
   const since = validTime(entry.since);
   if (entry.switching !== true && start !== void 0 && since !== void 0 && since !== start) return void 0;
   const otherParts = new Set([...bot.parts ?? [], bot.id, bot.sessionId].filter((id) => typeof id === "string" && id !== "" && id !== sessionId));
-  if (start !== void 0) {
-    for (const id of otherParts) {
-      if (work.turns?.[id] === start) return void 0;
-    }
-  } else {
-    for (const id of otherParts) {
-      if (validTime(work.turns?.[id]) !== void 0) return void 0;
-    }
+  for (const id of otherParts) {
+    const otherStart = validTime(work.turns?.[id]);
+    if (start !== void 0 ? otherStart === start : otherStart !== void 0) return void 0;
   }
   return entry;
+}
+function dmHostWork({ sessionId, bot, work }) {
+  if (!bot || !work || typeof work !== "object") return void 0;
+  const start = validTime(work.turns?.[sessionId]);
+  if (work.sessions == null) return legacyBotWorkFallback({ sessionId, bot, work, start });
+  const entry = work.sessions[sessionId];
+  if (!entry || entry.roomId !== void 0) return void 0;
+  if (entry.botId !== void 0 && entry.botId !== bot.id) return void 0;
+  const since = validTime(entry.since);
+  if (entry.switching !== true && start !== void 0 && since !== void 0 && since !== start) return void 0;
+  return entry;
+}
+function selectHostWork(prev, entry) {
+  if (!entry || entry.switching === true || entry.roomId !== void 0) return null;
+  const tool = typeof entry.tool === "string" ? entry.tool : "";
+  if (tool === "" || HOST_SILENT_TOOLS.has(tool)) return null;
+  const said = typeof entry.said === "string" ? entry.said : "";
+  const note = typeof entry.note === "string" ? entry.note : "";
+  const target = typeof entry.target === "string" ? entry.target : "";
+  const waiting = entry.waiting === true;
+  const since = validTime(entry.since);
+  const toolAt = validTime(entry.toolAt);
+  if (prev !== null && prev.tool === tool && prev.said === said && prev.note === note && prev.target === target && prev.waiting === waiting && prev.since === since && prev.toolAt === toolAt) {
+    return prev;
+  }
+  return { tool, said, note, target, waiting, since, toolAt };
 }
 function hostWorkNote(entry) {
   if (!entry || entry.switching === true || entry.roomId !== void 0) return null;
@@ -80918,35 +80928,27 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const entry = bot !== void 0 ? dmHostWork({ sessionId, bot, work }) : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
     return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? validTime(entry.since) ?? 0 : 0;
   }) ?? 0;
-  const hostWorkKey = useWork?.((work) => {
-    if (!running || bot === void 0) return "";
-    const entry = dmHostWork({ sessionId, bot, work });
-    if (!entry || entry.switching === true || !entry.tool || HOST_SILENT_TOOLS.has(entry.tool)) return "";
-    return JSON.stringify({
-      tool: entry.tool,
-      said: entry.said ?? "",
-      note: entry.note ?? "",
-      target: entry.target ?? "",
-      waiting: entry.waiting === true,
-      since: validTime(entry.since),
-      toolAt: validTime(entry.toolAt)
-    });
-  }) ?? "";
-  const hostSeen = (0, import_react64.useRef)({ key: "", at: 0 });
-  if (hostSeen.current.key !== hostWorkKey) {
-    hostSeen.current = { key: hostWorkKey, at: hostWorkKey ? Date.now() : 0 };
+  const hostWorkRef = (0, import_react64.useRef)(null);
+  const hostWork = useWork?.((work) => {
+    const entry = running && bot !== void 0 ? dmHostWork({ sessionId, bot, work }) : void 0;
+    const next = selectHostWork(hostWorkRef.current, entry);
+    hostWorkRef.current = next;
+    return next;
+  }) ?? null;
+  const hostSeen = (0, import_react64.useRef)({ sessionId, work: null, at: 0 });
+  if (hostSeen.current.sessionId !== sessionId || hostSeen.current.work !== hostWork) {
+    hostSeen.current = { sessionId, work: hostWork, at: hostWork ? Date.now() : 0 };
   }
   const hostNote = (0, import_react64.useMemo)(() => {
-    if (!hostWorkKey) return null;
-    const parsed = JSON.parse(hostWorkKey);
-    const note = hostWorkNote(parsed);
+    if (!hostWork) return null;
+    const note = hostWorkNote(hostWork);
     if (!note) return null;
     return {
       ...note,
-      ...parsed.toolAt !== void 0 ? { hostToolAt: parsed.toolAt } : {},
-      ...parsed.since !== void 0 ? { hostSince: parsed.since } : {}
+      ...hostWork.toolAt !== void 0 ? { hostToolAt: hostWork.toolAt } : {},
+      ...hostWork.since !== void 0 ? { hostSince: hostWork.since } : {}
     };
-  }, [hostWorkKey]);
+  }, [hostWork]);
   const activeHostNote = hostNote && !isSteerNewer(inputAt, { ...hostNote, source: "local" }) ? hostNote : null;
   const waitingLocal = activeHostNote?.waiting === true;
   const liveKey = useLive2((state) => {

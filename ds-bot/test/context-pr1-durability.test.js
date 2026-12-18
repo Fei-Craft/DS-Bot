@@ -974,8 +974,15 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   await runTurn('Inspect t2-first.log')
   assert.equal(rt.chatOf('m1'), 'm1')
   assert.equal(calls.filter(c => c.kind === 'steward').length, 0)
+  assert.equal(
+    agent.session.snapshotEvents().some(ev => ev.type === 'turn/end' && ev.data?.reason?.kind === 'aborted'),
+    false,
+    'steer during an in-flight tool must stay in the same turn',
+  )
 
   const lastTurnMsgs = calls.filter(c => c.kind === 'turn').at(-1)?.messages ?? []
+  const lastUsers = lastTurnMsgs.filter(m => m.role === 'user').map(m => (m.content ?? []).map(b => b.text ?? '').join(''))
+  assert.equal(lastUsers.some(text => text.includes('also check t2-second.log')), true, 'mid-turn steer must be claimed into the same turn')
   const toolTexts = lastTurnMsgs.filter(m => m.role === 'tool').map(m => (m.content ?? []).map(b => b.text ?? '').join(''))
   const oldTxt = toolTexts.find(s => s.includes('TURN1_OLD_LOG')) ?? ''
   const firstTxt = toolTexts.find(s => s.includes('T2_FIRST_HEAD')) ?? ''

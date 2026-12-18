@@ -1640,7 +1640,7 @@ export function install(rt) {
       (entry.calls ??= new Map()).set(callId, {
         name,
         args,
-        ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}),
+        at: Number.isFinite(at) ? at : Date.now(),
         ...(typeof seq === 'number' && Number.isInteger(seq) ? { seq } : {}),
       })
     }
@@ -1707,11 +1707,10 @@ export function install(rt) {
     // advances `at` even when its text matches a pre-steer run.
     const preservePrevAt = event.type === 'status'
       && sameDoing
-      && typeof prevDoing.at === 'number'
       && Number.isFinite(prevDoing.at)
     const at = preservePrevAt
       ? prevDoing.at
-      : (typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : Date.now())
+      : (Number.isFinite(event.time) ? event.time : Date.now())
     entry.localDoing = { ...nextDoing, at }
     showCall(id, entry)
     if (event.type === 'activity') {
@@ -1959,10 +1958,10 @@ export function install(rt) {
       const { at, ...rest } = local
       return {
         ...sanitize(rest),
-        ...(typeof at === 'number' && Number.isFinite(at) ? { toolAt: at } : {}),
+        ...(Number.isFinite(at) ? { toolAt: at } : {}),
       }
     }
-    const toolAt = typeof call.at === 'number' && Number.isFinite(call.at) ? { toolAt: call.at } : {}
+    const toolAt = Number.isFinite(call.at) ? { toolAt: call.at } : {}
     if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolAt }
     const said = sanitize(entry.step)?.replace(/\s+/g, ' ').trim().slice(0, 160)
     let args
@@ -2033,6 +2032,10 @@ export function install(rt) {
 
   // Per-session DM work projection keyed by exact Session/part ID so concurrent
   // group turns, DM subagents, and archived DM parts never collide or overwrite.
+  // Exported entry fields:
+  // - Live DM turn: `{ botId, since, tool?, toolAt?, said?, note?, target?, waiting? }`
+  // - DM subagent:  `{ botId, since, tool: 'subagent', note? }`
+  // - DM switch:    `{ botId, since, switching: true, folder?, engine? }`
   const sessionWorkView = () => {
     const sessions = {}
     for (const [id, entry] of live) {
@@ -2745,7 +2748,7 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const callId = event.data?.callId
         const rawArgs = String(event.data?.arguments ?? '')
-        startCall(id, entry, callId, name, rawArgs, event.seq, event.time ?? Date.now())
+        startCall(id, entry, callId, name, rawArgs, event.seq, event.time)
         // A program is as quick as the tools it runs, so its sub-calls decide `worked`;
         // still track `run_code` / `cua_run_code` in `pendingArgs` so repeated failing programs pause.
         if (PROGRAM_TOOLS.has(name)) {
@@ -2769,7 +2772,7 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const subCallId = event.data?.subCallId
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
-        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time ?? Date.now())
+        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1

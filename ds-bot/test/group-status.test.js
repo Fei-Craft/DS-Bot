@@ -714,13 +714,32 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   assert.equal(host.rt.liveOf('b').calls?.size, 0, 'real DSH tool/result removes call from entry.calls')
   assert.equal(state.activity.b, 'thinking')
 
-  // Also verify message.source.callId fallback without top-level callId.
-  host.emit('b', 'tool/call', { callId: 'cur-2', name: 'bash', arguments: JSON.stringify({ description: 'Check lint' }) }, { time: 2_320 })
-  assert.equal(host.rt.liveOf('b').calls?.size, 1)
-  host.emit('b', 'tool/result', { message: { source: { callId: 'cur-2' }, role: 'tool', content: [{ type: 'text', text: 'clean' }] } }, { time: 2_340 })
+  // Also verify message.source.callId fallback and overlapping tool calls falling back to the remaining active call & toolAt.
+  host.emit('b', 'tool/call', { callId: 'cur-2', name: 'read_file', arguments: JSON.stringify({ file_path: 'src/a.js' }) }, { time: 2_320 })
+  host.emit('b', 'tool/call', { callId: 'cur-3', name: 'bash', arguments: JSON.stringify({ description: 'Check lint' }) }, { time: 2_330 })
+  assert.equal(host.rt.liveOf('b').calls?.size, 2)
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.tool, undefined)
-  assert.equal(state.work.sessions?.b?.toolAt, undefined)
+  assert.deepEqual(state.work.sessions?.b, {
+    botId: 'b',
+    since: 2_000,
+    tool: 'bash',
+    toolAt: 2_330,
+    note: 'Check lint',
+  }, 'sessionWorkView exposes exact live DM turn fields without dead keys')
+
+  host.emit('b', 'tool/result', { message: { toolCallId: 'cur-3', role: 'tool', content: [{ type: 'text', text: 'clean' }] } }, { time: 2_335 })
+  state = (await host.call('state', {})).value
+  assert.deepEqual(state.work.sessions?.b, {
+    botId: 'b',
+    since: 2_000,
+    tool: 'read_file',
+    toolAt: 2_320,
+    target: 'a.js',
+  }, 'finishing newer overlapping tool call restores earlier active call and its toolAt')
+
+  host.emit('b', 'tool/result', { message: { source: { callId: 'cur-2' }, role: 'tool', content: [{ type: 'text', text: 'done' }] } }, { time: 2_340 })
+  state = (await host.call('state', {})).value
+  assert.deepEqual(state.work.sessions?.b, { botId: 'b', since: 2_000 })
   assert.equal(host.rt.liveOf('b').calls?.size, 0)
 
   // 6. Local CLI repeated `status` heartbeats keep their original toolAt (even across a mid-turn steer),

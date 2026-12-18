@@ -31,39 +31,63 @@ const validTime = value => (typeof value === 'number' && Number.isFinite(value) 
 // never surface as DM tool-activity fallback copy.
 const HOST_SILENT_TOOLS = new Set(['task', 'ask_user', 'request_secret', 'show_view', 'group_relay'])
 
-// Resolve the host work entry belonging specifically to this Bot DM session.
-// Modern hosts project `work.sessions[sessionId]` keyed by exact session/part ID so
-// concurrent group turns, DM subagents, and archived parts never collide. Legacy
-// snapshots without `work.sessions` fall back to `work.bots[bot.id]` only when it
-// unambiguously matches the Bot's current foreground DM part and turn start time.
-export function dmHostWork({ sessionId, bot, work }) {
-  if (!bot || !work || typeof work !== 'object') return undefined
-  const start = validTime(work.turns?.[sessionId])
-  if (work.sessions !== undefined && work.sessions !== null) {
-    const entry = work.sessions[sessionId]
-    if (!entry || entry.roomId !== undefined) return undefined
-    if (entry.botId !== undefined && entry.botId !== bot.id) return undefined
-    const since = validTime(entry.since)
-    if (entry.switching !== true && start !== undefined && since !== undefined && since !== start) return undefined
-    return entry
-  }
-  const part = currentPart(bot)
-  if (part !== sessionId) return undefined
+// Isolated fallback for legacy snapshots emitted before hosts projected `work.sessions`.
+// Matches `work.bots[bot.id]` only when viewing the Bot's current foreground DM part and
+// no sibling DM part shares or owns the active turn.
+function legacyBotWorkFallback({ sessionId, bot, work, start }) {
+  if (currentPart(bot) !== sessionId) return undefined
   const entry = work.bots?.[bot.id]
   if (!entry || entry.roomId !== undefined) return undefined
   const since = validTime(entry.since)
   if (entry.switching !== true && start !== undefined && since !== undefined && since !== start) return undefined
   const otherParts = new Set([...(bot.parts ?? []), bot.id, bot.sessionId].filter(id => typeof id === 'string' && id !== '' && id !== sessionId))
-  if (start !== undefined) {
-    for (const id of otherParts) {
-      if (work.turns?.[id] === start) return undefined
-    }
-  } else {
-    for (const id of otherParts) {
-      if (validTime(work.turns?.[id]) !== undefined) return undefined
-    }
+  for (const id of otherParts) {
+    const otherStart = validTime(work.turns?.[id])
+    if (start !== undefined ? otherStart === start : otherStart !== undefined) return undefined
   }
   return entry
+}
+
+// Resolve the host work entry belonging specifically to this Bot DM session.
+// `work.sessions[sessionId]` is the authoritative path on modern hosts; snapshots
+// missing `work.sessions` delegate to `legacyBotWorkFallback`.
+export function dmHostWork({ sessionId, bot, work }) {
+  if (!bot || !work || typeof work !== 'object') return undefined
+  const start = validTime(work.turns?.[sessionId])
+  if (work.sessions == null) return legacyBotWorkFallback({ sessionId, bot, work, start })
+  const entry = work.sessions[sessionId]
+  if (!entry || entry.roomId !== undefined) return undefined
+  if (entry.botId !== undefined && entry.botId !== bot.id) return undefined
+  const since = validTime(entry.since)
+  if (entry.switching !== true && start !== undefined && since !== undefined && since !== start) return undefined
+  return entry
+}
+
+// Project the host DM work fields read by the activity row and reuse `prev` when
+// every field matches, avoiding `JSON.stringify` / `JSON.parse` on unrelated `work` ticks.
+export function selectHostWork(prev, entry) {
+  if (!entry || entry.switching === true || entry.roomId !== undefined) return null
+  const tool = typeof entry.tool === 'string' ? entry.tool : ''
+  if (tool === '' || HOST_SILENT_TOOLS.has(tool)) return null
+  const said = typeof entry.said === 'string' ? entry.said : ''
+  const note = typeof entry.note === 'string' ? entry.note : ''
+  const target = typeof entry.target === 'string' ? entry.target : ''
+  const waiting = entry.waiting === true
+  const since = validTime(entry.since)
+  const toolAt = validTime(entry.toolAt)
+  if (
+    prev !== null
+    && prev.tool === tool
+    && prev.said === said
+    && prev.note === note
+    && prev.target === target
+    && prev.waiting === waiting
+    && prev.since === since
+    && prev.toolAt === toolAt
+  ) {
+    return prev
+  }
+  return { tool, said, note, target, waiting, since, toolAt }
 }
 
 // Convert a host DM work entry into an activity note. Local CLI actions (`cli`,
@@ -342,35 +366,27 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
       : room !== undefined ? work.rooms?.[room.id]?.find(item => item.self === true) : undefined
     return entry?.switching === true && entry.folder === true && entry.roomId === undefined ? (validTime(entry.since) ?? 0) : 0
   }) ?? 0
-  const hostWorkKey = useWork?.((work) => {
-    if (!running || bot === undefined) return ''
-    const entry = dmHostWork({ sessionId, bot, work })
-    if (!entry || entry.switching === true || !entry.tool || HOST_SILENT_TOOLS.has(entry.tool)) return ''
-    return JSON.stringify({
-      tool: entry.tool,
-      said: entry.said ?? '',
-      note: entry.note ?? '',
-      target: entry.target ?? '',
-      waiting: entry.waiting === true,
-      since: validTime(entry.since),
-      toolAt: validTime(entry.toolAt),
-    })
-  }) ?? ''
-  const hostSeen = useRef({ key: '', at: 0 })
-  if (hostSeen.current.key !== hostWorkKey) {
-    hostSeen.current = { key: hostWorkKey, at: hostWorkKey ? Date.now() : 0 }
+  const hostWorkRef = useRef(null)
+  const hostWork = useWork?.((work) => {
+    const entry = running && bot !== undefined ? dmHostWork({ sessionId, bot, work }) : undefined
+    const next = selectHostWork(hostWorkRef.current, entry)
+    hostWorkRef.current = next
+    return next
+  }) ?? null
+  const hostSeen = useRef({ sessionId, work: null, at: 0 })
+  if (hostSeen.current.sessionId !== sessionId || hostSeen.current.work !== hostWork) {
+    hostSeen.current = { sessionId, work: hostWork, at: hostWork ? Date.now() : 0 }
   }
   const hostNote = useMemo(() => {
-    if (!hostWorkKey) return null
-    const parsed = JSON.parse(hostWorkKey)
-    const note = hostWorkNote(parsed)
+    if (!hostWork) return null
+    const note = hostWorkNote(hostWork)
     if (!note) return null
     return {
       ...note,
-      ...(parsed.toolAt !== undefined ? { hostToolAt: parsed.toolAt } : {}),
-      ...(parsed.since !== undefined ? { hostSince: parsed.since } : {}),
+      ...(hostWork.toolAt !== undefined ? { hostToolAt: hostWork.toolAt } : {}),
+      ...(hostWork.since !== undefined ? { hostSince: hostWork.since } : {}),
     }
-  }, [hostWorkKey])
+  }, [hostWork])
   const activeHostNote = hostNote && !isSteerNewer(inputAt, { ...hostNote, source: 'local' }) ? hostNote : null
   const waitingLocal = activeHostNote?.waiting === true
   const liveKey = useLive((state) => {
