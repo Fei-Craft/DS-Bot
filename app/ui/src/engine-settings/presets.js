@@ -250,16 +250,20 @@ export function DefaultPermissionPresetItem({ readOnly = false }) {
 
   useEscape(() => setPendingDanger(null), Boolean(pendingDanger), { priority: ESCAPE_PRIORITY.INLINE_ACTION })
 
-  if (!hasDefaultPresetField) return null
-
-  const presetMap = (descriptor.value?.presets && typeof descriptor.value.presets === 'object' ? descriptor.value.presets : null)
-    ?? (descriptor.base?.presets && typeof descriptor.base.presets === 'object' ? descriptor.base.presets : null)
+  const presetMap = (descriptor?.value?.presets && typeof descriptor.value.presets === 'object' ? descriptor.value.presets : null)
+    ?? (descriptor?.base?.presets && typeof descriptor.base.presets === 'object' ? descriptor.base.presets : null)
     ?? { 'workspace-write': {}, 'danger-full-access': {} }
-  const current = typeof descriptor.value?.defaultPreset === 'string' && descriptor.value.defaultPreset !== ''
+  const current = typeof descriptor?.value?.defaultPreset === 'string' && descriptor.value.defaultPreset !== ''
     ? descriptor.value.defaultPreset
-    : (typeof descriptor.base?.defaultPreset === 'string' && descriptor.base.defaultPreset !== ''
+    : (typeof descriptor?.base?.defaultPreset === 'string' && descriptor.base.defaultPreset !== ''
       ? descriptor.base.defaultPreset
       : Object.keys(presetMap)[0] ?? 'workspace-write')
+
+  useEffect(() => {
+    if (pendingDanger && pendingDanger === current) setPendingDanger(null)
+  }, [pendingDanger, current])
+
+  if (!hasDefaultPresetField) return null
   const keys = Object.keys(presetMap)
   if (current && !keys.includes(current)) keys.unshift(current)
   const catalog = {

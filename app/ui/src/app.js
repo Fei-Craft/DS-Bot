@@ -1066,12 +1066,14 @@ export function App({ initialTeam } = {}) {
   const shownRoom = hooks.useRoster(value => (shown ? value.roomsById?.[shown] : undefined))
   const activeControlSessionId = shown && !shownRoom ? (shownBot ? currentPart(shownBot) : shown) : null
   const [sessionControlsState, setSessionControlsState] = useState({ sessionId: null, value: null })
+  const sessionControlsSeqRef = useRef(0)
   const activeControlSessionRef = useRef(activeControlSessionId)
   activeControlSessionRef.current = activeControlSessionId
   const sessionControls = sessionControlsState.sessionId === activeControlSessionId ? sessionControlsState.value : null
   const updateSessionControls = useCallback((next) => {
     const targetId = activeControlSessionId
     if (!targetId || activeControlSessionRef.current !== targetId) return
+    sessionControlsSeqRef.current += 1
     setSessionControlsState(prev => ({
       sessionId: targetId,
       value: typeof next === 'function'
@@ -1082,9 +1084,10 @@ export function App({ initialTeam } = {}) {
   const fetchSessionControls = useCallback(() => {
     if (!activeControlSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeControlSessionId
+    const seq = ++sessionControlsSeqRef.current
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
-        if (activeControlSessionRef.current === targetId && value) {
+        if (activeControlSessionRef.current === targetId && sessionControlsSeqRef.current === seq && value) {
           setSessionControlsState({ sessionId: targetId, value })
         }
       })
@@ -1093,6 +1096,7 @@ export function App({ initialTeam } = {}) {
   const fetchSessionControlsRef = useRef(fetchSessionControls)
   fetchSessionControlsRef.current = fetchSessionControls
   useEffect(() => {
+    sessionControlsSeqRef.current += 1
     setSessionControlsState({ sessionId: activeControlSessionId, value: null })
     if (!activeControlSessionId) return undefined
     fetchSessionControlsRef.current()

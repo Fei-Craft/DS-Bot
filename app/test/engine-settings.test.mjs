@@ -33,6 +33,11 @@ const entryCode = `
     DefaultPermissionPresetItem,
   } from './ui/src/engine-settings.js'
   export {
+    engineCaches,
+    mergeEngineSettingsSnapshot,
+    useEngineSettingsState,
+  } from './ui/src/engine-settings/state.js'
+  export {
     publishDesktopAccountState,
     createDesktopAccountBridge,
   } from './ui/src/deepseek-account.js'
@@ -2935,4 +2940,252 @@ test('PluginsSettingsPage onlyWindowPlugins mode skips RPCs, hides when empty, r
   diagTree = diagHarness.render({ readOnly: false })
   assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0].props['aria-expanded'], true)
   assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0].props['aria-expanded'], true)
+})
+
+test('DefaultPermissionPresetItem keeps confirmed Full access across late initial load and surfaces bot/stale conflict errors', async () => {
+  const mkPermissionSnap = (preset, rev) => ({
+    available: true,
+    writable: true,
+    documentPath: '/tmp/profile.yaml',
+    namespaces: [{
+      ns: 'permission',
+      autoGenerate: true,
+      revision: rev,
+      value: { defaultPreset: preset },
+      base: { defaultPreset: 'workspace-write' },
+      user: preset !== 'workspace-write' ? { defaultPreset: preset } : {},
+      secrets: [],
+      schema: { type: 'object', dict: { defaultPreset: { type: 'string' } } },
+    }],
+  })
+
+  // 1) Stale mount load resolving after a confirmed Full access write must not revert UI or cache.
+  let listCount = 0
+  let resolveSlowList
+  const slowList = new Promise((resolve) => { resolveSlowList = resolve })
+  const callsA = []
+  const { mod: modA } = loadMod(async (endpoint, payload) => {
+    callsA.push([endpoint, payload])
+    if (endpoint === 'engine-settings-list') {
+      listCount += 1
+      if (listCount === 1) return mkPermissionSnap('workspace-write', 1)
+      return slowList
+    }
+    if (endpoint === 'engine-settings-mutate' && payload.ns === 'permission') {
+      return mkPermissionSnap('danger-full-access', 2).namespaces[0]
+    }
+    return {}
+  })
+
+  // Warm engineCaches.settings at rev 1 (workspace-write), then remount so the second mount starts slowList.
+  const warm = createHarness(modA.DefaultPermissionPresetItem, { readOnly: false })
+  warm.render({ readOnly: false })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  warm.render({ readOnly: false })
+
+  const permA = createHarness(modA.DefaultPermissionPresetItem, { readOnly: false })
+  let treeA = permA.render({ readOnly: false })
+  const pickA = (label) => {
+    const trigger = findAll(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]
+    assert.ok(trigger)
+    if (trigger.props.ref) {
+      trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 400, right: 620, top: 180, bottom: 212, width: 220, height: 32 }), focus() {} }
+    }
+    trigger.props.onClick({ detail: 1 })
+    treeA = permA.render({ readOnly: false })
+    treeA = permA.render({ readOnly: false })
+    const opt = findAll(treeA, n => n.props?.role === 'option' && textOf(n) === label)[0]
+    assert.ok(opt)
+    opt.props.onClick()
+    treeA = permA.render({ readOnly: false })
+  }
+  pickA('Full access')
+  const confirmA = findAll(treeA, n => n.type === 'button' && textOf(n) === 'Confirm')[0]
+  assert.ok(confirmA)
+  await confirmA.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  treeA = permA.render({ readOnly: false })
+  assert.equal(findAll(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]?.props?.['data-danger'], '')
+
+  // Now the earlier in-flight mount load resolves with stale rev 1 (workspace-write).
+  resolveSlowList(mkPermissionSnap('workspace-write', 1))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  treeA = permA.render({ readOnly: false })
+  const triggerAfterSlowLoad = findAll(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]
+  assert.equal(triggerAfterSlowLoad?.props?.['data-danger'], '', 'late initial load must not revert confirmed Full access back to Workspace')
+
+  // 2) bot/stale conflict refreshes revision without erasing the visible error message, and next Confirm succeeds.
+  let serverRev = 2
+  let serverPreset = 'workspace-write'
+  let staleListCount = 0
+  const mutateRevs = []
+  const { mod: modB } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') {
+      staleListCount += 1
+      // First load seeds stale rev 1 before another writer bumped the server to rev 2.
+      return staleListCount === 1 ? mkPermissionSnap('workspace-write', 1) : mkPermissionSnap(serverPreset, serverRev)
+    }
+    if (endpoint === 'engine-settings-mutate' && payload.ns === 'permission') {
+      mutateRevs.push(payload.expectedRevision)
+      if (payload.expectedRevision !== serverRev) {
+        throw Object.assign(new Error('Settings changed elsewhere; reload and try again'), { code: 'bot/stale' })
+      }
+      serverRev += 1
+      serverPreset = payload.ops[0].value
+      return mkPermissionSnap(serverPreset, serverRev).namespaces[0]
+    }
+    return {}
+  })
+
+  const permB = createHarness(modB.DefaultPermissionPresetItem, { readOnly: false })
+  permB.render({ readOnly: false })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  let treeB = permB.render({ readOnly: false })
+  const pickB = (label) => {
+    const trigger = findAll(treeB, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]
+    assert.ok(trigger)
+    if (trigger.props.ref) {
+      trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 400, right: 620, top: 180, bottom: 212, width: 220, height: 32 }), focus() {} }
+    }
+    trigger.props.onClick({ detail: 1 })
+    treeB = permB.render({ readOnly: false })
+    treeB = permB.render({ readOnly: false })
+    const opt = findAll(treeB, n => n.props?.role === 'option' && textOf(n) === label)[0]
+    assert.ok(opt)
+    opt.props.onClick()
+    treeB = permB.render({ readOnly: false })
+  }
+
+  pickB('Full access')
+  await findAll(treeB, n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  treeB = permB.render({ readOnly: false })
+  const errEl = findAll(treeB, n => n.props?.className === 'dsb-engine-field-err' && n.props?.role === 'alert')[0]
+  assert.ok(errEl, 'bot/stale conflict must keep an inline alert visible instead of erasing it during reload')
+  assert.match(textOf(errEl), /Settings changed elsewhere/i)
+
+  // Now revision was refreshed to 2; confirming Full access succeeds and clears the alert.
+  pickB('Full access')
+  await findAll(treeB, n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  treeB = permB.render({ readOnly: false })
+  assert.deepEqual(mutateRevs, [1, 2])
+  assert.equal(serverPreset, 'danger-full-access')
+  assert.equal(findAll(treeB, n => n.props?.className === 'dsb-engine-field-err').length, 0)
+  assert.equal(findAll(treeB, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]?.props?.['data-danger'], '')
+})
+
+test('useEngineSettingsState shared cache avoids cross-instance regression without starving sibling consumers and tracks writes per namespace', async () => {
+  const mkMultiSnap = ({ permPreset, permRev, webRev }) => ({
+    writable: true,
+    documentPath: '/tmp/config.yaml',
+    namespaces: [
+      {
+        ns: 'permission',
+        revision: permRev,
+        effective: { defaultPreset: permPreset },
+        base: { defaultPreset: 'workspace-write' },
+        user: permPreset !== 'workspace-write' ? { defaultPreset: permPreset } : {},
+        secrets: [],
+        schema: { type: 'object', dict: { defaultPreset: { type: 'string' } } },
+      },
+      {
+        ns: 'web',
+        revision: webRev,
+        effective: { enabled: true },
+        base: { enabled: false },
+        user: { enabled: true },
+        secrets: [],
+        schema: { type: 'object', dict: { enabled: { type: 'boolean' } } },
+      },
+    ],
+  })
+
+  // 1) Sibling A starts a slow load (rev 1) while Sibling B starts and finishes a newer load (rev 2).
+  //    When A's slow load resolves later: shared cache stays at rev 2, AND A syncs to rev 2 with loading=false.
+  let resolveSlowA
+  const slowA = new Promise((resolve) => { resolveSlowA = resolve })
+  let resolveSlowReset
+  const slowReset = new Promise((resolve) => { resolveSlowReset = resolve })
+  let listCalls = 0
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') {
+      listCalls += 1
+      if (listCalls === 1) return slowA
+      if (listCalls === 2) return mkMultiSnap({ permPreset: 'danger-full-access', permRev: 2, webRev: 1 })
+      return slowReset
+    }
+    if (endpoint === 'engine-settings-mutate' && payload.ns === 'web') {
+      return {
+        ns: 'web',
+        revision: 2,
+        effective: { enabled: false },
+        base: { enabled: false },
+        user: {},
+        secrets: [],
+        schema: { type: 'object', dict: { enabled: { type: 'boolean' } } },
+      }
+    }
+    return {}
+  })
+
+  const statesA = []
+  const statesB = []
+  function ConsumerA() {
+    const st = mod.useEngineSettingsState({ active: true })
+    statesA.push(st)
+    return null
+  }
+  function ConsumerB() {
+    const st = mod.useEngineSettingsState({ active: true })
+    statesB.push(st)
+    return null
+  }
+
+  const hA = createHarness(ConsumerA, {})
+  const hB = createHarness(ConsumerB, {})
+  hA.render({})
+  hB.render({})
+  await new Promise(resolve => setTimeout(resolve, 15))
+  hA.render({})
+  hB.render({})
+
+  // B's newer load finished -> cache & both consumers should be at rev 2 (danger-full-access).
+  assert.equal(mod.engineCaches.settings?.namespaces?.find(n => n.ns === 'permission')?.revision, 2)
+  assert.equal(statesB.at(-1).loading, false)
+  assert.equal(statesB.at(-1).settingsData?.namespaces?.find(n => n.ns === 'permission')?.revision, 2)
+
+  // Now A's older slow load resolves with rev 1 (workspace-write).
+  resolveSlowA(mkMultiSnap({ permPreset: 'workspace-write', permRev: 1, webRev: 1 }))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  hA.render({})
+  hB.render({})
+
+  assert.equal(
+    mod.engineCaches.settings?.namespaces?.find(n => n.ns === 'permission')?.revision,
+    2,
+    'older load from sibling A must never regress shared engineCaches.settings',
+  )
+  assert.equal(statesA.at(-1).loading, false, 'sibling A must finish loading without starving')
+  assert.equal(
+    statesA.at(-1).settingsData?.namespaces?.find(n => n.ns === 'permission')?.revision,
+    2,
+    'sibling A must reflect the newer shared cache revision',
+  )
+
+  // 2) Per-namespace write tracking: while a load is in-flight, writing `web` (rev 1 -> 2)
+  //    must protect `web` from regressing while STILL allowing a server-side revision reset on `permission` (2 -> 0).
+  const loadPromise = statesB.at(-1).load()
+  await statesB.at(-1).mutateField(
+    statesB.at(-1).settingsData.namespaces.find(n => n.ns === 'web'),
+    { op: 'set', path: ['enabled'], value: false },
+  )
+  resolveSlowReset(mkMultiSnap({ permPreset: 'workspace-write', permRev: 0, webRev: 1 }))
+  await loadPromise
+  hB.render({})
+
+  const permAfter = mod.engineCaches.settings.namespaces.find(n => n.ns === 'permission')
+  const webAfter = mod.engineCaches.settings.namespaces.find(n => n.ns === 'web')
+  assert.equal(webAfter.revision, 2, 'locally mutated namespace web must not regress to stale rev 1')
+  assert.equal(permAfter.revision, 0, 'unrelated namespace permission must accept legitimate server revision reset (2 -> 0)')
 })

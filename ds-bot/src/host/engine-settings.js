@@ -854,6 +854,7 @@ export function install(rt) {
         }
         const updated = settings.describe({ redactSecrets: true }).find(entry => String(entry.ns) === ns)
         if (updated === undefined) throw notFound(`Settings namespace "${ns}" is no longer available`)
+        if (ns === 'permission') rt.notifyLive?.()
         return namespaceView(updated)
       }
       case 'account-state': {

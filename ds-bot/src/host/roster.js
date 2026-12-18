@@ -891,7 +891,27 @@ export function install(rt) {
     })
   }
 
+  // Per-Bot monotonic write sequence across coupled invariant groups and scalar fields:
+  // older async updateBot calls whose touched group/field was superseded by a newer
+  // committed write reject atomically with `bot/stale` BEFORE applying permission or
+  // profile mutations, while disjoint updates and urgent privacy tightening never block.
+  let botWriteCounter = 0
+  const botFieldCommitted = new Map()
+  const fieldCommitted = (id, key) => botFieldCommitted.get(id)?.get(key) ?? 0
+  const recordCommitted = (id, keys, seq) => {
+    let map = botFieldCommitted.get(id)
+    if (map === undefined) { map = new Map(); botFieldCommitted.set(id, map) }
+    for (const key of keys) {
+      if ((map.get(key) ?? 0) < seq) map.set(key, seq)
+    }
+  }
+  const staleBotError = () => Object.assign(
+    new Error('Bot settings changed while saving. Try again.'),
+    { code: 'bot/stale' },
+  )
+
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
+    const writeSeq = ++botWriteCounter
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     const checkAccess = () => {
@@ -996,15 +1016,37 @@ export function install(rt) {
       if (problem !== undefined) throw new Error(problem)
     }
     checkName()
+    const colorValid = patch.color === null || (patch.color !== undefined && isColor(currentColor(patch.color)))
+    const touchedKeys = []
+    if (nextName !== undefined) touchedKeys.push('name')
+    if (patch.role !== undefined) touchedKeys.push('role')
+    if (patch.instructions !== undefined) touchedKeys.push('instructions')
+    if (colorValid) touchedKeys.push('color')
+    if (patch.avatar !== undefined) touchedKeys.push('avatar')
+    if (patch.model !== undefined || patch.effort !== undefined || presetId !== undefined) touchedKeys.push('modelEffort')
+    if (browserGrants !== undefined) touchedKeys.push('browserGrants')
+    if (moving || extraDirs !== undefined || flag !== undefined) touchedKeys.push('privacyFolders')
+    if (patch.section !== undefined || patch.sectionId !== undefined) touchedKeys.push('section')
+    if (codeModePick !== undefined) touchedKeys.push('codeMode')
+    if (patch.permission !== undefined) touchedKeys.push('permission')
+    const assertFresh = () => {
+      if (touchedKeys.some(key => fieldCommitted(id, key) > writeSeq)) throw staleBotError()
+    }
     let renamedSession
     let permission
     let permissionRestarts
     try {
+      if (liveBot(id) !== bot) throw new Error('Unknown Bot')
+      checkAccess()
+      assertFresh()
       if (nextName !== undefined) {
         const agent = await rt.resolveAgent(rt.chatOf(id))
         await ctx.sessionTitle.rename(agent.session, nextName)
         renamedSession = agent.session
       }
+      if (liveBot(id) !== bot) throw new Error('Unknown Bot')
+      checkAccess()
+      assertFresh()
       permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(bot, patch.permission)
       do {
         if (permission !== undefined) await permission.refresh()
@@ -1016,6 +1058,7 @@ export function install(rt) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
         verifyPrivacy?.()
+        assertFresh()
         permissionRestarts = permission?.apply()
       } while (permission !== undefined && permissionRestarts === undefined)
     } catch (error) {
@@ -1030,6 +1073,7 @@ export function install(rt) {
     } finally {
       permission?.dispose()
     }
+    recordCommitted(id, touchedKeys, writeSeq)
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
@@ -1039,9 +1083,10 @@ export function install(rt) {
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
-    if (patch.color !== undefined) {
+    let appliedEngineChanged = false
+    if (colorValid) {
       if (patch.color === null) delete bot.color
-      else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
+      else bot.color = currentColor(patch.color)
     }
     if (patch.avatar !== undefined) {
       if (avatar) bot.avatar = avatar
@@ -1053,6 +1098,7 @@ export function install(rt) {
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
       modelChanged = true
+      appliedEngineChanged = engineChanged
     }
     if (patch.effort !== undefined) {
       if (effortId === null) delete bot.effort
@@ -1063,9 +1109,12 @@ export function install(rt) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
-    if (flag === true) bot.private = true
-    else if (flag === false) delete bot.private
-    if (presetId !== undefined) {
+    if (flag !== undefined) {
+      if (flag === true) bot.private = true
+      else if (flag === false) delete bot.private
+    }
+    const presetApplied = presetId !== undefined
+    if (presetApplied) {
       if (presetId === null) {
         delete bot.agentPreset
         // The default is now the user's own choice, not an old team's silence: a switch
@@ -1124,7 +1173,7 @@ export function install(rt) {
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
     if (modelChanged) await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
-    if (engineChanged) void rt.followEngine(bot.id)
+    if (appliedEngineChanged) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
     // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
@@ -1132,7 +1181,7 @@ export function install(rt) {
     // A Session keeps the preset it was made with, so a new pick moves the Bot's own
     // chat and each of its group Sessions on to a fresh part at their next idle moment;
     // the earlier parts stay readable and input that arrives meanwhile moves along.
-    if (presetId !== undefined && presetId !== (presetBefore ?? null)) {
+    if (presetApplied && presetId !== (presetBefore ?? null)) {
       clearPresetWarnings(bot.id)
       void rt.applyBotPreset?.(bot)
         .catch(error => rt.warn('ds-bot: %s does not move on to a part on its new agent preset: %s', bot.name, error))
@@ -2126,6 +2175,7 @@ export function install(rt) {
       try {
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
         delete state.bots[id]
+        botFieldCommitted.delete(id)
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]

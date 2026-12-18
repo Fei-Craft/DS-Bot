@@ -1228,9 +1228,9 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   // rendered state off screen (content-visibility).
   const [usageOpened, setUsageOpened] = useState(shown === 'usage')
   if (shown === 'usage' && !usageOpened) setUsageOpened(true)
-  // Over a domain's parts the error stays at the top of the view, whichever part failed.
+  // Keep save/validation errors pinned at the top of the scroll viewport across all pages and subpages.
   const errorLine = error
-    ? h('div', { className: domainPages ? 'bt-error bt-set-error-pin' : 'bt-error', role: 'alert', style: domainPages ? undefined : { padding: 0 } },
+    ? h('div', { className: 'bt-error bt-set-error-pin', role: 'alert' },
       h('span', null, error),
       paletteFailures >= 2
         ? h('button', {

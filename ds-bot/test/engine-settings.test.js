@@ -1541,3 +1541,43 @@ test('engine-credentials-* blocks second-order settings-mutate bypass onto model
   })
   await assert.rejects(() => rt.engineEndpoint('credentials-unset', { ref: 'ENV_ONLY_WEB_KEY' }), { code: 'bot/refused' })
 })
+
+test('engine-settings-mutate on permission notifies live subscribers so default permission changes propagate', async () => {
+  let revision = 1
+  const stored = { defaultPreset: 'workspace-write' }
+  const settings = {
+    writable: true,
+    describe() {
+      return [{
+        ns: 'permission',
+        autoGenerate: true,
+        schema: { type: 'object', dict: { defaultPreset: { type: 'string' } } },
+        value: { ...stored },
+        applies: 'live',
+        revision,
+        secrets: [],
+      }]
+    },
+    async mutate(ns, ops, expectedRevision) {
+      assert.equal(ns, 'permission')
+      if (expectedRevision !== undefined && expectedRevision !== revision) {
+        throw Object.assign(new Error('Revision mismatch'), { code: 'SETTINGS_CONFLICT' })
+      }
+      for (const op of ops) {
+        if (op.op === 'set' && op.path[0] === 'defaultPreset') stored.defaultPreset = op.value
+      }
+      revision += 1
+    },
+  }
+  const { rt } = makeHarness({ services: { settings } })
+  let livePings = 0
+  rt.notifyLive = () => { livePings += 1 }
+  const res = await rt.channelCall('engine-settings-mutate', {
+    ns: 'permission',
+    ops: [{ op: 'set', path: ['defaultPreset'], value: 'danger-full-access' }],
+    expectedRevision: 1,
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.value.value.defaultPreset, 'danger-full-access')
+  assert.equal(livePings, 1, 'permission defaultPreset mutation must notify live roster subscribers')
+})

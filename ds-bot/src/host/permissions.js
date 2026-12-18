@@ -130,7 +130,9 @@ export function install(rt) {
         ready.set(id, { id, group, write })
       }
       const checkRequest = () => {
-        if (request.seq > mine) throw new Error('The permission changed while editing the Bot. Try again.')
+        if (request.seq > mine) {
+          throw Object.assign(new Error('The permission changed while editing the Bot. Try again.'), { code: 'bot/stale' })
+        }
       }
       const refresh = async () => {
         checkRequest()

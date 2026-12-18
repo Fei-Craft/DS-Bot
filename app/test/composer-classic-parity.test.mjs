@@ -545,6 +545,7 @@ test('Classic / menu loads commands lazily, toggles /plan off when active, avoid
       },
     },
   })
+
   const inst = mount(mod.Chat, { sessionId: 'classic-1', team })
   try {
     let tree = inst.render()
@@ -706,6 +707,7 @@ test('Classic drafts persist across switching Classic sessions and switching Cla
   mod.forgetKeptFiles()
   mod.clearFailedSends()
   const team = makeTeam()
+
   const inst = mount(mod.Chat, { sessionId: 'classic-1', team })
   try {
     let tree = inst.render()
@@ -1386,6 +1388,198 @@ test('remounted composer re-keys direct-restored failed attachments and guards e
     assert.deepEqual(plain(sentBatches[1].images), ['img-1-first.png', 'img-2-second.png'])
   } finally {
     inst2.unmount()
+  }
+})
+
+test('ClassicPermissionMenu keeps confirmed Full access when an earlier sessionControls fetch resolves late', async () => {
+  const mkControls = preset => ({
+    sessionId: 'classic-1',
+    model: { ref: 'deepseek/deepseek-reasoner', effort: 'medium', reasoning: { effort: ['low', 'medium', 'high'] } },
+    permission: {
+      current: preset,
+      defaultPreset: 'workspace-write',
+      options: [
+        { value: 'read-only', name: 'Read only', description: 'Inspect only' },
+        { value: 'workspace-write', name: 'Workspace', description: 'Edit workspace' },
+        { value: 'danger-full-access', name: 'Full access', description: 'No approval prompts' },
+      ],
+    },
+    plan: { active: false, pending: false, available: true },
+    queue: [],
+    questions: [],
+  })
+
+  let controlsFetchCount = 0
+  let resolveStaleFetch
+  const staleFetch = new Promise((resolve) => { resolveStaleFetch = resolve })
+  const permCalls = []
+  const team = makeTeam({
+    actions: {
+      sessionControls: async () => {
+        controlsFetchCount += 1
+        if (controlsFetchCount === 1) return mkControls('workspace-write')
+        return staleFetch
+      },
+      setSessionPermission: async (_sid, preset) => {
+        permCalls.push(preset)
+        return mkControls(preset)
+      },
+    },
+  })
+
+  team.chat = team.feed
+
+  const inst = mount(mod.Chat, { sessionId: 'classic-1', team })
+  try {
+    let tree = inst.render()
+    await tick()
+    tree = inst.render()
+
+    // Trigger an in-flight background controls refresh (as emitted by feed `live` events).
+    team.feed.emit('live', {})
+    await tick()
+    assert.equal(controlsFetchCount, 2)
+
+    // User opens Permission menu, selects Full access, checks risk acknowledgment, and confirms.
+    const permBtn = () => all(tree, n => n.type === 'button' && /\bdsb-perm-btn\b/.test(n.props?.className ?? ''))[0]
+    assert.ok(permBtn())
+    permBtn().props.onClick()
+    tree = inst.render()
+    const fullOpt = all(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Full access'))[0]
+    assert.ok(fullOpt)
+    fullOpt.props.onClick()
+    tree = inst.render()
+    const ackBox = all(tree, n => n.type === 'input' && n.props?.type === 'checkbox')[0]
+    assert.ok(ackBox)
+    ackBox.props.onChange({ target: { checked: true } })
+    tree = inst.render()
+    const switchBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Switch preset')[0]
+    assert.ok(switchBtn)
+    switchBtn.props.onClick()
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.deepEqual(permCalls, ['danger-full-access'])
+    assert.equal(permBtn().props['data-danger'], '', 'confirmed Full access applies immediately')
+
+    // Now the older in-flight sessionControls fetch resolves with stale workspace-write.
+    resolveStaleFetch(mkControls('workspace-write'))
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.equal(permBtn().props['data-danger'], '', 'late sessionControls response must not revert confirmed Full access')
+    assert.match(textOf(permBtn()), /Full access/)
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('ClassicPermissionMenu clears busy and drops stale responses when sessionId switches mid-flight (continuable subagent)', async () => {
+  const mkPerm = current => ({
+    current,
+    defaultPreset: 'workspace-write',
+    options: [
+      { value: 'read-only', name: 'Read only', description: 'Inspect only' },
+      { value: 'workspace-write', name: 'Workspace', description: 'Edit workspace' },
+      { value: 'danger-full-access', name: 'Full access', description: 'No approval prompts' },
+    ],
+  })
+
+  const pending = new Map()
+  const updatedEvents = []
+  const reportedErrors = []
+  const actions = {
+    setSessionPermission: (sid, preset) => new Promise((resolve, reject) => {
+      pending.set(`${sid}:${preset}`, { resolve, reject })
+    }),
+    reportError: (err, tag) => { reportedErrors.push({ err, tag }) },
+  }
+
+  const inst = mount(mod.ClassicPermissionMenu, {
+    sessionId: 'classic-1',
+    permission: mkPerm('workspace-write'),
+    disabled: false,
+    actions,
+    onUpdated: next => updatedEvents.push(next),
+  })
+  try {
+    let tree = inst.render()
+    const permBtn = () => all(tree, n => n.type === 'button' && /\bdsb-perm-btn\b/.test(n.props?.className ?? ''))[0]
+
+    // Start an in-flight permission change on classic-1.
+    permBtn().props.onClick()
+    tree = inst.render()
+    const readOnlyOpt = all(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Read only'))[0]
+    readOnlyOpt.props.onClick()
+    tree = inst.render()
+    assert.equal(permBtn().props.disabled, true, 'button is busy while classic-1 permission update is in-flight')
+    assert.ok(pending.has('classic-1:read-only'))
+
+    // Switch sessionId (e.g., entering a continuable subagent) while classic-1 RPC is still pending.
+    tree = inst.render({
+      sessionId: 'sub-1',
+      permission: mkPerm('workspace-write'),
+      disabled: false,
+      actions,
+      onUpdated: next => updatedEvents.push(next),
+    })
+    assert.equal(permBtn().props.disabled, false, 'switching sessionId must clear busy so the new session is immediately interactive')
+
+    // Start a new permission change on sub-1 while classic-1 is still pending.
+    permBtn().props.onClick()
+    tree = inst.render()
+    const subReadOnly = all(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Read only'))[0]
+    subReadOnly.props.onClick()
+    tree = inst.render()
+    assert.equal(permBtn().props.disabled, true, 'sub-1 request is now in-flight')
+
+    // Now the stale classic-1 request resolves: must NOT call onUpdated and must NOT clear sub-1 busy.
+    pending.get('classic-1:read-only').resolve({ sessionId: 'classic-1', permission: mkPerm('read-only') })
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(updatedEvents.length, 0, 'stale classic-1 response must not leak into sub-1 onUpdated')
+    assert.equal(permBtn().props.disabled, true, 'stale classic-1 completion must not clear sub-1 in-flight busy state')
+
+    // Now sub-1 completes cleanly.
+    pending.get('sub-1:read-only').resolve({ sessionId: 'sub-1', permission: mkPerm('read-only') })
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(updatedEvents.length, 1)
+    assert.equal(updatedEvents[0].sessionId, 'sub-1')
+    assert.equal(permBtn().props.disabled, false)
+
+    // Start another request on sub-1, switch back to classic-1, then reject sub-1: error must not leak.
+    permBtn().props.onClick()
+    tree = inst.render()
+    const fullOpt = all(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Full access'))[0]
+    fullOpt.props.onClick()
+    tree = inst.render()
+    const ackBox = all(tree, n => n.type === 'input' && n.props?.type === 'checkbox')[0]
+    ackBox.props.onChange({ target: { checked: true } })
+    tree = inst.render()
+    all(tree, n => n.type === 'button' && textOf(n) === 'Switch preset')[0].props.onClick()
+    tree = inst.render()
+    assert.ok(pending.has('sub-1:danger-full-access'))
+
+    tree = inst.render({
+      sessionId: 'classic-1',
+      permission: mkPerm('workspace-write'),
+      disabled: false,
+      actions,
+      onUpdated: next => updatedEvents.push(next),
+    })
+    pending.get('sub-1:danger-full-access').reject(new Error('sub-1 failed'))
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(reportedErrors.length, 0, 'stale rejection must not report error on the active session')
+    assert.equal(all(tree, n => n.props?.role === 'alert').length, 0, 'stale rejection must not show alert on the active session')
+  } finally {
+    inst.unmount()
   }
 })
 

@@ -192,7 +192,7 @@ function PermissionPreference({ preferences }) {
     h(RiskConfirmation, {
       open: confirmation !== null, title: tr('confirm.title'), description: tr('confirm.description'),
       acknowledgeLabel: tr('confirm.acknowledge'), cancelLabel: tr('confirm.cancel'), closeLabel: tr('close'), confirmLabel: tr('confirm.enable'),
-      acknowledged, onAcknowledgedChange: setAcknowledged, disabled: !snapshot.writable,
+      acknowledged, onAcknowledgedChange: setAcknowledged, disabled: snapshot.status !== 'ready' || !snapshot.writable,
       onCancel: () => { confirmation?.resolve(); setConfirmation(null) },
       onConfirm: () => {
         if (!acknowledged || !confirmation) return
