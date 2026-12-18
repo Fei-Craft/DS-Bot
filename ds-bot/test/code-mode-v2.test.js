@@ -657,3 +657,110 @@ test('hot-switching between non-off code modes preserves active background scrip
   assert.match(textOf(finished), /background-survived/)
   assert.match(textOf(finished), /\[Script completed/)
 })
+
+test('run_code and wait_for_script yield foreground wait immediately on user steer and keep running in background', async (t) => {
+  const bgNotices = []
+  const { ctx, agent, executor, register, run } = await bootV2(t, { mode: 'hybrid', foregroundWaitMs: 60_000 }, {
+    onBackgroundComplete: payload => { bgNotices.push(payload) },
+  })
+  let releaseSlow
+  const slowStarted = Promise.withResolvers()
+  const slowDone = new Promise(r => { releaseSlow = r })
+
+  register('mcp__test__long_step', {
+    description: 'Slow MCP tool',
+    async execute() {
+      slowStarted.resolve()
+      await slowDone
+      return 'script-finished-in-bg'
+    },
+  })
+
+  agent.inbox = { nextStep: [], nextTurn: [] }
+
+  const startedAt = Date.now()
+  const runPromise = run([call('run_code', {
+    code: 'const out = await tools.mcp.test.long_step({}); text(out)',
+  }, 'steer-yield-1')])
+
+  await slowStarted.promise
+
+  // Inject a user steer into next-step and emit the DSH inbox event.
+  const steerMsg = { id: 'u-steer-1', role: 'user', content: [{ type: 'text', text: '先回答我个问题' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
+
+  const yielded = await runPromise
+  const elapsedMs = Date.now() - startedAt
+  assert.equal(yielded.results[0].result.isError, false, textOf(yielded))
+  assert.match(textOf(yielded), /"status":"running"/)
+  assert.match(textOf(yielded), /"yieldedBy":"user_steer"/)
+  assert.ok(elapsedMs < 5_000, `expected immediate steer yield, took ${elapsedMs}ms`)
+  assert.equal(executor.manager.hasRunning(agent.id), true, 'script must keep running in background')
+
+  // Clear the first steer and enter wait_for_script(action:'wait'), then steer again.
+  agent.inbox.nextStep.length = 0
+  const waitPromise = run([call('wait_for_script', { toolCallId: 'steer-yield-1', action: 'wait' }, 'steer-wait-1')], { log: { turn: 1, step: 2 } })
+  await new Promise(r => setTimeout(r, 20))
+  const steerMsg2 = { id: 'u-steer-2', role: 'user', content: [{ type: 'text', text: '再等一下先看这里' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg2)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg2 })
+
+  const waitYielded = await waitPromise
+  assert.equal(waitYielded.results[0].result.isError, false, textOf(waitYielded))
+  assert.match(textOf(waitYielded), /"status":"running"/)
+  assert.match(textOf(waitYielded), /"yieldedBy":"user_steer"/)
+
+  // Now finish the slow tool and confirm the background completion callback fires with output.
+  releaseSlow()
+  await new Promise(r => setTimeout(r, 100))
+  assert.equal(bgNotices.length, 1, 'background completion notice should fire once')
+  assert.equal(bgNotices[0].status, 'completed')
+  assert.ok(bgNotices[0].blocks.some(b => /script-finished-in-bg/.test(b.text ?? '')))
+})
+
+test('run_code defers steer yield while paused for approval and yields as soon as approval resumes', async (t) => {
+  const { ctx, agent, register, run } = await bootV2(t, { mode: 'hybrid', foregroundWaitMs: 60_000 })
+  let releaseApproval
+  let releaseTool
+  const approvalReached = Promise.withResolvers()
+  const toolAfterApproval = Promise.withResolvers()
+
+  ctx.on('approval/request', async () => {
+    approvalReached.resolve()
+    await new Promise(r => { releaseApproval = r })
+    return { allowed: true }
+  })
+
+  register('mcp__test__gated_step', {
+    description: 'Approval-gated slow tool',
+    async execute(_args, exec) {
+      await ctx.waterfall('approval/request', { agent: exec.agent, callId: exec.callId, signal: exec.signal }, () => ({ allowed: true }))
+      toolAfterApproval.resolve()
+      await new Promise(r => { releaseTool = r })
+      return 'after-approval'
+    },
+  })
+
+  agent.inbox = { nextStep: [], nextTurn: [] }
+
+  let settled = false
+  const runPromise = run([call('run_code', {
+    code: 'const out = await tools.mcp.test.gated_step({}); text(out)',
+  }, 'steer-approval-1')]).then(res => { settled = true; return res })
+
+  await approvalReached.promise
+  const steerMsg = { id: 'u-steer-app', role: 'user', content: [{ type: 'text', text: '快点' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(settled, false, 'must not yield while waiting for user approval')
+
+  releaseApproval()
+  await toolAfterApproval.promise
+  const yielded = await runPromise
+  assert.equal(yielded.results[0].result.isError, false, textOf(yielded))
+  assert.match(textOf(yielded), /"yieldedBy":"user_steer"/)
+  releaseTool()
+  await new Promise(r => setTimeout(r, 50))
+})

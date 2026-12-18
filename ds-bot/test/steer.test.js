@@ -1858,3 +1858,70 @@ test('shell shadow: detachAfter marks promoted progress notices non-terminal and
   assert.equal(failedNotice.source.progress, undefined)
   await failedRun.stop()
 })
+
+test('shell shadow: steer on an already-running command past grace detaches immediately without stalling 1s', async () => {
+  const { emit, stop, rt, agent, shadowOf } = await start({ services: { jobs: jobsService(jobId => ({
+    job: { id: jobId, status: 'running', output: {} },
+    chunks: [{ text: 'running' }],
+  })) } })
+  await emit('dm-a', 'turn/start', { turn: 1 })
+  rt.shadowShells(agent)
+  const shadow = shadowOf()
+  const pending = shadow.execute({ command: 'sleep 30' }, execOf(agent))
+  await emit('dm-a', 'job/registered', { jobId: 'j-fast-detach', toolCall: { callId: 'c1' } })
+  // Let the command run past the short 150ms grace window before steering.
+  await new Promise(r => setTimeout(r, 180))
+  const steeredAt = Date.now()
+  await emit('dm-a', 'agent/inbox/spliced', { target: 'next-step', inserted: [userMessage('别等了先看这里')] })
+  const value = await pending
+  const detachMs = Date.now() - steeredAt
+  assert.equal(value.kind, 'promoted')
+  assert.equal(value.jobId, 'j-fast-detach')
+  assert.ok(detachMs < 150, `expected immediate detach past grace, waited ${detachMs}ms`)
+  await stop()
+})
+
+test('steer cut: Classic Agent session cuts running model turn on user steer while unknown sessions do not', async () => {
+  const classicId = 'classic-1'
+  const { emit, emitStream, stop, rt, ctx } = await start()
+  rt.agentOf = id => (id === classicId ? 'agent-1' : undefined)
+  const classicCalls = []
+  const classicAgent = {
+    id: classicId,
+    session: { id: classicId },
+    status: 'running',
+    inbox: {
+      nextStep: [],
+      nextTurn: [],
+      remove(id) {
+        for (const list of [this.nextStep, this.nextTurn]) {
+          const i = list.findIndex(m => m.id === id)
+          if (i !== -1) { list.splice(i, 1); return true }
+        }
+        return false
+      },
+      prepend(target, m) { (target === 'next-step' ? this.nextStep : this.nextTurn).unshift(m) },
+      append(target, m) { (target === 'next-step' ? this.nextStep : this.nextTurn).push(m) },
+    },
+    cancel(cause, opts) { classicCalls.push(['cancel', cause, opts]) },
+    send(msg, target, wake) {
+      classicCalls.push(['send', msg, target, wake])
+      ;(target === 'next-step' ? this.inbox.nextStep : this.inbox.nextTurn).push(msg)
+    },
+  }
+  ctx.get('agents').set(classicId, classicAgent)
+  rt.live.set(classicId, { turn: 1 })
+
+  await emit(classicId, 'turn/start', { turn: 1 })
+  await emit(classicId, 'step/start', { turn: 1, step: 1 })
+  await emitStream(classicId, { type: 'start', turn: 1, step: 1 })
+  const steer = userMessage('换个方向')
+  classicAgent.inbox.nextStep.push(steer)
+  await emit(classicId, 'agent/inbox/spliced', { target: 'next-step', inserted: [steer] })
+
+  const cancel = classicCalls.find(c => c[0] === 'cancel')
+  assert.deepEqual(cancel?.[1], { kind: 'hook', reason: STEER_CUT })
+  assert.deepEqual(cancel?.[2], { keepInbox: true })
+  assert.deepEqual(classicAgent.inbox.nextTurn.map(m => m.id), [steer.id])
+  await stop()
+})

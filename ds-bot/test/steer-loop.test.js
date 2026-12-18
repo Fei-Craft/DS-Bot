@@ -647,3 +647,34 @@ test('real DSH ReactLoopAgent: native controller steers demote to queue during h
   assert.deepEqual(rig.seenPrompts[0].users, ['DELEGATED_WORK'])
   assert.deepEqual(rig.seenPrompts[1].users, ['DELEGATED_WORK', 'USER_QUESTION'])
 })
+
+test('real DSH ReactLoopAgent: sendUser(mode=steer) on a running session does not block behind slow ensureCapabilities', async (t) => {
+  const rig = await createSteerLoopRig(t, { holdCallNumbers: new Set([1]) })
+  let capCalls = 0
+  const origEnsure = rig.rt.ensureCapabilities
+  rig.rt.ensureCapabilities = () => {
+    capCalls += 1
+    return new Promise(() => {})
+  }
+  t.after(() => { rig.rt.ensureCapabilities = origEnsure })
+
+  rig.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'SLOW_FIRST' }], source: { kind: 'user' } }))
+  await rig.callStarted.get(1).promise
+
+  // Sending a mid-turn steer must admit immediately even if ensureCapabilities hangs.
+  const startedAt = Date.now()
+  const res = await rig.rt.sendUser({
+    sessionId: 'dm-a',
+    content: [{ type: 'text', text: 'URGENT_STEER' }],
+    requestId: 'req-fast-steer-1',
+    mode: 'steer',
+  })
+  const admitMs = Date.now() - startedAt
+  assert.equal(res.sessionId, 'dm-a')
+  assert.ok(admitMs < 2_000, `steer sendUser should not stall behind ensureCapabilities, took ${admitMs}ms`)
+  assert.equal(capCalls, 1, 'ensureCapabilities still kicked in background')
+
+  rig.callGates.get(1).resolve()
+  await rig.agent.whenIdle()
+  assert.deepEqual(committedUserTexts(rig.agent), ['SLOW_FIRST', 'URGENT_STEER'])
+})

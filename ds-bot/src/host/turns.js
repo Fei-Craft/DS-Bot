@@ -4182,7 +4182,7 @@ export function install(rt) {
 
   const markSteerCut = (id) => {
     const entry = live.get(id)
-    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts.length }
+    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts?.length ?? 0 }
   }
 
   // DSH's prompt admission wraps any unexpected failure as 'session/agent-busy' and

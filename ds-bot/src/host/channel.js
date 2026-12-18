@@ -3117,7 +3117,15 @@ export function install(rt) {
         blocks.splice(file.contentIndex ?? blocks.length, 0, { type: 'file', receiptId: receipt.receiptId })
       }
     }
-    await rt.ensureCapabilities(sessionId)
+    // When steering an already-running session, capabilities were prepared before
+    // the active turn began; do not stall mid-turn user input behind a slow MCP
+    // refresh/reconnect. Kick capability reconciliation in the background instead.
+    const liveRunningSteer = mode === 'steer' && ctx.get?.('agents')?.get?.(sessionId)?.status === 'running'
+    if (liveRunningSteer) {
+      void Promise.resolve(rt.ensureCapabilities(sessionId)).catch(() => {})
+    } else {
+      await rt.ensureCapabilities(sessionId)
+    }
     // DSH's SessionCommandController.hasPromptRequest permanently deduplicates historical
     // inbox insertions even after a pre-user/message failure kills the claim; mint a fresh
     // internal rpcId once `findAdmittedForSend` proved the prior attempt is dead.

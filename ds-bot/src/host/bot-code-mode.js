@@ -292,6 +292,19 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const hadManager = managers.has(id)
     const manager = getSessionManager(id)
     const effectiveConfig = { ...config, mode }
+    const canYieldOnSteer = (sessionId) => {
+      if (sessionId === undefined || rt.readOnly?.() !== undefined) return false
+      if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
+      const botId = rt.chatOwners?.get(sessionId)
+      if (botId === undefined) return rt.agentOf?.(sessionId) !== undefined
+      if (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== sessionId) return false
+      const entry = rt.live?.get(sessionId)
+      const activeInfo = entry?.info ?? entry?.claimed?.find(item => item?.silent !== true)
+      if (rt.isHiddenBotWorkTurn?.(botId, activeInfo)) return false
+      if (rt.isHandingOff?.(sessionId) || rt.mustIsolateHiddenWork?.(rt.botOf?.(botId), sessionId)) return false
+      if (rt.waitsForApproval?.(sessionId)) return false
+      return true
+    }
     try {
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
         filterTools: tools => filterConnectorTools(filterTools(tools)),
@@ -301,6 +314,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
+        canYieldOnSteer,
         onBackgroundComplete,
         onNotify,
       })
