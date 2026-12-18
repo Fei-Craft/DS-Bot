@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install } from '../src/host/connectors/grok-bot/index.js'
-import { formatCallbackDelivery } from '../src/host/connectors/grok-bot/delivery.js'
+import { formatCallbackDelivery, hasDeliveredKeyInAgent } from '../src/host/connectors/grok-bot/delivery.js'
 import {
   CALLBACK_SECRET_NAME,
   checkWebhookDns,
@@ -24,7 +24,7 @@ import {
   verifyStandardWebhook,
 } from '../src/host/connectors/grok-bot/protocol.js'
 
-function createFakeEnv({ home, readOnly = false, config = {}, deliverImpl, onSave, vaultUnavailable = false } = {}) {
+function createFakeEnv({ home, readOnly = false, config = {}, deliverImpl, onSave, onWriteSecret, vaultUnavailable = false } = {}) {
   const secrets = new Map()
   const tools = new Map()
   const delivered = []
@@ -77,7 +77,10 @@ function createFakeEnv({ home, readOnly = false, config = {}, deliverImpl, onSav
     secrets: {
       load: async () => { loadCalls += 1 },
       value: (name) => secrets.get(name),
-      writeSecret: async (name, value) => { secrets.set(name, value) },
+      writeSecret: async (name, value) => {
+        secrets.set(name, value)
+        if (onWriteSecret) await onWriteSecret(name, value)
+      },
       deleteSecret: async (name) => { secrets.delete(name) },
       isUnavailable: () => vaultUnavailable,
       redact: (text) => {
@@ -289,14 +292,15 @@ test('Real Grok Bot Bearer contract, runUuid capture, one-way default vs unreach
       }),
       /changing the webhook URL/,
     )
-    // Changing webhookUrl WITH a fresh secret succeeds
+    // Changing webhookUrl WITH a fresh secret succeeds and bumps versioned secret key
     await env.api.connect({
       action: 'update-target',
       targetId: 'researcher',
       webhookUrl: 'https://grok-api.example.com/automations/webhook/auto_updated',
       secret: rotatedKey,
     })
-    assert.equal(env.secrets.get(targetSecretName('researcher')), rotatedKey)
+    assert.equal(env.secrets.get(targetSecretName('researcher', 2)), rotatedKey)
+    assert.equal(env.secrets.get(targetSecretName('researcher', 1)), undefined)
     const statusText = await statusTool.execute({}, { agent: { id: 'sess-m1' } })
     assert.ok(statusText.includes('run-uuid-987654321'))
 
@@ -945,6 +949,226 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
   } finally {
     await env.api.dispose()
     await mockGrok.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('Auto-review P1 hardening: one-way dispatched quota, cancel queued slot, versioned updateTarget secrets, session-evidence dedup, and remote URL masking', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-grok-p1-'))
+  const oldKey = ['old', 'bearer', 'v1'].join('-')
+  const newKey = ['new', 'bearer', 'v2'].join('-')
+  const oldUrl = 'https://old.example.com/automations/webhook/a1'
+  const newUrl = 'https://new.example.com/automations/webhook/a2'
+
+  const outboundLog = []
+  let gateSend = null
+  let writeGate = null
+  let writeEntered = null
+  let blockNextWrite = false
+
+  const env = createFakeEnv({
+    home,
+    onWriteSecret: async () => {
+      if (blockNextWrite) {
+        blockNextWrite = false
+        writeEntered?.()
+        await new Promise((resolve) => { writeGate = resolve })
+      }
+    },
+    config: {
+      sendWebhook: async ({ webhookUrl, secret, payload }) => {
+        outboundLog.push({ webhookUrl, secret, requestId: payload.request_id, message: payload.message })
+        if (gateSend) {
+          await new Promise((resolve) => { gateSend.push(resolve) })
+        }
+        return { ok: true, status: 200, runUuid: `run-${outboundLog.length}` }
+      },
+    },
+  })
+
+  try {
+    await env.api.connect({
+      name: 'OneWay',
+      webhookUrl: oldUrl,
+      secret: oldKey,
+    })
+    const sendTool = env.tools.get('grok_bot_send')
+    const statusTool = env.tools.get('grok_bot_status')
+    const cancelTool = env.tools.get('grok_bot_cancel')
+
+    // 1. P1-1: Default one-way sends transition to terminal `dispatched` (do NOT consume active quota)
+    const oneWayRes = await sendTool.execute({ message: 'One-way ping', idempotency_key: 'ow-1' }, { agent: { id: 'sess-m1' } })
+    assert.ok(oneWayRes.includes('One-way trigger mode'))
+    const req1Id = outboundLog[0].requestId
+    const req1 = env.api._internals.requests.get(req1Id)
+    assert.equal(req1.status, 'dispatched')
+    assert.equal(req1.runUuid, 'run-1')
+    assert.ok(typeof req1.completedAt === 'number')
+    const rowLocal = env.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } })
+    assert.equal(rowLocal.grokBot.callback.pendingCount, 0, 'one-way dispatched requests must not occupy pending quota')
+    // P2-2: Remote view omits full webhookUrl while keeping masked host
+    assert.equal(rowLocal.grokBot.targets[0].webhookUrl, oldUrl)
+    const rowRemote = env.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }, { remote: true })
+    assert.equal(rowRemote.grokBot.targets[0].webhookUrl, undefined)
+    assert.equal(rowRemote.grokBot.targets[0].host, 'old.example.com')
+
+    // Idempotency dedup still recognizes terminal `dispatched` record and retains runUuid
+    const dedupOw = await sendTool.execute({ message: 'One-way ping', idempotency_key: 'ow-1' }, { agent: { id: 'sess-m1' } })
+    assert.ok(dedupOw.includes('Deduplicated'))
+    assert.ok(dedupOw.includes('Status: dispatched'))
+    assert.ok(dedupOw.includes('Run UUID: run-1'))
+    assert.equal(outboundLog.length, 1)
+
+    // Pre-populate 500 terminal dispatched records and verify send #501 still succeeds
+    for (let i = 0; i < 500; i += 1) {
+      env.api._internals.requests.set(`ow-hist-${i}`, {
+        id: `ow-hist-${i}`,
+        targetId: 'oneway',
+        targetName: 'OneWay',
+        botId: 'm1',
+        status: 'dispatched',
+        createdAt: Date.now() - 1000,
+        updatedAt: Date.now() - 1000,
+        completedAt: Date.now() - 1000,
+        progress: [],
+      })
+    }
+    const send501 = await sendTool.execute({ message: 'Send 501 succeeds' }, { agent: { id: 'sess-m1' } })
+    assert.ok(send501.includes('Sent to Grok Bot'))
+
+    // 2. P1-2: Canceling a 6th request queued on send slot prevents outbound POST
+    outboundLog.length = 0
+    gateSend = []
+    const fiveInFlight = []
+    for (let i = 0; i < 5; i += 1) {
+      fiveInFlight.push(sendTool.execute({ message: `Slot ${i}` }, { agent: { id: 'sess-m1' } }))
+    }
+    for (let i = 0; i < 50 && gateSend.length < 5; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(gateSend.length, 5)
+    assert.equal(outboundLog.length, 5)
+
+    // Submit 6th request (will persist as `pending` and queue on acquireSendSlot)
+    const sixthPromise = sendTool.execute({ message: 'Queued 6th' }, { agent: { id: 'sess-m1' } })
+    let req6Id = null
+    for (let i = 0; i < 50 && !req6Id; i += 1) {
+      for (const [id, r] of env.api._internals.requests) {
+        if (r.messagePreview === 'Queued 6th') { req6Id = id; break }
+      }
+      if (!req6Id) await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.ok(req6Id, '6th request must be persisted while waiting for a send slot')
+
+    // Cancel the queued 6th request BEFORE releasing the 5 slots
+    const cancelRes = await cancelTool.execute({ request_id: req6Id }, { agent: { id: 'sess-m1' } })
+    assert.ok(cancelRes.includes('before dispatch'))
+    const sixthRes = await sixthPromise
+    assert.ok(sixthRes.includes('Canceled before dispatch'))
+    assert.equal(env.api._internals.requests.get(req6Id).status, 'canceled')
+
+    // Release all 5 slots and confirm the 6th request NEVER fired sendWebhookFn
+    const resolvers = gateSend
+    gateSend = null
+    for (const resolve of resolvers) resolve()
+    await Promise.all(fiveInFlight)
+    assert.equal(outboundLog.length, 5, 'canceled queued request must never hit outbound webhook')
+    const status6 = await statusTool.execute({ request_id: req6Id }, { agent: { id: 'sess-m1' } })
+    assert.ok(status6.includes('Status: canceled'))
+
+    // 3. P1-3: Concurrent updateTarget writes v2 secret BEFORE savePatch; in-flight send never pairs newKey with oldUrl
+    outboundLog.length = 0
+    blockNextWrite = true
+    const enteredWritePromise = new Promise((resolve) => { writeEntered = resolve })
+    const updatePromise = env.api.connect({
+      action: 'update-target',
+      targetId: 'oneway',
+      webhookUrl: newUrl,
+      secret: newKey,
+    })
+    await enteredWritePromise
+    // At this exact point: v2 secret is already in the vault, while state.connectors still has oldUrl (secretVersion=1).
+    assert.equal(env.secrets.get(targetSecretName('oneway', 2)), newKey)
+    assert.equal(env.secrets.get(targetSecretName('oneway', 1)), oldKey)
+    await sendTool.execute({ message: 'Mid-update send' }, { agent: { id: 'sess-m1' } })
+    assert.equal(outboundLog.at(-1).webhookUrl, oldUrl)
+    assert.equal(outboundLog.at(-1).secret, oldKey, 'must never send newKey to oldUrl during updateTarget')
+
+    // Let updateTarget commit savePatch and delete v1 secret
+    writeGate()
+    await updatePromise
+    assert.equal(env.secrets.get(targetSecretName('oneway', 1)), undefined)
+    assert.equal(env.secrets.get(targetSecretName('oneway', 2)), newKey)
+    await sendTool.execute({ message: 'Post-update send' }, { agent: { id: 'sess-m1' } })
+    assert.equal(outboundLog.at(-1).webhookUrl, newUrl)
+    assert.equal(outboundLog.at(-1).secret, newKey)
+
+    // 4. P1-4: Durable session evidence deduplication via shouldEnqueue prevents duplicate Bot wake on restart
+    const cbKey = 'grok-bot:cb:req-dup-session'
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: { snapshotEvents: () => [{ type: 'user/message', data: { source: { idempotencyKey: cbKey } } }] },
+    }, cbKey), true)
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [{ source: { idempotencyKey: cbKey } }] },
+      session: { snapshotEvents: () => [] },
+    }, cbKey), true)
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: {
+        snapshotEvents: () => [
+          { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ source: { idempotencyKey: cbKey } }] } },
+        ],
+      },
+    }, cbKey), true)
+    // Canceled inbox splice must NOT falsely suppress re-delivery
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: {
+        snapshotEvents: () => [
+          { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ source: { idempotencyKey: cbKey } }] } },
+          { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } },
+        ],
+      },
+    }, cbKey), false)
+
+    // End-to-end recovery check: simulate rt.deliver invoking shouldEnqueue(agent) where session already has user/message
+    let followupCalls = 0
+    env.rt.deliver = async (opts) => {
+      const fakeAgent = {
+        status: 'idle',
+        inbox: { nextStep: [], nextTurn: [] },
+        session: {
+          snapshotEvents: () => [
+            { type: 'user/message', data: { source: { idempotencyKey: opts.idempotencyKey } } },
+          ],
+        },
+      }
+      if (opts.shouldEnqueue?.(fakeAgent) === false) {
+        return 'exch-already-in-session'
+      }
+      followupCalls += 1
+      return 'exch-new-wake'
+    }
+    env.api._internals.requests.set('req-dup-session', {
+      id: 'req-dup-session',
+      targetId: 'oneway',
+      targetName: 'OneWay',
+      botId: 'm1',
+      status: 'completed',
+      deliveryState: 'pending',
+      deliveryAttempts: 0,
+      createdAt: Date.now() - 1000,
+      updatedAt: Date.now() - 1000,
+      completedAt: Date.now() - 1000,
+      reply: 'Already flushed before crash',
+      progress: [],
+    })
+    await env.api.sync()
+    assert.equal(followupCalls, 0, 'recovery must not wake Bot a second time when session already contains callback')
+    assert.equal(env.api._internals.requests.get('req-dup-session').deliveryState, 'delivered')
+  } finally {
+    await env.api.dispose()
     await rm(home, { recursive: true, force: true })
   }
 })

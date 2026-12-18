@@ -1297,9 +1297,9 @@ export function install(rt) {
 
   // --- view & endpoints ---------------------------------------------------
 
-  const rowFor = (entry) => {
+  const rowFor = (entry, opts = {}) => {
     if (entry.id === 'x') return xApi.rowFor(entry)
-    if (entry.id === 'grok-bot') return grokBotApi.rowFor(entry)
+    if (entry.id === 'grok-bot') return grokBotApi.rowFor(entry, opts)
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)
@@ -1326,8 +1326,8 @@ export function install(rt) {
     }
   }
 
-  const connectorsView = () => ({
-    connectors: entries().filter(entry => entry.id !== 'mail').map(rowFor),
+  const connectorsView = (opts = {}) => ({
+    connectors: entries().filter(entry => entry.id !== 'mail').map(entry => rowFor(entry, opts)),
     mail: rt.mailView?.() ?? { accounts: [], google: false, offFor: [] },
   })
 
@@ -1357,8 +1357,9 @@ export function install(rt) {
         rejectSecretRefText(body.webhookUrl)
         rejectSecretRefText(body.authMode)
         rejectSecretRefText(body.callback?.publicBaseUrl)
-        const extra = await grokBotApi.connect(body, { remote: meta?.remote === true })
-        return extra ? { ...connectorsView(), ...extra } : connectorsView()
+        const remote = meta?.remote === true
+        const extra = await grokBotApi.connect(body, { remote })
+        return extra ? { ...connectorsView({ remote }), ...extra } : connectorsView({ remote })
       }
       if (entry.auth.kind === 'none') {
         await saveState(entry.id, { connectedAt: Date.now() })
@@ -1507,7 +1508,7 @@ export function install(rt) {
       await startBrowserFlow(entry.id, entry, { ...pending, pendingClient }, pending)
       return connectorsView()
     },
-    async 'connector-set'(body) {
+    async 'connector-set'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.set(body)
@@ -1521,7 +1522,7 @@ export function install(rt) {
         rejectSecretRefText(body.updateTarget?.webhookUrl)
         rejectSecretRefText(body.updateTarget?.authMode)
         await grokBotApi.set(body)
-        return connectorsView()
+        return connectorsView({ remote: meta?.remote === true })
       }
       const patch = {}
       if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true

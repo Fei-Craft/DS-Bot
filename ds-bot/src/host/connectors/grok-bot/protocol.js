@@ -298,11 +298,12 @@ export function normalizeTargetId(name, taken = new Set(), explicitId = '') {
   return id
 }
 
-export function targetSecretName(targetId) {
+export function targetSecretName(targetId, version = 1) {
   const id = String(targetId ?? '')
   const safe = id.toUpperCase().replace(/[^A-Z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 18) || 'BOT'
   const hash = createHash('sha256').update(id, 'utf8').digest('hex').slice(0, 8).toUpperCase()
-  return `CONNECTOR_GROK_BOT_TARGET_${safe}_${hash}_SECRET`
+  const ver = Number.isInteger(version) && version > 1 ? `_V${version}` : ''
+  return `CONNECTOR_GROK_BOT_TARGET_${safe}_${hash}${ver}_SECRET`
 }
 
 export const CALLBACK_SECRET_NAME = 'CONNECTOR_GROK_BOT_CALLBACK_SECRET'

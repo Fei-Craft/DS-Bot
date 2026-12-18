@@ -82,6 +82,61 @@ export function formatStatusEntry(record, { secrets = [], hostRedact } = {}) {
   return lines.join('\n')
 }
 
+// Inspect the target agent's live inbox and persisted session events under the
+// delivery session lease so restart recovery never re-enqueues a callback that
+// was already flushed into DSH (pinned @deepseek-ai/dsh-agent ignores the second
+// options arg on agent.followup, so session evidence is the durable dedup gate).
+export function hasDeliveredKeyInAgent(agent, deliveryKey) {
+  if (!agent || typeof deliveryKey !== 'string' || deliveryKey === '') return false
+  const matchesMsg = (msg) => msg?.source?.idempotencyKey === deliveryKey
+  for (const lane of [agent.inbox?.nextStep, agent.inbox?.nextTurn]) {
+    if (Array.isArray(lane) && lane.some(matchesMsg)) return true
+  }
+  const events = typeof agent.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : null
+  if (!Array.isArray(events) || events.length === 0) return false
+  const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+  const claimed = new Set()
+  const completedClaims = new Set()
+  for (const ev of events) {
+    if (ev?.type === 'turn/end') {
+      if (ev.data?.reason?.kind === 'completed') {
+        for (const key of claimed) completedClaims.add(key)
+      }
+      claimed.clear()
+    } else if (ev?.type === 'user/message') {
+      if (ev.data?.source?.idempotencyKey === deliveryKey || ev.data?.message?.source?.idempotencyKey === deliveryKey) {
+        return true
+      }
+    } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+      const lane = pending[ev.data.target]
+      if (lane !== undefined) {
+        const start = ev.data.start
+        const removedCount = ev.data.removedCount ?? 0
+        const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+        if (
+          Number.isSafeInteger(start) && start >= 0 && start <= lane.length
+          && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= lane.length
+        ) {
+          const removed = lane.splice(start, removedCount, ...inserted)
+          if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            for (const msg of removed) {
+              if (typeof msg?.source?.idempotencyKey === 'string' && msg.source.idempotencyKey !== '') {
+                claimed.add(msg.source.idempotencyKey)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (completedClaims.has(deliveryKey)) return true
+  if (agent.status === 'running' && claimed.has(deliveryKey)) return true
+  for (const lane of [pending['next-turn'], pending['next-step']]) {
+    if (lane.some(matchesMsg)) return true
+  }
+  return false
+}
+
 export function createDeliveryManager({
   rt,
   host,
@@ -145,6 +200,7 @@ export function createDeliveryManager({
       } else if (routeTarget.roomId) {
         routeTarget.logicalAddress = roomMemberAddress(routeTarget.roomId, record.botId)
       }
+      const deliveryKey = `grok-bot:cb:${record.id}`
       const deliveredId = await rt.deliver({
         toId: record.botId,
         ...routeTarget,
@@ -152,7 +208,18 @@ export function createDeliveryManager({
         fromName: `Grok Bot (${record.targetName})`,
         text: deliveryText,
         wake: true,
-        idempotencyKey: `grok-bot:cb:${record.id}`,
+        idempotencyKey: deliveryKey,
+        shouldEnqueue: (agent) => !hasDeliveredKeyInAgent(agent, deliveryKey),
+        onFlushSettled: ({ ok }) => {
+          if (!ok || isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
+          if (record.deliveryState === 'pending') {
+            clearTimer(record.id)
+            record.deliveryState = 'delivered'
+            delete record.deliveryError
+            delete record.nextDeliveryAt
+            void store.persistNow().then(() => rt.notifyLive?.())
+          }
+        },
       })
       if (isDisposed() || myEpoch !== getLifecycleEpoch()) return false
       if (deliveredId === undefined) {

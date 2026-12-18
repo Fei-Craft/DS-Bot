@@ -144,6 +144,9 @@ export function createGrokBotTools({
   // Synchronous in-flight reservation map keyed by `${botId}\0${idempotencyKey}`
   // so concurrent `Promise.all` calls with the same key never slip past awaits.
   const inFlightIdempotency = new Map()
+  // Per-request abort controllers for sends still queued before outbound POST,
+  // so `grok_bot_cancel` prevents queued requests from ever hitting the wire.
+  const pendingDispatchControllers = new Map()
 
   const redact = (text) => redactSensitiveText(text, {
     secrets: getKnownSecrets?.() ?? [],
@@ -164,6 +167,18 @@ export function createGrokBotTools({
     })
   }
 
+  async function commitSyncHandover(record) {
+    await store.serializeForRequest(record.id, async () => {
+      if (record.deliveryState !== 'sync_pending') return
+      record.deliveryState = 'sync'
+      try {
+        await store.persistNow({ throwOnError: true })
+      } catch {
+        record.deliveryState = 'sync_pending'
+      }
+    })
+  }
+
   async function waitForRecord(record, waitSec, signal) {
     if (!isActiveStatus(record.status)) {
       return formatStatus(record)
@@ -172,8 +187,7 @@ export function createGrokBotTools({
     const outcome = await waiterHandle.promise
     if (outcome.settled && outcome.record) {
       if (outcome.record.deliveryState === 'sync_pending') {
-        outcome.record.deliveryState = 'sync'
-        void store.persistNow()
+        await commitSyncHandover(outcome.record)
       }
       return formatStatus(outcome.record)
     }
@@ -264,8 +278,8 @@ export function createGrokBotTools({
         const { target: targetSelector, message, extraContext, idempotencyKey, wait, waitSec } = validateSendArgs(rawArgs)
 
         store.pruneRequests()
-        const target = resolveTarget(targetSelector)
-        const fingerprint = fingerprintRequest({ targetId: target.id, message, extraContext })
+        const initialTarget = resolveTarget(targetSelector)
+        const fingerprint = fingerprintRequest({ targetId: initialTarget.id, message, extraContext })
         const idemSlotKey = idempotencyKey !== '' ? `${bot.id}\0${idempotencyKey}` : ''
 
         // Synchronous check + reservation BEFORE any further `await` so concurrent
@@ -276,7 +290,7 @@ export function createGrokBotTools({
             if (existing.requestFingerprint && existing.requestFingerprint !== fingerprint) {
               throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
             }
-            return formatDedupedResult({ existing, idempotencyKey, target, wait, waitSec, exec })
+            return formatDedupedResult({ existing, idempotencyKey, target: initialTarget, wait, waitSec, exec })
           }
           const inFlight = inFlightIdempotency.get(idemSlotKey)
           if (inFlight) {
@@ -285,12 +299,12 @@ export function createGrokBotTools({
             }
             const leaderRecord = await inFlight.recordReady
             if (leaderRecord) {
-              return formatDedupedResult({ existing: leaderRecord, idempotencyKey, target, wait, waitSec, exec })
+              return formatDedupedResult({ existing: leaderRecord, idempotencyKey, target: initialTarget, wait, waitSec, exec })
             }
             // Leader failed before persisting a record; re-check store or fall through to error.
             const retryRec = store.findByIdempotencyKey(bot.id, idempotencyKey)
             if (retryRec) {
-              return formatDedupedResult({ existing: retryRec, idempotencyKey, target, wait, waitSec, exec })
+              return formatDedupedResult({ existing: retryRec, idempotencyKey, target: initialTarget, wait, waitSec, exec })
             }
             throw new Error(`Concurrent request with idempotency_key "${idempotencyKey}" failed before dispatch.`)
           }
@@ -317,7 +331,11 @@ export function createGrokBotTools({
           }
 
           await host.secrets?.load?.()
-          const secret = readTargetSecret(target.id)
+          // Re-resolve the target and read its version-pinned secret synchronously
+          // in the same tick so a concurrent `updateTarget` can never pair a new
+          // secret with an old webhook URL (or vice versa).
+          const target = resolveTarget(initialTarget.id)
+          const secret = readTargetSecret(target)
           if (!secret) {
             settleLeader(null)
             return `Webhook credential is missing for Grok Bot "${target.name}". Ask the user to re-save it in Settings → Connectors → Grok Bot.`
@@ -427,22 +445,40 @@ export function createGrokBotTools({
 
           let slotAcquired = false
           let dispatchResult
+          const dispatchAbort = new AbortController()
+          pendingDispatchControllers.set(requestId, dispatchAbort)
+          const sendSlotSignal = AbortSignal.any([combined, dispatchAbort.signal])
           try {
-            await acquireSendSlot(combined)
+            await acquireSendSlot(sendSlotSignal)
             slotAcquired = true
-            if (isDisposed() || sendLifecycle !== getLifecycleEpoch() || !isHostWritable()) {
-              throw Object.assign(
-                new Error('Host lost write lease before sending Grok Bot webhook.'),
-                { code: 'ELOCKLOST', dispatchState: 'not_dispatched' },
-              )
-            }
-            if (typeof rt.assertTeamWriteLease === 'function') {
-              try {
-                rt.assertTeamWriteLease(sendLease)
-              } catch (leaseError) {
-                throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
+            // Atomically claim dispatch inside the per-request serializer so a
+            // concurrent `grok_bot_cancel` that committed while waiting for a
+            // send slot guarantees no outbound webhook POST is ever fired.
+            await store.serializeForRequest(requestId, async () => {
+              if (record.status !== 'pending' || dispatchAbort.signal.aborted) {
+                pendingDispatchControllers.delete(requestId)
+                throw Object.assign(
+                  new Error('Grok Bot request was canceled before dispatch.'),
+                  { code: 'grok-bot/canceled', dispatchState: 'canceled_before_dispatch' },
+                )
               }
-            }
+              if (isDisposed() || sendLifecycle !== getLifecycleEpoch() || !isHostWritable()) {
+                pendingDispatchControllers.delete(requestId)
+                throw Object.assign(
+                  new Error('Host lost write lease before sending Grok Bot webhook.'),
+                  { code: 'ELOCKLOST', dispatchState: 'not_dispatched' },
+                )
+              }
+              if (typeof rt.assertTeamWriteLease === 'function') {
+                try {
+                  rt.assertTeamWriteLease(sendLease)
+                } catch (leaseError) {
+                  pendingDispatchControllers.delete(requestId)
+                  throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
+                }
+              }
+              pendingDispatchControllers.delete(requestId)
+            })
             dispatchResult = await trackRun(sendWebhookFn({
               webhookUrl: target.webhookUrl,
               secret,
@@ -461,10 +497,15 @@ export function createGrokBotTools({
             const dispatchState = error?.dispatchState ?? 'unknown'
             const postFailOutcome = await store.serializeForRequest(requestId, async () => {
               waiterHandle?.cancel()
+              if (record.status === 'canceled') {
+                wakeWaiters(requestId, { settled: true, record })
+                rt.notifyLive?.()
+                return { settled: true, text: `Canceled before dispatch.\n${formatStatus(record)}` }
+              }
               if (record.status === 'completed' || record.status === 'failed') {
                 return { settled: true, text: formatStatus(record) }
               }
-              if (dispatchState === 'not_dispatched') {
+              if (dispatchState === 'not_dispatched' || dispatchState === 'canceled_before_dispatch') {
                 // Request never left the host (DNS/SSRF failure, pre-send abort, or
                 // lock loss): remove the placeholder so the caller can safely retry
                 // with the same idempotency_key.
@@ -507,14 +548,26 @@ export function createGrokBotTools({
             if (postFailOutcome.uncertain) return postFailOutcome.text
             throw new Error(postFailOutcome.error)
           } finally {
+            pendingDispatchControllers.delete(requestId)
             if (slotAcquired) releaseSendSlot()
           }
 
           const safeRunUuid = sanitizeRunUuid(dispatchResult?.runUuid)
-          if (safeRunUuid) {
+          if (safeRunUuid || !canCallback) {
             await store.serializeForRequest(requestId, async () => {
-              record.runUuid = safeRunUuid
-              record.updatedAt = Date.now()
+              if (safeRunUuid) record.runUuid = safeRunUuid
+              if (!canCallback && record.status === 'pending') {
+                // One-way trigger succeeded: mark terminal `dispatched` so it does
+                // not consume active callback-waiting quota while retaining runUuid
+                // and idempotency_key for status queries and deduplication.
+                record.status = 'dispatched'
+                record.completedAt = Date.now()
+                record.updatedAt = record.completedAt
+                delete record.replyTokenHash
+                delete record.replyTokenExpiresAt
+              } else {
+                record.updatedAt = Date.now()
+              }
               await store.persistNow()
             })
           }
@@ -538,8 +591,7 @@ export function createGrokBotTools({
           const outcome = await waiterHandle.promise
           if (outcome.settled && outcome.record) {
             if (outcome.record.deliveryState === 'sync_pending') {
-              outcome.record.deliveryState = 'sync'
-              void store.persistNow()
+              await commitSyncHandover(outcome.record)
             }
             return formatStatus(outcome.record)
           }
@@ -632,10 +684,18 @@ export function createGrokBotTools({
             throw new Error(redact(host.reason(error)))
           }
 
+          const pendingCtrl = pendingDispatchControllers.get(reqId)
+          if (pendingCtrl) {
+            pendingDispatchControllers.delete(reqId)
+            pendingCtrl.abort(new Error('Grok Bot request was canceled before dispatch.'))
+          }
           delivery.clearTimer(reqId)
           wakeWaiters(reqId, { settled: true, record: rec })
           rt.notifyLive?.()
-          return `Canceled Grok Bot request ${reqId}.`
+          if (pendingCtrl) {
+            return `Canceled Grok Bot request ${reqId} before dispatch (no webhook was sent).`
+          }
+          return `Canceled Grok Bot request ${reqId}. The webhook may already have been dispatched; any later callback will be ignored.`
         })
       },
     }),

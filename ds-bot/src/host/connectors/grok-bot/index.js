@@ -122,8 +122,17 @@ export function install(rt, host) {
     return saved()?.enabled === true && targetsOf().length > 0
   }
 
-  function readTargetSecret(targetId) {
-    return host.secrets?.value?.(targetSecretName(targetId))
+  function targetSecretVersion(target) {
+    return Number.isInteger(target?.secretVersion) && target.secretVersion >= 1 ? target.secretVersion : 1
+  }
+
+  function readTargetSecret(targetOrId) {
+    if (isPlainObject(targetOrId) && typeof targetOrId.id === 'string') {
+      return host.secrets?.value?.(targetSecretName(targetOrId.id, targetSecretVersion(targetOrId)))
+    }
+    const targetId = String(targetOrId ?? '')
+    const current = targetsOf().find(item => item.id === targetId)
+    return host.secrets?.value?.(targetSecretName(targetId, targetSecretVersion(current)))
   }
 
   function readCallbackSecret() {
@@ -135,7 +144,7 @@ export function install(rt, host) {
     const cbSecret = readCallbackSecret()
     if (typeof cbSecret === 'string' && cbSecret.trim() !== '') list.push(cbSecret)
     for (const target of targetsOf()) {
-      const s = readTargetSecret(target.id)
+      const s = readTargetSecret(target)
       if (typeof s === 'string' && s.trim() !== '') list.push(s)
     }
     return list
@@ -635,7 +644,7 @@ export function install(rt, host) {
     }
   }
 
-  function rowFor(entry) {
+  function rowFor(entry, { remote = false } = {}) {
     const { state: s, error } = currentState()
     const targets = targetsOf()
     const cb = callbackConfigOf()
@@ -676,10 +685,10 @@ export function install(rt, host) {
           id: t.id,
           name: t.name,
           description: t.description ?? '',
-          webhookUrl: t.webhookUrl,
+          ...(remote ? {} : { webhookUrl: t.webhookUrl }),
           authMode: normalizeAuthMode(t.authMode),
           host: maskWebhookHost(t.webhookUrl),
-          hasSecret: Boolean(readTargetSecret(t.id)),
+          hasSecret: Boolean(readTargetSecret(t)),
           addedAt: t.addedAt,
         })),
         callback: {
@@ -743,9 +752,9 @@ export function install(rt, host) {
 
   async function testTarget(body) {
     const targetId = String(body.targetId ?? '').trim()
-    const target = resolveTarget(targetId)
     await host.secrets?.load?.()
-    const secret = readTargetSecret(target.id)
+    const target = resolveTarget(targetId)
+    const secret = readTargetSecret(target)
     if (!secret) throw new Error(`Webhook credential is missing for "${target.name}"`)
     const cb = callbackConfigOf()
     const cbMode = resolveCallbackMode({ callbackConfig: cb, targetUrl: target.webhookUrl })
@@ -803,7 +812,8 @@ export function install(rt, host) {
       const existing = targetsOf()
       const taken = new Set(existing.map(item => item.id))
       const targetId = normalizeTargetId(name, taken, body.targetId)
-      const secretKey = targetSecretName(targetId)
+      const secretVersion = 1
+      const secretKey = targetSecretName(targetId, secretVersion)
       const nextCb = { ...callbackConfigOf(), ...callbackPatch }
 
       await host.secrets.writeSecret(secretKey, rawSecret, `Grok Bot "${name}" webhook credential`)
@@ -819,6 +829,7 @@ export function install(rt, host) {
             ...(description ? { description } : {}),
             webhookUrl,
             authMode,
+            secretVersion,
             addedAt: Date.now(),
           },
         ]
@@ -879,22 +890,27 @@ export function install(rt, host) {
         )
       }
 
+      const prevVersion = targetSecretVersion(prev)
+      const prevSecretKey = targetSecretName(targetId, prevVersion)
+      const nextVersion = rawSecret !== '' ? prevVersion + 1 : prevVersion
+      const nextSecretKey = rawSecret !== '' ? targetSecretName(targetId, nextVersion) : prevSecretKey
+
       const updated = {
         ...prev,
         ...(name !== undefined ? { name: name.slice(0, 64) } : {}),
         ...(webhookUrl !== undefined ? { webhookUrl } : {}),
         ...(authMode !== undefined ? { authMode } : {}),
         ...(description !== undefined ? (description ? { description } : { description: undefined }) : {}),
+        secretVersion: nextVersion,
         updatedAt: Date.now(),
       }
       if (updated.description === undefined) delete updated.description
 
-      const secretKey = targetSecretName(targetId)
-      let prevSecret
+      // Write the new secret under a new versioned key FIRST (leaving the previous
+      // version intact for any concurrent send still bound to the old URL), then
+      // publish the updated URL + authMode + secretVersion atomically in savePatch.
       if (rawSecret !== '') {
-        await host.secrets?.load?.()
-        prevSecret = readTargetSecret(targetId)
-        await host.secrets.writeSecret(secretKey, rawSecret, `Grok Bot "${updated.name}" webhook credential`)
+        await host.secrets.writeSecret(nextSecretKey, rawSecret, `Grok Bot "${updated.name}" webhook credential`)
       }
 
       const nextTargets = existing.map((item, i) => (i === idx ? updated : item))
@@ -902,13 +918,13 @@ export function install(rt, host) {
         await savePatch({ targets: nextTargets })
       } catch (saveError) {
         if (rawSecret !== '') {
-          if (typeof prevSecret === 'string' && prevSecret !== '') {
-            await host.secrets.writeSecret(secretKey, prevSecret, `Grok Bot "${prev.name}" webhook credential`).catch(() => {})
-          } else {
-            await host.secrets?.deleteSecret?.(secretKey).catch(() => {})
-          }
+          await host.secrets?.deleteSecret?.(nextSecretKey).catch(() => {})
         }
         throw saveError
+      }
+
+      if (rawSecret !== '' && prevSecretKey !== nextSecretKey) {
+        await host.secrets?.deleteSecret?.(prevSecretKey).catch(() => {})
       }
 
       await reconcileCallbackServer()
@@ -941,7 +957,7 @@ export function install(rt, host) {
       if (!isHostWritable()) throw new Error(rt.readOnly())
       const patch = {}
       let callbackChanged = false
-      let deletedTargetSecret = null
+      let deletedTargetSecrets = []
 
       if (Array.isArray(body.offFor)) {
         patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf?.(id) !== undefined))]
@@ -950,9 +966,12 @@ export function install(rt, host) {
       if (typeof body.removeTargetId === 'string' && body.removeTargetId.trim() !== '') {
         const targetId = body.removeTargetId.trim()
         const current = targetsOf()
+        const removed = current.find(item => item.id === targetId)
         const next = current.filter(item => item.id !== targetId)
         if (next.length < current.length) {
-          deletedTargetSecret = targetSecretName(targetId)
+          const ver = targetSecretVersion(removed)
+          deletedTargetSecrets = [targetSecretName(targetId, ver)]
+          if (ver > 1) deletedTargetSecrets.push(targetSecretName(targetId, 1))
           patch.targets = next
           if (next.length === 0) {
             patch.enabled = false
@@ -970,8 +989,8 @@ export function install(rt, host) {
       if (Object.keys(patch).length > 0) {
         await savePatch(patch)
       }
-      if (deletedTargetSecret !== null) {
-        await host.secrets?.deleteSecret?.(deletedTargetSecret)
+      for (const secretKey of deletedTargetSecrets) {
+        await host.secrets?.deleteSecret?.(secretKey)
       }
       if (callbackChanged) {
         await reconcileCallbackServer()
@@ -1024,7 +1043,9 @@ export function install(rt, host) {
       await store.clearAndRemoveDir()
 
       for (const target of currentTargets) {
-        await host.secrets?.deleteSecret?.(targetSecretName(target.id))
+        const ver = targetSecretVersion(target)
+        await host.secrets?.deleteSecret?.(targetSecretName(target.id, ver))
+        if (ver > 1) await host.secrets?.deleteSecret?.(targetSecretName(target.id, 1))
       }
       await host.secrets?.deleteSecret?.(CALLBACK_SECRET_NAME)
 
