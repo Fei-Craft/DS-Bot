@@ -60,6 +60,11 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
   --git-common-dir` reports for the candidate. A symlinked `.git`, a `gitdir:` file or a
   `commondir` that names a directory outside the roots therefore never becomes a repository
   here.
+- A candidate directory, its `.git` entry and the git directories git resolves from it must
+  also pass the host's own checks: outside DeepSeek Harness and team data (`rt.inData`) and
+  not another Bot's private folder (`rt.privateOwnerOf(real, { self: ownerBot, search: true })`),
+  the same checks the Side App endpoints make. A shared parent workspace therefore never
+  exposes a private Bot's repository or a data directory to a conversation that may not read it.
 - A repository without commits is listed with `head: ''` and `commits: 0`, so the panel can
   say so. A repository git refuses to read (another user's directory, for one) is left out.
 - A `tag` is resolved again on every call, inside the caller's own roots: a tag from
@@ -126,7 +131,10 @@ hash and passes it to `rev-list`, to both `log` calls and to `ls-tree`, so a rep
 is being committed to cannot tear one model across two commits. The cache entry is written
 with the head the model was built from and the time it finished. Views that open a cold
 repository at the same head share one build; a caller that is cancelled leaves at once, and
-the build is stopped only when nobody is left waiting for it. Directory descriptions are
+the build is stopped only when nobody is left waiting for it. When the last waiter leaves,
+the build is stopped and unbound in the same tick, so a request that arrives while its git
+processes are still closing starts a fresh build instead of joining a flight whose signal is
+already aborted. Directory descriptions are
 cached on the model and built once as well.
 
 ### Security fence

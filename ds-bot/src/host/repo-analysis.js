@@ -114,17 +114,27 @@ export function repoAnalysisRoutes(rt) {
     if (agent?.session === undefined) throw notFound('Unknown session')
     const roots = await allowedRootsOf(agent.session, authorizingSession)
     if (roots.length === 0) throw invalid('This conversation has no working folder here')
-    return roots
+    return { roots, ownerBot }
   }
 
   // ---- discovery -------------------------------------------------------------
 
+  // A directory this conversation may read: inside an authorized root, outside DeepSeek
+  // Harness and team data, and not another Bot's private folder. The last two are the checks
+  // the Side App endpoints make, with the directory-traversal meaning of `search`.
+  async function readable(real, scope) {
+    if (!scope.roots.some(root => within(real, root))) return false
+    if (await rt.inData?.(real)) return false
+    if ((await rt.privateOwnerOf?.(real, { self: scope.ownerBot, search: true })) !== undefined) return false
+    return true
+  }
+
   // The directories git would really read: the `.git` entry itself, then the git dir and the
   // common dir git resolves from it. All three must stay inside the authorized roots, so a
   // symlinked entry, a `gitdir:` pointer or a `commondir` cannot lead outside them.
-  async function repoDirsInside(real, roots, signal) {
+  async function repoDirsInside(real, scope, signal) {
     const entryReal = await realpath(join(real, '.git')).catch(() => undefined)
-    if (entryReal === undefined || !roots.some(root => within(entryReal, root))) return false
+    if (entryReal === undefined || !(await readable(entryReal, scope))) return false
     let out
     try {
       out = await runner.git(['-C', real, 'rev-parse', '--git-dir', '--git-common-dir'], { signal, timeout: 20_000 })
@@ -136,7 +146,7 @@ export function repoAnalysisRoutes(rt) {
     if (dirs.length < 2) return false
     for (const dir of dirs) {
       const dirReal = await realpath(isAbsolute(dir) ? dir : resolve(real, dir)).catch(() => undefined)
-      if (dirReal === undefined || !roots.some(root => within(dirReal, root))) return false
+      if (dirReal === undefined || !(await readable(dirReal, scope))) return false
     }
     return true
   }
@@ -144,7 +154,7 @@ export function repoAnalysisRoutes(rt) {
   // A root that is itself a repository, plus one level of subdirectories that hold one.
   // Every candidate is resolved and re-checked against the authorized roots, so a symlinked
   // directory cannot widen what a conversation may read.
-  async function discover(roots, signal) {
+  async function discover(scope, signal) {
     const found = []
     const seen = new Set()
     const add = async (dir) => {
@@ -153,12 +163,12 @@ export function repoAnalysisRoutes(rt) {
       if (real === undefined) return
       const key = foldKey(real)
       if (seen.has(key)) return
-      if (!roots.some(root => within(real, root))) return
-      if (!(await repoDirsInside(real, roots, signal))) return
+      if (!(await readable(real, scope))) return
+      if (!(await repoDirsInside(real, scope, signal))) return
       seen.add(key)
       found.push(real)
     }
-    for (const root of roots) {
+    for (const root of scope.roots) {
       if (signal?.aborted) throw abortedError()
       if (found.length >= MAX_REPOS) break
       await add(root)
@@ -180,9 +190,9 @@ export function repoAnalysisRoutes(rt) {
     return found
   }
 
-  async function rootOfTag(tag, roots, signal) {
+  async function rootOfTag(tag, scope, signal) {
     if (typeof tag !== 'string' || tag === '') throw invalid('A repository id is needed')
-    const repos = await discover(roots, signal)
+    const repos = await discover(scope, signal)
     const root = repos.find(dir => tagOf(dir) === tag)
     if (root === undefined) throw notFound('That repository is not available in this conversation')
     return root
@@ -192,8 +202,8 @@ export function repoAnalysisRoutes(rt) {
 
   // One build, shared by every caller that asks for the same thing while it runs. A caller
   // that is cancelled leaves at once; the build is stopped only when nobody is left waiting.
-  function startFlight(work) {
-    const flight = { controller: new AbortController(), waiters: new Set(), settled: false, promise: null }
+  function startFlight(work, release) {
+    const flight = { controller: new AbortController(), waiters: new Set(), settled: false, promise: null, release }
     flight.promise = work(flight.controller.signal).finally(() => { flight.settled = true })
     flight.promise.catch(() => {})
     return flight
@@ -206,7 +216,12 @@ export function repoAnalysisRoutes(rt) {
       const leave = () => {
         if (!flight.waiters.delete(token)) return
         signal?.removeEventListener('abort', onAbort)
-        if (flight.waiters.size === 0 && !flight.settled) flight.controller.abort()
+        if (flight.waiters.size === 0 && !flight.settled) {
+          // Nobody is left: stop the build and unbind it now, so a request that arrives while
+          // its git processes are still dying starts a fresh build instead of joining this one.
+          flight.controller.abort()
+          flight.release?.()
+        }
       }
       const onAbort = () => { leave(); reject(abortedError()) }
       if (signal?.aborted) { onAbort(); return }
@@ -231,7 +246,7 @@ export function repoAnalysisRoutes(rt) {
     // Cold cache: every view that asks for this root at this head shares one build.
     const key = `${foldKey(root)}\0${head}`
     let flight = flights.get(key)
-    if (flight === undefined) {
+    if (flight === undefined || flight.controller.signal.aborted) {
       flight = startFlight(async (flightSignal) => {
         try {
           builds += 1
@@ -244,7 +259,7 @@ export function repoAnalysisRoutes(rt) {
         } finally {
           if (flights.get(key) === flight) flights.delete(key)
         }
-      })
+      }, () => { if (flights.get(key) === flight) flights.delete(key) })
       flights.set(key, flight)
     }
     return joinFlight(flight, signal)
@@ -258,13 +273,13 @@ export function repoAnalysisRoutes(rt) {
   function descsOf(root, model, signal) {
     if (model.descs !== undefined) return Promise.resolve(model.descs)
     let flight = model.descsFlight
-    if (flight === undefined) {
+    if (flight === undefined || flight.controller.signal.aborted) {
       flight = startFlight(async (flightSignal) => {
         const files = pickDescFiles(model.tree, { limit: 200 })
         const descs = buildDescs(files, await blobsOf(root, files, flightSignal))
         model.descs = descs
         return descs
-      })
+      }, () => { if (model.descsFlight === flight) model.descsFlight = undefined })
       model.descsFlight = flight
       // A failed read must not stick: the next view tries again.
       flight.promise.catch(() => { if (model.descsFlight === flight) model.descsFlight = undefined })
@@ -289,7 +304,7 @@ export function repoAnalysisRoutes(rt) {
   // ---- the endpoints ---------------------------------------------------------
 
   async function repos(body, signal) {
-    const roots = await authorizeSession(body.sessionId)
+    const scope = await authorizeSession(body.sessionId)
     if (signal?.aborted) throw abortedError()
     const now = Date.now()
     if (gitProbe === undefined || now - gitProbe.at > GIT_PROBE_TTL_MS) gitProbe = { at: now, ok: await probeGit({ signal }) }
@@ -297,7 +312,7 @@ export function repoAnalysisRoutes(rt) {
     // ran, or before it started, is refused before any answer, whatever the probe said.
     if (signal?.aborted) throw abortedError()
     if (!gitProbe.ok) return { gitAvailable: false, repos: [] }
-    const found = await discover(roots, signal)
+    const found = await discover(scope, signal)
     const list = []
     for (const root of found) {
       if (signal?.aborted) throw abortedError()
@@ -330,8 +345,8 @@ export function repoAnalysisRoutes(rt) {
   }
 
   async function withModel(body, signal, read) {
-    const roots = await authorizeSession(body.sessionId)
-    const root = await rootOfTag(body.tag, roots, signal)
+    const scope = await authorizeSession(body.sessionId)
+    const root = await rootOfTag(body.tag, scope, signal)
     return read(root, await modelOf(root, signal))
   }
 
