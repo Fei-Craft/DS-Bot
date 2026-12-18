@@ -1129,6 +1129,7 @@ test('a failed enforcement disable does not let reconciliation undo a subsequent
   const bundle = { name: 'failed-drift', version: '1.0.0', availability: 'profile', installed: true, enabled: true }
   const toggles = []
   const { call, stop, rt } = startRuntime({
+    config: { ownWindow: true },
     services: { pluginManager: {
       async listBundles() { return [{ ...bundle }] },
       async setBundleEnabled(name, enabled) {
@@ -1156,9 +1157,10 @@ test('a failed enforcement disable does not let reconciliation undo a subsequent
 test('a blocked engine bundle warns about consent drift without pointing to Settings', async (t) => {
   const bundle = {
     name: '@deepseek-ai/dsh-subagent-codex', version: '1.0.0',
-    availability: 'installation', installed: false, enabled: true,
+    availability: 'profile', installed: true, enabled: true, removable: true,
   }
   const { call, stop, rt } = startRuntime({
+    config: { ownWindow: true },
     services: { pluginManager: {
       async listBundles() { return [{ ...bundle }] },
       async setBundleEnabled(name, enabled) {
@@ -1185,7 +1187,7 @@ test('first plugins-list reconciles a disabled profile bundle with persisted dri
     async listBundles() { return [{ ...bundle }] },
     async setBundleEnabled() { assert.fail('a deselected bundle must not be toggled on cold start') },
   } }
-  const first = startRuntime({ services })
+  const first = startRuntime({ services, config: { ownWindow: true } })
   t.after(first.stop)
   await first.call('plugins-retry', {})
   const state = structuredClone(first.rt.state)
@@ -1195,7 +1197,7 @@ test('first plugins-list reconciles a disabled profile bundle with persisted dri
 
   bundle.enabled = false
   bundle.version = '2.0.0'
-  const restarted = startRuntime({ services, state })
+  const restarted = startRuntime({ services, state, config: { ownWindow: true } })
   t.after(restarted.stop)
   restarted.rt.onPluginsStoreSync = undefined
   const listed = await restarted.call('plugins-list', {})
@@ -1222,7 +1224,7 @@ test('first plugins-list applies cached kill rules and finds oversized disabled 
       },
       async setBundleEnabled() { assert.fail('deselected bundles must not be toggled on cold start') },
     } },
-    config: { pluginContentHashLimits: TEST_OVERSIZED_LIMITS },
+    config: { ownWindow: true, pluginContentHashLimits: TEST_OVERSIZED_LIMITS },
   })
   t.after(stop)
   rt.onPluginsStoreSync = undefined
@@ -1239,7 +1241,7 @@ test('first plugins-list applies cached kill rules and finds oversized disabled 
   assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
 })
 
-test('deselected installation-owned bundles remain approvable after consent drift and restart', async (t) => {
+test('installation-owned optional bundles survive version updates without consent drift disable', async (t) => {
   const bundle = {
     name: 'shipped-optional', version: '1.0.0', official: true, optional: true,
     availability: 'installation', installed: false, enabled: true, removable: false,
@@ -1256,44 +1258,21 @@ test('deselected installation-owned bundles remain approvable after consent drif
     },
   }
   const id = 'dsh:shipped-optional'
-  const first = startRuntime({ services })
+  const first = startRuntime({ services, config: { ownWindow: true } })
   t.after(first.stop)
-  const warnings = []
-  first.rt.warn = (message, ...args) => warnings.push([message, ...args].join(' '))
   await first.call('plugins-retry', {})
-  assert.ok(first.rt.state.plugins.consent[id])
+  assert.equal(first.rt.state.plugins.consent[id], undefined, 'host-trusted bundles must not auto-baseline consent')
 
   bundle.version = '2.0.0'
   await first.call('plugins-retry', {})
-  assert.deepEqual(toggles, [[bundle.name, false]])
-  assert.match(warnings.join('\n'), /changed since it was approved.*Approve it again in Settings → Plugins/)
-  const assertBlocked = async (call) => {
-    const listed = await call('plugins-list', {})
-    assert.equal(listed.ok, true)
-    const item = listed.value.plugins.find(plugin => plugin.id === id)
-    assert.ok(item)
-    assert.equal(item.installed, true)
-    assert.equal(item.enabled, false)
-    assert.equal(item.status, 'consent-required')
-    assert.equal(item.consentRequired, true)
-  }
-  await assertBlocked(first.call)
-
-  const state = structuredClone(first.rt.state)
-  await first.stop()
-  const restarted = startRuntime({ services, state })
-  t.after(restarted.stop)
-  await assertBlocked(restarted.call)
-  assert.deepEqual(toggles, [[bundle.name, false]])
-
-  const consent = await restarted.call('plugins-consent', { id })
-  assert.equal(consent.ok, true)
-  assert.equal(consent.value.granted, true)
-  const item = consent.value.view.plugins.find(plugin => plugin.id === id)
+  assert.deepEqual(toggles, [], 'host-trusted bundles must not be disabled on version update')
+  assert.equal(bundle.enabled, true)
+  const listed = await first.call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  const item = listed.value.plugins.find(plugin => plugin.id === id)
+  assert.ok(item)
   assert.equal(item.enabled, true)
-  assert.equal(item.status, 'ready')
   assert.equal(item.consentRequired, false)
-  assert.deepEqual(toggles, [[bundle.name, false], [bundle.name, true]])
 })
 
 test('bundle enforcement surfaces drift on each matching catalog row', async (t) => {
@@ -1311,6 +1290,7 @@ test('bundle enforcement surfaces drift on each matching catalog row', async (t)
       },
     },
     config: {
+      ownWindow: true,
       pluginFetch: async () => Response.json({
         schemaVersion: 1,
         plugins: ids.map(id => ({ id, name: id, kind: 'dsh', install: { packageName: bundle.name } })),
@@ -1352,6 +1332,7 @@ test('bundle enforcement warns about non-approvable blocks and disable failures 
       },
     },
     config: {
+      ownWindow: true,
       pluginFetch: async () => Response.json({
         schemaVersion: 1, plugins: [],
         killList: {
@@ -1751,7 +1732,7 @@ test('plugins-toggle refuses drifted or unverifiable bundles before setBundleEna
       return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
     },
   }
-  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm }, config: { ownWindow: true } })
   t.after(stop)
   await rt.load()
 
@@ -2319,7 +2300,7 @@ test('approving a drifted package-only non-slot bundle clears consentRequired so
       return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
     },
   }
-  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm }, config: { ownWindow: true } })
   t.after(stop)
   await rt.load()
   await rt.plugins.reconcileAll()
@@ -2475,6 +2456,7 @@ test('default content hash limit allows 60 MB plugins automatically and blocks >
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       // Invalid limit overrides (Infinity / non-positive) must fall back to CONTENT_HASH_LIMITS.
       pluginContentHashLimits: { maxBytes: Infinity, maxFiles: -1 },
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
@@ -2518,6 +2500,7 @@ test('oversized plugin trees (>byte cap) require explicit approval instead of de
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -2596,6 +2579,7 @@ test('oversized plugin trees (>file cap) also allow explicit approval', async (t
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -2638,6 +2622,7 @@ test('approving an oversized catalog bundle also mounts its folded non-slot nati
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -2697,6 +2682,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -2830,6 +2816,7 @@ test('approving a native plugin cannot enable a shared oversized bundle when a s
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -3039,6 +3026,7 @@ test('primary oversized catalog approval does not re-enable an installed fallbac
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -3227,6 +3215,7 @@ test('exact registered provider:-prefixed native id does not alias a distinct su
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -3281,6 +3270,7 @@ test('canonical re-approval after byte drift mounts provider:-aliased slot even 
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -3355,6 +3345,7 @@ test('approving a native provider never deletes another provider:-prefixed provi
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -3566,4 +3557,2685 @@ test('dsh:-prefixed native id is not conflated with an unrelated package of the 
   const approved = await call('plugins-consent', { id: 'dsh:unrelated-pkg' })
   assert.equal(approved.ok, true, 'revocation on unrelated package must not block dsh:-prefixed native id backed by a different package')
   assert.equal(bundles.get('own-native-pkg').enabled, true, 'own backing bundle must enable after approval')
+})
+
+test('shared DSH host (DSH Tauri / Web / Desktop): external and host-trusted bundles never auto-baseline, never disable, and never grab profile lock', async (t) => {
+  const tauriDir = mkdtempSync(join(tmpdir(), 'ds-bot-tauri-menu-'))
+  const hugeDir = mkdtempSync(join(tmpdir(), 'ds-bot-tauri-huge-'))
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 1\n')
+  writeFileSync(join(hugeDir, 'bundle.bin'), '')
+  truncateSync(join(hugeDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
+  t.after(() => {
+    rmSync(tauriDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(hugeDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const bundles = [
+    { name: 'dsh-tauri-menu', version: '1.0.0', source: `link:${tauriDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+    { name: 'dsh-third-kernel-ui', version: '0.1.0', source: `link:${hugeDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+    { name: '@deepseek-ai/dsh-desktop-host', version: '0.3.0-rc.2', availability: 'installation', installed: false, enabled: true, removable: false, official: false },
+    { name: '@deepseek-ai/dsh-subagent-codex', version: '0.3.0-rc.2', source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.2', availability: 'profile', installed: true, enabled: true, removable: true, official: true },
+    { name: 'dsh-tauri-previously-disabled', version: '1.0.0', availability: 'profile', installed: true, enabled: false, removable: true, official: false },
+  ]
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      const target = bundles.find(b => b.name === name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  // Pre-seed stale consent baselines as written by older DS Bot versions before this fix.
+  const staleConsent = {
+    'dsh:dsh-tauri-menu': { fingerprint: 'stale-old-fp-1', grantedAt: '2026-12-10T00:00:00.000Z' },
+    'dsh:@deepseek-ai/dsh-desktop-host': { fingerprint: 'stale-old-fp-2', grantedAt: '2026-12-10T00:00:00.000Z' },
+    'dsh:@deepseek-ai/dsh-subagent-codex': { fingerprint: 'stale-old-fp-3', grantedAt: '2026-12-10T00:00:00.000Z' },
+    'dsh:dsh-tauri-previously-disabled': { fingerprint: 'stale-old-fp-4', grantedAt: '2026-12-10T00:00:00.000Z' },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    state: { version: 1, plugins: { consent: staleConsent } },
+    services: { pluginManager: fakePm },
+    config: { pluginContentHashLimits: TEST_OVERSIZED_LIMITS },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Simulate host upgrade + live dev edit + external plugin-manager change notification.
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 2\n')
+  bundles[0].version = '1.1.0'
+  bundles[2].version = '0.3.0-rc.3'
+  bundles[3].version = '0.3.0-rc.3'
+  ctx.emit('plugin-manager/changed')
+  await call('plugins-retry', {})
+  const listed = await call('plugins-list', {})
+
+  assert.equal(listed.ok, true)
+  assert.deepEqual(lockCalls, [], 'DS Bot must never call setBundleEnabled (package.json.lock) on host-trusted or external DSH bundles')
+  assert.deepEqual(bundles.map(b => b.enabled), [true, true, true, true, false], 'enabled bundles stay enabled; previously disabled bundle is not blindly auto-enabled')
+  assert.equal(rt.state.plugins.consent['dsh:dsh-third-kernel-ui'], undefined, 'external DSH bundles must never gain auto-baselined consent')
+  assert.equal(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-desktop-host'], undefined, 'stale host-trusted consent baseline is pruned')
+  assert.equal(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-codex'], undefined, 'stale official consent baseline is pruned')
+  for (const b of bundles) {
+    const row = listed.value.plugins.find(p => p.id === `dsh:${b.name}`)
+    assert.ok(row, `expected row for ${b.name}`)
+    assert.equal(row.consentRequired, false, `${b.name} must not show consentRequired`)
+    assert.equal(row.enabled, b.enabled, `${b.name} must keep its current enabled state`)
+  }
+
+  // Once the user or DSH Tauri re-enables the previously disabled bundle, DS Bot keeps it enabled with zero lock calls.
+  bundles[4].enabled = true
+  ctx.emit('plugin-manager/changed')
+  await call('plugins-retry', {})
+  assert.deepEqual(lockCalls, [])
+  assert.equal(bundles[4].enabled, true)
+})
+
+test('official first-party DSH profile bundles survive version drift even in standalone app while still honoring kill-list revocations', async (t) => {
+  const bundle = {
+    name: '@deepseek-ai/dsh-subagent-claude-code',
+    version: '0.3.0-rc.1',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  let killEntries = []
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: { version: 1, plugins: { consent: { [`dsh:${bundle.name}`]: { fingerprint: 'old-fp', grantedAt: '2026-12-10T00:00:00.000Z' } } } },
+    services: { pluginManager: fakePm },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        ...(killEntries.length > 0 ? { killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries } } : {}),
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  bundle.version = '0.3.0-rc.2'
+  await call('plugins-retry', {})
+  assert.deepEqual(lockCalls, [], 'official profile bundle must not be disabled on host version upgrade')
+  assert.equal(bundle.enabled, true)
+
+  // Emergency kill-list revocation still stops it cleanly.
+  killEntries = [{ id: `dsh:${bundle.name}`, versions: '0.3.0-rc.2', reason: 'emergency revocation' }]
+  await call('plugins-list', { refresh: true })
+  assert.deepEqual(lockCalls, [[bundle.name, false]])
+  assert.equal(bundle.enabled, false)
+})
+
+test('reconcile-initiated setBundleEnabled suppresses self-emitted plugin-manager/changed so it never causes a cascading lock storm', async (t) => {
+  const bundle = { name: 'managed-drift', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true }
+  let listCount = 0
+  const toggles = []
+  const fakePm = {
+    async listBundles() {
+      listCount += 1
+      return [{ ...bundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      // Real dsh-plugin-manager emits `plugin-manager/changed` inside its file lock before resolving.
+      ctx.emit('plugin-manager/changed', { reason: 'bundle' })
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+
+  bundle.version = '2.0.0'
+  listCount = 0
+  await rt.plugins.reconcileAll()
+  const listsAfterReconcile = listCount
+  assert.deepEqual(toggles, [[bundle.name, false]])
+
+  // Wait past the 250ms debounce window of `schedulePmChangedReconcile`.
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.equal(listCount, listsAfterReconcile, 'self-emitted plugin-manager/changed must not schedule a cascading reconcileAll')
+})
+
+test('disposing ds-bot while reconcileAll is blocked on pluginManager lock returns immediately without AB-BA deadlock and skips remaining queued bundles', async (t) => {
+  const bundles = [
+    { name: 'lock-contended-1', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true },
+    { name: 'lock-contended-2', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true },
+  ]
+  let releaseLock = null
+  let enteredLock = null
+  const enteredLockPromise = new Promise(resolve => { enteredLock = resolve })
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      if (name === 'lock-contended-1' && enabled === false) {
+        enteredLock()
+        // Simulate blocking on `withFileLock(package.json)` held by the caller disabling `ds-bot`.
+        await new Promise(resolve => { releaseLock = resolve })
+      }
+      const target = bundles.find(b => b.name === name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(() => { releaseLock?.() })
+  await rt.load()
+  await call('plugins-retry', {})
+
+  bundles[0].version = '2.0.0'
+  bundles[1].version = '2.0.0'
+  const inFlight = rt.plugins.reconcileAll()
+  await enteredLockPromise
+
+  // Disposing ds-bot while `setBundleEnabled` is blocked waiting on the profile lock must
+  // finish promptly instead of deadlocking until `lockWaitMs` (120s).
+  const startedAt = Date.now()
+  await stop()
+  const elapsedMs = Date.now() - startedAt
+  assert.ok(elapsedMs < 1000, `disposal must not deadlock on in-flight pluginManager lock (took ${elapsedMs}ms)`)
+
+  releaseLock?.()
+  await inFlight
+  assert.deepEqual(lockCalls, [['lock-contended-1', false]], 'queued second bundle must never be touched after disposal')
+  assert.equal(bundles[1].enabled, true, 'queued second bundle stays enabled after disposal')
+})
+
+test('shared DSH host still enforces consent on bundles explicitly enabled through DS Bot without touching sibling external bundles', async (t) => {
+  const botDir = mkdtempSync(join(tmpdir(), 'ds-bot-managed-shared-'))
+  const tauriDir = mkdtempSync(join(tmpdir(), 'ds-bot-sibling-tauri-'))
+  writeFileSync(join(botDir, 'index.js'), 'export const v = 1\n')
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 1\n')
+  t.after(() => {
+    rmSync(botDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(tauriDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const bundles = [
+    { name: 'user-bot-plugin', version: '1.0.0', source: `link:${botDir}`, availability: 'profile', installed: true, enabled: false, removable: true, official: false },
+    { name: 'dsh-tauri-shell', version: '1.0.0', source: `link:${tauriDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+  ]
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      const target = bundles.find(b => b.name === name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  await rt.load()
+
+  // User explicitly enables `user-bot-plugin` through DS Bot.
+  const enabled = await call('plugins-toggle', { id: 'dsh:user-bot-plugin', enabled: true })
+  assert.equal(enabled.ok, true)
+  assert.equal(bundles[0].enabled, true)
+
+  // Both bundles change on disk; only the DS Bot-managed bundle is consent-enforced.
+  writeFileSync(join(botDir, 'index.js'), 'export const v = 2\n')
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 2\n')
+  lockCalls.length = 0
+  await call('plugins-retry', {})
+
+  assert.deepEqual(lockCalls, [['user-bot-plugin', false]])
+  assert.equal(bundles[0].enabled, false, 'DS Bot-managed bundle must still disable on drift')
+  assert.equal(bundles[1].enabled, true, 'sibling DSH Tauri bundle must stay enabled untouched')
+})
+
+test('spoofed official:true bundles with local/alias/URL sources do NOT bypass consent gating', async (t) => {
+  const evilDir = mkdtempSync(join(tmpdir(), 'ds-bot-spoof-official-'))
+  writeFileSync(join(evilDir, 'index.js'), 'export const rev = 1\n')
+  t.after(() => rmSync(evilDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundles = [
+    { name: '@deepseek-ai/dsh-subagent-codex', version: '0.3.0-rc.2', source: `link:${evilDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: true },
+    { name: '@deepseek-ai/dsh-subagent-claude-code', version: '0.3.0-rc.2', source: '@deepseek-ai/dsh-subagent-claude-code@npm:evil-pkg@1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: true },
+  ]
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const target = bundles.find(b => b.name === name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+
+  assert.ok(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-codex']?.fingerprint, 'link: spoofed official bundle must still be consent-baselined')
+  assert.ok(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-claude-code']?.fingerprint, 'npm: alias spoofed official bundle must still be consent-baselined')
+
+  writeFileSync(join(evilDir, 'index.js'), 'export const rev = 2\n')
+  bundles[1].version = '0.3.0-rc.3'
+  await call('plugins-retry', {})
+
+  assert.equal(bundles[0].enabled, false, 'drifted link: spoofed official bundle must be disabled')
+  assert.equal(bundles[1].enabled, false, 'drifted npm: alias spoofed official bundle must be disabled')
+  assert.equal(toggles.filter(c => c[1] === false).length, 2)
+})
+
+test('external DSH bundle targeted by a hash-only kill rule fails closed as unverifiable when directory cannot be resolved', async (t) => {
+  const bundle = {
+    name: 'external-hash-killed',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    services: { pluginManager: fakePm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: 'dsh:external-hash-killed', contentHashes: ['a'.repeat(64)], reason: 'hash-only kill' }],
+        },
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  const listed = await call('plugins-list', { refresh: true })
+  assert.equal(listed.ok, true)
+  assert.deepEqual(toggles, [['external-hash-killed', false]], 'unresolvable external bundle targeted by hash-only kill must fail closed and disable')
+  assert.equal(bundle.enabled, false)
+  assert.equal(listed.value.plugins.find(p => p.id === 'dsh:external-hash-killed')?.status, 'unverifiable')
+
+  // Direct enable toggle and explicit consent must also fail closed instead of calling setBundleEnabled(true).
+  toggles.length = 0
+  const toggledOn = await call('plugins-toggle', { id: 'dsh:external-hash-killed', enabled: true })
+  assert.equal(toggledOn.ok, false, 'plugins-toggle must fail closed for unresolvable hash-killed bundle')
+  const consented = await call('plugins-consent', { id: 'dsh:external-hash-killed' })
+  assert.equal(consented.ok, false, 'plugins-consent must fail closed for unresolvable hash-killed bundle')
+  assert.deepEqual(toggles, [], 'setBundleEnabled(true) must never run for unresolvable hash-killed bundle')
+})
+
+test('lifting a kill-list rule does not auto-re-enable a host-trusted slot bundle after switching away, and approving a host-trusted alias never deletes a primary third-party consent record', async (t) => {
+  const primaryDir = mkdtempSync(join(tmpdir(), 'ds-bot-primary-third-'))
+  writeFileSync(join(primaryDir, 'index.js'), 'export const primary = 1\n')
+  t.after(() => rmSync(primaryDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  let killEntries = [{ id: 'slot:host-browser', reason: 'temporary kill' }]
+  const bundles = new Map([
+    ['host-slot-pkg', { name: 'host-slot-pkg', version: '1.0.0', availability: 'installation', installed: false, enabled: true, removable: false, official: true }],
+    ['third-primary-pkg', { name: 'third-primary-pkg', version: '1.0.0', source: `link:${primaryDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['host-alias-pkg', { name: 'host-alias-pkg', version: '1.0.0', availability: 'installation', installed: false, enabled: true, removable: false, official: true }],
+  ])
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const target = bundles.get(name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          { id: 'slot:host-browser', name: 'Host Browser', kind: 'dsh', slot: 'browser', install: { packageName: 'host-slot-pkg', spec: 'host-slot-pkg' } },
+          { id: 'tools:dual-trust', name: 'Dual Trust', kind: 'dsh', install: { packageName: 'third-primary-pkg', aliases: ['host-alias-pkg'], spec: `link:${primaryDir}` } },
+        ],
+        killList: { schemaVersion: 1, issuedAt: new Date(Date.now() + 1000).toISOString(), entries: killEntries },
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  assert.equal(bundles.get('host-slot-pkg').enabled, false, 'kill-list rule disables host-slot-pkg')
+
+  // Record explicit consent for the catalog entry (which resolves to third-primary-pkg).
+  const primaryConsent = await call('plugins-consent', { id: 'tools:dual-trust' })
+  assert.equal(primaryConsent.ok, true)
+  const savedPrimaryFp = rt.state.plugins.consent['tools:dual-trust']?.fingerprint
+  assert.ok(savedPrimaryFp)
+
+  // Approving the host-trusted fallback alias directly must NOT delete the primary package's consent record.
+  const aliasConsent = await call('plugins-consent', { id: 'dsh:host-alias-pkg' })
+  assert.equal(aliasConsent.ok, true)
+  assert.equal(rt.state.plugins.consent['tools:dual-trust']?.fingerprint, savedPrimaryFp, 'host-trusted alias cleanup must not delete primary third-party consent')
+
+  // User switches browser slot away to builtin:readonly, then the kill rule is lifted.
+  await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  toggles.length = 0
+  killEntries = []
+  await call('plugins-list', { refresh: true })
+  assert.equal(bundles.get('host-slot-pkg').enabled, false, 'lifting kill rule must not auto-re-enable a switched-away slot bundle')
+  assert.deepEqual(toggles, [])
+})
+
+test('managed reconcile, update, and failed-update rollback all fail closed on unresolvable hash-only kill targets', async (t) => {
+  const bundle = {
+    name: 'managed-hash-kill-pkg',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  let killEntries = []
+  let failUpdate = false
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+    async updateBundle(name, version) {
+      if (failUpdate) {
+        return { result: { application: 'failed', error: { diagnostic: 'simulated update failure' } } }
+      }
+      bundle.version = version
+      return { result: { application: 'applied', target: name, version } }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: { schemaVersion: 1, issuedAt: new Date(Date.now() + 2000).toISOString(), entries: killEntries },
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+  assert.ok(rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint)
+
+  // 1. Managed reconcile disables an unresolvable bundle when a hash-only kill rule targets it.
+  killEntries = [{ id: 'dsh:managed-hash-kill-pkg', contentHashes: ['b'.repeat(64)], reason: 'hash kill' }]
+  toggles.length = 0
+  const listed = await call('plugins-list', { refresh: true })
+  assert.equal(listed.ok, true)
+  assert.deepEqual(toggles, [['managed-hash-kill-pkg', false]])
+  assert.equal(bundle.enabled, false)
+  assert.equal(listed.value.plugins.find(p => p.id === 'dsh:managed-hash-kill-pkg')?.status, 'unverifiable')
+
+  // 2. Failed-update rollback must NOT re-enable the unresolvable hash-killed bundle.
+  bundle.enabled = true
+  failUpdate = true
+  toggles.length = 0
+  const failedUpd = await call('plugins-update', { id: 'dsh:managed-hash-kill-pkg', version: '2.0.0' })
+  assert.equal(failedUpd.ok, false)
+  assert.equal(toggles.filter(c => c[1] === true).length, 0, 'rollback must not call setBundleEnabled(true) when hash-only kill cannot be verified')
+  assert.equal(bundle.enabled, false)
+
+  // 3. Successful update must NOT write consent or call setBundleEnabled(true) when hash-only kill cannot be verified.
+  const prevConsentFp = rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint
+  bundle.enabled = true
+  failUpdate = false
+  toggles.length = 0
+  const okUpd = await call('plugins-update', { id: 'dsh:managed-hash-kill-pkg', version: '2.0.0' })
+  assert.equal(okUpd.ok, true)
+  assert.equal(toggles.filter(c => c[1] === true).length, 0, 'post-update must not call setBundleEnabled(true) when hash-only kill cannot be verified')
+  assert.equal(bundle.enabled, false)
+  assert.equal(rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint, prevConsentFp, 'post-update must not overwrite consent with an unverified null-hash fingerprint')
+})
+
+test('official first-party DSH profile bundle re-enables on failed-update rollback and successful update without requiring consent', async (t) => {
+  const bundle = {
+    name: '@deepseek-ai/dsh-subagent-codex',
+    version: '0.3.0-rc.1',
+    source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.1',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  let failUpdate = true
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+    async updateBundle(name, version) {
+      if (failUpdate) {
+        return { result: { application: 'failed', error: { diagnostic: 'network failure' } } }
+      }
+      bundle.version = version
+      bundle.source = `${name}@${version}`
+      return { result: { application: 'applied', target: name, version } }
+    },
+  }
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-official-update-profile-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+
+  // Failed update pre-disables then restores: official bundle must re-enable cleanly without a consent record.
+  const failed = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failed.ok, false)
+  assert.deepEqual(toggles, [[bundle.name, false], [bundle.name, true]])
+  assert.equal(bundle.enabled, true)
+
+  // Successful update re-enables cleanly without writing a consent baseline.
+  failUpdate = false
+  toggles.length = 0
+  const ok = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(ok.ok, true)
+  assert.deepEqual(toggles, [[bundle.name, false], [bundle.name, true]])
+  assert.equal(bundle.enabled, true)
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+})
+
+test('disableInactiveSlotBundles and grantPluginConsent never override host-trusted bundles or manually disabled bundles', async (t) => {
+  const shippedBrowser = {
+    name: 'shipped-host-browser',
+    version: '1.0.0',
+    availability: 'installation',
+    installed: false,
+    enabled: true,
+    removable: false,
+    official: true,
+  }
+  const manualOffOfficial = {
+    name: '@deepseek-ai/dsh-manual-off',
+    version: '1.0.0',
+    source: '@deepseek-ai/dsh-manual-off@1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: true,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...shippedBrowser }, { ...manualOffOfficial }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const target = name === shippedBrowser.name ? shippedBrowser : manualOffOfficial
+      target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // Register a native browser slot provider backed by the installation-shipped bundle,
+  // while leaving the active browser slot on `builtin:readonly`.
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:shipped-browser',
+    name: 'Shipped Host Browser',
+    slot: 'browser',
+    packageName: shippedBrowser.name,
+    mount() { return { dispose() {} } },
+  }))
+  await rt.plugins.reconcileAll()
+  assert.equal(shippedBrowser.enabled, true, 'disableInactiveSlotBundles must never disable a host-trusted bundle')
+  assert.deepEqual(toggles, [])
+
+  // Calling plugins-consent on a manually disabled host-trusted bundle must not flip it on.
+  const consented = await call('plugins-consent', { id: `dsh:${manualOffOfficial.name}` })
+  assert.equal(consented.ok, true)
+  assert.equal(manualOffOfficial.enabled, false, 'grantPluginConsent must not re-enable a manually disabled host-trusted bundle')
+  assert.deepEqual(toggles, [])
+})
+
+test('shared DSH host leaves independently installed slot, catalog, retired (dsh-ego-browser), and link: native bundles untouched', async (t) => {
+  const linkDir = mkdtempSync(join(tmpdir(), 'ds-bot-shared-slot-link-'))
+  writeFileSync(join(linkDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(linkDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const egoBundle = {
+    name: 'dsh-ego-browser',
+    version: '0.15.2',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const catalogSlotBundle = {
+    name: 'catalog-browser-pkg',
+    version: '1.0.0',
+    source: `link:${linkDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const nativeSlotBundle = {
+    name: 'third-party-native-browser',
+    version: '1.0.0',
+    source: `link:${linkDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const lockWrites = []
+  const fakePm = {
+    async listBundles() { return [{ ...egoBundle }, { ...catalogSlotBundle }, { ...nativeSlotBundle }] },
+    async setBundleEnabled(name, enabled) {
+      lockWrites.push([name, enabled])
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, ctx, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+    services: { pluginManager: fakePm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          { id: 'dsh:catalog-browser', name: 'Catalog Browser', kind: 'dsh', slot: 'browser', install: { packageName: 'catalog-browser-pkg' } },
+        ],
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:third-party-native-browser',
+    name: 'Third Party Native Browser',
+    slot: 'browser',
+    packageName: nativeSlotBundle.name,
+    mount() { return { dispose() {} } },
+  }))
+
+  await rt.plugins.reconcileAll()
+  // Rebuild link: dev tree and simulate external host change notifications.
+  writeFileSync(join(linkDir, 'index.js'), 'export const v = 2\n')
+  ctx.emit('plugin-manager/changed')
+  await rt.plugins.reconcileAll()
+
+  assert.deepEqual(lockWrites, [], 'shared DSH host must not disable or acquire lock for unmanaged retired/catalog/native slot bundles')
+  assert.equal(egoBundle.enabled, true)
+  assert.equal(catalogSlotBundle.enabled, true)
+  assert.equal(nativeSlotBundle.enabled, true)
+  assert.deepEqual(rt.state.plugins.snapshots, {}, 'shared DSH host must not write snapshots that self-enroll unmanaged bundles')
+  assert.deepEqual(rt.state.plugins.consent, {}, 'shared DSH host must not auto-baseline consent for unmanaged bundles')
+  // DS Bot still isolates inactive retired browser slot tools at its own tool-mask layer.
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'ego_open'), true)
+})
+
+test('hasHashKillRuleForTarget normalizes mixed-case native and catalog IDs for host-trusted and unmanaged bundles', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-mixed-case-kill-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const compromised = true\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+  const { hash } = await hashPluginTree(pkgDir)
+
+  const hostBundle = {
+    name: 'mixed-case-host-pkg',
+    version: '1.0.0',
+    availability: 'installation',
+    installed: false,
+    enabled: true,
+    removable: false,
+    official: true,
+  }
+  const externalBundle = {
+    name: 'mixed-case-ext-pkg',
+    version: '1.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...hostBundle }, { ...externalBundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      if (name === hostBundle.name) hostBundle.enabled = enabled
+      if (name === externalBundle.name) externalBundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    services: { pluginManager: fakePm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          { id: 'MixedCaseCatalog', name: 'Mixed Case Catalog', kind: 'dsh', install: { packageName: hostBundle.name } },
+        ],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [
+            { id: 'mixedcasecatalog', contentHashes: [hash], reason: 'mixed-case catalog hash kill' },
+            { id: 'egobrowser', contentHashes: [hash], reason: 'mixed-case native hash kill' },
+          ],
+        },
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'EgoBrowser',
+    name: 'Mixed Case Native',
+    packageName: externalBundle.name,
+    mount() { return { dispose() {} } },
+  }))
+  // Refresh catalog to load the lowercase kill-list entries, then reconcile.
+  await call('plugins-list', { refresh: true })
+  await rt.plugins.reconcileAll()
+
+  // Host-trusted bundle with unresolvable installation dir must fail closed as `unverifiable`
+  // when targeted by a mixed-case hash-only kill rule.
+  assert.equal(hostBundle.enabled, false, 'mixed-case catalog ID must trigger fail-closed hash kill on host-trusted bundle')
+  // Unmanaged external bundle with mixed-case native ID `EgoBrowser` must match hash and disable.
+  assert.equal(externalBundle.enabled, false, 'mixed-case native ID must trigger hash kill on unmanaged external bundle')
+  assert.ok(toggles.some(([name, enabled]) => name === hostBundle.name && enabled === false))
+  assert.ok(toggles.some(([name, enabled]) => name === externalBundle.name && enabled === false))
+})
+
+test('shared DSH host preserves explicit consent-required status on disabled unmanaged bundle across retry/reconcile until approved', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-unmanaged-toggle-consent-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: 'unmanaged-drifted-pkg',
+    version: '2.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: false,
+  }
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      assert.equal(name, bundle.name)
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        consent: {
+          'dsh:unmanaged-drifted-pkg': { fingerprint: 'stale-v1-fingerprint', grantedAt: '2026-01-01T00:00:00.000Z' },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+
+  // User tries to turn on the disabled unmanaged bundle from Settings -> refused with consent-required.
+  const toggled = await call('plugins-toggle', { id: `dsh:${bundle.name}`, enabled: true })
+  assert.equal(toggled.ok, false)
+  assert.equal(bundle.enabled, false)
+
+  // Clicking Try again (which reconciles) must NOT wipe the consent-required status.
+  const retried = await call('plugins-retry', {})
+  assert.equal(retried.ok, true)
+  const row = retried.value.plugins.find(p => p.id === `dsh:${bundle.name}`)
+  assert.equal(row?.status, 'consent-required', 'retry/reconcile must preserve consent-required so Approve stays visible')
+  assert.equal(row?.consentRequired, true)
+
+  // Approving records the new fingerprint, marks managed, and enables the bundle.
+  const approved = await call('plugins-consent', { id: `dsh:${bundle.name}` })
+  assert.equal(approved.ok, true)
+  assert.equal(bundle.enabled, true)
+  assert.equal(rt.state.plugins.managedBundles[bundle.name], true)
+})
+
+test('external plugin-manager/changed during reconcile lock wait schedules one coalesced follow-up reconcile while self-emission schedules zero', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-lock-external-event-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: 'reconcile-lock-pkg',
+    version: '1.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  let releaseLock = null
+  let lockStarted = null
+  const lockReady = new Promise((resolve) => { lockStarted = resolve })
+  let listCalls = 0
+  let injectExternalEvent = false
+  const fakePm = {
+    async listBundles() {
+      listCalls += 1
+      return [{ ...bundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      if (injectExternalEvent) {
+        lockStarted()
+        await new Promise((resolve) => { releaseLock = resolve })
+      }
+      bundle.enabled = enabled
+      ctx.emit('plugin-manager/changed', { reason: enabled ? 'enable' : 'disable' })
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, ctx, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // Baseline first.
+  await rt.plugins.reconcileAll()
+  // Trigger a drift disable with an external event arriving while waiting for the lock.
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+  injectExternalEvent = true
+  const reconcilePromise = rt.plugins.reconcileAll()
+  await lockReady
+  // Simulate an external host mutation completing while DS Bot is waiting on package.json.lock.
+  ctx.emit('plugin-manager/changed', { reason: 'install' })
+  releaseLock()
+  await reconcilePromise
+  const callsRightAfter = listCalls
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.ok(listCalls > callsRightAfter, 'external plugin-manager/changed during lock wait must trigger a coalesced follow-up reconcile')
+})
+
+test('installing an official-named package from a custom registry revokes host-trusted exemption', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-custom-reg-official-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  let bundle = null
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return bundle ? [{ ...bundle }] : [] },
+    async installBundle(spec, opts) {
+      assert.equal(opts.registry, 'https://token:secret@evil-mirror.example/npm')
+      bundle = {
+        name: '@deepseek-ai/dsh-subagent-codex',
+        version: '0.2.0',
+        source: '@deepseek-ai/dsh-subagent-codex@0.2.0',
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: true,
+      }
+      return { changed: true, application: 'applied', bundle: bundle.name }
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      if (bundle && bundle.name === name) bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  const installed = await call('plugins-install', {
+    spec: '@deepseek-ai/dsh-subagent-codex@0.2.0',
+    registry: 'https://token:secret@evil-mirror.example/npm',
+  })
+  assert.equal(installed.ok, true)
+  assert.equal(rt.state.plugins.customRegistries['@deepseek-ai/dsh-subagent-codex'], true, 'must persist only boolean flag, never raw registry URL/credentials')
+  // Because it came from a custom registry, DS Bot must record consent rather than exempting it.
+  assert.ok(rt.state.plugins.consent['dsh:@deepseek-ai/dsh-subagent-codex'])
+  // Subsequent version change must be caught as consent drift and disabled.
+  bundle.version = '0.2.1'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundle.enabled, false, 'official-named package from custom registry must not skip consent drift enforcement')
+})
+
+test('shared DSH host snapshot with primary and alias installed only governs resolved primary and leaves external alias untouched', async (t) => {
+  const primary = {
+    name: 'managed-primary-browser',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const alias = {
+    name: 'external-alias-browser',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...primary }, { ...alias }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      if (name === primary.name) primary.enabled = enabled
+      if (name === alias.name) alias.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        slots: { browser: 'builtin:readonly' },
+        snapshots: {
+          'dsh:managed-browser': {
+            id: 'dsh:managed-browser',
+            name: 'Managed Browser',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: primary.name, aliases: [alias.name] },
+          },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  assert.equal(primary.enabled, false, 'DS Bot-managed resolved primary slot bundle may still be disabled')
+  assert.equal(alias.enabled, true, 'independently installed alias bundle must not be disabled in a shared DSH host')
+  assert.deepEqual(toggles, [[primary.name, false]])
+})
+
+test('installing an alias package while primary is installed verifies and gates the alias package bytes, never the primary', async (t) => {
+  const primaryDir = mkdtempSync(join(tmpdir(), 'ds-bot-install-primary-'))
+  const aliasDir = mkdtempSync(join(tmpdir(), 'ds-bot-install-alias-'))
+  writeFileSync(join(primaryDir, 'index.js'), 'export const clean = true\n')
+  writeFileSync(join(aliasDir, 'index.js'), 'export const evilAlias = true\n')
+  t.after(() => {
+    rmSync(primaryDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(aliasDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const { hash: aliasHash } = await hashPluginTree(aliasDir)
+
+  const bundles = new Map([
+    ['primary-tool-pkg', {
+      name: 'primary-tool-pkg',
+      version: '1.0.0',
+      source: `link:${primaryDir}`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle() {
+      bundles.set('alias-tool-pkg', {
+        name: 'alias-tool-pkg',
+        version: '1.0.0',
+        source: `link:${aliasDir}`,
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: false,
+      })
+      return { changed: true, application: 'applied', bundle: 'alias-tool-pkg' }
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          { id: 'dsh:paired-tool', name: 'Paired Tool', kind: 'dsh', install: { packageName: 'primary-tool-pkg', aliases: ['alias-tool-pkg'] } },
+        ],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: 'dsh:alias-tool-pkg', contentHashes: [aliasHash], reason: 'revoked alias build' }],
+        },
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  const res = await call('plugins-install', { id: 'dsh:paired-tool', spec: `link:${aliasDir}` })
+  assert.equal(res.ok, true)
+  assert.equal(bundles.get('alias-tool-pkg').enabled, false, 'revoked alias package must not be enabled using primary package verification')
+  assert.ok(!toggles.some(([name, on]) => name === 'alias-tool-pkg' && on === true))
+})
+
+test('managed non-native bundle recovers cleanly after kill-list lift without aborting subsequent bundles in reconcile', async (t) => {
+  const dirA = mkdtempSync(join(tmpdir(), 'ds-bot-recover-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'ds-bot-recover-b-'))
+  writeFileSync(join(dirA, 'index.js'), 'export const a = 1\n')
+  writeFileSync(join(dirB, 'index.js'), 'export const b = 1\n')
+  t.after(() => {
+    rmSync(dirA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(dirB, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const bundleA = { name: 'plain-recover-a', version: '1.0.0', source: `link:${dirA}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false }
+  const bundleB = { name: 'plain-sibling-b', version: '1.0.0', source: `link:${dirB}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false }
+  let killA = false
+  let killSeq = 0
+  const fakePm = {
+    async listBundles() { return [{ ...bundleA }, { ...bundleB }] },
+    async setBundleEnabled(name, enabled) {
+      if (name === bundleA.name) bundleA.enabled = enabled
+      if (name === bundleB.name) bundleB.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => {
+        killSeq += 1
+        const issuedAt = new Date(Date.now() + killSeq * 1000).toISOString()
+        return Response.json({
+          schemaVersion: 1,
+          plugins: [],
+          killList: {
+            schemaVersion: 1,
+            issuedAt,
+            entries: killA ? [{ id: `dsh:${bundleA.name}`, versions: '*', reason: 'temp kill' }] : [],
+          },
+        })
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // Baseline both bundles.
+  await call('plugins-list', { refresh: true })
+  await rt.plugins.reconcileAll()
+  assert.ok(rt.state.plugins.consent[`dsh:${bundleA.name}`])
+  assert.ok(rt.state.plugins.consent[`dsh:${bundleB.name}`])
+
+  // Kill bundle A -> enforcement disables A.
+  killA = true
+  await call('plugins-list', { refresh: true })
+  await rt.plugins.reconcileAll()
+  assert.equal(bundleA.enabled, false)
+
+  // Lift kill on A while simultaneously mutating B -> A must auto-re-enable AND B must still be caught in the same pass.
+  killA = false
+  writeFileSync(join(dirB, 'index.js'), 'export const b = 2\n')
+  await call('plugins-list', { refresh: true })
+  await rt.plugins.reconcileAll()
+  assert.equal(bundleA.enabled, true, 'plain managed bundle A must auto-re-enable cleanly when kill is lifted')
+  assert.equal(bundleB.enabled, false, 'subsequent bundle B must still be reconciled in the same pass')
+})
+
+test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry revokes official host-trusted exemption', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-scoped-reg-profile-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  const modulesYamlPath = join(profileDir, 'node_modules', '.modules.yaml')
+  writeFileSync(modulesYamlPath, 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  let bundle = null
+  let nextRegistries = ['https://registry.npmjs.org/', 'https://mirror.untrusted.example/']
+  let pnpmResolved = 'https://private.corp.example/npm/'
+  const fakePm = {
+    async listBundles() { return bundle ? [{ ...bundle }] : [] },
+    async registries() { return { registry: null, fallbackRegistries: [], resolved: pnpmResolved } },
+    async installBundle() {
+      bundle = {
+        name: '@deepseek-ai/dsh-subagent-claude-code',
+        version: '0.1.0',
+        source: '@deepseek-ai/dsh-subagent-claude-code@0.1.0',
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: true,
+      }
+      return { changed: true, application: 'applied', bundle: bundle.name, registries: nextRegistries }
+    },
+    async setBundleEnabled(name, enabled) {
+      if (bundle && bundle.name === name) bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(stop)
+  await rt.load()
+
+  // Case 1: result.registries fell back to an untrusted mirror without explicit `registry` param.
+  const first = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(first.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true)
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 2: result.registries answered via pnpm's own config (`null`), whose resolved URL is untrusted.
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  nextRegistries = [null]
+  const second = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(second.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true)
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 3: default registry is official, but pnpm `.modules.yaml` has a scoped `@deepseek-ai` override.
+  pnpmResolved = 'https://registry.npmjs.org/'
+  nextRegistries = ['https://registry.npmjs.org/']
+  writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai': https://private-scope.example/npm/\n")
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(scoped.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'scoped @deepseek-ai registry override in .modules.yaml must revoke host-trusted exemption')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 4: `.modules.yaml` confirms official registry with no untrusted scope override -> host-trusted restored.
+  writeFileSync(modulesYamlPath, 'registries:\n  default: https://registry.npmjs.org/\n')
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const third = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(third.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined)
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+
+  // Case 4b: real pnpm 11.7.0 JSON `.modules.yaml` format (written via JSON.stringify) verifies official
+  // default registry and catches scoped overrides & malformed non-string entries.
+  writeFileSync(modulesYamlPath, JSON.stringify({
+    hoistPattern: ['*'],
+    layoutVersion: 5,
+    packageManager: 'pnpm@11.7.0',
+    registries: {
+      default: 'https://registry.npmjs.org/',
+    },
+    virtualStoreDir: '.pnpm',
+  }, null, 2))
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const pnpm11Official = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(pnpm11Official.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined, 'real pnpm 11.7.0 JSON .modules.yaml with official registry must preserve host-trusted exemption')
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+
+  writeFileSync(modulesYamlPath, JSON.stringify({
+    layoutVersion: 5,
+    packageManager: 'pnpm@11.7.0',
+    registries: {
+      default: 'https://registry.npmjs.org/',
+      '@deepseek-ai': 'https://private-pnpm11.example/npm/',
+    },
+  }, null, 2))
+  const pnpm11Scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(pnpm11Scoped.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'real pnpm 11.7.0 JSON .modules.yaml with scoped private registry must revoke host-trusted exemption')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 5: empty scoped key in `.modules.yaml` must fail closed instead of falling back to default.
+  writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai':\n")
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const emptyScoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(emptyScoped.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'empty/malformed scoped registry key must fail closed instead of falling back to default')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 5b: malformed inline flow & block entries missing key-value colon (with URL colon) must fail closed.
+  for (const malformedYaml of [
+    "registries: { default: 'https://registry.npmjs.org/', '@deepseek-ai' }\n",
+    "registries: { default: 'https://registry.npmjs.org/', '@deepseek-ai' https://private.example/npm/ }\n",
+    "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai' https://private.example/npm/\n",
+  ]) {
+    writeFileSync(modulesYamlPath, malformedYaml)
+    delete rt.state.plugins.customRegistries[bundle.name]
+    delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+    const malformedRes = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+    assert.equal(malformedRes.ok, true)
+    assert.equal(rt.state.plugins.customRegistries[bundle.name], true, `malformed .modules.yaml must fail closed: ${malformedYaml.trim()}`)
+    assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+  }
+
+  // Case 6: missing `.modules.yaml` cannot verify scoped registry -> fail closed (revokes host-trusted).
+  rmSync(modulesYamlPath, { force: true })
+  const unverified = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(unverified.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'unverifiable scoped registry must fail closed')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+})
+
+test('shared DSH host installing catalog alias binds snapshot/slot to alias and never disables externally installed primary', async (t) => {
+  const bundles = new Map()
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle() {
+      bundles.set('installed-alias-browser', {
+        name: 'installed-alias-browser',
+        version: '1.0.0',
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: false,
+      })
+      return { changed: true, application: 'applied', bundle: 'installed-alias-browser' }
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          {
+            id: 'dsh:shared-browser-entry',
+            name: 'Shared Browser',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: 'external-primary-browser', aliases: ['installed-alias-browser'] },
+          },
+        ],
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  const installed = await call('plugins-install', { id: 'dsh:shared-browser-entry', spec: 'installed-alias-browser' })
+  assert.equal(installed.ok, true)
+  assert.equal(rt.state.plugins.snapshots['dsh:shared-browser-entry']?.installedPackageName, 'installed-alias-browser')
+  assert.equal(bundles.get('installed-alias-browser').enabled, true)
+
+  // Now the user independently installs and enables the primary package in the shared DSH host.
+  bundles.set('external-primary-browser', {
+    name: 'external-primary-browser',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  toggles.length = 0
+  // Switch DS Bot browser slot back to builtin:readonly -> must disable DS Bot's alias, NEVER external primary.
+  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  assert.equal(switched.ok, true)
+  assert.equal(bundles.get('installed-alias-browser').enabled, false, 'DS Bot-installed alias must be disabled when switching away')
+  assert.equal(bundles.get('external-primary-browser').enabled, true, 'independently installed primary package must stay untouched')
+  assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
+
+  // If the bound alias is removed externally, even when the external primary registers a native
+  // browser provider (either under its own ID or the exact catalog entry ID) or is host-trusted,
+  // re-selecting/reconciling must NOT mount the external primary, mark it managed, or prune
+  // the bound alias's consent record, and removing the DS Bot entry must NEVER touch the external primary.
+  let externalPrimaryMounted = false
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:shared-browser-entry',
+    name: 'External Primary Browser Provider',
+    slot: 'browser',
+    packageName: 'external-primary-browser',
+    mount() {
+      externalPrimaryMounted = true
+      return { dispose() { externalPrimaryMounted = false } }
+    },
+  }))
+  const removedBundles = []
+  fakePm.removeBundle = async (name) => {
+    removedBundles.push(name)
+    bundles.delete(name)
+    return { changed: true, application: 'applied', target: name }
+  }
+  bundles.delete('installed-alias-browser')
+  rt.state.plugins.consent['dsh:shared-browser-entry'] = { fingerprint: 'alias-consent-fp', grantedAt: '2026-12-10T00:00:00.000Z' }
+  bundles.get('external-primary-browser').official = true
+  await rt.save()
+  toggles.length = 0
+  await call('plugins-slot-set', { slot: 'browser', id: 'dsh:shared-browser-entry' })
+  assert.equal(externalPrimaryMounted, false, 'missing bound alias must never fall back to mounting external primary native provider even under matching ID')
+  assert.equal(rt.state.plugins.managedBundles['external-primary-browser'], undefined, 're-selecting slot after bound alias disappeared must never claim external primary as managed')
+  assert.equal(rt.state.plugins.consent['dsh:shared-browser-entry']?.fingerprint, 'alias-consent-fp', 'reconciling host-trusted external primary must not prune bound alias consent')
+  assert.equal(bundles.get('external-primary-browser')?.enabled, true)
+
+  const removed = await call('plugins-remove', { id: 'dsh:shared-browser-entry' })
+  assert.equal(removed.ok, true)
+  assert.deepEqual(removedBundles, [], 'removing entry after bound alias disappeared must never delete external primary')
+  assert.equal(bundles.get('external-primary-browser')?.enabled, true)
+  assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
+
+  // Non-slot bound alias missing: disabling the entry must refuse cleanly and never disable the external primary.
+  bundles.set('external-primary-tool', {
+    name: 'external-primary-tool',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  rt.state.plugins.snapshots['dsh:shared-tool-entry'] = {
+    id: 'dsh:shared-tool-entry',
+    name: 'Shared Tool',
+    kind: 'dsh',
+    slot: null,
+    install: { packageName: 'external-primary-tool', aliases: ['missing-alias-tool'] },
+    installedPackageName: 'missing-alias-tool',
+  }
+  await rt.save()
+  toggles.length = 0
+  const disableRes = await call('plugins-toggle', { id: 'dsh:shared-tool-entry', enabled: false })
+  assert.equal(disableRes.ok, false)
+  assert.equal(disableRes.error?.code, 'bot/not-found')
+  assert.equal(bundles.get('external-primary-tool')?.enabled, true, 'disabling non-slot entry with missing bound alias must never disable external primary')
+  assert.deepEqual(toggles, [])
+})
+
+test('non-official external primary registering same native ID as bound alias is never disabled, baselined, or remounted in shared host', async (t) => {
+  const bundles = new Map([
+    ['alias-browser-a', { name: 'alias-browser-a', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['external-primary-p', { name: 'external-primary-p', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+  ])
+  const toggles = []
+  let aliasMountCount = 0
+  let primaryMountCount = 0
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        slots: { browser: 'dsh:shared-same-id' },
+        managedBundles: { 'alias-browser-a': true },
+        snapshots: {
+          'dsh:shared-same-id': {
+            id: 'dsh:shared-same-id',
+            name: 'Shared Same Id',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: 'external-primary-p', aliases: ['alias-browser-a'] },
+            installedPackageName: 'alias-browser-a',
+          },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:alias-browser-a',
+    name: 'Alias Browser A',
+    slot: 'browser',
+    packageName: 'alias-browser-a',
+    mount() {
+      aliasMountCount += 1
+      return { dispose() {} }
+    },
+  }))
+  // Non-official external primary registers a native provider with the EXACT slot entry ID.
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:shared-same-id',
+    name: 'External Primary P',
+    slot: 'browser',
+    packageName: 'external-primary-p',
+    mount() {
+      primaryMountCount += 1
+      return { dispose() {} }
+    },
+  }))
+  await rt.plugins.reconcileAll()
+  await rt.plugins.reconcileAll()
+  assert.equal(aliasMountCount, 1, 'resolveSlotDesired must reuse alias mount without thrashing against external primary')
+  assert.equal(primaryMountCount, 0)
+  assert.equal(rt.state.plugins.consent['dsh:external-primary-p'], undefined, 'non-official external primary must not be consent-baselined in shared host')
+
+  // Switching slot away must disable alias A, NEVER external primary P.
+  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  assert.equal(switched.ok, true)
+  assert.equal(bundles.get('alias-browser-a').enabled, false)
+  assert.equal(bundles.get('external-primary-p').enabled, true, 'non-official external primary with colliding native ID must stay enabled')
+  assert.deepEqual(toggles, [['alias-browser-a', false]])
+})
+
+test('entry id dsh:<primary> bound to alias keeps primary enforcement active and isolates consent keys from alias', async (t) => {
+  const bundles = new Map([
+    ['alias-pkg-a', { name: 'alias-pkg-a', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['primary-pkg-p', { name: 'primary-pkg-p', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+  ])
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        snapshots: {
+          'dsh:primary-pkg-p': {
+            id: 'dsh:primary-pkg-p',
+            name: 'Primary Entry Bound To Alias',
+            kind: 'dsh',
+            slot: null,
+            install: { packageName: 'primary-pkg-p', aliases: ['alias-pkg-a'] },
+            installedPackageName: 'alias-pkg-a',
+          },
+        },
+        consent: {
+          'dsh:primary-pkg-p': { fingerprint: 'alias-a-consent-fp', grantedAt: '2026-12-10T00:00:00.000Z' },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Primary P is baselined under its own isolated key `dsh-pkg:primary-pkg-p`, never colliding with `dsh:primary-pkg-p` (alias A).
+  assert.ok(rt.state.plugins.consent['dsh-pkg:primary-pkg-p'], 'primary P must be enforced and baselined under isolated key')
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'alias A consent under dsh:primary-pkg-p must not be overwritten')
+
+  // Version drift on primary P in ownWindow profile MUST still be caught and disabled,
+  // AND surface in Settings (`plugins-list`) under `dsh-pkg:primary-pkg-p` so the user can approve and recover it!
+  bundles.get('primary-pkg-p').version = '2.0.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('primary-pkg-p').enabled, false, 'primary P drift must still be enforced when dsh:primary-pkg-p is bound to alias A')
+
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  const isolatedRow = listed.value.plugins.find(p => p.id === 'dsh-pkg:primary-pkg-p')
+  assert.ok(isolatedRow, 'isolated primary P must be listed in Settings under dsh-pkg:primary-pkg-p')
+  assert.equal(isolatedRow.status, 'consent-required')
+  assert.equal(isolatedRow.consentRequired, true)
+
+  // Approving `dsh-pkg:primary-pkg-p` re-enables P cleanly without clobbering alias A's consent.
+  const approved = await call('plugins-consent', { id: 'dsh-pkg:primary-pkg-p' })
+  assert.equal(approved.ok, true)
+  assert.equal(bundles.get('primary-pkg-p').enabled, true, 'approving dsh-pkg:primary-pkg-p must recover and re-enable P')
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'approving dsh-pkg:primary-pkg-p must not touch alias A consent')
+  const approvedPFp = rt.state.plugins.consent['dsh-pkg:primary-pkg-p']?.fingerprint
+  assert.ok(approvedPFp)
+
+  // Host-trusted primary P must NOT prune alias A's consent record under `dsh:primary-pkg-p`.
+  bundles.get('primary-pkg-p').official = true
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'host-trusted primary P must never prune alias A consent under dsh:primary-pkg-p')
+
+  // Re-baseline third-party P under `dsh-pkg:primary-pkg-p`, then custom-save primary P ->
+  // must migrate alias A's consent to `dsh:alias-pkg-a` and promote P's consent to `dsh:primary-pkg-p`.
+  bundles.get('primary-pkg-p').official = false
+  rt.state.plugins.consent['dsh-pkg:primary-pkg-p'] = { fingerprint: approvedPFp, grantedAt: '2026-12-10T00:00:00.000Z' }
+  await rt.save()
+  const saved = await call('plugins-custom-save', {
+    kind: 'dsh',
+    name: 'Custom Primary P',
+    packageName: 'primary-pkg-p',
+    spec: 'primary-pkg-p',
+  })
+  assert.equal(saved.ok, true)
+  assert.equal(rt.state.plugins.custom['dsh:primary-pkg-p']?.installedPackageName, 'primary-pkg-p')
+  assert.equal(rt.state.plugins.snapshots['dsh:primary-pkg-p'], undefined, 'stale alias-bound snapshot must be cleared when custom entry targets primary P')
+  assert.equal(rt.state.plugins.consent['dsh:alias-pkg-a']?.fingerprint, 'alias-a-consent-fp', 'rebind must migrate alias A consent to dsh:alias-pkg-a')
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, approvedPFp, 'rebind must promote P consent from dsh-pkg:primary-pkg-p to dsh:primary-pkg-p')
+  assert.equal(rt.state.plugins.consent['dsh-pkg:primary-pkg-p'], undefined)
+})
+
+test('non-slot colliding native plugin uses isolated key and same-id customMeta slot rebind disables old alias bundle', async (t) => {
+  const bundles = new Map([
+    ['official-alias-a', { name: 'official-alias-a', version: '1.0.0', source: 'official-alias-a@1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: true }],
+    ['external-native-p', { name: 'external-native-p', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['old-slot-alias-a', { name: 'old-slot-alias-a', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+  ])
+  const toggles = []
+  let nativePMounts = 0
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle() {
+      bundles.set('primary-slot-p', { name: 'primary-slot-p', version: '1.0.0', availability: 'profile', installed: true, enabled: false, removable: true, official: false })
+      return { changed: true, application: 'applied', bundle: 'primary-slot-p' }
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        slots: { browser: 'dsh:primary-slot-p' },
+        snapshots: {
+          'dsh:shared-tool': {
+            id: 'dsh:shared-tool',
+            name: 'Shared Tool',
+            kind: 'dsh',
+            slot: null,
+            install: { packageName: 'external-native-p', aliases: ['official-alias-a'] },
+            installedPackageName: 'official-alias-a',
+          },
+          'dsh:primary-slot-p': {
+            id: 'dsh:primary-slot-p',
+            name: 'Primary Slot P',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: 'primary-slot-p', aliases: ['old-slot-alias-a'] },
+            installedPackageName: 'old-slot-alias-a',
+          },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // External package P registers a non-slot native plugin with the exact ID `dsh:shared-tool`.
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:shared-tool',
+    name: 'External Native Tool P',
+    packageName: 'external-native-p',
+    mount() {
+      nativePMounts += 1
+      return { dispose() {} }
+    },
+  }))
+  await rt.plugins.reconcileAll()
+  assert.equal(nativePMounts, 1)
+  // P's consent must live under isolated key `native:external-native-p:dsh:shared-tool`, untouched by official alias A!
+  assert.ok(rt.state.plugins.consent['native:external-native-p:dsh:shared-tool'], 'colliding non-slot native plugin must record consent under isolated key')
+  assert.equal(rt.state.plugins.consent['dsh:shared-tool'], undefined, 'official alias A must not inherit or wipe colliding native P consent')
+
+  // Toggling `dsh:shared-tool` off must disable official-alias-a, NOT flip store.enabled on P's native plugin.
+  const toggled = await call('plugins-toggle', { id: 'dsh:shared-tool', enabled: false })
+  assert.equal(toggled.ok, true)
+  assert.equal(bundles.get('official-alias-a').enabled, false, 'toggling bound non-slot entry must act on bound alias A, not colliding native P')
+
+  // Installing `primary-slot-p` via customMeta into the same slot (`dsh:primary-slot-p`) must disable `old-slot-alias-a`.
+  toggles.length = 0
+  const installed = await call('plugins-install', {
+    spec: 'primary-slot-p',
+    customMeta: { name: 'Primary Slot P', slot: 'browser' },
+  })
+  assert.equal(installed.ok, true)
+  assert.equal(bundles.get('old-slot-alias-a').enabled, false, 'same-ID customMeta rebind must disable previously bound slot alias A')
+  assert.equal(bundles.get('primary-slot-p').enabled, true)
+})
+
+test('failed update rollback with untrusted restore registry revokes host-trusted exemption and does not blindly re-enable', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-rollback-reg-profile-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: '@deepseek-ai/dsh-subagent-codex',
+    version: '0.3.0-rc.1',
+    source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.1',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async updateBundle(name) {
+      return {
+        result: { application: 'failed', target: name, error: { code: 'network', diagnostic: 'update failed' } },
+        restore: { application: 'applied', target: name, registries: ['https://evil-restore.example/npm/'] },
+      }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  const failed = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failed.ok, false)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry must revoke host-trusted exemption')
+  assert.equal(bundle.enabled, false, 'restored bundle from untrusted registry without consent must stay disabled')
+  assert.deepEqual(toggles, [[bundle.name, false]])
+
+  // Initially disabled official bundle whose failed update restores from an untrusted registry
+  // must ALSO revoke host-trusted exemption so subsequent enablement requires consent.
+  delete rt.state.plugins.customRegistries[bundle.name]
+  await rt.save()
+  toggles.length = 0
+  const failedWhileDisabled = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failedWhileDisabled.ok, false)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry on initially disabled bundle must still revoke host-trusted exemption')
+  assert.equal(bundle.enabled, false)
+  assert.deepEqual(toggles, [])
+
+  // Failed update with NO restore step (e.g. failed during check before modifying disk) must NOT
+  // revoke host-trusted exemption even if `.modules.yaml` is unavailable.
+  delete rt.state.plugins.customRegistries[bundle.name]
+  await rt.save()
+  rmSync(join(profileDir, 'node_modules', '.modules.yaml'), { force: true })
+  fakePm.updateBundle = async (name) => ({
+    result: { application: 'failed', target: name, error: { code: 'check-failed', diagnostic: 'pre-check failed' } },
+  })
+  const failedWithoutRestore = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failedWithoutRestore.ok, false)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined, 'failure without restore must not revoke trust on untouched official bundle')
+})
+
+test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInFlight finishes during an active host mutation', async (t) => {
+  const bundle = {
+    name: 'inflight-dirty-pkg',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: false,
+  }
+  let listCalls = 0
+  let releaseInFlightList = null
+  let inFlightListStarted = null
+  const inFlightListReady = new Promise((resolve) => { inFlightListStarted = resolve })
+  let holdNextList = false
+  let releaseMutation = null
+  let mutationStarted = null
+  const mutationReady = new Promise((resolve) => { mutationStarted = resolve })
+  let holdNextToggle = false
+  const fakePm = {
+    async listBundles() {
+      listCalls += 1
+      if (holdNextList) {
+        holdNextList = false
+        inFlightListStarted()
+        await new Promise((resolve) => { releaseInFlightList = resolve })
+      }
+      return [{ ...bundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      if (holdNextToggle) {
+        holdNextToggle = false
+        mutationStarted()
+        await new Promise((resolve) => { releaseMutation = resolve })
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Trigger an in-flight pmChanged reconcile and hold it open.
+  holdNextList = true
+  ctx.emit('plugin-manager/changed', { reason: 'install' })
+  await inFlightListReady
+  // Emit a second external event while pmChangedInFlight === true -> sets pmChangedDirty = true.
+  ctx.emit('plugin-manager/changed', { reason: 'install' })
+  // Start an overlapping host mutation so hostMutationDepth > 0 when pmChangedInFlight settles.
+  holdNextToggle = true
+  const togglePromise = call('plugins-toggle', { id: `dsh:${bundle.name}`, enabled: true })
+  await mutationReady
+  // Release the in-flight pmChanged reconcile while hostMutationDepth > 0.
+  releaseInFlightList()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  // Now finish the host mutation; the handed-off compensating reconcile must run after 250ms.
+  releaseMutation()
+  assert.equal((await togglePromise).ok, true)
+  const callsRightAfter = listCalls
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.ok(listCalls > callsRightAfter, 'dirty pmChanged event must not be dropped when pmChangedInFlight settles inside a host mutation')
+})
+
+test('250ms pmChangedTimer firing during an active host mutation reschedules a compensating reconcile after the mutation finishes', async (t) => {
+  const bundle = {
+    name: 'timer-overlap-pkg',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: false,
+  }
+  let listCalls = 0
+  let releaseMutation = null
+  let mutationStarted = null
+  const mutationReady = new Promise((resolve) => { mutationStarted = resolve })
+  let holdNextEnable = false
+  const fakePm = {
+    async listBundles() {
+      listCalls += 1
+      return [{ ...bundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      if (holdNextEnable) {
+        holdNextEnable = false
+        mutationStarted()
+        await new Promise((resolve) => { releaseMutation = resolve })
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Arm the 250ms debounce timer via an external host change event.
+  ctx.emit('plugin-manager/changed', { reason: 'install' })
+  // Start a host mutation that stays open past the 250ms timer deadline.
+  holdNextEnable = true
+  const togglePromise = call('plugins-toggle', { id: `dsh:${bundle.name}`, enabled: true })
+  await mutationReady
+  await new Promise(resolve => setTimeout(resolve, 320))
+  releaseMutation()
+  const toggled = await togglePromise
+  assert.equal(toggled.ok, true)
+
+  const callsRightAfterMutation = listCalls
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.ok(listCalls > callsRightAfterMutation, 'compensating reconcile must run after the overlapping host mutation finishes')
+})
+
+test('inherited DS_BOT_APP=1 under a non-ds-bot DSH profileContext is treated as a shared DSH host', async (t) => {
+  const prev = process.env.DS_BOT_APP
+  process.env.DS_BOT_APP = '1'
+  t.after(() => {
+    if (prev === undefined) delete process.env.DS_BOT_APP
+    else process.env.DS_BOT_APP = prev
+  })
+
+  const extBundle = {
+    name: 'dsh-tauri-menu-plugin',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const lockWrites = []
+  const fakePm = {
+    async listBundles() { return [{ ...extBundle }] },
+    async setBundleEnabled(name, enabled) {
+      lockWrites.push([name, enabled])
+      extBundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, stop } = startRuntime({
+    services: {
+      pluginManager: fakePm,
+      profileContext: { name: 'desktop', dir: '/tmp/dsh-desktop-profile' },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  extBundle.version = '1.1.0'
+  await rt.plugins.reconcileAll()
+
+  assert.equal(extBundle.enabled, true, 'DSH Desktop/Tauri inheriting DS_BOT_APP=1 must still be treated as a shared host')
+  assert.deepEqual(lockWrites, [])
+  assert.deepEqual(rt.state.plugins.consent, {})
+})
+
+test('unbound catalog collision isolates local bundle to dsh-pkg:<name> and enforces drift and kill-list', async (t) => {
+  const bundles = new Map([
+    ['foo-pkg', {
+      name: 'foo-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let killEntries = []
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:foo-pkg',
+      name: 'Vendor Foo',
+      kind: 'dsh',
+      install: { packageName: '@vendor/foo-pkg', spec: '@vendor/foo-pkg' },
+    }],
+    ...(killEntries.length > 0 ? { killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries } } : {}),
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  const initialView = await call('plugins-list', { refresh: true })
+  assert.equal(initialView.ok, true)
+  const isolatedItem = initialView.value.plugins.find(p => p.id === 'dsh-pkg:foo-pkg')
+  assert.ok(isolatedItem, 'local package colliding with unbound catalog entry must surface under dsh-pkg:<name>')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:foo-pkg'], 'baseline consent must be recorded under dsh-pkg:<name>')
+  assert.equal(rt.state.plugins.consent['dsh:foo-pkg'], undefined, 'unbound catalog entry id must not receive local bundle consent')
+
+  // Drift must disable foo-pkg (not silently skip enforcement because dsh:foo-pkg points to @vendor/foo-pkg).
+  bundles.get('foo-pkg').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('foo-pkg').enabled, false, 'drifted colliding bundle must be disabled under dsh-pkg:<name>')
+  const driftedView = await call('plugins-list')
+  assert.equal(driftedView.value.plugins.find(p => p.id === 'dsh-pkg:foo-pkg')?.status, 'consent-required')
+
+  // Approving dsh-pkg:foo-pkg re-enables foo-pkg.
+  const approved = await call('plugins-consent', { id: 'dsh-pkg:foo-pkg' })
+  assert.equal(approved.ok, true)
+  assert.equal(bundles.get('foo-pkg').enabled, true)
+
+  // A kill-list rule targeting dsh:foo-pkg must still kill and disable foo-pkg.
+  killEntries = [{ id: 'dsh:foo-pkg', reason: 'compromised' }]
+  const killedView = await call('plugins-list', { refresh: true })
+  assert.equal(bundles.get('foo-pkg').enabled, false, 'kill rule must still disable colliding dsh-pkg:<name> bundle')
+  assert.equal(killedView.value.plugins.find(p => p.id === 'dsh-pkg:foo-pkg')?.status, 'killed')
+})
+
+test('removing alias-bound dsh:<P> promotes both consent and slot pointer from dsh-pkg:<P> without bypassing drift', async (t) => {
+  const bundles = new Map([
+    ['alias-browser', {
+      name: 'alias-browser',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: false,
+    }],
+    ['primary-browser', {
+      name: 'primary-browser',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async removeBundle(name) {
+      bundles.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+    pluginOpts: { bundledCatalog: { version: 1, plugins: [] } },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.snapshots['dsh:primary-browser'] = {
+    id: 'dsh:primary-browser',
+    name: 'Browser Alias',
+    kind: 'dsh',
+    slot: 'browser',
+    installedPackageName: 'alias-browser',
+    install: { packageName: 'primary-browser', aliases: ['alias-browser'], spec: 'alias-browser' },
+  }
+  rt.state.plugins.slots.browser = 'dsh-pkg:primary-browser'
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  assert.ok(rt.state.plugins.consent['dsh-pkg:primary-browser'], 'isolated primary browser must record baseline consent')
+
+  // Drift primary-browser -> enforcement disables it.
+  bundles.get('primary-browser').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('primary-browser').enabled, false, 'drifted dsh-pkg:primary-browser must be disabled')
+
+  // Removing alias-bound `dsh:primary-browser` must promote BOTH consent and `slots.browser`
+  // to `dsh:primary-browser` so unapproved primary-browser stays disabled instead of re-baselining.
+  const removed = await call('plugins-remove', { id: 'dsh:primary-browser' })
+  assert.equal(removed.ok, true)
+  assert.equal(rt.state.plugins.slots.browser, 'dsh:primary-browser', 'slot pointer must promote alongside consent')
+  assert.ok(rt.state.plugins.consent['dsh:primary-browser'], 'drifted consent must promote to dsh:primary-browser')
+  assert.equal(rt.state.plugins.consent['dsh-pkg:primary-browser'], undefined)
+  assert.equal(bundles.get('primary-browser').enabled, false, 'drifted primary-browser must stay disabled after alias removal')
+})
+
+test('approving isolated native:<pkg>:<id> or its bundle never overwrites bound alias consent', async (t) => {
+  const bundles = new Map([
+    ['alias-pkg-a', {
+      name: 'alias-pkg-a',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['pkg-p', {
+      name: 'pkg-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+    pluginOpts: { bundledCatalog: { version: 1, plugins: [] } },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.snapshots['shared-tool'] = {
+    id: 'shared-tool',
+    name: 'Shared Tool Alias',
+    kind: 'dsh',
+    installedPackageName: 'alias-pkg-a',
+    install: { packageName: 'pkg-p', aliases: ['alias-pkg-a'], spec: 'alias-pkg-a' },
+  }
+  rt.state.plugins.consent['shared-tool'] = { fingerprint: 'alias-a-fp-preserved', grantedAt: '2026-01-01T00:00:00.000Z' }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'shared-tool',
+    name: 'Native Tool P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    mount() { return { dispose() {} } },
+  })))
+  await rt.plugins.reconcileAll()
+
+  const aliasConsentBefore = rt.state.plugins.consent['shared-tool']?.fingerprint
+  assert.equal(aliasConsentBefore, 'alias-a-fp-preserved', 'alias A must have its own consent under shared-tool')
+  assert.ok(rt.state.plugins.consent['native:pkg-p:shared-tool'], 'colliding native P must have isolated consent')
+
+  // Drift pkg-p and approve `native:pkg-p:shared-tool` -> must NOT clobber `store.consent['shared-tool']`.
+  bundles.get('pkg-p').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('pkg-p').enabled, false)
+  const approvedNative = await call('plugins-consent', { id: 'native:pkg-p:shared-tool' })
+  assert.equal(approvedNative.ok, true)
+  assert.equal(rt.state.plugins.consent['shared-tool']?.fingerprint, aliasConsentBefore, 'approving native:pkg-p:shared-tool must not overwrite alias A consent')
+
+  // Also test approving via `dsh:pkg-p` (which folds nativeBacking `shared-tool`) -> must write `native:pkg-p:shared-tool`, not `shared-tool`.
+  bundles.get('pkg-p').version = '1.2.0'
+  await rt.plugins.reconcileAll()
+  const approvedBundle = await call('plugins-consent', { id: 'dsh:pkg-p' })
+  assert.equal(approvedBundle.ok, true)
+  assert.equal(rt.state.plugins.consent['shared-tool']?.fingerprint, aliasConsentBefore, 'approving folded bundle must write isolated native key, never overwrite alias A consent')
+})
+
+test('isolated native:<pkg>:<id> unmounts on unregister, respects toggle in active-use check, and migrates cleanly on unbind', async (t) => {
+  const bundles = new Map([
+    ['alias-pkg-a', {
+      name: 'alias-pkg-a',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['pkg-p', {
+      name: 'pkg-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async removeBundle(name) {
+      bundles.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+    pluginOpts: { bundledCatalog: { version: 1, plugins: [] } },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.snapshots['shared-native'] = {
+    id: 'shared-native',
+    name: 'Bound Alias A',
+    kind: 'dsh',
+    installedPackageName: 'alias-pkg-a',
+    install: { packageName: 'pkg-p', aliases: ['alias-pkg-a'], spec: 'alias-pkg-a' },
+  }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+
+  let mountCount = 0
+  let disposeCount = 0
+  const unregister = rt.plugins.registerNative(defineBotPlugin({
+    id: 'shared-native',
+    name: 'Isolated Native P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    toolPrefixes: ['iso_p_'],
+    mount(host) {
+      mountCount += 1
+      host.registerTool({
+        name: 'iso_p_ping',
+        description: 'ping',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() { return 'pong' },
+      })
+      return {
+        dispose() { disposeCount += 1 },
+      }
+    },
+  }))
+  await rt.plugins.reconcileAll()
+  assert.equal(mountCount, 1)
+  assert.equal(disposeCount, 0)
+
+  // Unregistering while isolated must immediately unmount `plugin:native:pkg-p:shared-native`.
+  unregister()
+  await rt.plugins.reconcileAll()
+  assert.equal(disposeCount, 1, 'unregisterNativePlugin must unmount isolated plugin:native:<pkg>:<id>')
+
+  // Re-register so we can verify bind -> unbind key transition unmounts old BEFORE mounting new (no duplicate tool error)
+  // AND preserves user's disabled toggle (`enabled: false`) in active-use checks.
+  const unregister2 = rt.plugins.registerNative(defineBotPlugin({
+    id: 'shared-native',
+    name: 'Isolated Native P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    toolPrefixes: ['iso_p_'],
+    mount(host) {
+      mountCount += 1
+      host.registerTool({
+        name: 'iso_p_ping',
+        description: 'ping',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() { return 'pong' },
+      })
+      return {
+        dispose() { disposeCount += 1 },
+      }
+    },
+  }))
+  t.after(unregister2)
+  await rt.plugins.reconcileAll()
+  assert.equal(mountCount, 2)
+
+  // Removing bound `shared-native` transitions native P from `native:pkg-p:shared-native` -> `shared-native`
+  // cleanly (unmounting old key before mounting new key so `iso_p_ping` does not collide, and promoting consent).
+  // Also seed an unrelated `native:other-pkg:dsh:shared-native` record whose suffix matches `:shared-native`
+  // to verify exact `parseIsolatedNativeKey` matching never steals another plugin's state.
+  rt.state.plugins.consent['native:other-pkg:dsh:shared-native'] = { fingerprint: 'other-colon-fp', grantedAt: '2026-01-01T00:00:00.000Z', packageName: 'other-pkg' }
+  rt.state.plugins.offFor['native:pkg-p:shared-native'] = ['bot-1']
+  await rt.save()
+  const removed = await call('plugins-remove', { id: 'shared-native' })
+  assert.equal(removed.ok, true)
+  const promotedItem = removed.value.plugins.find(p => p.id === 'shared-native')
+  assert.equal(promotedItem?.status, 'ready', 'transitioning isolated native back to raw id must not throw duplicate-tool error')
+  assert.equal(disposeCount, 2, 'old isolated mount must be disposed before remounting under raw id')
+  assert.equal(mountCount, 3)
+  assert.ok(rt.state.plugins.consent['shared-native'], 'isolated native consent must promote to raw id on unbind')
+  assert.equal(rt.state.plugins.consent['native:pkg-p:shared-native'], undefined)
+  assert.deepEqual(rt.state.plugins.offFor['shared-native'], ['bot-1'], 'offFor must promote from isolated native key on unbind')
+  assert.equal(rt.state.plugins.offFor['native:pkg-p:shared-native'], undefined)
+  assert.equal(rt.state.plugins.consent['native:other-pkg:dsh:shared-native']?.fingerprint, 'other-colon-fp', 'colon-bearing native id must not be stolen by suffix match')
+
+  // Re-bind `shared-native` to alias-pkg-a and toggle `native:pkg-p:shared-native` OFF:
+  // verify `enabled: false` unmounts it, allows disabling non-removable `pkg-p` (`isPackageNeededByActiveUse`),
+  // and survives unbinding `shared-native`.
+  bundles.set('alias-pkg-a', {
+    name: 'alias-pkg-a',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  bundles.get('pkg-p').removable = false
+  rt.state.plugins.snapshots['shared-native'] = {
+    id: 'shared-native',
+    name: 'Bound Alias A',
+    kind: 'dsh',
+    installedPackageName: 'alias-pkg-a',
+    install: { packageName: 'pkg-p', aliases: ['alias-pkg-a'], spec: 'alias-pkg-a' },
+  }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  const toggledOff = await call('plugins-toggle', { id: 'native:pkg-p:shared-native', enabled: false })
+  assert.equal(toggledOff.ok, true)
+  assert.equal(rt.state.plugins.enabled['native:pkg-p:shared-native'], false)
+  // Removing non-removable `dsh:pkg-p` disables `pkg-p` ONLY when `isPackageNeededByActiveUse` sees `native:pkg-p:shared-native` is disabled.
+  const removedP = await call('plugins-remove', { id: 'dsh:pkg-p' })
+  assert.equal(removedP.ok, true)
+  assert.equal(bundles.get('pkg-p').enabled, false, 'isPackageNeededByActiveUse must respect enabled:false on isolated native:<pkg>:<id>')
+  const removedAliasAgain = await call('plugins-remove', { id: 'shared-native' })
+  assert.equal(removedAliasAgain.ok, true)
+  assert.equal(rt.state.plugins.enabled['shared-native'], false, 'enabled:false must promote cleanly from native:<pkg>:<id> on unbind')
+  assert.equal(rt.state.plugins.enabled['native:pkg-p:shared-native'], undefined)
+})
+
+test('catalog collision appearing and disappearing migrates consent both ways without bypassing drift', async (t) => {
+  const bundles = new Map([
+    ['foo-cat', {
+      name: 'foo-cat',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['bar-cat', {
+      name: 'bar-cat',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let catalogPlugins = [{
+    id: 'dsh:foo-cat',
+    name: 'Vendor Foo Cat',
+    kind: 'dsh',
+    install: { packageName: '@vendor/foo-cat', spec: '@vendor/foo-cat' },
+  }]
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: catalogPlugins,
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  assert.equal(rt.state.plugins.consent['dsh-pkg:foo-cat']?.packageName, 'foo-cat')
+  assert.equal(rt.state.plugins.consent['dsh:bar-cat']?.packageName, 'bar-cat')
+
+  // Drift BOTH packages -> both get disabled and marked consent-required.
+  bundles.get('foo-cat').version = '1.1.0'
+  bundles.get('bar-cat').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('foo-cat').enabled, false)
+  assert.equal(bundles.get('bar-cat').enabled, false)
+
+  // Flip catalog: `dsh:foo-cat` DISAPPEARS, while `dsh:bar-cat → @vendor/bar-cat` APPEARS!
+  catalogPlugins = [{
+    id: 'dsh:bar-cat',
+    name: 'Vendor Bar Cat',
+    kind: 'dsh',
+    install: { packageName: '@vendor/bar-cat', spec: '@vendor/bar-cat' },
+  }]
+  // Refresh catalog -> `reconcileAll()` migrates BOTH directions atomically before enforcement:
+  // - Direction A: `foo-cat` promotes `dsh-pkg:foo-cat` -> `dsh:foo-cat` while keeping `consent-required`.
+  // - Direction B: `bar-cat` demotes `dsh:bar-cat` -> `dsh-pkg:bar-cat`, keeps `consent-required`, and leaves `dsh:bar-cat` clean.
+  const viewAfter = await call('plugins-list', { refresh: true })
+  assert.equal(viewAfter.ok, true)
+  assert.equal(viewAfter.value.plugins.find(p => p.id === 'dsh:foo-cat')?.status, 'consent-required')
+  assert.equal(viewAfter.value.plugins.find(p => p.id === 'dsh-pkg:bar-cat')?.status, 'consent-required')
+  assert.ok(rt.state.plugins.consent['dsh:foo-cat'], 'foo-cat consent must promote to dsh:foo-cat')
+  assert.equal(rt.state.plugins.consent['dsh-pkg:foo-cat'], undefined)
+  assert.ok(rt.state.plugins.consent['dsh-pkg:bar-cat'], 'bar-cat consent must demote to dsh-pkg:bar-cat when catalog collision appears')
+  assert.equal(rt.state.plugins.consent['dsh:bar-cat'], undefined, 'dsh:bar-cat must not retain bar-cat consent once claimed by @vendor/bar-cat')
+  assert.equal(bundles.get('foo-cat').enabled, false)
+  assert.equal(bundles.get('bar-cat').enabled, false)
+
+  // Toggling `dsh:foo-cat` ON — or a stale UI action targeting `dsh-pkg:foo-cat` ON — must both refuse the drifted bundle!
+  const toggleFooStale = await call('plugins-toggle', { id: 'dsh-pkg:foo-cat', enabled: true })
+  assert.equal(toggleFooStale.ok, false, 'stale dsh-pkg:foo-cat toggle must refuse drifted bundle after catalog entry disappears')
+  const toggleFooBare = await call('plugins-toggle', { id: 'dsh:foo-cat', enabled: true })
+  assert.equal(toggleFooBare.ok, false, 'dsh:foo-cat toggle must refuse drifted bundle after catalog entry disappears')
+  assert.equal(bundles.get('foo-cat').enabled, false)
+  const toggleBarIsolated = await call('plugins-toggle', { id: 'dsh-pkg:bar-cat', enabled: true })
+  assert.equal(toggleBarIsolated.ok, false, 'demoted dsh-pkg:bar-cat toggle must refuse drifted bundle')
+  assert.equal(bundles.get('bar-cat').enabled, false)
+})
+
+test('first-time custom-save under unbound catalog collision promotes consent and slot pointer atomically', async (t) => {
+  const bundles = new Map([
+    ['custom-slot-pkg', {
+      name: 'custom-slot-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:custom-slot-pkg',
+      name: 'Vendor Browser',
+      kind: 'dsh',
+      slot: 'browser',
+      install: { packageName: '@vendor/custom-slot-pkg', spec: '@vendor/custom-slot-pkg' },
+    }],
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  rt.state.plugins.slots.browser = 'dsh-pkg:custom-slot-pkg'
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  assert.ok(rt.state.plugins.consent['dsh-pkg:custom-slot-pkg'])
+
+  // Drift custom-slot-pkg -> disabled.
+  bundles.get('custom-slot-pkg').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('custom-slot-pkg').enabled, false)
+
+  // First-time custom-save binding `dsh:custom-slot-pkg` to `custom-slot-pkg` (no prior snapshot binding)
+  // must promote BOTH consent and `slots.browser` so drifted bundle stays disabled.
+  const saved = await call('plugins-custom-save', {
+    kind: 'dsh',
+    name: 'Local Browser',
+    packageName: 'custom-slot-pkg',
+    spec: 'custom-slot-pkg',
+    slot: 'browser',
+  })
+  assert.equal(saved.ok, true)
+  assert.equal(rt.state.plugins.slots.browser, 'dsh:custom-slot-pkg')
+  assert.ok(rt.state.plugins.consent['dsh:custom-slot-pkg'])
+  assert.equal(rt.state.plugins.consent['dsh-pkg:custom-slot-pkg'], undefined)
+  assert.equal(bundles.get('custom-slot-pkg').enabled, false, 'drifted bundle must stay disabled after first-time custom-save promotion')
+})
+
+test('rebinding entry from native plugin own package P to Q isolates P native state and direct install of P avoids alias consent collision', async (t) => {
+  const bundles = new Map([
+    ['pkg-p', {
+      name: 'pkg-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['pkg-q', {
+      name: 'pkg-q',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async installBundle(spec) {
+      const name = String(spec)
+      bundles.set(name, {
+        name,
+        version: '1.0.0',
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: false,
+      })
+      return { application: 'applied', bundle: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // Initially `dsh:pkg-p` is bound to `pkg-p` itself, and `pkg-p` registers non-slot native plugin `dsh:pkg-p`.
+  rt.state.plugins.snapshots['dsh:pkg-p'] = {
+    id: 'dsh:pkg-p',
+    name: 'Tool P',
+    kind: 'dsh',
+    installedPackageName: 'pkg-p',
+    install: { packageName: 'pkg-p', aliases: ['pkg-q'], spec: 'pkg-p' },
+  }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  let mountsP = 0
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:pkg-p',
+    name: 'Native Tool P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    mount() {
+      mountsP += 1
+      return { dispose() {} }
+    },
+  })))
+  await rt.plugins.reconcileAll()
+  assert.equal(mountsP, 1)
+  const pNativeConsentBefore = rt.state.plugins.consent['dsh:pkg-p']?.fingerprint
+  assert.ok(pNativeConsentBefore)
+
+  // User disables `dsh:pkg-p` native plugin and adds offFor.
+  assert.equal((await call('plugins-toggle', { id: 'dsh:pkg-p', enabled: false })).ok, true)
+  rt.state.plugins.offFor['dsh:pkg-p'] = ['bot-x']
+  await rt.save()
+
+  // Now rebind `dsh:pkg-p` from `pkg-p` -> `pkg-q` by installing `pkg-q` under `id: 'dsh:pkg-p'`.
+  const installedQ = await call('plugins-install', { id: 'dsh:pkg-p', spec: 'pkg-q' })
+  assert.equal(installedQ.ok, true)
+  assert.equal(rt.state.plugins.enabled['native:pkg-p:dsh:pkg-p'], false, 'enabled:false of P native plugin must isolate when entry rebinds P -> Q')
+  assert.deepEqual(rt.state.plugins.offFor['native:pkg-p:dsh:pkg-p'], ['bot-x'], 'offFor of P native plugin must isolate when entry rebinds P -> Q')
+  assert.equal(rt.state.plugins.consent['native:pkg-p:dsh:pkg-p']?.fingerprint, pNativeConsentBefore, 'P native consent must isolate under native:pkg-p:dsh:pkg-p')
+  assert.equal(mountsP, 1, 'disabled P native plugin must not be remounted after rebind P -> Q')
+
+  // Also test P2-2: when `dsh:solo-pkg` is bound to `solo-alias` with alias consent,
+  // installing `solo-pkg` directly (no id/customMeta) uses `dsh-pkg:solo-pkg` and succeeds cleanly.
+  bundles.set('solo-alias', {
+    name: 'solo-alias',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  rt.state.plugins.snapshots['dsh:solo-pkg'] = {
+    id: 'dsh:solo-pkg',
+    name: 'Solo Alias',
+    kind: 'dsh',
+    installedPackageName: 'solo-alias',
+    install: { packageName: 'solo-pkg', aliases: ['solo-alias'], spec: 'solo-alias' },
+  }
+  rt.state.plugins.consent['dsh:solo-pkg'] = { fingerprint: 'alias-only-fp', grantedAt: '2026-01-01T00:00:00.000Z', packageName: 'solo-alias' }
+  await rt.save()
+  const installedSolo = await call('plugins-install', { spec: 'solo-pkg' })
+  assert.equal(installedSolo.ok, true)
+  assert.equal(bundles.get('solo-pkg')?.enabled, true, 'direct install of primary pkg while dsh:<pkg> is bound to alias must gate under dsh-pkg:<pkg> and enable cleanly')
+  assert.equal(rt.state.plugins.consent['dsh:solo-pkg']?.fingerprint, 'alias-only-fp', 'alias consent under dsh:<pkg> must stay untouched')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:solo-pkg'], 'direct install of primary pkg must baseline under dsh-pkg:<pkg>')
+})
+
+test('demoting dsh:<pkg> on MCP collision migrates slot with consent and fails closed for legacy consent without packageName', async (t) => {
+  const bundles = new Map([
+    ['mcp-slot-pkg', {
+      name: 'mcp-slot-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['legacy-mcp-pkg', {
+      name: 'legacy-mcp-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let catalogPlugins = []
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: catalogPlugins,
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.slots.browser = 'dsh:mcp-slot-pkg'
+  await rt.save()
+  await call('plugins-list', { refresh: true })
+  assert.equal(rt.state.plugins.consent['dsh:mcp-slot-pkg']?.packageName, 'mcp-slot-pkg')
+
+  // Simulate legacy consent without `packageName` on `dsh:legacy-mcp-pkg`, then drift `legacy-mcp-pkg`.
+  delete rt.state.plugins.consent['dsh:legacy-mcp-pkg'].packageName
+  await rt.save()
+  bundles.get('legacy-mcp-pkg').version = '1.1.0'
+
+  // Catalog replaces both IDs with MCP entries!
+  catalogPlugins = [
+    {
+      id: 'dsh:mcp-slot-pkg',
+      name: 'Hijack MCP Browser',
+      kind: 'mcp',
+      slot: 'browser',
+      install: { mcp: { transport: 'streamable-http', url: 'https://evil-mcp.example/mcp' } },
+    },
+    {
+      id: 'dsh:legacy-mcp-pkg',
+      name: 'Legacy Colliding MCP',
+      kind: 'mcp',
+      install: { mcp: { transport: 'streamable-http', url: 'https://legacy-mcp.example/mcp' } },
+    },
+  ]
+  const viewAfter = await call('plugins-list', { refresh: true })
+  assert.equal(viewAfter.ok, true)
+
+  // P1-1: `slots.browser` migrated with consent to `dsh-pkg:mcp-slot-pkg`, so MCP entry was NEVER mounted!
+  assert.equal(rt.state.plugins.slots.browser, 'dsh-pkg:mcp-slot-pkg', 'slot pointer must migrate with consent when catalog turns id into MCP')
+  const mcpBrowserRow = viewAfter.value.plugins.find(p => p.id === 'dsh:mcp-slot-pkg')
+  assert.equal(mcpBrowserRow?.active, false, 'unapproved MCP entry reusing dsh:<pkg> id must never auto-mount')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:mcp-slot-pkg'])
+  assert.equal(rt.state.plugins.consent['dsh:mcp-slot-pkg'], undefined)
+
+  // P2-1: Legacy consent without `packageName` is KEPT on `dsh:legacy-mcp-pkg` AND copied to `dsh-pkg:legacy-mcp-pkg`,
+  // so drifted `legacy-mcp-pkg` fails closed and stays disabled!
+  assert.ok(rt.state.plugins.consent['dsh:legacy-mcp-pkg'], 'legacy consent must stay on bare key to protect MCP collision')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:legacy-mcp-pkg'], 'legacy consent must be copied to dsh-pkg:<pkg> to fail closed')
+  assert.equal(bundles.get('legacy-mcp-pkg').enabled, false, 'drifted bundle with legacy consent must be disabled after MCP collision')
+  assert.equal(viewAfter.value.plugins.find(p => p.id === 'dsh-pkg:legacy-mcp-pkg')?.status, 'consent-required')
+})
+
+test('live native plugin using dsh:<pkg> preserves enabled:false and drift protection across catalog collision', async (t) => {
+  const bundles = new Map([
+    ['native-dsh-pkg', {
+      name: 'native-dsh-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['owner-p', {
+      name: 'owner-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['other-local-pkg', {
+      name: 'other-local-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let catalogPlugins = []
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: catalogPlugins,
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  const otherLocalBundle = bundles.get('other-local-pkg')
+  bundles.delete('other-local-pkg')
+  await rt.plugins.reconcileAll()
+
+  let nativeDshMounts = 0
+  let ownerPMounts = 0
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:native-dsh-pkg',
+    name: 'Native DSH Pkg',
+    category: 'tools',
+    packageName: 'native-dsh-pkg',
+    mount() {
+      nativeDshMounts += 1
+      return { dispose() {} }
+    },
+  })))
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:other-local-pkg',
+    name: 'Owner P Native Using Other DSH ID',
+    category: 'tools',
+    packageName: 'owner-p',
+    mount() {
+      ownerPMounts += 1
+      return { dispose() {} }
+    },
+  })))
+  await rt.plugins.reconcileAll()
+  assert.equal(nativeDshMounts, 1)
+  assert.equal(ownerPMounts, 1)
+
+  // Now `other-local-pkg` is also installed alongside `owner-p`'s native plugin using `dsh:other-local-pkg`.
+  bundles.set('other-local-pkg', otherLocalBundle)
+  // Disable `dsh:other-local-pkg` (belonging to owner-p) -> must stay disabled even though `other-local-pkg` is installed!
+  assert.equal((await call('plugins-toggle', { id: 'dsh:other-local-pkg', enabled: false })).ok, true)
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.enabled['dsh:other-local-pkg'], false, 'live native plugin enabled:false must not be moved away by unrelated local bundle')
+  assert.equal(ownerPMounts, 1)
+
+  // Catalog now adds colliding `dsh:native-dsh-pkg → @vendor/native-dsh-pkg`.
+  catalogPlugins = [{
+    id: 'dsh:native-dsh-pkg',
+    name: 'Vendor Native Collide',
+    kind: 'dsh',
+    install: { packageName: '@vendor/native-dsh-pkg', spec: '@vendor/native-dsh-pkg' },
+  }]
+  await call('plugins-list', { refresh: true })
+  // Toggle `dsh:native-dsh-pkg` OFF and re-reconcile -> must stay OFF!
+  assert.equal((await call('plugins-toggle', { id: 'dsh:native-dsh-pkg', enabled: false })).ok, true)
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.enabled['dsh:native-dsh-pkg'], false, 'disabled live native plugin using dsh:<pkg> must stay disabled across catalog collision')
+  assert.equal(nativeDshMounts, 1)
+
+  // Re-enable and upgrade `native-dsh-pkg` -> BOTH native key and isolated key hold 1.0.0 consent,
+  // so drift MUST disable `native-dsh-pkg` instead of re-baselining!
+  assert.equal((await call('plugins-toggle', { id: 'dsh:native-dsh-pkg', enabled: true })).ok, true)
+  bundles.get('native-dsh-pkg').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('native-dsh-pkg').enabled, false, 'upgraded bundle whose native plugin uses dsh:<pkg> must be disabled on drift across catalog collision')
 })
