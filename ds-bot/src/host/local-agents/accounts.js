@@ -547,7 +547,8 @@ export class AccountManager {
         terminateChild(child, { processGroup })
       } catch {}
     }
-    for (const op of this.activeLogouts) {
+    const activeLogoutSnapshot = [...this.activeLogouts]
+    for (const op of activeLogoutSnapshot) {
       if (op.subprocessRunning) {
         try { op.controller.abort() } catch {}
       }
@@ -561,7 +562,7 @@ export class AccountManager {
       if (settled) this.children.delete(child)
       else remaining += 1
     }
-    for (const op of [...this.activeLogouts]) {
+    for (const op of activeLogoutSnapshot) {
       const left = Math.max(0, deadline - this.now())
       let timer
       const settled = left === 0 ? false : await Promise.race([
@@ -570,14 +571,14 @@ export class AccountManager {
           timer = setTimeout(() => resolve(false), left)
         }),
       ]).finally(() => { clearTimeout(timer) })
-      if (!settled) remaining += 1
+      if (!settled || op.cleanupFailed === true) remaining += 1
       if (op.child !== undefined && (process.platform !== 'win32' ? processGroupAlive(op.child.pid) : (op.child.exitCode == null && op.child.signalCode == null))) {
         try { terminateChild(op.child, { processGroup }) } catch {}
         const leftChild = Math.max(0, deadline - this.now())
         const childDown = leftChild === 0 ? false : await this.awaitChildSettled(op.child, leftChild)
         if (!childDown) {
           this.children.add(op.child)
-          if (settled) remaining += 1
+          if (settled && op.cleanupFailed !== true) remaining += 1
         }
       }
     }
@@ -603,7 +604,7 @@ export class AccountManager {
           clearTimeout(timer)
         })
         run.settleCounted = true
-        if (!landed) remaining += 1
+        if (!landed || run.cleanupFailed === true || run.settleError !== undefined) remaining += 1
       }
     }
     for (const run of this.runs.values()) {
@@ -698,6 +699,7 @@ export class AccountManager {
     if (typeof route !== 'string' || route.trim() === '') throw Object.assign(new Error('A local agent route is required'), { code: 'bot/invalid' })
     const clean = route.trim()
     if (typeof this.deps.scan === 'function') await this.deps.scan().catch(() => {})
+    if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
     const spec = this.deps.specForRoute(clean)
     if (spec === undefined) throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
     return { route: clean, spec }
@@ -815,6 +817,7 @@ export class AccountManager {
           this.deps.assertWriteLease?.(writeLease)
         }
         const outcome = await this.withLock(clean, async () => {
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
           if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
           this.deps.assertWriteLease?.(writeLease)
@@ -840,6 +843,7 @@ export class AccountManager {
               { code: 'bot/invalid' },
             )
           }
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
           if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
           this.deps.assertWriteLease?.(writeLease)
@@ -898,6 +902,7 @@ export class AccountManager {
             }
           }
           if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
           this.deps.assertWriteLease?.(writeLease)
           const run = {
             id: `login-${++this.nextRunId}`,
@@ -932,6 +937,7 @@ export class AccountManager {
             releaseHold: undefined,
             settling: undefined,
             settleError: undefined,
+            cleanupFailed: false,
           }
           this.runs.set(clean, run)
           this.spawnLogin(run, executable, args)
@@ -995,9 +1001,16 @@ export class AccountManager {
       if (run.settleStarted) return
       run.settleStarted = true
       flushStreams()
-      // Acquire the route gate synchronously on exit 0 so no model request or
-      // profile mutation can slip in before `onLoginClose` starts its invalidation.
-      if (code === 0 && !this.disposed && typeof this.deps.holdRoute === 'function' && run.releaseHold === undefined) {
+      // Acquire the route gate synchronously on exit 0 (or whenever a POSIX
+      // process group descendant is still alive on non-zero exit) so no model
+      // request or profile mutation can slip in before `onLoginClose` confirms
+      // the group is down and finishes session invalidation.
+      if (
+        !this.disposed
+        && typeof this.deps.holdRoute === 'function'
+        && run.releaseHold === undefined
+        && (code === 0 || (run.child !== undefined && process.platform !== 'win32' && processGroupAlive(run.child.pid)))
+      ) {
         run.releaseHold = this.deps.holdRoute(run.route)
       }
       void this.onLoginClose(run, code, signal).then(
@@ -1226,204 +1239,191 @@ export class AccountManager {
     // The process is gone: the login-timeout timer no longer applies, and it
     // must not fire mid-invalidation and flip a successful round to failed.
     clearTimeout(run.timer)
-    // A non-zero exit (user cancel, timeout, output flood, write-lease loss, or
-    // CLI crash) may still have written or wiped credentials before exiting.
-    // Never skip session cleanup solely because UI state is already terminal
-    // (`run.done`) or `run.cancelled`: invalidate old sessions whenever the route
-    // holds sessions or credentials are present on disk, and fail closed by
-    // parking the route gate if cleanup cannot persist.
-    if (code !== 0) {
-      if (run.child !== undefined && process.platform !== 'win32' && processGroupAlive(run.child.pid)) {
-        signalProcessGroup(run.child.pid, 'SIGTERM')
+    const releaseHold = () => {
+      const release = run.releaseHold
+      run.releaseHold = undefined
+      if (typeof release === 'function') release()
+    }
+    const ensureHold = () => {
+      if (!this.disposed && typeof this.deps.holdRoute === 'function' && run.releaseHold === undefined) {
+        run.releaseHold = this.deps.holdRoute(run.route)
       }
-      const trackedSessions = run.sessionTracker?.sessions ?? run.baselineSessions
-      const currentSessions = this.deps.snapshotRouteSessions?.(run.route)
-      const hasRouteSessions = (trackedSessions instanceof Map && trackedSessions.size > 0)
-        || (currentSessions instanceof Map && currentSessions.size > 0)
-      const shouldProbe = !hasRouteSessions && (run.cancelled || run.done)
-      const probeAfterNonZero = shouldProbe
-        ? await this.probeSignIn(run).catch(() => null)
-        : null
-      if (!this.disposed && (hasRouteSessions || probeAfterNonZero === true)) {
-        if (typeof this.deps.holdRoute === 'function' && run.releaseHold === undefined) {
-          run.releaseHold = this.deps.holdRoute(run.route)
+    }
+    const parkHold = (targetSessions) => {
+      if (run.releaseHold !== undefined) {
+        this.deferRelease(run.route, run.releaseHold, {
+          expectedConfigFingerprint: run.configFingerprint,
+          expectedStateEpoch: run.stateEpoch,
+          targetSessions,
+        })
+        run.releaseHold = undefined
+      }
+    }
+    let completedVerified = false
+    try {
+      // Shared POSIX process-group verification for BOTH exit 0 and non-zero
+      // exits: if a descendant in our managed process group is still alive (and
+      // may still be writing credentials), hold the route gate, signal the
+      // group, and confirm it is completely down BEFORE probing, invalidating,
+      // reporting failure, or releasing the gate. Fail closed if it refuses to stop.
+      if (run.child !== undefined && process.platform !== 'win32' && processGroupAlive(run.child.pid)) {
+        ensureHold()
+        signalProcessGroup(run.child.pid, 'SIGTERM')
+        const groupSettled = await this.awaitChildSettled(run.child)
+        if (!groupSettled) {
+          run.cleanupFailed = true
+          parkHold(run.sessionTracker?.sessions ?? run.baselineSessions)
+          if (!run.done && !this.disposed) {
+            this.finishRun(run, { state: 'failed', error: `${run.spec.name} login process did not stop in time; retry the login` })
+          }
+          return
         }
-        run.sessionTracker?.stop?.()
-        run.sessionTracker = null
-        let cleanupError = null
-        try {
-          await this.invalidateIdentity(run.route, {
-            signedIn: undefined,
-            expectedConfigFingerprint: run.configFingerprint,
-            expectedStateEpoch: run.stateEpoch,
-            ...(trackedSessions instanceof Map ? { baselineSessions: trackedSessions } : {}),
-          })
-        } catch (error) {
-          cleanupError = error
-        }
-        if (cleanupError !== null) {
-          this.deps.warn?.('ds-bot: non-zero login invalidation failed: %s', cleanupError)
-          if (run.releaseHold !== undefined) {
-            this.deferRelease(run.route, run.releaseHold, {
+      }
+      // A non-zero exit (user cancel, timeout, output flood, write-lease loss,
+      // host shutdown, or CLI crash) may still have written or wiped credentials
+      // before exiting. Never skip session cleanup solely because UI state is
+      // already terminal (`run.done`), `run.cancelled`, or `this.disposed`:
+      // invalidate old sessions whenever the route holds sessions or credentials
+      // are present on disk, and fail closed if cleanup cannot persist.
+      if (code !== 0) {
+        const trackedSessions = run.sessionTracker?.sessions ?? run.baselineSessions
+        const currentSessions = this.deps.snapshotRouteSessions?.(run.route)
+        const hasRouteSessions = (trackedSessions instanceof Map && trackedSessions.size > 0)
+          || (currentSessions instanceof Map && currentSessions.size > 0)
+        const shouldProbe = !this.disposed && !hasRouteSessions && (run.cancelled || run.done)
+        const probeAfterNonZero = shouldProbe
+          ? await this.probeSignIn(run).catch(() => null)
+          : null
+        if (hasRouteSessions || probeAfterNonZero === true) {
+          ensureHold()
+          run.sessionTracker?.stop?.()
+          run.sessionTracker = null
+          let cleanupError = null
+          try {
+            await this.invalidateIdentity(run.route, {
+              signedIn: undefined,
               expectedConfigFingerprint: run.configFingerprint,
               expectedStateEpoch: run.stateEpoch,
-              targetSessions: cleanupError?.targetSessions ?? trackedSessions,
-            })
-            run.releaseHold = undefined
+              ...(trackedSessions instanceof Map ? { baselineSessions: trackedSessions } : {}),
+            }, { allowWhileDisposing: true })
+          } catch (error) {
+            cleanupError = error
           }
-        } else if (typeof run.releaseHold === 'function') {
-          const release = run.releaseHold
-          run.releaseHold = undefined
-          release()
+          if (cleanupError !== null) {
+            run.cleanupFailed = true
+            this.deps.warn?.('ds-bot: non-zero login invalidation failed: %s', cleanupError)
+            parkHold(cleanupError?.targetSessions ?? trackedSessions)
+          }
         }
-      }
-      if (run.done) return
-      if (run.cancelled) {
-        this.finishRun(run, { state: 'cancelled' })
+        if (this.disposed || run.done) return
+        if (run.cancelled) {
+          this.finishRun(run, { state: 'cancelled' })
+          return
+        }
+        // Failure details never echo the CLI raw: lines were captured trimmed and
+        // length-capped, and the tail is stripped of URLs, tokens, JSON credentials
+        // and any authorization code the user pasted into this run.
+        const detail = tail(run.lines.slice(-8).join(' · '), 400, { secrets: [...run.secrets] })
+        const why = signal !== null ? ` (${signal})` : code !== null ? ` (exit ${code})` : ''
+        this.finishRun(run, { state: 'failed', error: `${run.spec.name} login failed${why}${detail !== '' ? `: ${detail}` : ''}` })
         return
       }
-      // Fall through to the sanitized failure builder below.
-    }
-    if (code === 0) {
       // exit 0 is the CLI's own word; the account on disk may have changed this
       // very moment, so the route is gated before anything else: no model
       // session crosses into the old identity's threads while verification,
       // process teardown and session cleanup run. The hold releases only after
       // invalidation has persisted — or immediately when the round fails.
-      if (!this.disposed && typeof this.deps.holdRoute === 'function' && run.releaseHold === undefined) {
-        run.releaseHold = this.deps.holdRoute(run.route)
-      }
-      const releaseHold = () => {
-        const release = run.releaseHold
-        run.releaseHold = undefined
-        if (typeof release === 'function') release()
-      }
-      let completedVerified = false
-      try {
-        // On POSIX, if the login leader exited 0 while another process in its
-        // managed process group still lives (and may still be writing credentials),
-        // terminate and confirm the group is down BEFORE probing, invalidating,
-        // or releasing the route gate. Fail closed if the group refuses to stop.
-        if (run.child !== undefined && process.platform !== 'win32' && processGroupAlive(run.child.pid)) {
-          signalProcessGroup(run.child.pid, 'SIGTERM')
-          const groupSettled = await this.awaitChildSettled(run.child)
-          if (!groupSettled) {
-            if (run.releaseHold !== undefined) {
-              this.deferRelease(run.route, run.releaseHold, {
-                expectedConfigFingerprint: run.configFingerprint,
-                expectedStateEpoch: run.stateEpoch,
-                targetSessions: run.sessionTracker?.sessions ?? run.baselineSessions,
-              })
-              run.releaseHold = undefined
-            }
-            if (!run.done) {
-              this.finishRun(run, { state: 'failed', error: `${run.spec.name} login process did not stop in time; retry the login` })
-            }
-            return
-          }
-        }
-        // Verify what the CLI persisted with the same probe the inventory
-        // uses. Only a definitive signed-out answer contradicts exit 0 — file
-        // probes answer null when they cannot tell — and the contradiction
-        // FINALIZES the round below; it never skips the cleanup, because
-        // exit 0 means the CLI may have written credentials no matter what
-        // the probe says afterwards.
-        const probe = await this.probeSignIn(run).catch(() => null)
-        // A profile edited or removed mid-login invalidates the round: the
-        // probe answered about the OLD configuration, so nothing it says may
-        // backfill the new one — and a round that no longer matches the
-        // current configuration can never publish complete. The sessions of
-        // the route are still dropped either way.
-        const currentSpec = await this.specForRoute(run.route).catch(() => undefined)
-        const sameConfig = currentSpec !== undefined && this.fingerprintOf(currentSpec) === run.configFingerprint
-        const stateEpochChanged = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
-        if (this.disposed) return
-        // If external team-state adoption swapped this route to a different
-        // configuration while this login ran, the credentials just written belong
-        // to the old directory — never delete sessions or overwrite login state
-        // of the newly adopted configuration.
-        if (!sameConfig && stateEpochChanged) {
-          if (!run.done) {
-            this.finishRun(run, { state: 'failed', error: `${run.spec.name} login finished under an outdated configuration; retry the login` })
-          }
-          return
-        }
-        // exit 0 plus the absence of a definitive contradiction establishes the
-        // sign-in. The invalidation runs even when a cancel or logout arrived
-        // while the probe was in flight — and even when the round already
-        // reached a terminal state — because the CLI already WROTE the
-        // credentials before exiting: dropping the route's old sessions is a
-        // security requirement, not a login outcome. What a cancel suppresses
-        // is only the signed-in backfill: the user asked the round to never
-        // happen, so the account row must not flip to signed-in behind their
-        // back. Session teardown and persistence complete BEFORE the round
-        // publishes its terminal state. A cleanup that never persisted is a
-        // FAILED login — never a completed one: the gate stays parked on the
-        // route, and the next login or logout is what retries the cleanup.
-        let cleanupError = null
-        const trackedSessions = run.sessionTracker?.sessions ?? run.baselineSessions
-        run.sessionTracker?.stop?.()
-        run.sessionTracker = null
-        try {
-          const postAdoption = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
-          await this.invalidateIdentity(run.route, {
-            signedIn: !postAdoption && sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
-            expectedConfigFingerprint: run.configFingerprint,
-            expectedStateEpoch: run.stateEpoch,
-            ...(trackedSessions instanceof Map ? { baselineSessions: trackedSessions } : {}),
-          })
-        } catch (error) {
-          cleanupError = error
-        }
-        if (cleanupError !== null) {
-          this.deps.warn?.('ds-bot: account invalidation failed: %s', cleanupError)
-          if (run.releaseHold !== undefined) {
-            this.deferRelease(run.route, run.releaseHold, {
-              expectedConfigFingerprint: run.configFingerprint,
-              expectedStateEpoch: run.stateEpoch,
-              targetSessions: cleanupError?.targetSessions ?? trackedSessions,
-            })
-            run.releaseHold = undefined
-          }
-          this.finishRun(run, { state: 'failed', error: `${run.spec.name} signed in, but its session cleanup could not be saved; retry the login` })
-          return
-        }
-        // Everything below only decides the terminal spelling — the cleanup
-        // above has already landed. A round that was already terminal (a late
-        // close) keeps exactly the state it had: exit 0 never flips it, and
-        // the invalidation it just ran is invisible bookkeeping.
-        if (run.done) return
-        if (run.cancelled) {
-          this.finishRun(run, { state: 'cancelled' })
-          return
-        }
-        if (probe === false) {
-          this.finishRun(run, { state: 'failed', error: `${run.spec.name} reported success but no sign-in was found` })
-          return
-        }
-        if (!sameConfig) {
-          // The login's configuration stopped existing mid-round: completing
-          // it would sign the account row in under a configuration the round
-          // never ran against, and its probe evidence describes the old one.
+      ensureHold()
+      // Verify what the CLI persisted with the same probe the inventory
+      // uses. Only a definitive signed-out answer contradicts exit 0 — file
+      // probes answer null when they cannot tell — and the contradiction
+      // FINALIZES the round below; it never skips the cleanup, because
+      // exit 0 means the CLI may have written credentials no matter what
+      // the probe says afterwards. During shutdown, skip spawning a new probe
+      // and proceed directly to persisting session invalidation.
+      const probe = this.disposed ? null : await this.probeSignIn(run).catch(() => null)
+      // A profile edited or removed mid-login invalidates the round: the
+      // probe answered about the OLD configuration, so nothing it says may
+      // backfill the new one — and a round that no longer matches the
+      // current configuration can never publish complete. The sessions of
+      // the route are still dropped either way.
+      const currentSpec = await this.specForRoute(run.route).catch(() => undefined)
+      const sameConfig = currentSpec !== undefined && this.fingerprintOf(currentSpec) === run.configFingerprint
+      const stateEpochChanged = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
+      // If external team-state adoption swapped this route to a different
+      // configuration while this login ran, the credentials just written belong
+      // to the old directory — never delete sessions or overwrite login state
+      // of the newly adopted configuration.
+      if (!sameConfig && stateEpochChanged) {
+        if (!run.done && !this.disposed) {
           this.finishRun(run, { state: 'failed', error: `${run.spec.name} login finished under an outdated configuration; retry the login` })
-          return
         }
-        this.finishRun(run, { state: 'completed', verified: probe })
-        this.statusCache.delete(run.route)
-        this.clearIdentityCache(run.route)
-        completedVerified = true
         return
-      } finally {
-        releaseHold()
-        if (completedVerified) this.deps.onLoginComplete?.(run.route)
       }
+      // exit 0 plus the absence of a definitive contradiction establishes the
+      // sign-in. The invalidation runs even when a cancel, logout, or host
+      // shutdown arrived while the probe was in flight — and even when the round
+      // already reached a terminal state — because the CLI already WROTE the
+      // credentials before exiting: dropping the route's old sessions is a
+      // security requirement, not a login outcome. What a cancel suppresses
+      // is only the signed-in backfill: the user asked the round to never
+      // happen, so the account row must not flip to signed-in behind their
+      // back. Session teardown and persistence complete BEFORE the round
+      // publishes its terminal state. A cleanup that never persisted is a
+      // FAILED login — never a completed one: the gate stays parked on the
+      // route, and the next login or logout is what retries the cleanup.
+      let cleanupError = null
+      const trackedSessions = run.sessionTracker?.sessions ?? run.baselineSessions
+      run.sessionTracker?.stop?.()
+      run.sessionTracker = null
+      try {
+        const postAdoption = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
+        await this.invalidateIdentity(run.route, {
+          signedIn: !this.disposed && !postAdoption && sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
+          expectedConfigFingerprint: run.configFingerprint,
+          expectedStateEpoch: run.stateEpoch,
+          ...(trackedSessions instanceof Map ? { baselineSessions: trackedSessions } : {}),
+        }, { allowWhileDisposing: true })
+      } catch (error) {
+        cleanupError = error
+      }
+      if (cleanupError !== null) {
+        run.cleanupFailed = true
+        this.deps.warn?.('ds-bot: account invalidation failed: %s', cleanupError)
+        parkHold(cleanupError?.targetSessions ?? trackedSessions)
+        if (!this.disposed) {
+          this.finishRun(run, { state: 'failed', error: `${run.spec.name} signed in, but its session cleanup could not be saved; retry the login` })
+        }
+        return
+      }
+      // Everything below only decides the terminal spelling — the cleanup
+      // above has already landed. A round that was already terminal (a late
+      // close) or shutting down keeps its state: exit 0 never flips it, and
+      // the invalidation it just ran is invisible bookkeeping.
+      if (this.disposed || run.done) return
+      if (run.cancelled) {
+        this.finishRun(run, { state: 'cancelled' })
+        return
+      }
+      if (probe === false) {
+        this.finishRun(run, { state: 'failed', error: `${run.spec.name} reported success but no sign-in was found` })
+        return
+      }
+      if (!sameConfig) {
+        // The login's configuration stopped existing mid-round: completing
+        // it would sign the account row in under a configuration the round
+        // never ran against, and its probe evidence describes the old one.
+        this.finishRun(run, { state: 'failed', error: `${run.spec.name} login finished under an outdated configuration; retry the login` })
+        return
+      }
+      this.finishRun(run, { state: 'completed', verified: probe })
+      this.statusCache.delete(run.route)
+      this.clearIdentityCache(run.route)
+      completedVerified = true
+    } finally {
+      releaseHold()
+      if (completedVerified) this.deps.onLoginComplete?.(run.route)
     }
-    // Failure details never echo the CLI raw: lines were captured trimmed and
-    // length-capped, and the tail is stripped of URLs, tokens, JSON credentials
-    // and any authorization code the user pasted into this run.
-    const detail = tail(run.lines.slice(-8).join(' · '), 400, { secrets: [...run.secrets] })
-    const why = signal !== null ? ` (${signal})` : code !== null ? ` (exit ${code})` : ''
-    this.finishRun(run, { state: 'failed', error: `${run.spec.name} login failed${why}${detail !== '' ? `: ${detail}` : ''}` })
   }
 
   probeSignIn(run) {
@@ -1456,7 +1456,7 @@ export class AccountManager {
       // A failure REJECTS: no caller may declare its identity change complete
       // when the cleanup never persisted. The chain itself survives because
       // the next link catches the previous rejection before running.
-      await this.deps.invalidateRoute(route, outcome)
+      await this.deps.invalidateRoute(route, allowWhileDisposing && this.disposed ? { ...outcome, allowWhileDisposing: true } : outcome)
     })
     this.invalidationChains.set(route, chained)
     // `.finally` would mint a second promise that inherits the rejection with
@@ -1680,6 +1680,7 @@ export class AccountManager {
     const writeLease = this.deps.captureWriteLease?.()
     this.cancelPendingBegins(cleanInput)
     const { route: clean } = await this.resolveRoute(cleanInput)
+    if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
     this.deps.assertWriteLease?.(writeLease)
     this.cancelPendingBegins(clean)
     for (;;) {
@@ -1689,6 +1690,7 @@ export class AccountManager {
         this.deps.assertWriteLease?.(writeLease)
       }
       const outcome = await this.withLock(clean, async () => {
+        if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
         this.cancelPendingBegins(clean)
         this.deps.assertWriteLease?.(writeLease)
         if (this.deps.hasConfigGate?.(clean)) {
@@ -1715,6 +1717,7 @@ export class AccountManager {
             }
             if (!active.done) this.finishRun(active, { state: 'cancelled' })
           }
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
           if (this.deps.hasConfigGate?.(clean)) {
             return { retryGate: true }
           }
@@ -1724,6 +1727,7 @@ export class AccountManager {
               { code: 'bot/invalid' },
             )
           }
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
           this.deps.assertWriteLease?.(writeLease)
           const spec = this.deps.specForRoute(clean)
           if (spec === undefined) throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
@@ -1769,9 +1773,14 @@ export class AccountManager {
             }
             return true
           }
+          // Synchronous guard right before registering the operation or touching
+          // credentials: no logout queued behind scan()/settleRun() may start
+          // after dispose() has begun.
+          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+          this.deps.assertWriteLease?.(writeLease)
           const logoutController = new AbortController()
           const logoutDone = Promise.withResolvers()
-          const logoutOp = { route: clean, writeLease, controller: logoutController, done: logoutDone.promise, child: undefined, subprocessRunning: false }
+          const logoutOp = { route: clean, writeLease, controller: logoutController, done: logoutDone.promise, child: undefined, subprocessRunning: false, cleanupFailed: false }
           this.activeLogouts.add(logoutOp)
           try {
             if (fileLogout) {
@@ -1810,6 +1819,7 @@ export class AccountManager {
                 childGroupSettled = await this.awaitChildSettled(logoutOp.child)
               }
               if (!childGroupSettled) {
+                logoutOp.cleanupFailed = true
                 // Retain the live handle so retries and host dispose terminate and
                 // verify the process group before touching credentials or unlocking.
                 if (logoutOp.child !== undefined) {
@@ -1820,7 +1830,15 @@ export class AccountManager {
                 throw Object.assign(new Error(`${spec.name} logout did not stop cleanly; retry the logout`), { code: 'bot/invalid' })
               }
               if (result.aborted) {
-                if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+                if (this.disposed) {
+                  // The logout subprocess already ran and may have modified
+                  // credentials before shutdown aborted it: persist session
+                  // invalidation before declaring shutdown clean, and mark
+                  // cleanupFailed if persistence fails.
+                  const cleaned = await runLogoutInvalidation(undefined)
+                  if (!cleaned) logoutOp.cleanupFailed = true
+                  throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+                }
                 // Credentials may have already been modified before abort landed:
                 // park the route gate so a later lock reclaim heals old sessions safely.
                 parkLogoutGate()
@@ -1828,22 +1846,24 @@ export class AccountManager {
                 throw Object.assign(new Error(`${spec.name} logout was cancelled`), { code: 'bot/invalid' })
               }
               if (result.timedOut) {
-                const postTimeoutProbe = await this.probeSignIn({ spec, executable }).catch(() => null)
+                const postTimeoutProbe = this.disposed ? null : await this.probeSignIn({ spec, executable }).catch(() => null)
                 if (postTimeoutProbe !== true) {
                   const stateEpochChanged = startStateEpoch !== undefined && this.deps.stateEpoch?.() !== startStateEpoch
-                  await runLogoutInvalidation(stateEpochChanged ? undefined : (postTimeoutProbe === false ? false : undefined))
+                  const cleaned = await runLogoutInvalidation(this.disposed || stateEpochChanged ? undefined : (postTimeoutProbe === false ? false : undefined))
+                  if (!cleaned) logoutOp.cleanupFailed = true
                 }
                 throw Object.assign(new Error(`${spec.name} logout timed out`), { code: 'bot/invalid' })
               }
             }
-            const probe = await this.probeSignIn({ spec, executable }).catch(() => null)
+            const probe = this.disposed ? null : await this.probeSignIn({ spec, executable }).catch(() => null)
             if (probe === true) {
               throw Object.assign(new Error(`${spec.name} still reports signed in after logout`), { code: 'bot/invalid' })
             }
             if (!result.ok && probe !== false) {
               // Logout exited non-zero and sign-in probe was inconclusive: credentials
               // may have been partially cleared, so invalidate before reporting failure.
-              await runLogoutInvalidation(undefined)
+              const cleaned = await runLogoutInvalidation(undefined)
+              if (!cleaned) logoutOp.cleanupFailed = true
               // The CLI's own output never surfaces in the failure: it is not a
               // trusted channel, and a credential store error needs no echo.
               throw Object.assign(new Error(`${spec.name} logout failed`), { code: 'bot/invalid' })
@@ -1859,8 +1879,9 @@ export class AccountManager {
             // continued. Invalidation completes before the gate releases; a cleanup
             // that never persisted fails the logout honestly — the gate stays
             // parked, and the retry of any login or logout finishes the job.
-            const cleaned = await runLogoutInvalidation(stateEpochChanged ? undefined : false)
+            const cleaned = await runLogoutInvalidation(this.disposed || stateEpochChanged ? undefined : false)
             if (!cleaned) {
+              logoutOp.cleanupFailed = true
               throw Object.assign(
                 new Error(`${spec.name} signed out, but its session cleanup could not be saved; retry the logout`),
                 { code: 'bot/invalid' },

@@ -524,28 +524,32 @@ export function install(rt, {
     return true
   }
   let manager
+  let managerDisposePromise
   let adoptionEpoch = 0
+  const disposeLocalAgentAccounts = () => (managerDisposePromise ??= Promise.resolve(manager?.dispose?.()))
+  rt.stopLocalAgentAccounts = disposeLocalAgentAccounts
   const isRouteParked = candidate => manager?.isRouteParked?.(candidate) === true
-  const captureWriteLease = () => {
+  const captureWriteLease = ({ allowWhileStopping = false } = {}) => {
     const hasLeaseApi = typeof rt.teamWriteLease === 'function'
-    const lease = hasLeaseApi ? rt.teamWriteLease() : undefined
+    const lease = hasLeaseApi ? rt.teamWriteLease({ allowWhileStopping }) : undefined
     if (hasLeaseApi && lease === undefined) {
       throw Object.assign(new Error('This host does not hold the team write lease; retry the change.'), { code: 'ELOCKLOST' })
     }
     return {
       lease,
       hasLeaseApi,
+      allowWhileStopping,
       localAgentsRef: rt.state.localAgents,
     }
   }
-  const assertWriteLease = (captured) => {
+  const assertWriteLease = (captured, { allowWhileStopping = captured?.allowWhileStopping === true } = {}) => {
     if (captured.hasLeaseApi) {
       if (captured.lease === undefined) {
         throw Object.assign(new Error('This host does not hold the team write lease; retry the change.'), { code: 'ELOCKLOST' })
       }
       if (typeof rt.assertTeamWriteLease === 'function') {
-        rt.assertTeamWriteLease(captured.lease)
-      } else if (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease() !== captured.lease) {
+        rt.assertTeamWriteLease(captured.lease, undefined, { allowWhileStopping })
+      } else if (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease({ allowWhileStopping }) !== captured.lease) {
         throw Object.assign(new Error('Bot team state changed during this update; retry the change.'), { code: 'ELOCKLOST' })
       }
     }
@@ -1185,7 +1189,8 @@ export function install(rt, {
     // shutdown failure, not a detail. The other teardowns still run to
     // completion first — the failure is reported after everything settleable
     // has settled (Hiro round-3 P1).
-    const [scanResult, managerResult, quotaResult, adapterResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose()])
+    const [scanResult, managerResult, quotaResult, adapterResult] = await Promise.allSettled([initialScan, disposeLocalAgentAccounts(), quotaProbes.dispose(), adapter.dispose()])
+    if (rt.stopLocalAgentAccounts === disposeLocalAgentAccounts) rt.stopLocalAgentAccounts = undefined
     for (const result of [scanResult, quotaResult, adapterResult]) {
       if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
     }
@@ -1838,9 +1843,7 @@ export function install(rt, {
           const blocksConcurrentProbe = configChanged || (enabledChanged && enabledNow)
           if (blocksConcurrentProbe) pendingConfigUpdates.add(route)
           try {
-            if (configChanged || (enabledChanged && !enabledNow)) {
-              await manager.cancelLogin(route, { cancelPending: false })
-            }
+            await manager.cancelLogin(route, { cancelPending: false })
             try {
               await manager.healRoute(route)
             } catch (error) {
@@ -2397,7 +2400,8 @@ export function install(rt, {
       await refreshLiveSignInOnly()
       return
     }
-    const leaseState = captureWriteLease()
+    const allowWhileStopping = outcome?.allowWhileDisposing === true || disposed
+    const leaseState = captureWriteLease({ allowWhileStopping })
     const readOnlyReason = rt.readOnly?.()
     if (readOnlyReason !== undefined) {
       throw Object.assign(
@@ -2414,7 +2418,7 @@ export function install(rt, {
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
     if (configChangedAfterAdoption()) return
     if (noSessionsToDeleteAfterAdoption()) {
-      await refreshLiveSignInOnly()
+      if (!allowWhileStopping) await refreshLiveSignInOnly()
       return
     }
     const scopedTargets = currentScopedTargets()
@@ -2424,50 +2428,53 @@ export function install(rt, {
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
-    const split = splitProfileRoute(route)
-    if (split !== null) {
-      clearProfileProbe(route)
-      if (typeof effectiveSignedIn === 'boolean') {
-        profileProbes.set(route, { signedIn: effectiveSignedIn, signedInAt: now() })
-      } else {
-        const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
-        if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
-      }
-    } else {
-      // Base routes hold no probe entry beyond the inventory TTL; dropping the
-      // cached answer makes the next view re-probe.
-      const entry = found.get(route)
-      if (entry !== undefined) {
-        entry.signInEpoch = ++nextProbeEpoch
-        entry.signInAbort?.abort()
-        delete entry.signInProbe
-        delete entry.signInAbort
-        delete entry.signedIn
-        delete entry.signedInAt
+    if (!allowWhileStopping) {
+      const split = splitProfileRoute(route)
+      if (split !== null) {
+        clearProfileProbe(route)
         if (typeof effectiveSignedIn === 'boolean') {
-          entry.signedIn = effectiveSignedIn
-          entry.signedInAt = now()
+          profileProbes.set(route, { signedIn: effectiveSignedIn, signedInAt: now() })
         } else {
-          await probeEntrySignIn(entry, { force: true }).catch(() => {})
+          const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
+          if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
+        }
+      } else {
+        // Base routes hold no probe entry beyond the inventory TTL; dropping the
+        // cached answer makes the next view re-probe.
+        const entry = found.get(route)
+        if (entry !== undefined) {
+          entry.signInEpoch = ++nextProbeEpoch
+          entry.signInAbort?.abort()
+          delete entry.signInProbe
+          delete entry.signInAbort
+          delete entry.signedIn
+          delete entry.signedInAt
+          if (typeof effectiveSignedIn === 'boolean') {
+            entry.signedIn = effectiveSignedIn
+            entry.signedInAt = now()
+          } else {
+            await probeEntrySignIn(entry, { force: true }).catch(() => {})
+          }
         }
       }
     }
     if (configChangedAfterAdoption()) return
     if (noSessionsToDeleteAfterAdoption()) {
-      await rt.catalog?.({ fresh: true }).catch(() => {})
+      if (!allowWhileStopping) await rt.catalog?.({ fresh: true }).catch(() => {})
       return
     }
     try {
-      assertWriteLease(leaseState)
+      assertWriteLease(leaseState, { allowWhileStopping })
       // The invalidation is not done until the dropped sessions are durably on
       // disk under the captured write lease. Read-only / lock-lost / adopted
       // hosts must reject so the route gate stays parked until cleanup persists.
       let committed = false
       await rt.save({
         required: true,
+        ...(allowWhileStopping ? { allowWhileStopping: true } : {}),
         ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
         stage: () => {
-          assertWriteLease(leaseState)
+          assertWriteLease(leaseState, { allowWhileStopping })
           const activeTargets = currentScopedTargets()
           const sessions = store().sessions
           const removed = []
@@ -2484,13 +2491,13 @@ export function install(rt, {
           }
         },
         commit: () => {
-          assertWriteLease(leaseState)
+          assertWriteLease(leaseState, { allowWhileStopping })
           clearRouteSessions(route, currentScopedTargets())
           committed = true
         },
       })
       if (!committed) {
-        assertWriteLease(leaseState)
+        assertWriteLease(leaseState, { allowWhileStopping })
         clearRouteSessions(route, currentScopedTargets())
       }
     } catch (error) {
@@ -2499,9 +2506,11 @@ export function install(rt, {
       }
       throw error
     }
-    await rt.catalog?.({ fresh: true }).catch(() => {})
-    if (currentEffectiveSignedIn() === true) {
-      unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true, trustSameRouteSignIn: true })
+    if (!allowWhileStopping) {
+      await rt.catalog?.({ fresh: true }).catch(() => {})
+      if (currentEffectiveSignedIn() === true) {
+        unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true, trustSameRouteSignIn: true })
+      }
     }
   }
 

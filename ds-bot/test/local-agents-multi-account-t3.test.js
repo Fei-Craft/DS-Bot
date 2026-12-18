@@ -6946,7 +6946,7 @@ exec sleep 10
   void unlinkSync
 })
 
-test('local profile configDir rebind clears old account runtime cooldown and renaming a profile preserves active login (R38 P2-1 & P2-2)', async (t) => {
+test('local profile configDir rebind clears old account runtime cooldown and renaming default account preserves active login (R38 P2-1 & P2-2)', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-r38-p2-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const { writeFileSync, chmodSync, mkdirSync } = await import('node:fs')
@@ -6964,13 +6964,14 @@ test('local profile configDir rebind clears old account runtime cooldown and ren
   const workRoute = added.route
   const adapter = host.getAdapter()
 
-  // P2-2: Start active login on named profile, then ONLY rename it -> login stays running (not cancelled).
-  const started = await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: workRoute })
+  // Default account rename via local-agent-global-update preserves active login (while
+  // local-agent-profile-update upholds the r3-1/r4-2 lifecycle contract to stop/settle first).
+  const started = await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
   assert.ok(started.state === 'starting' || started.state === 'waiting')
-  await host.rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: added.id, name: 'Work Renamed' })
-  const afterRename = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: workRoute })
-  assert.notEqual(afterRename.state, 'cancelled', 'renaming a named profile must not cancel its active login')
-  await host.rt.localAgentsEndpoint('local-agent-login-cancel', { route: workRoute })
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', name: 'Personal' })
+  const afterRename = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+  assert.notEqual(afterRename.state, 'cancelled', 'renaming default account must not cancel its active login')
+  await host.rt.localAgentsEndpoint('local-agent-login-cancel', { route: 'local-codex-cli' })
 
   // P2-1: Disable default so Work is sole enabled account, put Work in 1h cooldown, rebind configDir to dirB -> cooldown cleared.
   await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
@@ -7231,4 +7232,346 @@ test('dispose waits for in-flight logout verification and session cleanup persis
   assert.equal(logoutRes.ok, true)
   assert.equal(invalidated, true, 'in-flight logout must still persist session invalidation during dispose')
   assert.equal(disposeRes.settled, true)
+})
+
+test('dispose during login verification or aborted logout still persists session invalidation and reports settled:false on save failure (R41 P1-1a)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r41-dispose-cleanup-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync, existsSync } = await import('node:fs')
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+
+  // Case 1: login exit 0 -> paused in probeSignIn -> dispose() -> cleanup MUST persist.
+  {
+    const fakeBin = join(home, 'codex-login-ok.sh')
+    writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+    chmodSync(fakeBin, 0o755)
+    const probeEntered = Promise.withResolvers()
+    const probeGate = Promise.withResolvers()
+    const sessions = new Map([['s-login-1', 'cli-login-1']])
+    let invalidated = 0
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => {
+        probeEntered.resolve()
+        await probeGate.promise
+        return true
+      },
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map(sessions),
+      invalidateRoute: async () => {
+        invalidated += 1
+        sessions.clear()
+      },
+    })
+    await mgr.beginLogin('local-codex-cli')
+    await probeEntered.promise
+    const disposeP = mgr.dispose()
+    probeGate.resolve()
+    const res = await disposeP
+    assert.equal(invalidated, 1, 'login interrupted during verification must still invalidate old sessions')
+    assert.equal(sessions.size, 0)
+    assert.equal(res.settled, true)
+  }
+
+  // Case 2: login exit 0 -> cleanup fails during dispose -> dispose() MUST report settled: false.
+  {
+    const fakeBin = join(home, 'codex-login-ok-fail-save.sh')
+    writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+    chmodSync(fakeBin, 0o755)
+    const probeEntered = Promise.withResolvers()
+    const probeGate = Promise.withResolvers()
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => {
+        probeEntered.resolve()
+        await probeGate.promise
+        return true
+      },
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map([['s-login-2', 'cli-login-2']]),
+      invalidateRoute: async () => { throw new Error('disk full during shutdown') },
+    })
+    await mgr.beginLogin('local-codex-cli')
+    await probeEntered.promise
+    const disposeP = mgr.dispose()
+    probeGate.resolve()
+    const res = await disposeP
+    assert.equal(res.settled, false, 'failed login cleanup during dispose must NOT report settled: true')
+    assert.ok(res.remaining >= 1)
+  }
+
+  // Case 3: logout subprocess touches credentials then hangs -> dispose() aborts it -> cleanup MUST persist.
+  {
+    const marker = join(home, 'logout-started')
+    const fakeBin = join(home, 'codex-logout-hang.sh')
+    writeFileSync(fakeBin, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexec sleep 10\n`)
+    chmodSync(fakeBin, 0o755)
+    const sessions = new Map([['s-logout-1', 'cli-logout-1']])
+    let invalidated = 0
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => false,
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map(sessions),
+      invalidateRoute: async () => {
+        invalidated += 1
+        sessions.clear()
+      },
+    })
+    const logoutP = mgr.logout('local-codex-cli').catch(err => err)
+    for (let i = 0; i < 200 && !existsSync(marker); i += 1) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    assert.equal(existsSync(marker), true, 'logout subprocess must have started before dispose')
+    const res = await mgr.dispose()
+    await logoutP
+    assert.equal(invalidated, 1, 'logout aborted by dispose must still run session invalidation')
+    assert.equal(sessions.size, 0)
+    assert.equal(res.settled, true)
+  }
+
+  // Case 4: logout subprocess aborted by dispose -> cleanup throws -> dispose() MUST report settled: false.
+  {
+    const marker = join(home, 'logout-started-fail')
+    const fakeBin = join(home, 'codex-logout-hang-fail.sh')
+    writeFileSync(fakeBin, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexec sleep 10\n`)
+    chmodSync(fakeBin, 0o755)
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => false,
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map([['s-logout-2', 'cli-logout-2']]),
+      invalidateRoute: async () => { throw new Error('store unavailable') },
+    })
+    const logoutP = mgr.logout('local-codex-cli').catch(err => err)
+    for (let i = 0; i < 200 && !existsSync(marker); i += 1) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    assert.equal(existsSync(marker), true)
+    const res = await mgr.dispose()
+    await logoutP
+    assert.equal(res.settled, false, 'aborted logout whose invalidation fails must report settled: false')
+    assert.ok(res.remaining >= 1)
+  }
+})
+
+test('real store.js + local-agents Cordis parallel dispose still commits login session cleanup to state.json (R41 P1-1b)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r41-cordis-dispose-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, readFileSync, chmodSync } = await import('node:fs')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const storeMod = await import('../src/host/store.js')
+  const localAgentsMod = await import('../src/host/local-agents/index.js')
+
+  const fakeBin = join(home, 'codex-cordis-ok.sh')
+  writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+  chmodSync(fakeBin, 0o755)
+
+  const probeEntered = Promise.withResolvers()
+  const probeGate = Promise.withResolvers()
+  const ctx = new Context()
+  const rt = {
+    ctx,
+    config: { home },
+    dshHome: home,
+    home,
+    statePath: join(home, 'state.json'),
+    teamTools: [],
+    installed: false,
+    defaults: { mainName: 'Chief', mainRole: 'Chief of Staff' },
+    warn: () => {},
+  }
+  storeMod.install(rt)
+  const localAgents = localAgentsMod.install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    probeVersion: async () => 'codex-cli 0.174.0',
+    probeSignIn: async () => {
+      if (rt.state.localAgents.sessions['s-cordis-1'] !== undefined) {
+        probeEntered.resolve()
+        await probeGate.promise
+      }
+      return true
+    },
+  })
+  void localAgents
+  await rt.localAgentsEndpoint('local-agents', {})
+  rt.state.localAgents.sessions['s-cordis-1'] = { route: 'local-codex-cli', cliSessionId: 'old-cordis-cli' }
+  await rt.save({ required: true })
+  const beforeDisk = JSON.parse(readFileSync(rt.statePath, 'utf8'))
+  assert.equal(beforeDisk.localAgents.sessions['s-cordis-1']?.cliSessionId, 'old-cordis-cli')
+
+  await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  await probeEntered.promise
+  const disposeP = ctx.fiber.dispose()
+  probeGate.resolve()
+  await disposeP
+
+  const afterDisk = JSON.parse(readFileSync(rt.statePath, 'utf8'))
+  assert.equal(afterDisk.localAgents?.sessions?.['s-cordis-1'], undefined, 'Cordis parallel dispose must flush session invalidation to state.json before releasing lock')
+})
+
+test('logout waiting on scan() never spawns CLI or runs invalidation after dispose() completes (R41 P1-2)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r41-logout-scan-dispose-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync, existsSync } = await import('node:fs')
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const ranMarker = join(home, 'ran')
+  const fakeBin = join(home, 'codex-never-run.sh')
+  writeFileSync(fakeBin, `#!/bin/sh\ntouch ${JSON.stringify(ranMarker)}\nexit 0\n`)
+  chmodSync(fakeBin, 0o755)
+  const scanGate = Promise.withResolvers()
+  let invalidated = 0
+  const mgr = new AccountManager({
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    scan: async () => { await scanGate.promise },
+    specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+    executableForBase: () => fakeBin,
+    probeSignIn: async () => false,
+    holdRoute: () => () => {},
+    invalidateRoute: async () => { invalidated += 1 },
+  })
+  const logoutP = mgr.logout('local-codex-cli')
+  const disposeRes = await mgr.dispose()
+  assert.equal(disposeRes.settled, true)
+  scanGate.resolve()
+  await assert.rejects(logoutP, /disposed/i)
+  assert.equal(existsSync(ranMarker), false, 'logout waiting on scan must never spawn CLI after dispose')
+  assert.equal(invalidated, 0, 'logout waiting on scan must never run invalidation after dispose')
+})
+
+test('non-zero login exit waits for SIGTERM-ignoring process-group descendant before unlocking, and parks route if unsettled (R41 P1-3)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r41-nonzero-pgroup-'))
+  const { writeFileSync, readFileSync, chmodSync, existsSync } = await import('node:fs')
+  const pidFile1 = join(home, 'child1.pid')
+  const pidFile2 = join(home, 'child2.pid')
+  t.after(() => {
+    for (const pf of [pidFile1, pidFile2]) {
+      if (existsSync(pf)) {
+        const pid = Number(readFileSync(pf, 'utf8').trim())
+        if (Number.isInteger(pid) && pid > 0) {
+          try { process.kill(pid, 'SIGKILL') } catch {}
+        }
+      }
+    }
+    rmSync(home, { recursive: true, force: true })
+  })
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+
+  // Part A: real POSIX SIGTERM-ignoring descendant -> gate stays held until SIGKILL kills it.
+  {
+    const fakeBin = join(home, 'codex-nonzero-stray-a.sh')
+    writeFileSync(fakeBin, `#!/bin/sh
+sh -c 'trap "" TERM; echo $$ > ${JSON.stringify(pidFile1)}; sleep 30' </dev/null >/dev/null 2>&1 &
+sleep 0.1
+exit 1
+`)
+    chmodSync(fakeBin, 0o755)
+    let heldCount = 0
+    let releasedCount = 0
+    let gateHeld = false
+    let descendantAliveAtUnlock = false
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => false,
+      holdRoute: () => {
+        heldCount += 1
+        gateHeld = true
+        return () => {
+          releasedCount += 1
+          gateHeld = false
+          if (existsSync(pidFile1)) {
+            const pid = Number(readFileSync(pidFile1, 'utf8').trim())
+            if (Number.isInteger(pid) && pid > 0) {
+              try { process.kill(pid, 0); descendantAliveAtUnlock = true } catch {}
+            }
+          }
+        }
+      },
+      snapshotRouteSessions: () => new Map(),
+      invalidateRoute: async () => {},
+    })
+    t.after(async () => { await mgr.dispose() })
+
+    await mgr.beginLogin('local-codex-cli')
+    for (let i = 0; i < 200; i += 1) {
+      const st = await mgr.loginStatus('local-codex-cli')
+      if (st.state === 'failed') break
+      await new Promise(r => setTimeout(r, 25))
+    }
+    const st = await mgr.loginStatus('local-codex-cli')
+    assert.equal(st.state, 'failed')
+    assert.ok(heldCount >= 1, 'non-zero exit with live process group must hold the route gate')
+    assert.equal(descendantAliveAtUnlock, false, 'route gate must NEVER unlock while SIGTERM-ignoring descendant is still alive')
+    assert.equal(releasedCount, heldCount)
+    assert.equal(gateHeld, false)
+  }
+
+  // Part B: if process group fails to settle, route MUST stay parked and never unlock.
+  {
+    const fakeBin = join(home, 'codex-nonzero-stray-b.sh')
+    writeFileSync(fakeBin, `#!/bin/sh
+sh -c 'trap "" TERM; echo $$ > ${JSON.stringify(pidFile2)}; sleep 30' </dev/null >/dev/null 2>&1 &
+sleep 0.1
+exit 1
+`)
+    chmodSync(fakeBin, 0o755)
+    let heldCount = 0
+    let releasedCount = 0
+    let gateHeld = false
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => false,
+      holdRoute: () => {
+        heldCount += 1
+        gateHeld = true
+        return () => {
+          releasedCount += 1
+          gateHeld = false
+        }
+      },
+      snapshotRouteSessions: () => new Map(),
+      invalidateRoute: async () => {},
+    })
+    mgr.awaitChildSettled = async () => false
+    t.after(async () => { await mgr.dispose() })
+
+    await mgr.beginLogin('local-codex-cli')
+    for (let i = 0; i < 200; i += 1) {
+      const st = await mgr.loginStatus('local-codex-cli')
+      if (st.state === 'failed') break
+      await new Promise(r => setTimeout(r, 25))
+    }
+    const st = await mgr.loginStatus('local-codex-cli')
+    assert.equal(st.state, 'failed')
+    assert.match(st.error ?? '', /did not stop in time/i)
+    assert.ok(heldCount >= 1, 'non-zero exit with live process group must hold the route gate')
+    assert.equal(releasedCount, 0, 'unsettled process group on non-zero exit must NOT release route gate')
+    assert.equal(gateHeld, true)
+    assert.equal(mgr.isRouteParked('local-codex-cli'), true, 'route must remain parked until retry clears stray group')
+  }
 })
