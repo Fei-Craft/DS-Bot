@@ -2290,3 +2290,226 @@ test('AccountManager.clearIdentityCache invalidates in-flight identity probes by
   manager.clearIdentityCache()
   assert.notEqual(manager.identityEpochOf('local-codex-cli@work'), epochMid, 'global clearIdentityCache bumps global identity epoch')
 })
+
+test('stream() reroutes to healthy sibling C when failover sibling B is disabled during B.open() (R13 P1-1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const c = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Gamma' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let releaseOpenB
+  let openBEntered
+  const openBReady = new Promise(r => { openBEntered = r })
+  const prompted = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      if (route === b.route) {
+        openBEntered()
+        await new Promise(r => { releaseOpenB = r })
+      }
+      const queue = []
+      let waiter
+      return {
+        threadId: `t-${route}`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess) => {
+      prompted.push(route)
+      sess.push({ type: 'text', text: `stream-ok-${route}` })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-stream-b-disable-mid-open',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await openBReady
+
+  const disableB = host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, enabled: false })
+  await new Promise(r => setTimeout(r, 20))
+  releaseOpenB()
+  await disableB
+
+  const chunks = await streamP
+  assert.deepEqual(prompted, [c.route], 'disabled sibling B must not receive prompt; healthy sibling C must answer')
+  assert.ok(chunks.some(ch => ch.type === 'text-delta' && ch.text === `stream-ok-${c.route}`))
+})
+
+test('cross-account reroute preserves full >2000-char consumed tool result on fresh sibling C without truncation (R13 P1-2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const c = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Gamma' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  const sid = 's-long-tool-reroute'
+  const promptedByRoute = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        threadId: `t-${route}`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, blocks) => {
+      const text = Array.isArray(blocks) ? blocks.map(blk => blk.text ?? '').join('\n') : String(blocks)
+      promptedByRoute.push({ route, text })
+      sess.push({ type: 'text', text: 'long-tool-ok' })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  // Seed live session on failover sibling B with an orphanedPending tool call.
+  const liveB = await adapter.liveFor({ sessionId: sid, provider: b.route, model: 'default' })
+  liveB.handed = 'm-user-1'
+  liveB.orphanedPending = new Map([['tc-long', { name: 'big_read' }]])
+
+  const origOpenCwdFor = adapter.openCwdFor.bind(adapter)
+  let paused = false
+  let releaseCwd
+  let cwdPaused
+  const cwdReady = new Promise(r => { cwdPaused = r })
+  adapter.openCwdFor = async (...args) => {
+    if (!paused) {
+      paused = true
+      cwdPaused()
+      await new Promise(r => { releaseCwd = r })
+    }
+    return await origOpenCwdFor(...args)
+  }
+
+  const longToolPayload = `${'X'.repeat(2500)}_TAIL_MARKER_999`
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: sid,
+    messages: [
+      { id: 'm-user-1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { id: 'm-tool-1', role: 'tool', toolCallId: 'tc-long', content: [{ type: 'text', text: longToolPayload }] },
+      { id: 'm-user-2', role: 'user', content: [{ type: 'text', text: 'follow up' }] },
+    ],
+  }))
+  await cwdReady
+
+  // Opt B out of autoFailover before B opens -> reroutes to fresh sibling C!
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, autoFailover: false })
+  releaseCwd()
+
+  const chunks = await streamP
+  assert.equal(promptedByRoute.length, 1)
+  assert.equal(promptedByRoute[0].route, c.route)
+  assert.match(promptedByRoute[0].text, /TAIL_MARKER_999/, 'fresh sibling C must receive full untruncated consumed tool result')
+  assert.equal(promptedByRoute[0].text.split('TAIL_MARKER_999').length - 1, 1, 'consumed tool result must not be duplicated')
+  assert.ok(chunks.some(ch => ch.type === 'text-delta' && ch.text === 'long-tool-ok'))
+})
+
+test('stale quota probe finishing after disable/re-enable does not cancel newer generation probe (R13 P1-3)', async (t) => {
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const origQuotaProbe = ENGINES['local-codex-cli'].quota.probe
+  t.after(() => { ENGINES['local-codex-cli'].quota.probe = origQuotaProbe })
+
+  let callNum = 0
+  let releaseOldProbe
+  let oldProbeStarted
+  const oldReady = new Promise(r => { oldProbeStarted = r })
+  ENGINES['local-codex-cli'].quota.probe = async (_path, { signal }) => {
+    callNum += 1
+    if (callNum === 1) {
+      oldProbeStarted()
+      await new Promise(r => { releaseOldProbe = r })
+      return { status: 'ok', groups: [{ label: null, windows: [{ window: '5h', remainingPercent: 10 }] }] }
+    }
+    await new Promise(r => setTimeout(r, 30))
+    if (signal?.aborted) throw new Error('aborted')
+    return { status: 'ok', groups: [{ label: null, windows: [{ window: '5h', remainingPercent: 90 }] }] }
+  }
+
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+
+  const oldP = host.rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+  await oldReady
+
+  // Disable then re-enable Default Codex (bumps routeConfigGen), then start a new probe.
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
+  const newP = host.rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+  // Release old probe while new probe is still in flight.
+  releaseOldProbe()
+
+  const [oldView, newView] = await Promise.all([oldP, newP])
+  assert.equal(oldView.status, 'unsupported', 'stale probe returns unavailable')
+  assert.equal(newView.status, 'ok', 'newer generation probe must NOT be aborted by stale probe')
+  assert.equal(newView.groups[0].windows[0].remainingPercent, 90)
+})
+
+test('local-agent-cooldown-clear refuses to wipe quota-probe exhaustion and keeps quota snapshot (R13 P2-1)', async (t) => {
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const origQuotaProbe = ENGINES['local-codex-cli'].quota.probe
+  t.after(() => { ENGINES['local-codex-cli'].quota.probe = origQuotaProbe })
+
+  const futureReset = Date.now() + 20 * 60_000
+  ENGINES['local-codex-cli'].quota.probe = async () => ({
+    status: 'ok',
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0, resetAt: futureReset }] }],
+  })
+
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+  const before = (await host.rt.localAgentsEndpoint('local-agents', {})).detected.find(a => a.route === 'local-codex-cli')
+  assert.equal(before.cooldown?.coolingDown, true)
+  assert.equal(before.cooldown?.source, 'quota-probe')
+
+  const cleared = await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  assert.equal(cleared.ok, false, 'quota-probe cooldown cannot be cleared as a runtime cooldown')
+  assert.equal(cleared.cooldown?.coolingDown, true)
+  assert.equal(cleared.cooldown?.source, 'quota-probe')
+
+  // Quota snapshot remains intact so failover pool still sees exhaustion.
+  const cached = await host.rt.localAgentsEndpoint('local-agent-quotas', { routes: ['local-codex-cli'], cachedOnly: true })
+  assert.equal(cached.quotas['local-codex-cli']?.status, 'ok')
+  const after = (await host.rt.localAgentsEndpoint('local-agents', {})).detected.find(a => a.route === 'local-codex-cli')
+  assert.equal(after.cooldown?.source, 'quota-probe')
+})

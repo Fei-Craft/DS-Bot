@@ -1100,7 +1100,7 @@ export function install(rt, {
       async probe(signal) {
         signal.throwIfAborted()
         if (adapter.hasRouteGate(route) || (routeConfigGen.get(route) ?? 0) !== gen) {
-          return unsupportedQuota('unavailable')
+          return { status: 'stale' }
         }
         let detectedVersion = entry.version
         if (quota.minVersion !== undefined) {
@@ -1113,7 +1113,7 @@ export function install(rt, {
           detectedVersion = version.version
         }
         if (adapter.hasRouteGate(route) || !isRouteEnabled(route) || (routeConfigGen.get(route) ?? 0) !== gen) {
-          return unsupportedQuota('unavailable')
+          return { status: 'stale' }
         }
         const probed = await quota.probe(entry.path, {
           signal,
@@ -1125,13 +1125,14 @@ export function install(rt, {
             : undefined,
         })
         if (adapter.hasRouteGate(route) || (routeConfigGen.get(route) ?? 0) !== gen) {
-          return unsupportedQuota('unavailable')
+          return { status: 'stale' }
         }
         return probed
       },
     })
+    // Never call quotaProbes.invalidate(route) when gen moved on: a newer config
+    // generation may already have its own in-flight probe that must not be aborted.
     if ((routeConfigGen.get(route) ?? 0) !== gen || adapter.hasRouteGate(route)) {
-      quotaProbes.invalidate(route, { dropLastGood: false })
       return unsupportedQuota('unavailable')
     }
     if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
@@ -1780,10 +1781,13 @@ export function install(rt, {
         if (route === '' || (!Object.hasOwn(ENGINES, route) && profileEntryOf(route) === undefined)) {
           throw Object.assign(new Error(`Unknown local agent ${route}`), { code: 'bot/not-found' })
         }
+        // Only clear runtime cooldowns; never drop quota-probe readings that reflect
+        // real exhausted quota windows reported by the provider.
         quotaFailover.clear(route)
-        quotaProbes.invalidate(route, { dropLastGood: false })
-        unblockSameEngineBots(route)
-        return { route, ok: true, cooldown: null }
+        const remainingCooldown = quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) })
+        const cleared = remainingCooldown?.coolingDown !== true
+        if (cleared) unblockSameEngineBots(route)
+        return { route, ok: cleared, cooldown: remainingCooldown }
       }
       case 'local-agent-login-begin':
         return manager.beginLogin(String(body?.route ?? ''))

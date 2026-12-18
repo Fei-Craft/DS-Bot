@@ -228,7 +228,7 @@ export function useAutoQuotas(routes, initialByRoute = {}) {
   }, [])
 
   const refreshOne = useCallback((route) => {
-    void fetchRoutes([route], { refresh: true })
+    return fetchRoutes([route], { refresh: true })
   }, [fetchRoutes])
 
   const refreshRoutes = useCallback((targetRoutes, force = true) => {

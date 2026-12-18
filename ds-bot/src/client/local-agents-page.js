@@ -12,6 +12,49 @@ import { t } from './i18n.js'
 import { QuotaHoverRow, invalidateClientQuotas, useAutoQuotas } from './quota-strip.js'
 import { SearchInput, SelectMenu, Switch } from './ui/controls.js'
 
+const reconcileCooldownWithQuota = (cooldown, quotaView) => {
+  if (quotaView?.status !== 'ok' || quotaView.stale === true) return cooldown
+  const windows = []
+  for (const group of quotaView.groups ?? []) {
+    for (const win of group?.windows ?? []) {
+      if (win?.disabled === true) continue
+      if (typeof win?.remainingFraction === 'number' && Number.isFinite(win.remainingFraction)) {
+        windows.push(win)
+      }
+    }
+  }
+  if (windows.length === 0) return cooldown
+  if (windows.every(win => win.remainingFraction > 0)) {
+    if (cooldown?.coolingDown === true) {
+      const sinceMs = typeof cooldown.exhaustedAt === 'number' ? cooldown.exhaustedAt : 0
+      if (cooldown.source === 'quota-probe' || (typeof quotaView.fetchedAt === 'number' && quotaView.fetchedAt > sinceMs)) {
+        return null
+      }
+    }
+    return cooldown
+  }
+  const nowMs = Date.now()
+  if (windows.every(win => win.remainingFraction <= 0)) {
+    let earliestReset = null
+    for (const win of windows) {
+      if (typeof win.resetAt === 'number' && win.resetAt > nowMs) {
+        if (earliestReset === null || win.resetAt < earliestReset) earliestReset = win.resetAt
+      }
+    }
+    if (earliestReset !== null) {
+      return {
+        coolingDown: true,
+        exhaustedAt: quotaView.fetchedAt ?? nowMs,
+        cooldownUntil: earliestReset,
+        remainingMs: earliestReset - nowMs,
+        resetsAtKnown: true,
+        source: 'quota-probe',
+      }
+    }
+  }
+  return cooldown
+}
+
 const envObjectToRows = (env) => {
   if (!env || typeof env !== 'object') return []
   return Object.entries(env).map(([key, value], index) => ({
@@ -632,9 +675,13 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       ? group.agent.supportsQuota === true
       : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false
     const liveQuota = supportsQuota ? (quotas[account.route] ?? null) : null
+    const effectiveCooldown = reconcileCooldownWithQuota(account.cooldown, liveQuota)
+    const effectiveAccount = effectiveCooldown === account.cooldown
+      ? account
+      : { ...account, cooldown: effectiveCooldown }
     const row = h(AccountRow, {
       key: account.route,
-      account,
+      account: effectiveAccount,
       grouped,
       readOnly,
       quota: liveQuota,
@@ -648,8 +695,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       onLogout: () => { if (confirmed(logoutKey)) void run(call('local-agent-logout', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) },
       onToggleEnabled: !readOnly ? (next => toggleAccountEnabled(account, next)) : undefined,
       onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : undefined,
-      onClearCooldown: !readOnly && account.cooldown?.coolingDown === true && account.cooldown?.source !== 'quota-probe'
-        ? (() => clearCooldown(account))
+      onClearCooldown: !readOnly && effectiveCooldown?.coolingDown === true && effectiveCooldown?.source !== 'quota-probe'
+        ? (() => clearCooldown(effectiveAccount))
         : undefined,
       onDuplicate: !readOnly && profile !== undefined && group.canAdd ? (() => { setArmedRemove(null); openEdit(`profile:dup:${account.route}`) }) : undefined,
       onMoveUp: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : undefined,
@@ -674,7 +721,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       initialQuota: account.isGlobal ? (group.agent.quota ?? null) : (profile?.quota ?? null),
       quota: liveQuota,
       loading: supportsQuota ? loadingByRoute[account.route] === true : false,
-      onRefresh: supportsQuota ? () => refreshOne(account.route) : undefined,
+      onRefresh: supportsQuota ? () => { void Promise.resolve(refreshOne(account.route)).then(() => load('local-agents')) } : undefined,
       paths,
       disabled: loginOpenRoutes.has(account.route),
     }, row)

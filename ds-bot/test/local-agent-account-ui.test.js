@@ -1573,3 +1573,65 @@ test('quota-probe cooldown hides Reset action while runtime cooldown shows Reset
   assert.equal(resetBtns.length, 1, 'only runtime cooldown renders Reset button; quota-probe cooldown hides it')
   harness.unmount()
 })
+
+test('quota refresh clears stale runtime cooldown chip and Reset action on the account row (R13 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const exhaustedAt = now - 60_000
+  const futureMs = now + 10 * 60_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+          cooldown: { coolingDown: true, exhaustedAt, cooldownUntil: futureMs, remainingMs: 10 * 60_000, source: 'runtime' },
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          cooldown: { coolingDown: true, exhaustedAt, cooldownUntil: futureMs, remainingMs: 10 * 60_000, source: 'runtime' },
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      return await new Promise(resolve => { resolveQuota = resolve })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Before quota refresh resolves, initial runtime cooldown chip + Reset button are visible.
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 1)
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 1)
+
+  // Quota refresh resolves with fresher healthy quota -> clears stale runtime cooldown immediately!
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0.85 }] }],
+  })
+  await flush(10)
+  tree = render()
+
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 0, 'cooldown chip clears immediately when refreshed quota proves healthy')
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 0, 'Reset button disappears alongside cleared cooldown')
+  harness.unmount()
+})

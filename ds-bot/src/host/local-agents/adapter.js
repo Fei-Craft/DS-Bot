@@ -2169,24 +2169,32 @@ export class LocalAgentAdapter extends LlmAdapter {
     // whose DSH tool concluded the turn (a question-type card).
     const settled = []
     const extraOrphaned = effectiveOptions[EXIT_ORPHANED]
-    for (const message of delta) {
+    const settledToolCallIds = new Set()
+    const toolScanSource = fresh && extraOrphaned !== undefined && extraOrphaned.size > 0
+      ? messages.filter(keepCliMessage)
+      : delta
+    for (const message of toolScanSource) {
       if (message.role !== 'tool') continue
-      const pending = live.pending.get(message.toolCallId)
-      if (pending !== undefined) {
-        live.pending.delete(message.toolCallId)
-        consumedPending.set(message.toolCallId, { name: pending.name })
-        const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
-        pending.resolve({ text, isError: message.isError === true })
-        settled.push({ name: pending.name, text, isError: message.isError === true })
-        continue
+      if (!fresh) {
+        const pending = live.pending.get(message.toolCallId)
+        if (pending !== undefined) {
+          live.pending.delete(message.toolCallId)
+          consumedPending.set(message.toolCallId, { name: pending.name })
+          const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
+          pending.resolve({ text, isError: message.isError === true })
+          settled.push({ name: pending.name, text, isError: message.isError === true })
+          settledToolCallIds.add(message.toolCallId)
+          continue
+        }
       }
-      const orphaned = live.orphanedPending?.get(message.toolCallId) ?? extraOrphaned?.get(message.toolCallId)
+      const orphaned = (!fresh ? live.orphanedPending?.get(message.toolCallId) : undefined) ?? extraOrphaned?.get(message.toolCallId)
       if (orphaned === undefined) continue
-      live.orphanedPending?.delete(message.toolCallId)
+      if (!fresh) live.orphanedPending?.delete(message.toolCallId)
       extraOrphaned?.delete(message.toolCallId)
       consumedPending.set(message.toolCallId, { name: orphaned.name })
       const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
       settled.push({ name: orphaned.name, text, isError: message.isError === true })
+      settledToolCallIds.add(message.toolCallId)
     }
     // Time snapshots, memory context messages, and silent Bot notices
     // are context, not input: keep the latest snapshot per source, fold them into the
@@ -2231,7 +2239,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? await this.openCwdFor(live, sessionId)
       : live.cwd ?? await this.deps.cwdFor(sessionId)
     live.cwd = cwd
-    const checkBeforeOpenSync = () => {
+    const checkBeforeOpenSync = ({ ignoreDead = false } = {}) => {
       options.signal?.throwIfAborted()
       const effectiveSpecNow = this.specOf(effectiveRoute)
       if (effectiveRoute !== requestedRoute) {
@@ -2248,8 +2256,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           || effectiveSpecNow.enabled === false
           || effectiveSpecNow.autoFailover === false
           || requestedSpecNow.autoFailover === false
-          || live.dead
-          || live.closeFailure !== undefined
+          || (!ignoreDead && (live.dead || live.closeFailure !== undefined))
           || this.hasRouteGate(effectiveRoute)
           || this.hasRouteGate(requestedRoute)) {
           const disqualified = effectiveSpecNow === undefined
@@ -2273,7 +2280,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
         }
       }
-      if (live.dead || live.closeFailure !== undefined || this.hasRouteGate(effectiveRoute)) {
+      if ((!ignoreDead && (live.dead || live.closeFailure !== undefined)) || this.hasRouteGate(effectiveRoute)) {
         return { action: 'reroute', closeLive: false, nextTried: new Set(triedRoutes) }
       }
       return { action: 'ok' }
@@ -2529,8 +2536,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       flushedContext = live.pendingContext.splice(0)
       contextText = flushedContext.map(entry => entry.text).join('\n')
     }
+    const replayMessages = settledToolCallIds.size > 0
+      ? messages.filter(message => keepCliMessage(message) && !(message.role === 'tool' && settledToolCallIds.has(message.toolCallId)))
+      : messages.filter(keepCliMessage)
     let promptBlocks = needsReplay
-      ? await renderReplay(messages.filter(keepCliMessage), system, resolveImage, {
+      ? await renderReplay(replayMessages, system, resolveImage, {
           preserve: remaining,
           freshMemory,
           memoryNote: appliedMemory.note,
@@ -2587,7 +2597,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const answer = settled.map(entry => `${entry.name} → ${entry.text === '' ? (entry.isError ? 'failed' : 'no result') : entry.text}`).join('\n')
       settledText = `The calls that were waiting on the user are settled:\n\n${answer}\n\nContinue from where the turn stopped.`
     }
-    if (settledText !== '' && !canSteer) {
+    if (settledText !== '' && (!canSteer || live.state !== 'running')) {
       // The turn this answer belongs to is over: it needs a turn of its own, in the same
       // prompt as whatever else this call brought — runtime context, a further user
       // message — because context alone would carry the turn without the decision.
@@ -4052,6 +4062,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         clearOpenPromise()
         if (onOpenError !== undefined) await onOpenError(error)
+        if (live.dead && typeof beforeOpen === 'function') {
+          const deadVerdict = beforeOpen({ ignoreDead: true })
+          if (deadVerdict !== undefined && deadVerdict.action !== 'ok') {
+            throw Object.assign(new Error('local agent pre-open check failed'), {
+              code: 'LOCAL_AGENT_PREOPEN',
+              verdict: deadVerdict,
+            })
+          }
+        }
         throw toLlmError(error, live)
       }
       clearOpenPromise()
@@ -4062,6 +4081,15 @@ export class LocalAgentAdapter extends LlmAdapter {
           await live.engine.closeSession?.(opened).catch(() => {})
           live.engine.forget?.(sessionId, { expectedSession: opened })
           if (live.spec.kind === 'codex') await live.engine.close?.().catch(() => {})
+        }
+        if (typeof beforeOpen === 'function') {
+          const deadVerdict = beforeOpen({ ignoreDead: true })
+          if (deadVerdict !== undefined && deadVerdict.action !== 'ok') {
+            throw Object.assign(new Error('local agent pre-open check failed'), {
+              code: 'LOCAL_AGENT_PREOPEN',
+              verdict: deadVerdict,
+            })
+          }
         }
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
       }
