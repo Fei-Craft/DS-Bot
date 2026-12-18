@@ -1014,13 +1014,15 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       // An identity change in progress bars entry entirely: a turn begun inside
       // the gap would ride the OLD account's CLI threads. Both the bound route and
-      // effective route gates are awaited first so the re-check covers everything.
-      if (requestedRoute !== undefined && requestedRoute !== route && this.hasRouteGate(requestedRoute)) {
-        await this.gateOfRoute(requestedRoute)
+      // effective route gates are awaited with AbortSignal so cancelled turns never hang.
+      const pendingGates = []
+      if (this.hasRouteGate(route)) pendingGates.push(route)
+      if (requestedRoute !== undefined && requestedRoute !== route && this.hasRouteGate(requestedRoute)) pendingGates.push(requestedRoute)
+      if (pendingGates.length > 0) {
+        await this.waitAnyGate(pendingGates, options.signal)
         options.signal?.throwIfAborted()
+        continue
       }
-      await this.gateOfRoute(route)
-      options.signal?.throwIfAborted()
       await this.waitForSessionBarriers(sessionId, options.signal, { skipMaintainBarrier })
       if (this.closingRoutes.get(route) !== undefined
         || this.hasRouteGate(route)
@@ -1570,41 +1572,48 @@ export class LocalAgentAdapter extends LlmAdapter {
       const boundRouteNow = this.deps.boundRouteFor?.(fromId)
       if (boundRouteNow !== undefined) {
         const boundSpecNow = this.specOf(boundRouteNow)
-        if (boundSpecNow?.enabled === false) return null
-        if (routeNow !== boundRouteNow && (boundSpecNow?.autoFailover === false || specNow.autoFailover === false)) return null
+        if (boundSpecNow === undefined || boundSpecNow.enabled === false) return null
+        if (routeNow !== boundRouteNow && (boundSpecNow.autoFailover === false || specNow.autoFailover === false)) return null
       }
       return { liveNow, recordNow, specNow, boundRouteNow }
     }
-    const waitForkStable = async () => {
-      for (;;) {
-        const state = verifyForkReady()
-        if (state === null) return null
-        const gates = []
-        if (this.hasRouteGate(route)) gates.push(this.gateOfRoute(route))
-        if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.hasRouteGate(state.boundRouteNow)) {
-          gates.push(this.gateOfRoute(state.boundRouteNow))
-        }
-        if (gates.length === 0) return state
-        await Promise.all(gates)
+    const checkForkSync = () => {
+      const state = verifyForkReady()
+      if (state === null) return null
+      const gates = []
+      if (this.hasRouteGate(route)) gates.push(this.gateOfRoute(route))
+      if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.hasRouteGate(state.boundRouteNow)) {
+        gates.push(this.gateOfRoute(state.boundRouteNow))
       }
+      return gates.length > 0 ? { retry: gates } : state
     }
-    let stable = await waitForkStable()
-    if (stable === null) return undefined
-    let { liveNow, recordNow, specNow } = stable
-    if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
-      this.forkUnsupportedRoutes.add(route)
-      return undefined
-    }
-    const syncCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd
-    const resolvedCwd = syncCwd ?? await this.deps.cwdFor(toId)
-    if (syncCwd === undefined) {
-      stable = await waitForkStable()
-      if (stable === null) return undefined
-      ;({ liveNow, recordNow, specNow } = stable)
+    let resolvedCwd = cwd
+    let liveNow
+    let recordNow
+    let specNow
+    for (;;) {
+      const checked = checkForkSync()
+      if (checked === null) return undefined
+      if (checked.retry !== undefined) {
+        await Promise.all(checked.retry)
+        continue
+      }
+      ;({ liveNow, recordNow, specNow } = checked)
       if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
         this.forkUnsupportedRoutes.add(route)
         return undefined
       }
+      if (resolvedCwd === undefined) {
+        const syncCwd = liveNow?.cwd ?? recordNow?.cwd
+        if (syncCwd !== undefined) {
+          resolvedCwd = syncCwd
+        } else {
+          resolvedCwd = await this.deps.cwdFor(toId)
+          // Re-check synchronously after async cwdFor before touching engine.fork() or saveRecord().
+          continue
+        }
+      }
+      break
     }
     const resolvedModel = model ?? liveNow?.model ?? recordNow?.model
     if (specNow.kind === 'codex') {
@@ -1625,6 +1634,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       })
       if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
       if (!forked?.cliSessionId) return undefined
+      // Final synchronous verification before saving the forked record.
+      const afterFork = checkForkSync()
+      if (afterFork === null || afterFork.retry !== undefined) return undefined
       this.deps.saveRecord(toId, {
         route,
         cliSessionId: forked.cliSessionId,
@@ -2024,8 +2036,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
     const requestedRoute = options.provider
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
-    if (requestedRoute !== undefined && !triedRoutes.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
-      await this.gateOfRoute(requestedRoute)
+    while (requestedRoute !== undefined && !triedRoutes.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
+      await this.waitAnyGate([requestedRoute], options.signal)
       options.signal?.throwIfAborted()
     }
     const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
@@ -2187,6 +2199,53 @@ export class LocalAgentAdapter extends LlmAdapter {
       : live.cwd ?? await this.deps.cwdFor(sessionId)
     live.cwd = cwd
     const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
+    // Re-verify bound route A and effective route B right before opening/sending to CLI:
+    // openCwdFor() and ensureMcp() suspend after liveFor(), so a concurrent disable,
+    // removal, or autoFailover change must either hard-fail (if A is disabled) or
+    // reroute cleanly to healthy sibling C (if B became ineligible).
+    const effectiveSpecNow = this.specOf(effectiveRoute)
+    if (effectiveRoute !== requestedRoute) {
+      const requestedSpecNow = this.specOf(requestedRoute)
+      if (requestedSpecNow === undefined || requestedSpecNow.enabled === false) {
+        releaseClaim()
+        await this.closeLive(live)
+        throw new LlmError(
+          requestedSpecNow === undefined
+            ? `Unknown local agent ${requestedRoute}`
+            : `${requestedSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+          'LOCAL_AGENT_MISSING',
+        )
+      }
+      if (effectiveSpecNow === undefined
+        || effectiveSpecNow.enabled === false
+        || effectiveSpecNow.autoFailover === false
+        || requestedSpecNow.autoFailover === false
+        || live.dead
+        || live.closeFailure !== undefined
+        || this.hasRouteGate(effectiveRoute)
+        || this.hasRouteGate(requestedRoute)) {
+        const disqualified = effectiveSpecNow === undefined
+          || effectiveSpecNow.enabled === false
+          || effectiveSpecNow.autoFailover === false
+        releaseClaim()
+        if (disqualified || requestedSpecNow.autoFailover === false) {
+          await this.closeLive(live, { idle: true }).catch(() => {})
+        }
+        const nextTried = new Set(triedRoutes)
+        if (disqualified) nextTried.add(effectiveRoute)
+        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+        return
+      }
+    } else if (effectiveSpecNow === undefined || effectiveSpecNow.enabled === false) {
+      releaseClaim()
+      await this.closeLive(live)
+      throw new LlmError(
+        effectiveSpecNow === undefined
+          ? `Unknown local agent ${effectiveRoute}`
+          : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+        'LOCAL_AGENT_MISSING',
+      )
+    }
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
     const extraDirsSig = JSON.stringify(extraDirs)
     // Claude Code takes extra workspace roots as `--add-dir` spawn flags, so when a
@@ -4238,7 +4297,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     if (failoverNext !== undefined) {
       return await this.ask(sessionId, {
-        system, prompt, signal, route: requestedRoute, model: record.model, kind, retryCliFlags,
+        system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags,
         [FAILOVER_ROUTE]: failoverNext.route,
         [FAILOVER_TRIED]: failoverNext.tried,
       })

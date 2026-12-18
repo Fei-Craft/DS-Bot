@@ -443,6 +443,16 @@ export function install(rt, {
     if (split !== null) return profileProbes.get(route)?.signedIn ?? null
     return found.get(route)?.signedIn ?? null
   }
+  const isRouteRunnable = (route) => {
+    if (typeof route !== 'string' || route === '') return false
+    if (!registeredRoutes.has(route) || !isRouteEnabled(route)) return false
+    const spec = adapter.specOf(route)
+    if (spec === undefined || findEngineExecutable(spec, locateExecutable) === undefined) return false
+    if (spec.profile === true && spec.id === 'grok-cli' && !grokSocketIsolationAvailable(found.get(spec.baseRoute)?.version)) {
+      return false
+    }
+    return true
+  }
   const unblockSameEngineBots = (route, { includeQuota = true, includeSignIn = false, includeDisabled = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     if (!isRouteEnabled(route)) return
@@ -1384,7 +1394,7 @@ export function install(rt, {
               signInState: signInStateOf,
               peekQuota: candidate => quotaProbes.peek(candidate),
             })
-            if (runnable?.route != null) {
+            if (runnable?.route != null && isRouteRunnable(runnable.route)) {
               unblockSameEngineBots(route, {
                 includeQuota: signedInNow !== false,
                 includeDisabled: true,
@@ -1471,23 +1481,27 @@ export function install(rt, {
             ordered.push(byId.get(id))
           }
           const prevMatching = matching
-          let cursor = 0
-          for (let i = 0; i < list.length; i += 1) {
-            if (list[i]?.baseRoute === baseRoute) {
-              list[i] = ordered[cursor++]
-            }
-          }
-          try {
-            await rt.save({ required: true })
-          } catch (error) {
-            let restoreCursor = 0
+          const applyOrder = (items) => {
+            let cursor = 0
             for (let i = 0; i < list.length; i += 1) {
-              if (list[i]?.baseRoute === baseRoute && restoreCursor < prevMatching.length) {
-                list[i] = prevMatching[restoreCursor++]
+              if (list[i]?.baseRoute === baseRoute && cursor < items.length) {
+                list[i] = items[cursor++]
               }
             }
-            throw error
           }
+          let committed = false
+          await rt.save({
+            required: true,
+            stage: () => {
+              applyOrder(ordered)
+              return () => applyOrder(prevMatching)
+            },
+            commit: () => {
+              applyOrder(ordered)
+              committed = true
+            },
+          })
+          if (!committed) applyOrder(ordered)
           return profilesView()
         })
       case 'local-agent-global-update':
@@ -1506,6 +1520,11 @@ export function install(rt, {
           const enabledNow = clean.enabled !== false
           const enabledChanged = enabledNow !== prevEnabled
           const release = adapter.gateRoute(route)
+          const applyGlobal = (hasVal, val) => {
+            if (hasVal) globalsMap()[route] = val
+            else delete globalsMap()[route]
+          }
+          const hasNext = Object.keys(clean).length > 0
           let unblockAfterRelease = false
           try {
             if (enabledChanged && !enabledNow) {
@@ -1519,8 +1538,6 @@ export function install(rt, {
                 { code: 'bot/invalid', cause: error },
               )
             }
-            if (Object.keys(clean).length > 0) globalsMap()[route] = clean
-            else delete globalsMap()[route]
             if (enabledChanged && !enabledNow) {
               bumpRouteConfigGen(route)
               await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
@@ -1528,15 +1545,24 @@ export function install(rt, {
             } else if (enabledChanged && enabledNow) {
               await probeEntrySignIn(found.get(route), { force: true })
             }
+            // Transactional save: globalsMap()[route] stays isolated until atomic rename
+            // commits, so unrelated concurrent saves cannot flush an uncommitted edit.
+            let committed = false
+            await rt.save({
+              required: true,
+              stage: () => {
+                applyGlobal(hasNext, clean)
+                return () => applyGlobal(prevHad, prevEntry)
+              },
+              commit: () => {
+                applyGlobal(hasNext, clean)
+                committed = true
+              },
+            })
+            if (!committed) applyGlobal(hasNext, clean)
             applyRoutes()
-            await rt.catalog?.({ fresh: true })
-            await rt.save({ required: true })
+            await rt.catalog?.({ fresh: true }).catch(() => {})
             if (enabledChanged && enabledNow) unblockAfterRelease = true
-          } catch (error) {
-            if (prevHad) globalsMap()[route] = prevEntry
-            else delete globalsMap()[route]
-            applyRoutes()
-            throw error
           } finally {
             if (typeof release === 'function') release()
           }
@@ -1548,7 +1574,7 @@ export function install(rt, {
               signInState: signInStateOf,
               peekQuota: candidate => quotaProbes.peek(candidate),
             })
-            if (runnable?.route != null) {
+            if (runnable?.route != null && isRouteRunnable(runnable.route)) {
               unblockSameEngineBots(route, {
                 includeQuota: signedInNow !== false,
                 includeDisabled: true,

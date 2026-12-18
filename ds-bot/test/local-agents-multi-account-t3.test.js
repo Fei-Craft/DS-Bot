@@ -1035,3 +1035,206 @@ test('local-agent-profile-add uses transactional required save and refuses publi
   assert.equal(rt.state.localAgents.profiles.length, 1)
   assert.equal(registered.has('local-codex-cli@tx-ok'), true)
 })
+
+test('implicit ask() with no prior record fails over from A to B on quota error without TypeError', async (t) => {
+  const sessionOwners = new Map([['s-fresh-fo', 'b1']])
+  const { rt, getAdapter } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    selfOf: sid => sessionOwners.get(sid),
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = getAdapter()
+  rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/gpt-5' }
+
+  const calls = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    route,
+    async open(_id, opts) {
+      calls.push({ route, model: opts.model })
+      const queue = []
+      let waiter
+      return {
+        acpSessionId: `${route}-cli-1`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    async prompt(sess) {
+      if (route === 'local-codex-cli') {
+        sess.push({ type: 'error', error: { message: 'Quota exceeded. Resets in 10m.' } })
+        return
+      }
+      sess.push({ type: 'text', text: 'from-work-after-quota' })
+      sess.push({ type: 'done' })
+    },
+    async closeSession(sess) { sess.dead = true },
+    async close() {},
+    forget() {},
+    abortSession() {},
+  })
+
+  const ans = await rt.localAgentAsk('s-fresh-fo', { prompt: 'hello' })
+  assert.equal(ans, 'from-work-after-quota')
+  assert.deepEqual(calls, [
+    { route: 'local-codex-cli', model: 'gpt-5' },
+    { route: work.route, model: 'gpt-5' },
+  ])
+})
+
+test('stream() reroutes to C if B loses autoFailover during openCwdFor(), and aborts immediately while waiting on a bound gate', async (t) => {
+  const { rt, getAdapter } = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const b = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const c = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Gamma' })
+  const adapter = getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+
+  // Part 1: AbortSignal cancels stream() immediately while bound route A is gated.
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  const ac = new AbortController()
+  const drain = async (iter) => {
+    let text = ''
+    for await (const chunk of iter) {
+      if (chunk.type === 'text-delta' || chunk.type === 'text') text += chunk.text ?? ''
+    }
+    return text
+  }
+  const abortedStream = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-abort-gate',
+    signal: ac.signal,
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  ac.abort(new Error('user-cancelled'))
+  await assert.rejects(abortedStream, /user-cancelled/)
+  releaseGate()
+
+  // Part 2: A cools down -> B claimed -> B loses autoFailover during openCwdFor -> reroutes cleanly to C.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+  let pausedOnce = false
+  let releaseCwd
+  let cwdStarted
+  const cwdStartedP = new Promise(resolve => { cwdStarted = resolve })
+  const origCwdFor = adapter.deps.cwdFor
+  adapter.deps.cwdFor = async (sid, sess) => {
+    if (!pausedOnce) {
+      pausedOnce = true
+      cwdStarted()
+      await new Promise(resolve => { releaseCwd = resolve })
+    }
+    return await origCwdFor(sid, sess)
+  }
+  const openedRoutes = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    route,
+    async open() {
+      openedRoutes.push(route)
+      const queue = []
+      let waiter
+      return {
+        acpSessionId: `${route}-cli-1`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    async prompt(sess) {
+      sess.push({ type: 'text', text: `stream-from-${route}` })
+      sess.push({ type: 'done' })
+    },
+    async closeSession(sess) { sess.dead = true },
+    async close() {},
+    forget() {},
+    abortSession() {},
+  })
+
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-cwd-reroute',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await cwdStartedP
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, autoFailover: false })
+  releaseCwd()
+
+  const text = await streamP
+  assert.equal(text, `stream-from-${c.route}`)
+  assert.deepEqual(openedRoutes, [c.route], 'CLI on opted-out B was never opened; C served the turn')
+})
+
+test('forkSession refuses when bound profile A was removed, and re-enabling an uninstalled CLI keeps Bot blocked', async (t) => {
+  const sessionOwners = new Map([['s-del-a', 'bDel']])
+  let codexInstalled = true
+  const { rt, getAdapter } = makeHost(t, {
+    executables: {},
+    selfOf: sid => sessionOwners.get(sid),
+  })
+  // Use dynamic executable lookup via a fresh host where findExecutable toggles.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-uninst-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt2 = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {}, agents: {} },
+    teamTools: [],
+    save: async (opts) => {
+      const rev = opts?.stage?.()
+      rev?.()
+      opts?.commit?.()
+    },
+    catalog: async () => {},
+    botOf: id => rt2.state.bots[id],
+    roomOf: id => rt2.state.rooms[id],
+    selfOf: sid => sessionOwners.get(sid),
+    warn: () => {},
+  }
+  install(rt2, {
+    findExecutable: cmd => (cmd === 'codex' && codexInstalled ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt2.localAgentsEndpoint('local-agents', {})
+
+  // Part 1: Deleted bound profile A prevents forking from sibling B.
+  const profA = await rt2.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'ProfA' })
+  const profB = await rt2.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'ProfB' })
+  rt2.state.bots.bDel = { id: 'bDel', name: 'DelBot', model: `${profA.route}/default` }
+  rt2.state.localAgents.sessions['s-del-a'] = { route: profB.route, cliSessionId: 'cli-b-1', cwd: '/tmp' }
+  await rt2.localAgentsEndpoint('local-agent-profile-remove', { route: profA.route })
+  assert.equal(await rt2.forkLocalAgentSession('s-del-a', 's-del-child', { cwd: '/tmp' }), undefined)
+
+  // Part 2: Uninstall CLI while disabled -> re-enabling must NOT clear LOCAL_AGENT_MISSING.
+  await rt2.localAgentsEndpoint('local-agent-profile-remove', { route: profB.route })
+  rt2.state.bots.bUninst = { id: 'bUninst', name: 'Uninst', model: 'local-codex-cli/default' }
+  await rt2.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  rt2.state.bots.bUninst.blocked = { code: 'LOCAL_AGENT_MISSING', provider: 'local-codex-cli' }
+  codexInstalled = false
+  await rt2.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
+  assert.ok(rt2.state.bots.bUninst.blocked, 're-enabling an uninstalled CLI must not clear LOCAL_AGENT_MISSING')
+  assert.ok(rt && getAdapter !== undefined)
+})
