@@ -1055,17 +1055,22 @@ export function install(rt, {
       case 'local-agent-update': {
         const entry = store().custom.find(agent => agent.id === body.id)
         if (entry === undefined) throw new Error('Unknown agent')
+        const prevSupportsSecretEnv = entry.supportsSecretEnv === true
         const nextSupportsSecretEnv = body.supportsSecretEnv === undefined ? entry.supportsSecretEnv : body.supportsSecretEnv
         const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args, supportsSecretEnv: nextSupportsSecretEnv })
         const route = customRoute(entry.id)
         const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args)
+        const secretEnvChanged = prevSupportsSecretEnv !== (clean.supportsSecretEnv === true)
         Object.assign(entry, clean)
-        if (clean.supportsSecretEnv !== false) delete entry.supportsSecretEnv
+        if (clean.supportsSecretEnv !== true) delete entry.supportsSecretEnv
         adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)
           adapter.dropWindows(route)
           rt.contextRuntime?.clearWindowCache?.()
+        }
+        if (secretEnvChanged) {
+          await adapter.closeRoute(route, 'the local agent secret environment setting changed')
         }
         await rt.save()
         return { ...entry, route }
