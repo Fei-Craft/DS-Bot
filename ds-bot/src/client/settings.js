@@ -203,7 +203,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
           h(Choice, {
             label: t('Enter while running'),
             value: runningEnterMode(prefs),
-            options: [['queue', 'Queue'], ['steer', 'Steer']],
+            options: [['steer', 'Steer'], ['queue', 'Queue']],
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))

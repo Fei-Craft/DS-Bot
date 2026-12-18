@@ -3,9 +3,9 @@
 // the snapshot's prefs come from the window's cache, so a saved `false` already holds.
 export const sendsOnEnter = prefs => prefs?.enterToSend !== false
 
-// While a turn is running, plain Enter defaults to queuing the message for the next turn;
-// users can switch the preference to 'steer', and Cmd/Ctrl+Enter always does the opposite.
-export const runningEnterMode = prefs => (prefs?.runningEnter === 'steer' ? 'steer' : 'queue')
+// While a turn is running, plain Enter defaults to steering immediately into the active
+// turn; users can switch the preference to 'queue', and Cmd/Ctrl+Enter always does the opposite.
+export const runningEnterMode = prefs => (prefs?.runningEnter === 'queue' ? 'queue' : 'steer')
 
 /**
  * Resolves the send mode (`'queue' | 'steer' | null`) for an Enter keydown event.
@@ -13,12 +13,12 @@ export const runningEnterMode = prefs => (prefs?.runningEnter === 'steer' ? 'ste
  * - While running with `enterToSend` on: plain Enter uses `runningEnter`, Cmd/Ctrl+Enter does the opposite.
  * - While running with `enterToSend` off: Cmd/Ctrl+Enter uses `runningEnter` (plain Enter keeps newline).
  */
-export function submitModeForKey({ running, enterToSend, runningEnter = 'queue', plainEnter, modEnter }) {
+export function submitModeForKey({ running, enterToSend, runningEnter = 'steer', plainEnter, modEnter }) {
   if (!plainEnter && !modEnter) return null
   if (!running) {
     return (enterToSend ? (plainEnter || modEnter) : modEnter) ? 'queue' : null
   }
-  const preferred = runningEnter === 'steer' ? 'steer' : 'queue'
+  const preferred = runningEnter === 'queue' ? 'queue' : 'steer'
   const opposite = preferred === 'steer' ? 'queue' : 'steer'
   if (enterToSend) {
     if (plainEnter) return preferred

@@ -76,9 +76,9 @@ test('native <textarea> targets pass through untouched to preserve native undo/r
   assert.equal(event.stopped, 0)
 })
 
-test('runningEnterMode defaults to queue and submitModeForKey maps running Enter and Cmd/Ctrl+Enter to opposite actions', () => {
-  assert.equal(runningEnterMode(undefined), 'queue')
-  assert.equal(runningEnterMode({}), 'queue')
+test('runningEnterMode defaults to steer and submitModeForKey maps running Enter and Cmd/Ctrl+Enter to opposite actions', () => {
+  assert.equal(runningEnterMode(undefined), 'steer')
+  assert.equal(runningEnterMode({}), 'steer')
   assert.equal(runningEnterMode({ runningEnter: 'queue' }), 'queue')
   assert.equal(runningEnterMode({ runningEnter: 'steer' }), 'steer')
 
@@ -88,11 +88,15 @@ test('runningEnterMode defaults to queue and submitModeForKey maps running Enter
   assert.equal(submitModeForKey({ running: false, enterToSend: false, runningEnter: 'queue', plainEnter: true, modEnter: false }), null)
   assert.equal(submitModeForKey({ running: false, enterToSend: false, runningEnter: 'steer', plainEnter: false, modEnter: true }), 'queue')
 
-  // Running with enterToSend true + default queue: Enter queues, Cmd/Ctrl+Enter steers.
+  // Running with enterToSend true + default steer: Enter steers, Cmd/Ctrl+Enter queues.
+  assert.equal(submitModeForKey({ running: true, enterToSend: true, plainEnter: true, modEnter: false }), 'steer')
+  assert.equal(submitModeForKey({ running: true, enterToSend: true, plainEnter: false, modEnter: true }), 'queue')
+
+  // Running with enterToSend true + explicit queue setting: Enter queues, Cmd/Ctrl+Enter steers.
   assert.equal(submitModeForKey({ running: true, enterToSend: true, runningEnter: 'queue', plainEnter: true, modEnter: false }), 'queue')
   assert.equal(submitModeForKey({ running: true, enterToSend: true, runningEnter: 'queue', plainEnter: false, modEnter: true }), 'steer')
 
-  // Running with enterToSend true + steer setting: Enter steers, Cmd/Ctrl+Enter queues.
+  // Running with enterToSend true + explicit steer setting: Enter steers, Cmd/Ctrl+Enter queues.
   assert.equal(submitModeForKey({ running: true, enterToSend: true, runningEnter: 'steer', plainEnter: true, modEnter: false }), 'steer')
   assert.equal(submitModeForKey({ running: true, enterToSend: true, runningEnter: 'steer', plainEnter: false, modEnter: true }), 'queue')
 

@@ -2596,12 +2596,12 @@ test('Chat passes explicit placement (queued / steering / transcript) to noteSen
       textarea(tree).props.onKeyDown({ key: 'Enter', preventDefault() {}, ...keyEvent })
       await tick()
     }
-    await sendWith('queued while running', {})
-    await sendWith('steered while running', { metaKey: true })
+    await sendWith('steered while running', {})
+    await sendWith('queued while running', { metaKey: true })
     running = false
     inst.render()
     await sendWith('normal while idle', {})
-    assert.deepEqual(noted.map(item => item.placement), ['queued', 'steering', 'transcript'])
+    assert.deepEqual(noted.map(item => item.placement), ['steering', 'queued', 'transcript'])
   } finally {
     inst.unmount()
   }
