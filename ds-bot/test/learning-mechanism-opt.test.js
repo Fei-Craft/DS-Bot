@@ -4,7 +4,7 @@
 // 16 KB AGENTS.md context, compaction mode (>= 10 KB), periodic subtraction hygiene
 // scheduling, hidden-bot exclusion, and Retire skill card rendering.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -81,7 +81,10 @@ function start({ seed = TEAM, replies = [], history = {}, learningSeed = {}, con
       },
     },
     sessions: { messageProjections: [] },
-    workspaceRegistry: { archiveSession: async () => {} },
+    workspaceRegistry: {
+      archiveSession: async () => {},
+      get: id => (config.workspace && id === (seed.workspaceId ?? 'ws-team') ? { id, path: config.workspace } : undefined),
+    },
   })
   let route
   const register = ctx.connection.fetch.register
@@ -778,4 +781,175 @@ test('AGENTS.md hygiene skips secret-bearing files, drops mid-flight deleted-Bot
   await envSym.call('state')
   assert.equal(await envSym.rt.learningRun(), 0)
   assert.equal(envSym.requests.length, 0, 'in-repo symlink AGENTS.md must not produce writable hygiene edits')
+})
+
+test('pending AGENTS.md edits respect private folder authorization, default team workspace runs hygiene, and locked vault does not spin hygiene', async (t) => {
+  // 1. Historical session folder now owned by a private Bot must leak NEITHER AGENTS.md
+  // NOR pending AGENTS.md card edits into another Bot's skill review — even if flipped mid-pass;
+  // meanwhile an authorized folder without AGENTS.md yet still surfaces pending create edits.
+  const privFolder = projectFolder(t, { agents: '# Private Repo\n- PRIVATE_FILE_RULE_DO_NOT_LEAK\n' })
+  const midPassFolder = projectFolder(t, { agents: '# Midpass Repo\n- MIDPASS_FILE_RULE_DO_NOT_LEAK\n' })
+  const missingAgentsFolder = projectFolder(t, { agents: null })
+  const realPriv = realpathSync(privFolder)
+  const realMidPass = realpathSync(midPassFolder)
+  const realMissing = realpathSync(missingAgentsFolder)
+
+  const seedPriv = JSON.parse(JSON.stringify(TEAM))
+  seedPriv.bots.b4 = { id: 'b4', name: 'VaultBot', role: 'Private', private: true, workDir: privFolder, model: 'deepseek/v4' }
+  const histPriv = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always keep our workflow checklist short.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+    ],
+    b3: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this authorized folder rule.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+    ],
+  }
+  const envPriv = start({
+    seed: seedPriv,
+    history: histPriv,
+    replies: [noneReply, noneReply],
+    learningSeed: {
+      proposals: {
+        'priv-card': {
+          id: 'priv-card',
+          kind: 'agents',
+          botId: 'b4',
+          folder: realPriv,
+          edits: [{ op: 'remove', old: '- SECRET_PRIVATE_PENDING_EDIT_ALPHA', why: 'Private cleanup.' }],
+          at: Date.now(),
+        },
+        'missing-create-card': {
+          id: 'missing-create-card',
+          kind: 'agents',
+          botId: 'm1',
+          folder: realMissing,
+          edits: [{ op: 'add', after: '', text: '- PENDING_CREATE_RULE_BETA', why: 'Bootstrap AGENTS.md.' }],
+          at: Date.now(),
+        },
+      },
+    },
+  })
+  t.after(() => envPriv.stop())
+  // Simulate b2's old session having run in privFolder before privFolder became b4's private workDir,
+  // and b3's session running in authorized missingAgentsFolder (no AGENTS.md on disk yet).
+  envPriv.rt.readSessionFolder = async (sessionId) => {
+    if (sessionId === 'b2') return privFolder
+    if (sessionId === 'b3') return missingAgentsFolder
+    return undefined
+  }
+  await envPriv.call('state')
+  await finishTurn(envPriv.ctx, 'b2')
+  await finishTurn(envPriv.ctx, 'b3')
+  await envPriv.rt.learningRun()
+  assert.equal(envPriv.requests.length, 2, 'b2 and b3 skill reviews must run without leaking private folder context')
+  const b2Prompt = envPriv.requests[0].messages[0].content[0].text
+  const b3Prompt = envPriv.requests[1].messages[0].content[0].text
+  assert.doesNotMatch(b2Prompt, /PRIVATE_FILE_RULE_DO_NOT_LEAK/, 'private folder AGENTS.md must not leak into b2 skill review')
+  assert.doesNotMatch(b2Prompt, /SECRET_PRIVATE_PENDING_EDIT_ALPHA/, 'private folder pending AGENTS.md edits must not leak into b2 skill review')
+  assert.match(b3Prompt, /PENDING_CREATE_RULE_BETA/, 'authorized folder without AGENTS.md yet must still surface pending create edits')
+
+  // Mid-pass privacy transition: folder is authorized during Phase 1, then becomes private
+  // during Phase 2 while a private pending card appears before Phase 3 collects pendingAgentsEdits.
+  let midPassBlocked = false
+  const seedMid = JSON.parse(JSON.stringify(TEAM))
+  seedMid.bots.b3.workDir = midPassFolder
+  const envMid2 = start({
+    seed: seedMid,
+    history: {
+      b3: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always add the repo rule.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always follow this personal workflow.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: async () => {
+      if (!midPassBlocked) {
+        midPassBlocked = true
+        return JSON.stringify({
+          action: 'edit',
+          edits: [{ op: 'add', after: '- MIDPASS_FILE_RULE_DO_NOT_LEAK', text: '- MIDPASS_PRIVATE_EDIT_GAMMA', why: 'Repeated.' }],
+        })
+      }
+      return noneReply
+    },
+  })
+  t.after(() => envMid2.stop())
+  const origBlocked2 = envMid2.rt.isPrivatePathBlocked
+  envMid2.rt.isPrivatePathBlocked = async (path, self, base) => {
+    if (midPassBlocked && self === 'b2' && String(path).startsWith(realMidPass)) return true
+    return origBlocked2 ? origBlocked2(path, self, base) : false
+  }
+  envMid2.rt.readSessionFolder = async (sessionId) => (sessionId === 'b2' || sessionId === 'b3' ? midPassFolder : undefined)
+  await envMid2.call('state')
+  await finishTurn(envMid2.ctx, 'b3')
+  await finishTurn(envMid2.ctx, 'b2')
+  await envMid2.rt.learningRun()
+  assert.equal(envMid2.requests.length, 2, 'Phase 2 (b3 AGENTS.md) and Phase 3 (b2 skill) must both run')
+  const b2MidPrompt = envMid2.requests[1].messages[0].content[0].text
+  assert.doesNotMatch(b2MidPrompt, /MIDPASS_FILE_RULE_DO_NOT_LEAK/, 'Phase 3 must re-check privacy before reading AGENTS.md')
+  assert.doesNotMatch(b2MidPrompt, /MIDPASS_PRIVATE_EDIT_GAMMA/, 'Phase 3 must re-check privacy before injecting pending AGENTS.md edits')
+
+  // 2. Default team workspace participates in periodic AGENTS.md hygiene for Bots without explicit workDir,
+  // while locked group vault suppresses hygiene ticks without spinning and resumes after unlock.
+  // Also verify a private Bot with no workDir does NOT inherit the shared team workspace for hygiene.
+  const teamWs = projectFolder(t, {
+    agents: '# Team Workspace\n- Keep things clean.\n- Dead helper `scripts/gone-team-ws.mjs` from 2024-01-01.\n',
+  })
+  const privOnlySeed = {
+    version: 1,
+    workspaceId: 'ws-team',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', name: 'Chief', role: 'Lead', hidden: true, model: 'deepseek/v4' },
+      p1: { id: 'p1', name: 'PrivateOnly', role: 'Secret', private: true, model: 'deepseek/v4' },
+    },
+    groups: {},
+    capabilities: { items: {} },
+    prefs: {},
+  }
+  const envPrivOnly = start({
+    seed: privOnlySeed,
+    replies: [noneReply],
+    config: { workspace: teamWs, learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envPrivOnly.stop())
+  await envPrivOnly.call('state')
+  assert.equal(await envPrivOnly.rt.learningRun(), 0)
+  assert.equal(envPrivOnly.requests.length, 0, 'private Bot without workDir must not inherit shared team workspace for hygiene')
+
+  let vaultLocked = true
+  const teamWsSeed = { ...JSON.parse(JSON.stringify(TEAM)), workspaceId: 'ws-team' }
+  const envTeam = start({
+    seed: teamWsSeed,
+    replies: [
+      JSON.stringify({
+        action: 'edit',
+        edits: [{ op: 'remove', old: '- Dead helper `scripts/gone-team-ws.mjs` from 2024-01-01.', why: 'Dead path.' }],
+      }),
+    ],
+    config: { workspace: teamWs, learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envTeam.stop())
+  envTeam.rt.groupVaultUnavailable = () => vaultLocked
+  await envTeam.call('state')
+  // While vault is locked, Phase 4 does not run or call LLM, and does not stamp hygieneLastRun.
+  assert.equal(await envTeam.rt.learningRun(), 0)
+  assert.equal(envTeam.requests.length, 0, 'locked vault must skip Phase 4 hygiene without LLM calls')
+  assert.deepEqual(envTeam.learningState().hygieneLastRun ?? {}, {}, 'locked vault must not stamp hygieneLastRun')
+
+  // Once unlocked, default team workspace (no bot.workDir set) runs periodic hygiene and emits trim card.
+  vaultLocked = false
+  assert.equal(await envTeam.rt.learningRun(), 1, 'default team workspace must run periodic hygiene once unlocked')
+  assert.equal(envTeam.requests.length, 1)
+  assert.match(envTeam.requests[0].system, /periodic subtraction-only hygiene audit/)
+  assert.match(envTeam.requests[0].system, /COMPACTION \/ SUBTRACTION MODE ACTIVE/)
+  const proposals = Object.values(envTeam.learningState().proposals)
+  assert.equal(proposals.length, 1)
+  assert.equal(proposals[0].folder, realpathSync(teamWs))
 })

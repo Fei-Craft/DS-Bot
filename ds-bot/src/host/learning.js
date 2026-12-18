@@ -911,19 +911,40 @@ export function install(rt) {
     if (queue.records.length === 0) delete data().agentsPending[folder]
   }
 
-  async function resolveProjectFolder(sessionId) {
+  async function canAccessProjectFolder(folder, botId) {
+    if (typeof folder !== 'string' || folder === '') return false
+    try {
+      const realFolder = await rt.real(folder)
+      await rt.workFolder(realFolder)
+      if (typeof rt.inData === 'function' && await rt.inData(realFolder)) return false
+      if (botId !== undefined && typeof rt.isPrivatePathBlocked === 'function' && await rt.isPrivatePathBlocked(realFolder, botId)) {
+        return false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function resolveProjectFolder(sessionId, botId) {
     const reported = rt.readSessionFolder !== undefined
       ? await rt.readSessionFolder(sessionId)
       : rt.sessionFolder((await rt.resolveAgent(sessionId)).session)
     if (!reported) return undefined
     const folder = await rt.real(reported)
-    try { await rt.workFolder(folder) } catch { return undefined }
+    if (!await canAccessProjectFolder(folder, botId)) return undefined
     if (!await exists(join(folder, '.git')) && !await exists(join(folder, 'AGENTS.md'))) return undefined
     return folder
   }
 
   const hygieneFolderAliases = new Map()
   const hygieneSkippedFolders = new Set()
+  const hygieneWorkDirOf = (bot) => {
+    if (typeof bot?.workDir === 'string' && bot.workDir !== '') return bot.workDir
+    if (bot?.private === true) return undefined
+    const team = rt.teamFolder?.()
+    return typeof team === 'string' && team !== '' ? team : undefined
+  }
   const markHygieneChecked = (store, botWorkDir, resolvedFolder, now) => {
     store.hygieneLastRun[resolvedFolder] = now
     if (typeof botWorkDir === 'string' && botWorkDir !== '' && botWorkDir !== resolvedFolder) {
@@ -932,13 +953,14 @@ export function install(rt) {
     }
   }
   const hasDueHygiene = (store, now) => {
-    if (config.agentsMd === false || !(settings.agentsHygieneIntervalMs > 0)) return false
+    if (config.agentsMd === false || !(settings.agentsHygieneIntervalMs > 0) || rt.groupVaultUnavailable?.() === true) return false
     const lastByFolder = store.hygieneLastRun ?? {}
     const checked = new Set()
     for (const bot of Object.values(state.bots)) {
-      if (bot.hidden === true || typeof bot.workDir !== 'string' || bot.workDir === '') continue
+      if (bot.hidden === true) continue
+      const raw = hygieneWorkDirOf(bot)
+      if (raw === undefined) continue
       if (waitingFor(bot.id).length > 0) continue
-      const raw = bot.workDir
       if (checked.has(raw) || hygieneSkippedFolders.has(raw)) continue
       checked.add(raw)
       const lastRaw = lastByFolder[raw]
@@ -1013,7 +1035,7 @@ export function install(rt) {
           if (!skipSkill || config.agentsMd !== false) {
             for (const entry of read) {
               try {
-                const folder = await resolveProjectFolder(entry.sessionId)
+                const folder = await resolveProjectFolder(entry.sessionId, bot.id)
                 if (folder !== undefined) resolvedFolders.set(entry.sessionId, folder)
               } catch (error) {
                 if (config.agentsMd !== false) {
@@ -1155,14 +1177,19 @@ export function install(rt) {
         }
         try {
           let agentsMd
-          const folderSet = new Set(resolvedFolders.values())
-          for (const folder of folderSet) {
-            agentsMd = await agentsPreview(folder, bot.id)
-            if (agentsMd !== undefined) break
+          const authorizedFolders = new Set()
+          for (const folder of new Set(resolvedFolders.values())) {
+            if (!await canAccessProjectFolder(folder, bot.id)) continue
+            authorizedFolders.add(folder)
+            if (agentsMd === undefined) agentsMd = await agentsPreview(folder, bot.id)
           }
-          const pendingAgentsEdits = Object.values(store.proposals)
-            .filter(entry => entry.kind === 'agents' && folderSet.has(entry.folder))
-            .flatMap(entry => entry.edits ?? [])
+          if (stopped) return made
+          if (!active()) break
+          const pendingAgentsEdits = rt.groupVaultUnavailable?.() === true
+            ? []
+            : Object.values(store.proposals)
+                .filter(entry => entry.kind === 'agents' && authorizedFolders.has(entry.folder))
+                .flatMap(entry => entry.edits ?? [])
           const memoryLines = typeof rt.learningMemoryLines === 'function'
             ? await rt.learningMemoryLines(bot.id, settings.skillMemoryContextMax).catch(() => [])
             : []
@@ -1195,34 +1222,43 @@ export function install(rt) {
       }
 
       // Phase 4: Periodic subtraction-only AGENTS.md hygiene pass (at most 1 overdue folder per pass).
-      if (config.agentsMd !== false && active() && settings.agentsHygieneIntervalMs > 0) {
+      if (config.agentsMd !== false && active() && settings.agentsHygieneIntervalMs > 0 && rt.groupVaultUnavailable?.() !== true) {
         const now = Date.now()
         const checkedFolders = new Set()
         for (const bot of Object.values(state.bots)) {
           if (!active()) break
-          if (bot.hidden === true || typeof bot.workDir !== 'string' || bot.workDir === '') continue
+          if (bot.hidden === true) continue
+          const rawDir = hygieneWorkDirOf(bot)
+          if (rawDir === undefined) continue
           if (waitingFor(bot.id).length > 0) continue
           let folder
           try {
-            folder = await rt.real(bot.workDir)
+            folder = await rt.real(rawDir)
             await rt.workFolder(folder)
+            if (typeof rt.inData === 'function' && await rt.inData(folder)) {
+              hygieneSkippedFolders.add(rawDir)
+              continue
+            }
           } catch {
-            hygieneSkippedFolders.add(bot.workDir)
+            hygieneSkippedFolders.add(rawDir)
+            continue
+          }
+          if (typeof rt.isPrivatePathBlocked === 'function' && await rt.isPrivatePathBlocked(folder, bot.id)) {
             continue
           }
           if (checkedFolders.has(folder)) {
-            if (store.hygieneLastRun[folder] !== undefined) markHygieneChecked(store, bot.workDir, folder, store.hygieneLastRun[folder])
-            else if (bot.workDir !== folder) hygieneFolderAliases.set(bot.workDir, folder)
+            if (store.hygieneLastRun[folder] !== undefined) markHygieneChecked(store, rawDir, folder, store.hygieneLastRun[folder])
+            else if (rawDir !== folder) hygieneFolderAliases.set(rawDir, folder)
             continue
           }
           checkedFolders.add(folder)
           if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) {
-            if (bot.workDir !== folder) hygieneFolderAliases.set(bot.workDir, folder)
+            if (rawDir !== folder) hygieneFolderAliases.set(rawDir, folder)
             continue
           }
-          const lastHygiene = Math.max(store.hygieneLastRun[folder] ?? 0, store.hygieneLastRun[bot.workDir] ?? 0)
+          const lastHygiene = Math.max(store.hygieneLastRun[folder] ?? 0, store.hygieneLastRun[rawDir] ?? 0)
           if (now - lastHygiene < settings.agentsHygieneIntervalMs) {
-            markHygieneChecked(store, bot.workDir, folder, lastHygiene)
+            markHygieneChecked(store, rawDir, folder, lastHygiene)
             continue
           }
           try {
@@ -1230,17 +1266,17 @@ export function install(rt) {
             if (stopped) return made
             if (!active()) break
             if (fileState.status !== 'ok' || fileState.text.trim() === '') {
-              markHygieneChecked(store, bot.workDir, folder, now)
+              markHygieneChecked(store, rawDir, folder, now)
               continue
             }
             const current = fileState.text
             await rt.loadSecrets?.()
             if (stopped) return made
             if (!active()) break
-            if (rt.groupVaultUnavailable?.() === true) continue
+            if (rt.groupVaultUnavailable?.() === true) break
             if (scrubReference(current) !== current) {
               rt.warn('ds-bot: skipped AGENTS.md hygiene audit of %s because the file contains a saved or detected secret', folder)
-              markHygieneChecked(store, bot.workDir, folder, now)
+              markHygieneChecked(store, rawDir, folder, now)
               continue
             }
             const hygiene = await scanAgentsHygiene(folder, current, {
@@ -1251,7 +1287,7 @@ export function install(rt) {
             if (stopped) return made
             if (!active()) break
             if (!hygiene.needed) {
-              markHygieneChecked(store, bot.workDir, folder, now)
+              markHygieneChecked(store, rawDir, folder, now)
               continue
             }
             const instructions = await ownAgentsInstructions(bot)
@@ -1261,7 +1297,7 @@ export function install(rt) {
             if (stopped) return made
             if (!active()) break
             succeeded += 1
-            markHygieneChecked(store, bot.workDir, folder, now)
+            markHygieneChecked(store, rawDir, folder, now)
             if (proposal !== undefined && botStillActive(bot.id)) {
               store.proposals[proposal.id] = proposal
               rt.inboxChanged?.()
@@ -1274,7 +1310,7 @@ export function install(rt) {
             // Apply an interval-length cooldown for this folder so a failing hygiene LLM
             // review does not retry every retryMs (15m) forever via `hygieneDue`.
             const cooldown = Math.max(settings.retryMs, settings.intervalMs)
-            markHygieneChecked(store, bot.workDir, folder, now - settings.agentsHygieneIntervalMs + cooldown)
+            markHygieneChecked(store, rawDir, folder, now - settings.agentsHygieneIntervalMs + cooldown)
             rt.warn('ds-bot: the AGENTS.md hygiene audit of %s failed: %s', folder, error?.message ?? error)
             break
           }
