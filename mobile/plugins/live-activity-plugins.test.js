@@ -365,6 +365,7 @@ test('iOS Swift and Objective-C bridge files implement full Wire Contract A with
   for (const deadView of ['DsBotCompactTrailingView', 'DsBotMinimalView', 'DsBotExpandedCenterView', 'DsBotExpandedBottomView']) {
     assert.equal(widgetSwift.includes(deadView), false, `dead legacy widget view should be removed: ${deadView}`)
   }
+  assert.match(widgetSwift, /if hex\.count == 3 \{/, 'DsBotTone.parseHex should expand 3-digit shorthand hex used in avatar paints')
   assert.match(widgetPlist, /com\.apple\.widgetkit-extension/)
   assert.match(widgetPlist, /\$\(MARKETING_VERSION\)/)
   assert.match(widgetPlist, /\$\(CURRENT_PROJECT_VERSION\)/)

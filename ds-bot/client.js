@@ -3203,6 +3203,21 @@ var init_zh = __esm({
       "Write clipboard": "写入剪贴板",
       "Desktop state": "桌面状态",
       "Cursor position": "光标位置",
+      "Computer action": "电脑操作",
+      "Action schema": "操作说明",
+      "List actions": "操作列表",
+      "Permission status": "权限状态",
+      "App icons": "应用图标",
+      "Request permission": "请求权限",
+      "Open permission settings": "打开权限设置",
+      "Mouse button": "鼠标按键",
+      "Invoke": "触发操作",
+      "Run computer script": "运行电脑脚本",
+      "Used the computer": "操控电脑",
+      "1 screenshot": "1 张截图",
+      "{count} screenshots": "{count} 张截图",
+      "{count} failed": "{count} 项失败",
+      "Open computer panel": "打开电脑面板",
       "Fork subagent": "派生子 Agent",
       "List agents": "Agent 列表",
       "Wait for agent": "等待 Agent",
@@ -7697,6 +7712,21 @@ var init_ja = __esm({
       "Write clipboard": "クリップボードに書く",
       "Desktop state": "デスクトップ状態",
       "Cursor position": "カーソル位置",
+      "Computer action": "PC操作",
+      "Action schema": "アクション仕様",
+      "List actions": "アクション一覧",
+      "Permission status": "権限の状態",
+      "App icons": "アプリアイコン",
+      "Request permission": "権限をリクエスト",
+      "Open permission settings": "権限設定を開く",
+      "Mouse button": "マウスボタン",
+      "Invoke": "実行",
+      "Run computer script": "PCスクリプトを実行",
+      "Used the computer": "PCを操作",
+      "1 screenshot": "スクリーンショット 1枚",
+      "{count} screenshots": "スクリーンショット {count}枚",
+      "{count} failed": "{count}件失敗",
+      "Open computer panel": "PCパネルを開く",
       "Fork subagent": "サブエージェントを分岐",
       "List agents": "エージェント一覧",
       "Wait for agent": "エージェントを待機",
@@ -12411,6 +12441,21 @@ var init_ko = __esm({
       "Write clipboard": "클립보드 쓰기",
       "Desktop state": "데스크톱 상태",
       "Cursor position": "커서 위치",
+      "Computer action": "컴퓨터 작업",
+      "Action schema": "작업 스키마",
+      "List actions": "작업 목록",
+      "Permission status": "권한 상태",
+      "App icons": "앱 아이콘",
+      "Request permission": "권한 요청",
+      "Open permission settings": "권한 설정 열기",
+      "Mouse button": "마우스 버튼",
+      "Invoke": "호출",
+      "Run computer script": "컴퓨터 스크립트 실행",
+      "Used the computer": "컴퓨터 조작",
+      "1 screenshot": "스크린샷 1장",
+      "{count} screenshots": "스크린샷 {count}장",
+      "{count} failed": "{count}건 실패",
+      "Open computer panel": "컴퓨터 패널 열기",
       "Fork subagent": "서브에이전트 분기",
       "List agents": "에이전트 목록",
       "Wait for agent": "에이전트 대기",
@@ -17126,6 +17171,21 @@ var init_es = __esm({
       "Write clipboard": "Escribir portapapeles",
       "Desktop state": "Estado del escritorio",
       "Cursor position": "Posición del cursor",
+      "Computer action": "Acción en el equipo",
+      "Action schema": "Esquema de acción",
+      "List actions": "Listar acciones",
+      "Permission status": "Estado de permisos",
+      "App icons": "Iconos de aplicaciones",
+      "Request permission": "Solicitar permiso",
+      "Open permission settings": "Abrir ajustes de permisos",
+      "Mouse button": "Botón del ratón",
+      "Invoke": "Invocar",
+      "Run computer script": "Ejecutar script del equipo",
+      "Used the computer": "Usó el equipo",
+      "1 screenshot": "1 captura",
+      "{count} screenshots": "{count} capturas",
+      "{count} failed": "{count} con error",
+      "Open computer panel": "Abrir panel del equipo",
       "Fork subagent": "Bifurcar subagente",
       "List agents": "Listar agentes",
       "Wait for agent": "Esperar agente",
@@ -21797,6 +21857,21 @@ var init_fr = __esm({
       "Write clipboard": "Écrire dans le presse-papiers",
       "Desktop state": "État du bureau",
       "Cursor position": "Position du curseur",
+      "Computer action": "Action sur l’ordinateur",
+      "Action schema": "Schéma d’action",
+      "List actions": "Lister les actions",
+      "Permission status": "État des autorisations",
+      "App icons": "Icônes d’applications",
+      "Request permission": "Demander l’autorisation",
+      "Open permission settings": "Ouvrir les réglages d’autorisation",
+      "Mouse button": "Bouton de souris",
+      "Invoke": "Exécuter",
+      "Run computer script": "Exécuter un script sur l’ordinateur",
+      "Used the computer": "Ordinateur utilisé",
+      "1 screenshot": "1 capture",
+      "{count} screenshots": "{count} captures",
+      "{count} failed": "{count} échec(s)",
+      "Open computer panel": "Ouvrir le panneau Ordinateur",
       "Fork subagent": "Dupliquer le sous-agent",
       "List agents": "Lister les agents",
       "Wait for agent": "Attendre l’agent",
@@ -26511,6 +26586,21 @@ var init_de = __esm({
       "Write clipboard": "In Zwischenablage schreiben",
       "Desktop state": "Desktop-Status",
       "Cursor position": "Cursorposition",
+      "Computer action": "Computer-Aktion",
+      "Action schema": "Aktionsschema",
+      "List actions": "Aktionen auflisten",
+      "Permission status": "Berechtigungsstatus",
+      "App icons": "App-Symbole",
+      "Request permission": "Berechtigung anfordern",
+      "Open permission settings": "Berechtigungseinstellungen öffnen",
+      "Mouse button": "Maustaste",
+      "Invoke": "Ausführen",
+      "Run computer script": "Computer-Skript ausführen",
+      "Used the computer": "Computer verwendet",
+      "1 screenshot": "1 Screenshot",
+      "{count} screenshots": "{count} Screenshots",
+      "{count} failed": "{count} fehlgeschlagen",
+      "Open computer panel": "Computer-Panel öffnen",
       "Fork subagent": "Subagent abzweigen",
       "List agents": "Agenten auflisten",
       "Wait for agent": "Auf Agent warten",
@@ -28949,14 +29039,22 @@ function isHiddenTurn(roster, sessionId, turn) {
   return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
 }
 function toolArgs(root) {
-  if (typeof root.args?.text === "function") {
-    return { text: (key) => root.args.text(key) ?? void 0, value: (key) => typeof root.args.value === "function" ? root.args.value(key) : void 0 };
+  const args = root?.args;
+  if (typeof args?.text === "function") {
+    return {
+      text: (k) => args.text(k) ?? void 0,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => {
+        const v = args.value?.(k);
+        return v !== void 0 ? v : args.text(k) ?? void 0;
+      }
+    };
   }
   let parsed;
   const object = () => {
     if (parsed === void 0) {
       try {
-        parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? "");
+        parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? "");
       } catch {
         parsed = null;
       }
@@ -40948,6 +41046,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
     computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call2("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, outcome })),
     computerShot: (attachmentId) => call2("computer-shot", { attachmentId }),
+    computerTargetIcon: (kind, target) => call2("computer-target-icon", { kind, target }),
     computerUserActive: (idleSeconds) => call2("computer-user-active", { idleSeconds }),
     stopMemberWork: (roomId, botId) => after(call2("stop-member-work", { roomId, botId })),
     stopRoomWork: (roomId) => after(call2("stop-room-work", { roomId })),
@@ -46829,6 +46928,33 @@ var MemoryIcon = lineIcon(["M5.5 3.5h8A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1
 var TerminalIcon = lineIcon(["M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4z", "M6.5 8l2.5 2.5L6.5 13", "M11 13h3.5"]);
 var FolderIcon = lineIcon(["M3 6A1.5 1.5 0 0 1 4.5 4.5h3.2l1.8 2h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"]);
 var MonitorIcon = lineIcon(["M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z", "M8 17.5h4", "M10 14.5v3"]);
+function ComputerUseIcon() {
+  return (0, import_react3.createElement)(
+    "svg",
+    { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", "aria-hidden": true },
+    (0, import_react3.createElement)("path", {
+      d: "M9 14.5H4A1.5 1.5 0 0 1 2.5 13V5.5A1.5 1.5 0 0 1 4 4h12a1.5 1.5 0 0 1 1.5 1.5V9",
+      stroke: "currentColor",
+      strokeWidth: 1.5,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    (0, import_react3.createElement)("path", {
+      d: "M6.5 17h3.5M8.25 14.5V17",
+      stroke: "currentColor",
+      strokeWidth: 1.5,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    (0, import_react3.createElement)("path", {
+      d: "M12.2 10.2l5.6 3.2-2.45.65-1.1 2.35-2.05-6.2z",
+      fill: "currentColor",
+      stroke: "currentColor",
+      strokeWidth: 0.75,
+      strokeLinejoin: "round"
+    })
+  );
+}
 var SideIcon = lineIcon(["M4.5 4h11A1.5 1.5 0 0 1 17 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9L5.5 16v-3h-1A1.5 1.5 0 0 1 3 11.5v-6A1.5 1.5 0 0 1 4.5 4z", "M6.5 7h7", "M6.5 10h4.5"]);
 var GoalIcon = lineIcon(["M15.1 8.8A6.5 6.5 0 1 1 11.2 4.9", "M9 8a3 3 0 1 0 0 6 3 3 0 1 0 0-6", "M9 11l7.5-7.5", "M14.6 2.8v2.6h2.6"]);
 var ChatsIcon = lineIcon(["M3.5 5.5A1.5 1.5 0 0 1 5 4h7a1.5 1.5 0 0 1 1.5 1.5V10A1.5 1.5 0 0 1 12 11.5H8L5 14v-2.5A1.5 1.5 0 0 1 3.5 10z", "M13.5 7.5H15A1.5 1.5 0 0 1 16.5 9v4.5A1.5 1.5 0 0 1 15 15v2l-2.5-2h-3A1.5 1.5 0 0 1 8 13.5V13"]);
@@ -52389,7 +52515,8 @@ function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCa
     );
   }
   if (closed === void 0) return (0, import_react22.createElement)(CellEmpty, { className: "bt-q-gone" });
-  const asked = { question: arg("question") ?? "", detail: arg("detail"), options: argValue("options") ?? [], multiSelect: argValue("multiSelect") === true };
+  const rawOptions = argValue("options");
+  const asked = { question: arg("question") ?? "", detail: arg("detail"), options: Array.isArray(rawOptions) ? rawOptions : [], multiSelect: argValue("multiSelect") === true };
   return (0, import_react22.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react22.createElement)(SettledQuestion, { question: asked, closed }));
 }
 function QuestionTail({ ctx }) {
@@ -53153,7 +53280,7 @@ function ComputerView({ bot, actions, hooks }) {
       [...entry.steps].reverse().map((step, index) => (0, import_react25.createElement)(
         "div",
         { key: index, className: "bt-cview-step", "data-ok": step.ok === false ? "no" : void 0 },
-        (0, import_react25.createElement)("span", { className: "bt-cview-step-what" }, [step.app, step.action].filter(Boolean).join(" · ")),
+        (0, import_react25.createElement)("span", { className: "bt-cview-step-what" }, [step.app, step.action ? actionName(step.action) : ""].filter(Boolean).join(" · ")),
         step.ok === false ? (0, import_react25.createElement)("span", { className: "bt-cview-step-err", title: step.error }, t("failed")) : null
       ))
     ) : null
@@ -53182,25 +53309,358 @@ function PendingAppAccess({ ask, actions, inline, readOnly = false }) {
     onPointerDownCapture: keep
   });
 }
-var ACTION_NAMES = { click: "Click", doubleClick: "Double click", rightClick: "Right click", drag: "Drag", mouseMove: "Move mouse", toggleMouse: "Mouse button", typeText: "Type", pressKey: "Key", sendKeyEvent: "Key event", hotkey: "Hotkey", scroll: "Scroll", screenshot: "Screenshot", getScreenSize: "Screen size", getCapabilities: "Capabilities", getActionSchema: "Action schema", listApps: "List apps", listWindows: "List windows", getState: "State", getAccessibilityTree: "Accessibility tree", launchApp: "Launch", killApp: "Kill", bringToFront: "Bring to front", invokeMenu: "Menu", setValue: "Set value", getWindowState: "Window state", verifyState: "Verify state", cua_run_code: "Run computer script" };
-var actionName = (method) => {
-  const known = ACTION_NAMES[method];
-  if (known !== void 0) return known;
-  const words = String(method ?? "").replace(/^cua_driver_native__/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim();
-  return words === "" ? "Computer" : words[0].toUpperCase() + words.slice(1);
+var ACTION_NAMES = {
+  click: "Click",
+  doubleClick: "Double click",
+  double_click: "Double click",
+  rightClick: "Right click",
+  right_click: "Right click",
+  drag: "Drag",
+  mouseMove: "Move pointer",
+  toggleMouse: "Mouse button",
+  typeText: "Type text",
+  type_text: "Type text",
+  paste: "Paste",
+  pressKey: "Press key",
+  press_key: "Press key",
+  sendKeyEvent: "Press key",
+  hotkey: "Hotkey",
+  scroll: "Scroll",
+  screenshot: "Screenshot",
+  getScreenSize: "Screen size",
+  get_screen_size: "Screen size",
+  getCapabilities: "Capabilities",
+  getActionSchema: "Action schema",
+  listApps: "List apps",
+  list_apps: "List apps",
+  findApps: "Find apps",
+  getApp: "Select app",
+  listWindows: "List windows",
+  list_windows: "List windows",
+  getState: "Read state",
+  listActions: "List actions",
+  permissionStatus: "Permission status",
+  applicationIcons: "App icons",
+  requestPermission: "Request permission",
+  openPermissionSettings: "Open permission settings",
+  getAccessibilityTree: "Accessibility tree",
+  get_accessibility_tree: "Accessibility tree",
+  launchApp: "Launch app",
+  launch_app: "Launch app",
+  killApp: "Close app",
+  kill_app: "Close app",
+  bringToFront: "Focus app",
+  activate: "Focus app",
+  hover: "Hover",
+  invokeMenu: "Invoke menu",
+  invoke_menu: "Invoke menu",
+  invoke: "Invoke",
+  performAction: "Action",
+  performSecondaryAction: "Secondary action",
+  setValue: "Set value",
+  set_value: "Set value",
+  selectText: "Select text",
+  show: "Show window",
+  getWindowState: "Window state",
+  get_window_state: "Window state",
+  verifyState: "Verify state",
+  verify_state: "Verify state",
+  clipboard_read: "Read clipboard",
+  clipboard_write: "Write clipboard",
+  get_desktop_state: "Desktop state",
+  get_cursor_position: "Cursor position",
+  zoom: "Zoom",
+  cua_run_code: "Run computer script",
+  runCode: "Run computer script"
 };
-function ComputerCallRow({ sessionId, call: call2, roster, actions, hooks }) {
-  const { value: argValue } = toolArgs(call2);
-  const method = argValue("method") ?? String(call2?.name ?? "").replace(/^cua_driver_native__/, "");
-  const stepApp = hooks?.useComputer?.((map) => (map.bots?.[roster.byId[sessionId]?.id]?.steps ?? []).find((step) => step.callId === call2?.callId)?.app);
-  const selector = argValue("params")?.selector;
-  const app = stepApp ?? (method === "getApp" && typeof selector === "string" && selector !== "" ? selector : void 0);
-  const shot = (call2?.content ?? []).find((block) => (block?.type === "image" || block?.type === "file") && block.attachment !== void 0)?.attachment;
+var actionName = (method) => {
+  const raw = String(method ?? "").replace(/^cua_driver_native__/, "").trim();
+  if (raw === "" || raw === "cua") return t("Computer action");
+  if (Object.hasOwn(ACTION_NAMES, raw)) return t(ACTION_NAMES[raw]);
+  const words = raw.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim();
+  return words === "" ? t("Computer action") : words[0].toUpperCase() + words.slice(1);
+};
+var compactStepText = (text, max = 36) => {
+  const oneLine = String(text ?? "").replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+};
+var readCuaParams = (arg, argValue) => {
+  const raw = argValue("params");
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  const text = typeof raw === "string" ? raw : arg("params");
+  if (typeof text === "string" && text.trim() !== "") {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+    }
+  }
+  const top = {};
+  let found = false;
+  for (const key of ["app", "appName", "app_name", "selector", "name", "url", "href", "uri", "site", "domain", "text", "value", "keys", "key", "element", "menuPath", "x", "y", "direction", "query"]) {
+    const val = argValue(key);
+    if (val !== void 0) {
+      top[key] = val;
+      found = true;
+    }
+  }
+  return found ? top : null;
+};
+var parseWebTarget = (raw, allowBareDomain = false) => {
+  if (typeof raw !== "string") return null;
+  const trimmed2 = raw.trim();
+  if (trimmed2 === "" || trimmed2.length > 2048) return null;
+  let candidate = null;
+  if (/^https?:\/\//i.test(trimmed2)) {
+    candidate = trimmed2;
+  } else if (allowBareDomain && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/:?#].*)?$/i.test(trimmed2)) {
+    candidate = `https://${trimmed2}`;
+  }
+  if (!candidate) return null;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.replace(/^www\./i, "");
+    if (!host || !host.includes(".")) return null;
+    return { origin: parsed.origin, host };
+  } catch {
+    return null;
+  }
+};
+var SITE_RESULT_METHODS = /* @__PURE__ */ new Set(["getState", "getWindowState", "get_window_state", "openUrl", "navigate", "getApp", "launchApp", "launch_app", "activate", "bringToFront"]);
+var extractCallSite = (method, params, call2) => {
+  if (params) {
+    for (const key of ["url", "href", "uri", "origin"]) {
+      const hit = parseWebTarget(params[key], false);
+      if (hit) return hit;
+    }
+    for (const key of ["site", "domain"]) {
+      const hit = parseWebTarget(params[key], true);
+      if (hit) return hit;
+    }
+  }
+  if (!SITE_RESULT_METHODS.has(method)) return null;
+  const rawResult = contentText(call2?.content).trim();
+  if (rawResult.startsWith("{") && rawResult.length <= 16384) {
+    try {
+      const parsed = JSON.parse(rawResult);
+      if (parsed && typeof parsed === "object") {
+        const hit = parseWebTarget(parsed.url, false) ?? parseWebTarget(parsed.pageUrl, false) ?? parseWebTarget(parsed.window?.url, false) ?? parseWebTarget(parsed.tab?.url, false);
+        if (hit) return hit;
+      }
+    } catch {
+    }
+  }
+  return null;
+};
+var joinStringItems = (list, sep) => {
+  if (!Array.isArray(list)) return "";
+  const parts = list.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim());
+  return parts.length > 0 ? compactStepText(parts.join(sep)) : "";
+};
+var stepDetail = (method, params, app) => {
+  if (!params) return "";
+  const keysText = joinStringItems(params.keys, "+");
+  if (keysText) return keysText;
+  if (typeof params.key === "string" && params.key.trim() !== "") return compactStepText(params.key);
+  if (typeof params.element === "string" && params.element.trim() !== "") return compactStepText(params.element);
+  if (typeof params.menuPath === "string" && params.menuPath.trim() !== "") return compactStepText(params.menuPath);
+  const menuText = joinStringItems(params.menuPath, " › ");
+  if (menuText) return menuText;
+  if (Number.isFinite(params.x) && Number.isFinite(params.y)) return `(${Math.round(params.x)}, ${Math.round(params.y)})`;
+  if (typeof params.direction === "string" && params.direction.trim() !== "") return compactStepText(params.direction);
+  if (method === "findApps") {
+    const query = params.query ?? params.selector ?? params.name;
+    if (typeof query === "string" && query.trim() !== "" && query.trim() !== app) return compactStepText(query);
+  }
+  return "";
+};
+var stepErrorSummary = (call2) => {
+  const err = call2?.error;
+  const structured = [
+    typeof err?.code === "string" && err.code.trim() !== "" ? err.code.trim() : "",
+    typeof err?.reason === "string" && err.reason.trim() !== "" ? err.reason.trim() : ""
+  ].filter(Boolean).join(" · ");
+  const msg = typeof err?.message === "string" && err.message.trim() !== "" ? err.message : structured || contentText(call2?.content);
+  const first = (String(msg ?? "").split(/\r?\n/).find((line) => line.trim() !== "") ?? "").replace(/^Error:\s*/i, "").trim();
+  return first ? compactStepText(first, 140) : "";
+};
+var describeComputerCall = (call2, stepMap) => {
+  const { text: arg, value: argValue } = toolArgs(call2);
+  const rawName = String(toolName(call2 ?? {}) ?? "");
+  const method = arg("method") ?? (rawName === "cua" ? "" : rawName.replace(/^cua_driver_native__/, ""));
+  const params = readCuaParams(arg, argValue);
+  const stepApp = call2?.callId ? stepMap.get(call2.callId) : void 0;
+  const paramApp = (typeof params?.app === "string" && params.app.trim() !== "" ? params.app.trim() : void 0) ?? (typeof params?.appName === "string" && params.appName.trim() !== "" ? params.appName.trim() : void 0) ?? (typeof params?.app_name === "string" && params.app_name.trim() !== "" ? params.app_name.trim() : void 0) ?? ((method === "getApp" || method === "launchApp" || method === "launch_app" || method === "killApp" || method === "kill_app") && typeof (params?.selector ?? params?.name) === "string" && String(params.selector ?? params.name).trim() !== "" ? String(params.selector ?? params.name).trim() : void 0);
+  const app = stepApp ?? paramApp;
+  const action = actionName(method);
+  const detail = stepDetail(method, params, app);
+  const settled = call2?.kind === "tool-result" || call2?.phase === "result";
+  const failed = settled && call2?.isError === true;
+  const site = settled && !failed ? extractCallSite(method, params, call2) : null;
+  const errorHint = failed ? stepErrorSummary(call2) : "";
+  const shots = (call2?.content ?? []).filter((block) => (block?.type === "image" || block?.type === "file") && block.attachment?.attachmentId !== void 0).map((block) => block.attachment);
+  return {
+    app,
+    site,
+    action,
+    detail,
+    collapsedSummary: [app ?? site?.host, action].filter(Boolean).join(" · "),
+    summary: [app ?? site?.host, action, detail].filter(Boolean).join(" · "),
+    running: !settled,
+    failed,
+    errorHint,
+    shots
+  };
+};
+var TARGET_ICON_CACHE = /* @__PURE__ */ new Map();
+var TARGET_ICON_FLIGHT = /* @__PURE__ */ new Map();
+var TARGET_ICON_CACHE_MAX = 128;
+var TARGET_ICON_NEG_TTL_MS = 3e4;
+var readCachedTargetIcon = (key) => {
+  if (!key || !TARGET_ICON_CACHE.has(key)) return void 0;
+  const entry = TARGET_ICON_CACHE.get(key);
+  if (entry.expiresAt !== 0 && Date.now() >= entry.expiresAt) {
+    TARGET_ICON_CACHE.delete(key);
+    return void 0;
+  }
+  return entry.url;
+};
+var cacheTargetIcon = (key, dataUrl) => {
+  if (TARGET_ICON_CACHE.has(key)) TARGET_ICON_CACHE.delete(key);
+  TARGET_ICON_CACHE.set(key, {
+    url: dataUrl,
+    expiresAt: dataUrl === null ? Date.now() + TARGET_ICON_NEG_TTL_MS : 0
+  });
+  if (TARGET_ICON_CACHE.size > TARGET_ICON_CACHE_MAX) {
+    const oldest = TARGET_ICON_CACHE.keys().next().value;
+    if (oldest !== void 0) TARGET_ICON_CACHE.delete(oldest);
+  }
+};
+function useTargetIcon(kind, target, actions, hooks, allowRemote = true) {
+  const liveFavicon = hooks?.useBrowserPages?.((map) => {
+    if (kind !== "site" || !target || !map || typeof map !== "object") return null;
+    for (const page of Object.values(map)) {
+      if (typeof page?.favicon === "string" && page.favicon.startsWith("data:") && typeof page?.url === "string") {
+        try {
+          if (new URL(page.url).origin === target) return page.favicon;
+        } catch {
+        }
+      }
+    }
+    return null;
+  }) ?? null;
+  const key = kind && target ? `${kind}:${target.toLowerCase()}` : "";
+  const cached = readCachedTargetIcon(key);
+  const [loaded, setLoaded] = (0, import_react25.useState)(() => ({ key, url: liveFavicon ?? (cached !== void 0 ? cached : null) }));
+  const [failedSrc, setFailedSrc] = (0, import_react25.useState)(null);
+  const fetchIconRef = (0, import_react25.useRef)(actions?.computerTargetIcon);
+  fetchIconRef.current = actions?.computerTargetIcon;
+  (0, import_react25.useEffect)(() => {
+    const update = (nextKey, nextUrl) => {
+      setLoaded((prev) => prev.key === nextKey && prev.url === nextUrl ? prev : { key: nextKey, url: nextUrl });
+    };
+    if (liveFavicon) {
+      update(key, liveFavicon);
+      return void 0;
+    }
+    if (!key) {
+      update("", null);
+      return void 0;
+    }
+    const hit = readCachedTargetIcon(key);
+    if (hit !== void 0) {
+      update(key, hit);
+      return void 0;
+    }
+    if (kind === "site" && !allowRemote) {
+      update(key, null);
+      return void 0;
+    }
+    const fetchIcon = fetchIconRef.current;
+    if (typeof fetchIcon !== "function") {
+      update(key, null);
+      return void 0;
+    }
+    let active = true;
+    let pending = TARGET_ICON_FLIGHT.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => fetchIcon(kind, target)).then((res) => typeof res?.dataUrl === "string" && res.dataUrl.startsWith("data:image/") ? res.dataUrl : null, () => null).then((url) => {
+        cacheTargetIcon(key, url);
+        return url;
+      }).finally(() => {
+        TARGET_ICON_FLIGHT.delete(key);
+      });
+      TARGET_ICON_FLIGHT.set(key, pending);
+    }
+    void pending.then((url) => {
+      if (active) update(key, url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [key, kind, target, liveFavicon, allowRemote]);
+  const asyncUrl = loaded.key === key ? loaded.url : null;
+  const src = liveFavicon ?? (cached !== void 0 ? cached : asyncUrl);
+  if (!src || failedSrc === src) return { src: null, onError: null };
+  return { src, onError: () => setFailedSrc(src) };
+}
+function ComputerHeadMarks({ targets, actions, hooks, allowRemoteSite = false }) {
+  const first = targets[0] ?? null;
+  const second = targets[1] ?? null;
+  const third = targets[2] ?? null;
+  const icon0 = useTargetIcon(first?.kind ?? "", first?.target ?? "", actions, hooks, first?.kind === "site" ? allowRemoteSite : true);
+  const icon1 = useTargetIcon(second?.kind ?? "", second?.target ?? "", actions, hooks, second?.kind === "site" ? allowRemoteSite : true);
+  const icon22 = useTargetIcon(third?.kind ?? "", third?.target ?? "", actions, hooks, third?.kind === "site" ? allowRemoteSite : true);
+  const resolved = [];
+  for (const [entry, icon4] of [[first, icon0], [second, icon1], [third, icon22]]) {
+    if (!entry) continue;
+    if (icon4.src) {
+      resolved.push({ key: `${entry.kind}:${entry.target}`, kind: entry.kind, src: icon4.src, onError: icon4.onError });
+    } else if (entry.kind === "site") {
+      resolved.push({ key: `${entry.kind}:${entry.target}`, kind: "site", src: null, onError: null });
+    }
+  }
+  return (0, import_react25.createElement)(
+    "span",
+    { className: "bt-crun-lead", "aria-hidden": true },
+    (0, import_react25.createElement)("span", { className: "bt-crun-logo" }, (0, import_react25.createElement)(ComputerUseIcon)),
+    resolved.length > 0 ? (0, import_react25.createElement)("span", { className: "bt-crun-lead-div" }) : null,
+    resolved.length > 0 ? (0, import_react25.createElement)(
+      "span",
+      { className: "bt-crun-marks" },
+      resolved.map((item) => (0, import_react25.createElement)(
+        "span",
+        { key: item.key, className: item.src ? "bt-crun-mark" : "bt-crun-mark bt-crun-mark-globe" },
+        item.src ? (0, import_react25.createElement)("img", { src: item.src, alt: "", onError: item.onError }) : (0, import_react25.createElement)(GlobeIcon)
+      ))
+    ) : null
+  );
+}
+function StepAppBadge({ name, actions, hooks }) {
+  const icon4 = useTargetIcon("app", name, actions, hooks);
+  return (0, import_react25.createElement)(
+    "span",
+    { className: "bt-crun-step-app" },
+    icon4.src ? (0, import_react25.createElement)("img", { className: "bt-crun-step-ico", src: icon4.src, alt: "", "aria-hidden": true, onError: icon4.onError }) : null,
+    name
+  );
+}
+function StepSiteBadge({ site, actions, hooks }) {
+  const icon4 = useTargetIcon("site", site.origin, actions, hooks);
+  return (0, import_react25.createElement)(
+    "span",
+    { className: "bt-crun-step-site", title: site.origin },
+    icon4.src ? (0, import_react25.createElement)("img", { className: "bt-crun-step-ico", src: icon4.src, alt: "", "aria-hidden": true, onError: icon4.onError }) : (0, import_react25.createElement)("span", { className: "bt-crun-step-globe", "aria-hidden": true }, (0, import_react25.createElement)(GlobeIcon)),
+    site.host
+  );
+}
+function ComputerShotThumb({ shot, alt, actions }) {
   const [url, setUrl] = (0, import_react25.useState)(null);
-  const [open, setOpen] = (0, import_react25.useState)(false);
+  const [zoomed, setZoomed] = (0, import_react25.useState)(false);
   (0, import_react25.useEffect)(() => {
     const id = shot?.attachmentId;
-    if (id === void 0 || !actions.computerShot) {
+    if (id === void 0 || !actions?.computerShot) {
       setUrl(null);
       return void 0;
     }
@@ -53212,17 +53672,156 @@ function ComputerCallRow({ sessionId, call: call2, roster, actions, hooks }) {
     return () => {
       current2 = false;
     };
-  }, [shot?.attachmentId]);
+  }, [shot?.attachmentId, actions?.computerShot]);
+  if (url === null) return null;
+  return (0, import_react25.createElement)("button", {
+    type: "button",
+    className: zoomed ? "bt-cstep-shot bt-cstep-shot-open" : "bt-cstep-shot",
+    onClick: () => setZoomed((value) => !value),
+    title: alt || void 0
+  }, (0, import_react25.createElement)("img", { src: url, alt: alt || t("Screenshot") }));
+}
+function ComputerRunRow({ sessionId, calls, roster, actions, hooks, defaultOpen = false, forceRunning = false }) {
+  const list = Array.isArray(calls) ? calls.filter(Boolean) : [];
+  const bot = roster?.byId?.[sessionId];
+  const liveSteps = hooks?.useComputer?.((map) => map.bots?.[bot?.id]?.steps);
+  const [open, setOpen] = (0, import_react25.useState)(Boolean(defaultOpen));
+  if (list.length === 0) return null;
+  const stepMap = /* @__PURE__ */ new Map();
+  if (Array.isArray(liveSteps)) {
+    for (const step of liveSteps) {
+      if (step?.callId && step.app) stepMap.set(step.callId, step.app);
+    }
+  }
+  const items = list.map((call2, index) => ({ key: call2.callId ?? index, ...describeComputerCall(call2, stepMap) }));
+  const running = Boolean(forceRunning) || items.some((item) => item.running);
+  const failedCount = items.filter((item) => item.failed).length;
+  const seenShotIds = /* @__PURE__ */ new Set();
+  const shots = [];
+  for (const item of items) {
+    for (const shot of item.shots) {
+      if (seenShotIds.has(shot.attachmentId)) continue;
+      seenShotIds.add(shot.attachmentId);
+      shots.push({ shot, app: item.app, action: item.action });
+    }
+  }
+  const appCounts = /* @__PURE__ */ new Map();
+  const siteCounts = /* @__PURE__ */ new Map();
+  const siteByOrigin = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    if (item.app) appCounts.set(item.app, (appCounts.get(item.app) ?? 0) + 1);
+    if (item.site) {
+      siteCounts.set(item.site.origin, (siteCounts.get(item.site.origin) ?? 0) + 1);
+      if (!siteByOrigin.has(item.site.origin)) siteByOrigin.set(item.site.origin, item.site);
+    }
+  }
+  const rankedApps = [...appCounts.entries()].sort((a, b2) => b2[1] - a[1]).map(([name]) => name);
+  const rankedSites = [...siteCounts.entries()].sort((a, b2) => b2[1] - a[1]).map(([origin]) => siteByOrigin.get(origin));
+  const primaryApp = rankedApps[0] ?? "";
+  const primarySite = rankedSites[0] ?? null;
+  const headTargets = [];
+  if (primaryApp) headTargets.push({ kind: "app", target: primaryApp });
+  if (primarySite) headTargets.push({ kind: "site", target: primarySite.origin });
+  for (const name of rankedApps.slice(1)) {
+    if (headTargets.length >= 3) break;
+    headTargets.push({ kind: "app", target: name });
+  }
+  for (const site of rankedSites.slice(1)) {
+    if (headTargets.length >= 3) break;
+    headTargets.push({ kind: "site", target: site.origin });
+  }
+  const single = items.length === 1 ? items[0] : null;
+  const primarySubject = primarySite ? primarySite.host : primaryApp;
+  const pillLabel = running ? primarySubject ? `${primarySubject} · ${t("Using the computer")}` : t("Using the computer") : single ? single.collapsedSummary || t("Used the computer") : primarySubject || t("Used the computer");
+  const pillCount = items.length > 1 ? t("{count} steps", { count: items.length }) : "";
+  const shotBadge = shots.length > 0 ? shots.length === 1 ? t("1 screenshot") : t("{count} screenshots", { count: shots.length }) : "";
+  const failBadge = failedCount > 0 ? single ? t("failed") : t("{count} failed", { count: failedCount }) : "";
+  const canOpenComputer = Boolean(bot) && roster?.computer?.enabled === true && typeof actions?.showDetails === "function";
+  const summaryTitle = [pillLabel, pillCount, shotBadge, failBadge].filter(Boolean).join(" · ");
   return (0, import_react25.createElement)(
-    "div",
-    { className: "bt-cstep" },
-    (0, import_react25.createElement)("span", { className: "bt-cstep-label" }, app !== void 0 ? `${app} · ${actionName(method)}` : actionName(method)),
-    url !== null ? (0, import_react25.createElement)(
-      "button",
-      { type: "button", className: open ? "bt-cstep-shot bt-cstep-shot-open" : "bt-cstep-shot", onClick: () => setOpen((value) => !value) },
-      (0, import_react25.createElement)("img", { src: url, alt: actionName(method) })
+    "details",
+    {
+      className: "bt-crun",
+      open,
+      "data-open": open ? "" : void 0,
+      "data-error": failedCount > 0 ? "true" : void 0,
+      "data-running": running ? "true" : void 0,
+      onToggle: (event) => setOpen(event.currentTarget.open)
+    },
+    (0, import_react25.createElement)(
+      "summary",
+      { className: "bt-crun-head", title: single?.errorHint || summaryTitle },
+      (0, import_react25.createElement)(ComputerHeadMarks, { targets: headTargets, actions, hooks, allowRemoteSite: open }),
+      (0, import_react25.createElement)("span", { className: "bt-crun-label" }, pillLabel),
+      pillCount !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-sep", "aria-hidden": true }, "·") : null,
+      pillCount !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-meta" }, pillCount) : null,
+      shotBadge !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-sep", "aria-hidden": true }, "·") : null,
+      shotBadge !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-meta" }, shotBadge) : null,
+      failedCount > 0 ? (0, import_react25.createElement)("span", { className: "bt-crun-warn-dot", "aria-label": failBadge, title: failBadge }) : null,
+      (0, import_react25.createElement)("span", { className: "bt-crun-chev", "aria-hidden": true }, (0, import_react25.createElement)(ChevronDownIcon))
+    ),
+    open ? (0, import_react25.createElement)(
+      "div",
+      { className: "bt-crun-body", role: "region", "aria-label": summaryTitle },
+      (0, import_react25.createElement)(
+        "div",
+        { className: "bt-crun-timeline" },
+        items.map((item, idx) => {
+          const prevApp = idx > 0 ? items[idx - 1].app : void 0;
+          const showApp = Boolean(item.app) && item.app !== prevApp;
+          const prevOrigin = idx > 0 ? items[idx - 1].site?.origin : void 0;
+          const showSite = Boolean(item.site) && item.site.origin !== prevOrigin;
+          return (0, import_react25.createElement)(
+            "div",
+            {
+              key: item.key,
+              className: "bt-crun-step",
+              "data-bt-call-id": typeof item.key === "string" ? item.key : void 0,
+              "data-state": item.failed ? "error" : item.running ? "running" : "done",
+              title: item.errorHint || item.summary || void 0
+            },
+            (0, import_react25.createElement)("span", { className: "bt-crun-rail", "aria-hidden": true }, (0, import_react25.createElement)("span", { className: "bt-crun-dot" })),
+            (0, import_react25.createElement)(
+              "div",
+              { className: "bt-crun-step-body" },
+              (0, import_react25.createElement)(
+                "div",
+                { className: "bt-crun-step-line" },
+                showApp ? (0, import_react25.createElement)(StepAppBadge, { name: item.app, actions, hooks }) : null,
+                showSite ? (0, import_react25.createElement)(StepSiteBadge, { site: item.site, actions, hooks }) : null,
+                (0, import_react25.createElement)("span", { className: "bt-crun-step-act" }, item.action),
+                item.detail ? (0, import_react25.createElement)("span", { className: "bt-crun-step-detail" }, item.detail) : null,
+                item.failed ? (0, import_react25.createElement)("span", { className: "bt-cstep-err" }, t("failed")) : null
+              ),
+              item.failed && item.errorHint ? (0, import_react25.createElement)("div", { className: "bt-cstep-err-detail" }, compactStepText(item.errorHint, 100)) : null
+            )
+          );
+        })
+      ),
+      shots.length > 0 ? (0, import_react25.createElement)(
+        "div",
+        { className: "bt-crun-shots" },
+        shots.map((item) => (0, import_react25.createElement)(ComputerShotThumb, {
+          key: item.shot.attachmentId,
+          shot: item.shot,
+          alt: [item.app, item.action].filter(Boolean).join(" · "),
+          actions
+        }))
+      ) : null,
+      canOpenComputer ? (0, import_react25.createElement)(
+        "div",
+        { className: "bt-crun-foot" },
+        (0, import_react25.createElement)("button", {
+          type: "button",
+          className: "bt-crun-open",
+          onClick: () => actions.showDetails(sessionId, "computer")
+        }, t("Open computer panel"))
+      ) : null
     ) : null
   );
+}
+function ComputerCallRow({ sessionId, call: call2, calls, roster, actions, hooks, defaultOpen = false, forceRunning = false }) {
+  return ComputerRunRow({ sessionId, calls: calls ?? (call2 ? [call2] : []), roster, actions, hooks, defaultOpen, forceRunning });
 }
 function AppAccessCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId];
@@ -53428,11 +54027,62 @@ var COMPUTER_CSS = `
 .bt-cuse-go{background:var(--bt-accent-soft);color:var(--bt-accent);border-color:var(--bt-accent-soft)}
 .bt-cuse-stop{background:var(--bt-danger-soft);color:var(--bt-danger);border-color:var(--bt-danger-soft)}
 .bt-cuse-all{margin-left:auto;height:28px;font-size:12px}
-.bt-cstep{display:flex;align-items:center;gap:10px;padding:3px 0;color:var(--bt-ink-2);font-size:12.5px}
-.bt-cstep-shot{flex:none;border:1px solid var(--bt-line);border-radius:8px;padding:0;background:none;cursor:zoom-in;overflow:hidden;max-height:40px}
-.bt-cstep-shot img{display:block;max-height:40px;max-width:72px;object-fit:cover}
-.bt-cstep-shot-open{max-height:none;cursor:zoom-out}
-.bt-cstep-shot-open img{max-height:280px;max-width:480px}
+.bt-crun{width:fit-content;max-width:min(520px,calc(var(--bt-msg-w) * 100%));margin:2px 0 4px;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);transition:background-color .14s ease,box-shadow .14s ease}
+body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 100%))}
+.bt-crun:not([open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-crun[open]{width:min(460px,100%);background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent)}
+.bt-crun-head{list-style:none;display:flex;align-items:center;gap:6px;min-height:28px;padding:4px 10px;border-radius:12px;cursor:pointer;color:var(--bt-ink-2);font-size:12px;line-height:16px;user-select:none;box-sizing:border-box}
+.bt-crun-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-crun-head::-webkit-details-marker{display:none}
+.bt-crun-lead{flex:none;display:inline-flex;align-items:center;gap:5px}
+.bt-crun-logo{flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;color:var(--bt-ink-2);opacity:.86}
+.bt-crun-logo svg{width:15px;height:15px}
+.bt-crun-lead-div{flex:none;width:1px;height:11px;background:var(--bt-line-2)}
+.bt-crun-marks{flex:none;display:inline-flex;align-items:center;gap:3px}
+.bt-crun-mark{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;overflow:hidden}
+.bt-crun-mark img{display:block;width:100%;height:100%;object-fit:contain}
+.bt-crun-mark-globe{color:var(--bt-ink-3)}
+.bt-crun-mark-globe svg{width:13px;height:13px}
+.bt-crun[data-running=true] .bt-crun-logo{color:var(--bt-accent);opacity:1}
+.bt-crun-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink-2)}
+.bt-crun-sep{flex:none;color:var(--bt-ink-3);opacity:.65}
+.bt-crun-meta{flex:none;color:var(--bt-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.bt-crun-warn-dot{flex:none;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-danger);opacity:.85}
+.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform .14s ease,color .14s ease}
+.bt-crun-chev svg{width:12px;height:12px}
+.bt-crun[open] .bt-crun-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-crun-body{border-top:.5px solid var(--bt-line);padding:8px 12px 10px;max-height:360px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.bt-crun-timeline{display:flex;flex-direction:column}
+.bt-crun-step{display:flex;align-items:stretch;gap:8px;min-width:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-crun-rail{position:relative;flex:none;width:10px;display:flex;justify-content:center}
+.bt-crun-rail::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-.5px);background:var(--bt-line)}
+.bt-crun-step:first-child .bt-crun-rail::before{top:11px}
+.bt-crun-step:last-child .bt-crun-rail::before{bottom:calc(100% - 11px)}
+.bt-crun-step:only-child .bt-crun-rail::before{display:none}
+.bt-crun-dot{position:relative;margin-top:8px;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.7;flex:none}
+.bt-crun-step[data-state=error] .bt-crun-dot{background:var(--bt-danger);opacity:1}
+.bt-crun-step[data-state=running] .bt-crun-dot{background:var(--bt-accent);opacity:1}
+.bt-crun-step-body{flex:1 1 auto;min-width:0;padding:2px 0 6px}
+.bt-crun-step:last-child .bt-crun-step-body{padding-bottom:2px}
+.bt-crun-step-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.bt-crun-step-app,.bt-crun-step-site{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:500;padding:1px 6px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-ink-2)}
+.bt-crun-step-site{color:var(--bt-ink-2)}
+.bt-crun-step-ico{flex:none;display:block;width:13px;height:13px;border-radius:4px;object-fit:contain}
+.bt-crun-step-globe{flex:none;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3)}
+.bt-crun-step-globe svg{width:12px;height:12px}
+.bt-crun-step-act{flex:none;color:var(--bt-ink)}
+.bt-crun-step-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-cstep-err{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:0 5px;border-radius:4px;background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-cstep-err-detail{margin-top:2px;font-size:11px;line-height:15px;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-crun-shots{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;padding-left:18px}
+.bt-cstep-shot{flex:none;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0;background:var(--bt-card);cursor:zoom-in;overflow:hidden;width:108px;height:68px;transition:border-color .12s ease}
+.bt-cstep-shot:hover{border-color:var(--bt-ink-3)}
+.bt-cstep-shot img{display:block;width:100%;height:100%;object-fit:cover}
+.bt-cstep-shot-open{width:auto;height:auto;max-width:min(420px,100%);cursor:zoom-out}
+.bt-cstep-shot-open img{width:auto;height:auto;max-width:100%;max-height:260px;object-fit:contain}
+.bt-crun-foot{margin-top:8px;padding-top:6px;border-top:.5px solid var(--bt-line);display:flex;justify-content:flex-end}
+.bt-crun-open{border:0;background:none;padding:2px 6px;border-radius:6px;color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-crun-open:hover{background:var(--bt-hover);color:var(--bt-ink)}
 @container (max-width:440px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 @media (max-width:768px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 `;
@@ -78426,7 +79076,7 @@ function walkCalls(root) {
   if (!root || typeof root !== "object") return [];
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const st2 = [root];
+  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
   while (st2.length > 0) {
     const c = st2.pop();
     if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
@@ -82513,7 +83163,7 @@ var PHRASES2 = {
   working: ["On it", "Busy with it", "Moving ahead", "Taking care of it", "Making headway"]
 };
 var TOOL_PHRASES = [
-  [/^cua(_driver_native__|$)|^computer_/, "Using the computer"],
+  [/^cua(_driver_native__|_run_code|$)|^computer_/, "Using the computer"],
   [/web_?search|search_?web/i, "Searching online"],
   [/fetch|browse|browser|web/i, "Reading a page"],
   [/shell|bash|pwsh|powershell|exec|command|terminal/i, "Running shell commands"],
@@ -82788,12 +83438,7 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       return done ? (0, import_react66.createElement)(MemoryEvent, { sessionId, scope: arg("scope"), tool, result: contentText(call2.content), failed: call2.isError === true, code: call2.error?.code, roster, actions, findBot: findBot2 }) : (0, import_react66.createElement)(CellEmpty);
     default:
       if (isCua(tool)) {
-        return (0, import_react66.createElement)(
-          import_react66.Fragment,
-          null,
-          (0, import_react66.createElement)(ComputerCallRow, { sessionId, call: call2, roster, actions, hooks }),
-          (0, import_react66.createElement)(AppAccessCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks })
-        );
+        return (0, import_react66.createElement)(AppAccessCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks });
       }
       return (0, import_react66.createElement)(CellEmpty);
   }
@@ -82825,22 +83470,56 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
     return matched.length > 0 ? JSON.stringify(matched) : "";
   }) ?? "";
   const inlineApprovals = (0, import_react66.useMemo)(() => inlineApprovalsKey ? JSON.parse(inlineApprovalsKey) : [], [inlineApprovalsKey]);
-  const running = !safeRoot || safeRoot.kind === "tool-result" ? void 0 : calls.findLast((call2) => call2.kind !== "tool-result");
+  const running = !safeRoot || safeRoot.kind === "tool-result" && !Array.isArray(safeRoot.computerGroup) ? void 0 : calls.findLast((call2) => !isSettledCall(call2));
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot2, bot) : null;
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
   useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId).map((call2) => call2.callId));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react66.createElement)(CellEmpty);
   const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
+  const isDroppedWrapper = (call2) => toolName(call2) === "cua_run_code" && call2?.isError !== true && Array.isArray(call2.subCalls) && call2.subCalls.some((child) => isCua(toolName(child)));
+  const runningParentChildren = /* @__PURE__ */ new Set();
+  for (const call2 of visibleCalls) {
+    if (isDroppedWrapper(call2) && !isSettledCall(call2)) {
+      for (const child of callTree(call2)) {
+        if (child !== call2 && isCua(toolName(child))) runningParentChildren.add(child);
+      }
+    }
+  }
+  const runAtStart = /* @__PURE__ */ new Map();
+  let runStart = -1;
+  let runCalls = [];
+  let runForceRunning = false;
+  const flushRun = () => {
+    if (runStart >= 0 && runCalls.length > 0) runAtStart.set(runStart, { calls: runCalls, forceRunning: runForceRunning });
+    runStart = -1;
+    runCalls = [];
+    runForceRunning = false;
+  };
+  visibleCalls.forEach((call2, index) => {
+    if (isCua(toolName(call2))) {
+      if (runStart < 0) runStart = index;
+      if (!isDroppedWrapper(call2)) {
+        runCalls.push(call2);
+        if (runningParentChildren.has(call2)) runForceRunning = true;
+      }
+    } else {
+      flushRun();
+    }
+  });
+  flushRun();
   return (0, import_react66.createElement)(import_react66.Fragment, null, visibleCalls.map((call2, index) => {
     const key = call2.callId ?? index;
     const name = toolName(call2) || "tool";
-    const isDrawn = DRAWN.has(name) || isCua(name);
+    const isComp = isCua(name);
+    const isDrawn = DRAWN.has(name) || isComp;
+    const groupRun = runAtStart.get(index);
     const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call2) ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }) : [];
     return safeRenderCard(
       () => (0, import_react66.createElement)(
         import_react66.Fragment,
         { key },
+        groupRun ? (0, import_react66.createElement)(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
         isDrawn ? renderCall(call2, env) : null,
         callApprovals.length > 0 ? (0, import_react66.createElement)(InlineToolApprovals, {
           approvals: callApprovals,
