@@ -2087,3 +2087,75 @@ test('useLocalAgents marks uninstalled disabled default accounts from view.disab
   assert.equal(forBoundBot[0].enabled, false, 'bound Bot still sees its disabled account flagged enabled:false')
   harness.unmount()
 })
+
+test('LocalAgentsPage submits relative { baseRoute, id, delta } reorder requests so rapid moves never overwrite each other (R28 P2)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.document = { body: {}, addEventListener: () => {}, removeEventListener: () => {} }
+  t.after(() => { globalThis.window = prevWindow; globalThis.document = prevDoc })
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = ['a', 'b', 'c', 'd'].map(id => ({
+    id, baseRoute: 'local-codex-cli', route: `local-codex-cli@${id}`, name: id.toUpperCase(),
+    displayName: `Codex CLI (${id.toUpperCase()})`, available: true, signedIn: true, enabled: true, autoFailover: true,
+    configDir: `/tmp/${id}`,
+  }))
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({ route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-reorder') return profiles
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Trigger Move up on B (index 1 -> More menu index 2) and D (index 3 -> More menu index 4) before list refreshes.
+  const openMoveUp = (moreIdx) => {
+    const moreBtns = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'More actions')
+    const btn = moreBtns[moreIdx]
+    if (btn.props?.ref) {
+      btn.props.ref.current = { getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 100, right: 120, width: 20, height: 20 }) }
+    }
+    btn.props.onClick({ stopPropagation: () => {} })
+    tree = render()
+    tree = render()
+    const moveUps = findAll(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Move up'))
+    const moveUp = moveUps.at(-1)
+    assert.ok(moveUp, 'More menu exposes Move up item')
+    moveUp.props.onClick({ stopPropagation: () => {} })
+    tree = render()
+  }
+  openMoveUp(2) // B
+  openMoveUp(4) // D
+  await flush(8)
+
+  const reorders = calls.filter(c => c.endpoint === 'local-agent-profile-reorder').map(c => c.payload)
+  assert.deepEqual(reorders, [
+    { baseRoute: 'local-codex-cli', id: 'b', delta: -1 },
+    { baseRoute: 'local-codex-cli', id: 'd', delta: -1 },
+  ], 'rapid moves submit atomic relative { baseRoute, id, delta } payloads')
+  harness.unmount()
+})

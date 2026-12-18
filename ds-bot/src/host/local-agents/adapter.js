@@ -995,8 +995,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.turnConfirmed = true
         live.flushedContext = undefined
         if (hadFlushed) {
-          live.contextDirty = false
-          this.deps.saveRecord(live.sessionId, this.recordOf(live))
+          this.persistLiveRecord(live)
         }
       }
       this.observe(live, event)
@@ -1347,8 +1346,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (event?.type === 'effort') {
       if (event.defaultEffort !== undefined) live.defaultEffort = event.defaultEffort
       live.effort = event.effort
-      live.contextDirty = false
-      this.deps.saveRecord(live.sessionId, this.recordOf(live))
+      this.persistLiveRecord(live)
       return
     }
     if (event?.type === 'context') {
@@ -1396,9 +1394,21 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (Array.isArray(live.pendingContext) && live.pendingContext.length > 0) {
       live.pendingContext = live.pendingContext.filter(entry => !MEMORY_CONTEXT_KINDS.has(entry.kind ?? entry.key))
     }
-    live.contextDirty = false
-    this.deps.saveRecord(live.sessionId, this.recordOf(live))
+    this.persistLiveRecord(live)
     this.deps.onCompaction?.(live.sessionId, { compactions: live.compactions, kind: live.spec.kind, reason: 'cli-self-compact' })
+  }
+
+  isLiveCurrent(live) {
+    if (live === undefined || live === null || live.dead === true || live.adoptedInvalidated === true) return false
+    if (live._registered === true && live.sessionId !== undefined && this.live.get(live.sessionId) !== live) return false
+    return true
+  }
+
+  persistLiveRecord(live, extra) {
+    if (!this.isLiveCurrent(live)) return false
+    live.contextDirty = false
+    this.deps.saveRecord(live.sessionId, this.recordOf(live, extra))
+    return true
   }
 
   // Persist the latest CLI context sample once a turn settles, suspends for bridged
@@ -1408,6 +1418,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (!live?.contextDirty || live.context === undefined || live.sessionId === undefined) return
     live.contextDirty = false
     if (live.adoptedInvalidated === true) return
+    if (live._registered === true && this.live.has(live.sessionId) && this.live.get(live.sessionId) !== live) return
     if (this.deps.record(live.sessionId) !== undefined) this.deps.saveRecord(live.sessionId, this.recordOf(live))
   }
 
@@ -2657,14 +2668,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       const pendingId = session.whenSessionId?.()
       if (pendingId !== undefined) {
         void pendingId.then((id) => {
-          if (id === undefined || live.dead) return
+          if (id === undefined || !this.isLiveCurrent(live)) return
           live.turnConfirmed = true
           live.flushedContext = undefined
           live.cliSessionId = id
           live.forkFrom = false
           if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
-          live.contextDirty = false
-          this.deps.saveRecord(sessionId, this.recordOf(live, { cliSessionId: id, cwd, model: options.model }))
+          this.persistLiveRecord(live, { cliSessionId: id, cwd, model: options.model })
         })
       }
     }
@@ -3077,13 +3087,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   markHanded(live, id, promptHash, prevPromptHash = live.promptHash) {
-    if (live?.adoptedInvalidated === true) return
+    if (!this.isLiveCurrent(live)) return
     live.handedBefore = live.handed
     live.promptHashBefore = prevPromptHash
     live.handedRolledBack = false
     live.handed = id
-    live.contextDirty = false
-    this.deps.saveRecord(live.sessionId, this.recordOf(live, { promptHash }))
+    this.persistLiveRecord(live, { promptHash })
   }
 
   // Input for the CLI: a fresh prompt while it is idle; while a turn runs or
@@ -3180,15 +3189,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.promptHashBefore
         return Promise.resolve(live.engine.steer?.(live.engineSession, steerInput, { signal, beforeSend: checkBeforeSend }))
           .then(() => {
+            if (!this.isLiveCurrent(live)) return
             live.dispatched = true
             onDispatch?.()
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
             live.flushedContext = undefined
             if (hadFlushed) {
-          live.contextDirty = false
-          this.deps.saveRecord(live.sessionId, this.recordOf(live))
-        }
+              this.persistLiveRecord(live)
+            }
           }, (error) => {
             if (live.sendBlocked === true) {
               if (!signal?.aborted) live.push({ type: 'error', error })
@@ -3255,6 +3264,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const promptOpts = { signal, effort, onProgress: live.scheduleIdle, onDispatch: markDispatched, beforeSend: checkBeforeSend }
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
         .then((turnId) => {
+          if (!this.isLiveCurrent(live)) return
           if (live.spec.kind === 'codex') {
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
@@ -3262,9 +3272,8 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.flushedContext = undefined
             if (turnId !== undefined) live.turnTag = turnId
             if (hadFlushed) {
-          live.contextDirty = false
-          this.deps.saveRecord(live.sessionId, this.recordOf(live))
-        }
+              this.persistLiveRecord(live)
+            }
           }
         })
         .catch((error) => {
@@ -3424,14 +3433,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         const pendingId = session.whenSessionId?.()
         if (pendingId !== undefined) {
           void pendingId.then((id) => {
-            if (id === undefined || freshLive.dead) return
+            if (id === undefined || !this.isLiveCurrent(freshLive)) return
             freshLive.turnConfirmed = true
             freshLive.flushedContext = undefined
             freshLive.cliSessionId = id
             freshLive.forkFrom = false
             if (freshLive.applyForkFallback !== true) freshLive.forkFallbackContext = undefined
-            freshLive.contextDirty = false
-            this.deps.saveRecord(sessionId, this.recordOf(freshLive, { cliSessionId: id, cwd, model: options.model }))
+            this.persistLiveRecord(freshLive, { cliSessionId: id, cwd, model: options.model })
           })
         }
       }

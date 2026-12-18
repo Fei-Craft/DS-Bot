@@ -93938,15 +93938,8 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   };
   const moveProfile = (group, profileId, delta) => {
     if (readOnly || queryTokens.length > 0) return;
-    const fullGroup = groups.find((item) => item.agent.route === group.agent.route) ?? group;
-    const ids = fullGroup.accounts.filter((item) => !item.isGlobal && item.profile).map((item) => item.profile.id);
-    const index = ids.indexOf(profileId);
-    const target = index + delta;
-    if (index === -1 || target < 0 || target >= ids.length) return;
-    const nextIds = [...ids];
-    const [moved] = nextIds.splice(index, 1);
-    nextIds.splice(target, 0, moved);
-    void run2(call("local-agent-profile-reorder", { baseRoute: group.agent.route, ids: nextIds })).then((ok) => {
+    if (typeof profileId !== "string" || profileId === "" || !Number.isInteger(delta) || delta === 0) return;
+    void run2(call("local-agent-profile-reorder", { baseRoute: group.agent.route, id: profileId, delta })).then((ok) => {
       if (ok) void load("local-agents");
     });
   };

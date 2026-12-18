@@ -4951,3 +4951,132 @@ test('external adoption toggling enabled preserves unexpired runtime quota coold
   const afterReenable = (await rt.localAgentsEndpoint('local-agents', {})).detected.find(d => d.route === 'local-codex-cli')
   assert.equal(afterReenable?.cooldown?.coolingDown, true, 'external re-enable adoption must keep unexpired runtime cooldown')
 })
+
+test('late Codex turn/start and turn/steer acknowledgements never overwrite an adopted cliSessionId (R28 P1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r28-ack-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  let saveCalls = 0
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {
+          's-start': { route: 'local-codex-cli', cliSessionId: 'cli-old-start' },
+          's-steer': { route: 'local-codex-cli', cliSessionId: 'cli-old-steer' },
+        },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => { saveCalls += 1 },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  adapter.deps.presetFor = () => 'standard'
+
+  let releaseStartAck
+  let releaseSteerAck
+  adapter.deps.spawnEngine = () => ({
+    canSteer: () => true,
+    steerDropsInput: () => false,
+    open: async () => ({ dead: false, next: () => new Promise(() => {}) }),
+    prompt: () => new Promise(r => { releaseStartAck = () => r('turn-old-1') }),
+    steer: () => new Promise(r => { releaseSteerAck = () => r() }),
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  const liveStart = await adapter.liveFor({ sessionId: 's-start', provider: 'local-codex-cli', model: 'default' })
+  liveStart.cliSessionId = 'cli-old-start'
+  liveStart.engineSession = { dead: false, next: () => new Promise(() => {}) }
+  liveStart.flushedContext = [{ id: 'c1', text: 'note' }]
+  const startP = adapter.startTurn(liveStart, 'hello', undefined, undefined)
+
+  const liveSteer = await adapter.liveFor({ sessionId: 's-steer', provider: 'local-codex-cli', model: 'default' })
+  liveSteer.cliSessionId = 'cli-old-steer'
+  liveSteer.engineSession = { dead: false, next: () => new Promise(() => {}) }
+  liveSteer.state = 'running'
+  const steerP = adapter.sendInput(liveSteer, 'steer', undefined, undefined, undefined, [{ id: 'c2', text: 'note2' }])
+
+  // External adoption replaces both cliSessionIds while old RPC acks are still in flight.
+  rt.state.localAgents.sessions['s-start'] = { route: 'local-codex-cli', cliSessionId: 'cli-adopted-start' }
+  rt.state.localAgents.sessions['s-steer'] = { route: 'local-codex-cli', cliSessionId: 'cli-adopted-steer' }
+  onAdoptedCb()
+  const savesAfterAdopt = saveCalls
+
+  releaseStartAck()
+  releaseSteerAck()
+  await Promise.all([startP, steerP])
+
+  assert.equal(rt.state.localAgents.sessions['s-start'].cliSessionId, 'cli-adopted-start', 'late turn/start ack must not overwrite adopted cliSessionId')
+  assert.equal(rt.state.localAgents.sessions['s-steer'].cliSessionId, 'cli-adopted-steer', 'late turn/steer ack must not overwrite adopted cliSessionId')
+  assert.equal(saveCalls, savesAfterAdopt, 'late invalidated acks must not trigger save')
+})
+
+test('concurrent relative profile reorders (id + delta) compose sequentially without overwriting each other (R28 P2)', async (t) => {
+  let holdFirstSave = true
+  let releaseFirstSave
+  let firstSaveEntered
+  const firstSaveReady = new Promise(r => { firstSaveEntered = r })
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => {
+      if (holdFirstSave) {
+        holdFirstSave = false
+        firstSaveEntered()
+        await new Promise(r => { releaseFirstSave = r })
+      }
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  holdFirstSave = false
+  const a = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'A' })
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'B' })
+  const c = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'C' })
+  const d = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'D' })
+
+  holdFirstSave = true
+  const moveBP = host.rt.localAgentsEndpoint('local-agent-profile-reorder', { baseRoute: 'local-codex-cli', id: b.id, delta: -1 })
+  await firstSaveReady
+  const moveDP = host.rt.localAgentsEndpoint('local-agent-profile-reorder', { baseRoute: 'local-codex-cli', id: d.id, delta: -1 })
+  releaseFirstSave()
+  await Promise.all([moveBP, moveDP])
+
+  const finalOrder = host.rt.state.localAgents.profiles.map(p => p.id)
+  assert.deepEqual(finalOrder, [b.id, a.id, d.id, c.id], 'rapid relative moves must compose to [B, A, D, C]')
+})

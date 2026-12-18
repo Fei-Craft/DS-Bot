@@ -1815,18 +1815,31 @@ export function install(rt, {
           const leaseState = captureWriteLease()
           const baseRoute = String(body?.baseRoute ?? '').trim()
           if (ENGINES[baseRoute] === undefined) throw invalid('Choose a built-in local agent')
-          const ids = Array.isArray(body?.ids) ? body.ids.map(id => String(id ?? '').trim()) : null
-          if (ids === null || ids.length === 0) throw invalid('Profile order list is required')
           const list = store().profiles
           const matching = list.filter(profile => profile?.baseRoute === baseRoute)
-          if (matching.length !== ids.length) throw invalid('Profile order must include every account for this agent')
-          const byId = new Map(matching.map(profile => [profile.id, profile]))
-          const seen = new Set()
-          const ordered = []
-          for (const id of ids) {
-            if (seen.has(id) || !byId.has(id)) throw invalid(`Unknown or duplicate profile ID "${id}"`)
-            seen.add(id)
-            ordered.push(byId.get(id))
+          const moveId = typeof body?.id === 'string' ? body.id.trim() : ''
+          const delta = Number.isInteger(body?.delta) ? body.delta : null
+          let ordered
+          if (moveId !== '' && delta !== null) {
+            const index = matching.findIndex(profile => profile.id === moveId)
+            if (index === -1) throw invalid(`Unknown profile ID "${moveId}"`)
+            const target = Math.max(0, Math.min(matching.length - 1, index + delta))
+            if (target === index) return profilesView()
+            ordered = [...matching]
+            const [moved] = ordered.splice(index, 1)
+            ordered.splice(target, 0, moved)
+          } else {
+            const ids = Array.isArray(body?.ids) ? body.ids.map(id => String(id ?? '').trim()) : null
+            if (ids === null || ids.length === 0) throw invalid('Profile order list is required')
+            if (matching.length !== ids.length) throw invalid('Profile order must include every account for this agent')
+            const byId = new Map(matching.map(profile => [profile.id, profile]))
+            const seen = new Set()
+            ordered = []
+            for (const id of ids) {
+              if (seen.has(id) || !byId.has(id)) throw invalid(`Unknown or duplicate profile ID "${id}"`)
+              seen.add(id)
+              ordered.push(byId.get(id))
+            }
           }
           const prevMatching = matching
           const applyOrder = (items) => {
