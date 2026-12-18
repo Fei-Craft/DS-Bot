@@ -397,19 +397,27 @@ export function createGrokBotTools({
             ...(idempotencyKey !== '' ? { idempotencyKey, requestFingerprint: fingerprint } : {}),
             messagePreview: message.slice(0, 140),
             status: 'pending',
+            dispatchPhase: 'queued',
             createdAt: now,
             updatedAt: now,
             progress: [],
             ...(replyToken ? { replyTokenHash: hashReplyToken(replyToken), replyTokenExpiresAt } : {}),
           }
-          store.requests.set(requestId, record)
 
-          // Persist the pending request & replyTokenHash BEFORE issuing the outbound
-          // POST so an immediate restart can still authenticate and route callbacks.
+          // Insert, snapshot-persist, and rollback inside the single store transaction
+          // queue so another concurrent send can never accidentally persist this
+          // uncommitted placeholder before our own write succeeds.
           try {
-            await store.persistNow({ throwOnError: true, lease: sendLease })
+            await store.serializeForRequest(requestId, async () => {
+              store.requests.set(requestId, record)
+              try {
+                await store.persistNow({ throwOnError: true, lease: sendLease })
+              } catch (persistError) {
+                store.requests.delete(requestId)
+                throw persistError
+              }
+            })
           } catch (persistError) {
-            store.requests.delete(requestId)
             settleLeader(null)
             throw new Error(redact(host.reason(persistError)))
           }
@@ -462,6 +470,11 @@ export function createGrokBotTools({
           const dispatchAbort = new AbortController()
           pendingDispatchControllers.set(requestId, dispatchAbort)
           const sendSlotSignal = AbortSignal.any([combined, dispatchAbort.signal])
+          const capturedCbMode = cbMode.mode
+          const capturedCbUrl = callbackPayload?.url ?? ''
+          const capturedCbRequireSig = cb.requireSignature === true
+          const capturedCbRunning = cbStatusAfterStart.running === true
+
           const assertDispatchStillAllowed = () => {
             if (record.status !== 'pending' || dispatchAbort.signal.aborted) {
               throw Object.assign(
@@ -482,9 +495,10 @@ export function createGrokBotTools({
                 throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
               }
             }
-            // Re-verify Bot permission and target snapshot (same URL, authMode,
-            // and secretVersion) both after acquiring the send slot AND right after
-            // DNS resolution so revoked/modified targets never receive a stale POST.
+            // Re-verify Bot permission, target snapshot (same URL, authMode, and
+            // secretVersion), AND callback configuration/listener state both after
+            // acquiring the send slot AND right after DNS resolution so stale
+            // targets or disabled callback credentials are never sent on the wire.
             const liveTarget = isEnabled() && !host.offFor('grok-bot').includes(bot.id)
               ? targetsOf().find(t => t.id === target.id)
               : undefined
@@ -499,17 +513,48 @@ export function createGrokBotTools({
                 { code: 'grok-bot/target-changed', dispatchState: 'not_dispatched' },
               )
             }
+            const liveCbCfg = callbackConfigOf()
+            const liveCbMode = resolveCallbackMode({ callbackConfig: liveCbCfg, targetUrl: liveTarget.webhookUrl })
+            if (canCallback) {
+              const liveCbUrl = resolvedCallbackEndpoints(requestId).callbackUrl
+              if (
+                liveCbMode.reachable !== true
+                || liveCbMode.mode !== capturedCbMode
+                || liveCbCfg.requireSignature !== capturedCbRequireSig
+                || liveCbUrl !== capturedCbUrl
+                || ((shouldWait || capturedCbRunning) && !callbackServer.status().running)
+              ) {
+                throw Object.assign(
+                  new Error('Grok Bot callback settings changed before dispatch; retry the request.'),
+                  { code: 'grok-bot/callback-changed', dispatchState: 'not_dispatched' },
+                )
+              }
+            } else if (liveCbMode.reachable === true) {
+              throw Object.assign(
+                new Error('Grok Bot callback settings changed before dispatch; retry the request.'),
+                { code: 'grok-bot/callback-changed', dispatchState: 'not_dispatched' },
+              )
+            }
           }
 
           try {
             await acquireSendSlot(sendSlotSignal)
             slotAcquired = true
-            // Atomically claim dispatch inside the store serializer so a
-            // concurrent `grok_bot_cancel` that committed while waiting for a
-            // send slot guarantees no outbound webhook POST is ever fired.
+            // Atomically claim dispatch and persist `dispatchPhase: 'dispatching'`
+            // inside the store transaction BEFORE outbound I/O so an immediate
+            // crash after POST can still authenticate callbacks and deduplicate,
+            // while crashes earlier in `queued` never suppress safe retries.
             await store.serializeForRequest(requestId, async () => {
               try {
                 assertDispatchStillAllowed()
+                record.dispatchPhase = 'dispatching'
+                record.updatedAt = Date.now()
+                try {
+                  await store.persistNow({ throwOnError: true, lease: sendLease })
+                } catch (persistErr) {
+                  record.dispatchPhase = 'queued'
+                  throw Object.assign(persistErr, { dispatchState: 'not_dispatched' })
+                }
               } finally {
                 pendingDispatchControllers.delete(requestId)
               }
@@ -562,6 +607,7 @@ export function createGrokBotTools({
               if (dispatchState === 'rejected') {
                 if (record.status === 'pending') {
                   record.status = 'failed'
+                  delete record.dispatchPhase
                   record.completedAt = Date.now()
                   record.updatedAt = record.completedAt
                   record.error = safeErr
@@ -578,6 +624,7 @@ export function createGrokBotTools({
               // can still converge this request to completed/failed without 401.
               if (record.status === 'pending') {
                 record.status = 'unknown'
+                delete record.dispatchPhase
                 record.updatedAt = Date.now()
                 record.error = safeErr
               }
@@ -597,24 +644,23 @@ export function createGrokBotTools({
           }
 
           const safeRunUuid = sanitizeRunUuid(dispatchResult?.runUuid)
-          if (safeRunUuid || !canCallback) {
-            await store.serializeForRequest(requestId, async () => {
-              if (safeRunUuid) record.runUuid = safeRunUuid
-              if (!canCallback && record.status === 'pending') {
-                // One-way trigger succeeded: mark terminal `dispatched` so it does
-                // not consume active callback-waiting quota while retaining runUuid
-                // and idempotency_key for status queries and deduplication.
-                record.status = 'dispatched'
-                record.completedAt = Date.now()
-                record.updatedAt = record.completedAt
-                delete record.replyTokenHash
-                delete record.replyTokenExpiresAt
-              } else {
-                record.updatedAt = Date.now()
-              }
-              await store.persistNow()
-            })
-          }
+          await store.serializeForRequest(requestId, async () => {
+            delete record.dispatchPhase
+            if (safeRunUuid) record.runUuid = safeRunUuid
+            if (!canCallback && record.status === 'pending') {
+              // One-way trigger succeeded: mark terminal `dispatched` so it does
+              // not consume active callback-waiting quota while retaining runUuid
+              // and idempotency_key for status queries and deduplication.
+              record.status = 'dispatched'
+              record.completedAt = Date.now()
+              record.updatedAt = record.completedAt
+              delete record.replyTokenHash
+              delete record.replyTokenExpiresAt
+            } else {
+              record.updatedAt = Date.now()
+            }
+            await store.persistNow()
+          })
           rt.notifyLive?.()
 
           const runSuffix = safeRunUuid ? `, runUuid: ${safeRunUuid}` : ''

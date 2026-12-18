@@ -1482,8 +1482,92 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     dnsRelease()
     await assert.rejects(sendPromise, /removed, disabled, or modified before dispatch/)
     assert.equal(fetchCalled, 0, 'revoking Bot permission during DNS must prevent outbound POST')
+
+    // 6. P1: Disabling bidirectional callback while DNS lookup is paused blocks stale callback URL/token POST
+    await envDns.api.set({ offFor: [], callback: { enabled: true, publicBaseUrl: 'https://cb.example.com' } })
+    let dnsEntered2 = null
+    const dnsEnteredPromise2 = new Promise((resolve) => { dnsEntered2 = resolve })
+    dnsEntered = dnsEntered2
+    const sendCbPromise = sendToolDns.execute({ message: 'Callback turned off mid-DNS', idempotency_key: 'cb-off-dns' }, { agent: { id: 'sess-m1' } })
+    await dnsEnteredPromise2
+    await envDns.api.set({ callback: { enabled: false } })
+    dnsRelease()
+    await assert.rejects(sendCbPromise, /callback settings changed before dispatch/)
+    assert.equal(fetchCalled, 0, 'disabling callback during DNS must prevent stale callback payload POST')
+    assert.equal(envDns.api._internals.requests.size, 0, 'not_dispatched placeholder cleaned up so idempotency_key is reusable')
   } finally {
     await envDns.api.dispose()
     await rm(homeDns, { recursive: true, force: true })
+  }
+
+  // 7. P1: Lock takeover reloads fresh requests.json & drops unsent `dispatchPhase: 'queued'` records
+  const homeTakeover = await mkdtemp(join(tmpdir(), 'dsb-grok-takeover-'))
+  const hostA = createFakeEnv({
+    home: homeTakeover,
+    config: { callbackPort: 0, sendWebhook: async () => ({ ok: true, status: 200, runUuid: 'run-host-a' }) },
+  })
+  const hostB = createFakeEnv({
+    home: homeTakeover,
+    readOnly: true,
+    config: { callbackPort: 0, sendWebhook: async () => ({ ok: true, status: 200, runUuid: 'run-host-b' }) },
+  })
+  try {
+    await hostA.api.connect({
+      name: 'SharedTarget',
+      webhookUrl: targetAUrl,
+      secret: keyA,
+      callback: { enabled: true, publicBaseUrl: 'https://cb.example.com' },
+    })
+    // Mirror config & secret to read-only Host B, then trigger Host B's read-only loadOnce via grok_bot_status
+    hostB.rt.state.connectors = structuredClone(hostA.rt.state.connectors)
+    for (const [k, v] of hostA.secrets) hostB.secrets.set(k, v)
+    await hostB.api.sync()
+    const statusB = hostB.tools.get('grok_bot_status')
+    const initialStatusB = await statusB.execute({}, { agent: { id: 'sess-m1' } })
+    assert.ok(initialStatusB.includes('No Grok Bot requests'))
+
+    // Host A now sends a bidirectional request (persisting it to shared requests.json)
+    const sendA = hostA.tools.get('grok_bot_send')
+    await sendA.execute({ message: 'Sent by Host A', idempotency_key: 'from-host-a' }, { agent: { id: 'sess-m1' } })
+    const hostAReqId = [...hostA.api._internals.requests.keys()][0]
+    assert.ok(hostAReqId)
+
+    // Also simulate an unsent `dispatchPhase: 'queued'` crash record on disk
+    const reqFile = join(homeTakeover, 'connectors', 'grok-bot', 'requests.json')
+    const diskBefore = JSON.parse(await readFile(reqFile, 'utf8'))
+    diskBefore.requests.push({
+      id: 'crashed-queued-1',
+      targetId: 'sharedtarget',
+      targetName: 'SharedTarget',
+      botId: 'm1',
+      idempotencyKey: 'crashed-queued-key',
+      status: 'pending',
+      dispatchPhase: 'queued',
+      messagePreview: 'Never sent',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      progress: [],
+    })
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(reqFile, JSON.stringify(diskBefore), 'utf8')
+
+    // Host A releases lock, Host B takes over the write lock (without restarting!) and sends a new request
+    hostA.setReadOnly(true)
+    await hostA.api.sync()
+    hostB.setReadOnly(false)
+    hostB.bumpLease()
+    const sendB = hostB.tools.get('grok_bot_send')
+    await sendB.execute({ message: 'Sent by Host B', idempotency_key: 'crashed-queued-key' }, { agent: { id: 'sess-m1' } })
+
+    // Verify Host B reloaded Host A's request (did NOT overwrite it!) AND dropped the unsent queued crash record
+    assert.ok(hostB.api._internals.requests.has(hostAReqId), 'lock takeover must preserve Host A request')
+    assert.equal(hostB.api._internals.requests.has('crashed-queued-1'), false, 'unsent queued record must be dropped on reload')
+    const diskAfter = JSON.parse(await readFile(reqFile, 'utf8'))
+    assert.ok(diskAfter.requests.some(r => r.id === hostAReqId), 'requests.json must retain Host A request after Host B write')
+    assert.ok(diskAfter.requests.some(r => r.idempotencyKey === 'crashed-queued-key' && r.id !== 'crashed-queued-1'), 'retrying crashed-queued-key dispatches cleanly')
+  } finally {
+    await hostA.api.dispose()
+    await hostB.api.dispose()
+    await rm(homeTakeover, { recursive: true, force: true })
   }
 })

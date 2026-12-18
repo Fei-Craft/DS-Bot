@@ -45,9 +45,22 @@ export function createRequestStore({
   const requests = new Map()
   const persistedWebhookIds = new Map()
   let receivedCount = 0
+  let loadedLeaseKey = null
+  let loadingLeaseKey = null
   let loadPromise = null
   let persistQueue = Promise.resolve()
   let txQueue = Promise.resolve()
+
+  function leaseKeyOf(lease) {
+    if (!isHostWritable()) return 'readonly'
+    if (!lease || typeof lease !== 'object') return 'writable:default'
+    return `writable:${lease.access ?? ''}:${lease.epoch ?? 0}:${lease.serial ?? 0}`
+  }
+
+  function currentLeaseKey() {
+    if (!isHostWritable()) return 'readonly'
+    return leaseKeyOf(rt.teamWriteLease?.())
+  }
 
   const redact = (text) => redactSensitiveText(text, {
     secrets: getKnownSecrets?.() ?? [],
@@ -136,20 +149,41 @@ export function createRequestStore({
     return undefined
   }
 
+  // Bind the in-memory request cache to the active team write lease (epoch + serial).
+  // When a previously read-only host takes over the lock (or re-acquires a newer lease),
+  // `loadOnce()` reloads `requests.json` fresh from disk so another host's requests,
+  // replyToken hashes, and seenWebhookIds are never overwritten by a stale snapshot.
   function loadOnce() {
-    if (loadPromise) return loadPromise
-    loadPromise = (async () => {
-      if (!requestsFile) return
+    const key = currentLeaseKey()
+    if (key !== 'readonly' && loadedLeaseKey === key && loadPromise) {
+      return loadPromise
+    }
+    if (loadingLeaseKey === key && loadPromise) {
+      return loadPromise
+    }
+    loadingLeaseKey = key
+    const run = (async () => {
+      if (!requestsFile) {
+        if (currentLeaseKey() === key) loadedLeaseKey = key
+        return
+      }
+      const nextRequests = new Map()
+      const nextWebhookIds = new Map()
+      let nextReceivedCount = 0
       try {
         const raw = JSON.parse(await readFile(requestsFile, 'utf8'))
         const list = Array.isArray(raw?.requests) ? raw.requests : []
         for (const item of list) {
           if (!isPlainObject(item) || typeof item.id !== 'string' || item.id === '') continue
           const status = String(item.status ?? 'pending')
+          // Records persisted in `dispatchPhase: 'queued'` never reached outbound POST
+          // before the previous process exited; drop them on load so safe idempotent
+          // retries can dispatch cleanly instead of being suppressed.
+          if (item.dispatchPhase === 'queued' && status === 'pending') continue
           const keepToken = isActiveStatus(status)
             && typeof item.replyTokenHash === 'string'
             && (typeof item.replyTokenExpiresAt !== 'number' || Date.now() <= item.replyTokenExpiresAt)
-          requests.set(item.id, {
+          nextRequests.set(item.id, {
             id: item.id,
             targetId: String(item.targetId ?? ''),
             targetName: String(item.targetName ?? ''),
@@ -160,6 +194,7 @@ export function createRequestStore({
             ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey !== '' ? { idempotencyKey: item.idempotencyKey } : {}),
             ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
             ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
+            ...(typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
             messagePreview: String(item.messagePreview ?? ''),
             status,
             createdAt: Number(item.createdAt) || Date.now(),
@@ -178,19 +213,35 @@ export function createRequestStore({
           })
         }
         if (typeof raw?.receivedCount === 'number' && Number.isFinite(raw.receivedCount)) {
-          receivedCount = raw.receivedCount
+          nextReceivedCount = raw.receivedCount
         }
         if (Array.isArray(raw?.seenWebhookIds)) {
           for (const entry of raw.seenWebhookIds) {
             if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'number') {
-              persistedWebhookIds.set(entry[0], entry[1])
+              nextWebhookIds.set(entry[0], entry[1])
             }
           }
         }
-        pruneRequests()
-      } catch { /* absent or unreadable */ }
-    })()
-    return loadPromise
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          // Do not mark a writable lease as cleanly loaded when disk read failed
+          // for a non-ENOENT reason; prevents overwriting unreadable state with empty maps.
+          return
+        }
+      }
+      if (currentLeaseKey() !== key) return
+      requests.clear()
+      for (const [id, rec] of nextRequests) requests.set(id, rec)
+      persistedWebhookIds.clear()
+      for (const [id, seenAt] of nextWebhookIds) persistedWebhookIds.set(id, seenAt)
+      receivedCount = nextReceivedCount
+      pruneRequests()
+      loadedLeaseKey = key
+    })().finally(() => {
+      if (loadingLeaseKey === key) loadingLeaseKey = null
+    })
+    loadPromise = run
+    return run
   }
 
   function serializeRecordForDisk(rec) {
@@ -208,6 +259,7 @@ export function createRequestStore({
       ...(rec.idempotencyKey ? { idempotencyKey: rec.idempotencyKey } : {}),
       ...(rec.requestFingerprint ? { requestFingerprint: rec.requestFingerprint } : {}),
       ...(rec.runUuid ? { runUuid: rec.runUuid } : {}),
+      ...(rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
       messagePreview: redact(rec.messagePreview),
       status: rec.status,
       createdAt: rec.createdAt,
@@ -232,12 +284,16 @@ export function createRequestStore({
     if (!requestsFile) return Promise.resolve()
     const myEpoch = getLifecycleEpoch()
     const capturedLease = lease !== undefined ? lease : rt.teamWriteLease?.()
+    const expectedLeaseKey = leaseKeyOf(capturedLease)
     const assertWriteOk = () => {
       if (isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) {
         throw Object.assign(new Error('Host lost write lease for Grok Bot request store.'), { code: 'ELOCKLOST' })
       }
       if (typeof rt.assertTeamWriteLease === 'function') {
         rt.assertTeamWriteLease(capturedLease)
+      }
+      if (loadedLeaseKey !== null && loadedLeaseKey !== expectedLeaseKey) {
+        throw Object.assign(new Error('Grok Bot request store snapshot is stale for the active write lease.'), { code: 'ELOCKLOST' })
       }
     }
     const run = persistQueue.catch(() => {}).then(async () => {
@@ -303,6 +359,9 @@ export function createRequestStore({
     requests.clear()
     persistedWebhookIds.clear()
     receivedCount = 0
+    loadedLeaseKey = null
+    loadingLeaseKey = null
+    loadPromise = null
     if (connectorDir) {
       await rm(connectorDir, { recursive: true, force: true }).catch(() => {})
     }
