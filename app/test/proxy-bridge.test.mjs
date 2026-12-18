@@ -819,12 +819,101 @@ test('forwarded requests time out stalled TLS handshakes and optional headersTim
   }
 })
 
+test('client aborting during a stalled TLS handshake tears down the exact upstream connection, cancels the handshake timer, and never hangs the bridge', async () => {
+  // Deterministic synchronization: the client abort is driven by the silent server observing
+  // the first TLS handshake bytes of THIS connection — never by a fixed sleep. The handshake is
+  // therefore provably in flight when the abort lands.
+  const silentConnections = []
+  let notifyHello = null
+  const helloSeen = new Promise((resolve) => { notifyHello = resolve })
+  const silentServer = net.createServer((sock) => {
+    silentConnections.push(sock)
+    sock.once('data', () => notifyHello?.())
+    // Swallow the TLS ClientHello but never complete the handshake.
+    sock.resume()
+  })
+  const silentPort = await listen(silentServer)
+
+  const plainServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('plain-ok')
+  })
+  const plainPort = await listen(plainServer)
+
+  const warnings = []
+  // 300ms handshake deadline: the abort lands within milliseconds of the ClientHello (loopback),
+  // so a correctly cancelled timer never fires; a leaked one logs 'TLS handshake timed out' at
+  // 300ms, which the explicit post-deadline window below would catch. This keeps the teardown
+  // causally attributable to the abort AND turns timer cancellation into a positive proof.
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 300,
+    log: { warn: line => warnings.push(String(line)) },
+  })
+
+  try {
+    const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+
+    // Client aborts the moment the upstream peer has received this connection's handshake bytes.
+    const outcome = await new Promise((resolve) => {
+      const abortReq = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'GET',
+        path: `https://127.0.0.1:${String(silentPort)}/hang-tls`,
+        headers: { host: `127.0.0.1:${String(silentPort)}`, 'proxy-authorization': bridgeAuth },
+      })
+      let settled = false
+      const settle = (tag) => {
+        if (settled) return
+        settled = true
+        resolve(tag)
+      }
+      abortReq.once('response', () => settle('unexpected-response'))
+      abortReq.once('error', () => settle('error'))
+      abortReq.once('close', () => settle('close'))
+      void helloSeen.then(() => abortReq.destroy())
+      abortReq.end()
+    })
+    assert.ok(['error', 'close'].includes(outcome), `client abort mid-handshake must end the request, got ${outcome}`)
+
+    // Exactly one upstream connection carries the forward (single-connection contract), and the
+    // exact instance the bytes arrived on must itself close — never an empty-set inference.
+    assert.equal(silentConnections.length, 1, 'forward must use exactly one upstream connection')
+    const upstreamSock = silentConnections[0]
+    const closeDeadline = Date.now() + 120
+    while (!upstreamSock.destroyed && Date.now() < closeDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    assert.equal(upstreamSock.destroyed, true, 'the exact upstream connection must be torn down promptly after the client abort (well before the 300ms handshake deadline)')
+
+    // Wait past the 300ms handshake deadline: proof by absence that the abort-driven teardown
+    // cancelled the handshake timer instead of letting it fire.
+    await new Promise(resolve => setTimeout(resolve, 450))
+    assert.ok(!warnings.some(line => line.includes('TLS handshake timed out')), `abort teardown must cancel the handshake timer, warnings=${JSON.stringify(warnings)}`)
+
+    // Positive control: the same bridge instance forwards plain HTTP fine afterwards, proving
+    // the aborted handoff neither wedged it nor leaked uncaught socket errors into the process.
+    const control = await rawForwardThroughBridge(bridge.port, bridgeAuth, `http://127.0.0.1:${String(plainPort)}/control`)
+    assert.equal(control.status, 200)
+    assert.equal(control.body, 'plain-ok')
+  } finally {
+    for (const sock of silentConnections) sock.destroy()
+    await bridge.close()
+    await Promise.all([closeServer(silentServer), closeServer(plainServer)])
+  }
+})
+
 test('forwarded https:// to a trusted IP-literal target verifies IP SAN without SNI over a single upstream connection', async () => {
   // Node snapshots NODE_EXTRA_CA_CERTS at process start, so spin up a minimal child process
   // trusting the self-signed 127.0.0.1 fixture cert to verify the positive TLS forwarding path
   // end to end (single connection, IP SAN check via tlsTargetOptions, no IP SNI per RFC 6066).
   let serverConnections = 0
   let seenServername
+  const tlsErrors = []
   const { key, cert } = createSelfSignedLoopbackCert()
   const tlsTarget = https.createServer({ key, cert }, (req, res) => {
     seenServername = req.socket.servername
@@ -832,6 +921,9 @@ test('forwarded https:// to a trusted IP-literal target verifies IP SAN without 
     res.end(`tls-ok:${req.url}`)
   })
   tlsTarget.on('connection', () => { serverConnections += 1 })
+  // Server-side TLS failures (client aborts mid-handshake, alert rejections) never
+  // surface through the client; capture them so a flake run reports both ends.
+  tlsTarget.on('tlsClientError', (error) => tlsErrors.push(`${error.code ?? 'err'}: ${error.message}`))
   const tlsPort = await listen(tlsTarget)
 
   const dir = mkdtempSync(join(tmpdir(), 'dsb-proxy-tls-'))
@@ -849,6 +941,9 @@ test('forwarded https:// to a trusted IP-literal target verifies IP SAN without 
       "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
       '  allowLoopbackTargets: true,',
       '  timeoutMs: 4000,',
+      // The bridge otherwise swallows the upstream error identity behind a 502;
+      // capture its warning so a failure names the exact upstream error code.
+      '  log: { warn: (msg) => process.stderr.write(`bridge-warn: ${msg}\\n`) },',
       '})',
       'try {',
       "  const auth = 'Basic ' + Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')",
@@ -870,12 +965,26 @@ test('forwarded https:// to a trusted IP-literal target verifies IP SAN without 
       '  await bridge.close()',
       '}',
     ].join('\n'))
-    const { stdout } = await execFileAsync(process.execPath, [scriptPath], {
-      env: { ...process.env, NODE_EXTRA_CA_CERTS: caPath },
-      timeout: 10_000,
-    })
-    const result = JSON.parse(stdout)
-    assert.deepEqual(result, { status: 200, body: 'tls-ok:/verified-ip' })
+    let child
+    try {
+      child = await execFileAsync(process.execPath, [scriptPath], {
+        env: { ...process.env, NODE_EXTRA_CA_CERTS: caPath },
+        timeout: 10_000,
+      })
+    } catch (error) {
+      throw new Error(`probe child failed: ${String(error.message).slice(0, 300)} stderr=${String(error.stderr ?? '').slice(0, 500)} serverConnections=${String(serverConnections)} tlsErrors=${JSON.stringify(tlsErrors)}`)
+    }
+    let result
+    try {
+      result = JSON.parse(child.stdout)
+    } catch {
+      throw new Error(`probe child output unparsable: stdout=${child.stdout.slice(0, 200)} stderr=${child.stderr.slice(0, 500)}`)
+    }
+    assert.deepEqual(
+      result,
+      { status: 200, body: 'tls-ok:/verified-ip' },
+      `bridge-warnings=${child.stderr.trim() || '(none)'} serverConnections=${String(serverConnections)} tlsErrors=${JSON.stringify(tlsErrors)}`,
+    )
     assert.equal(serverConnections, 1, 'positive HTTPS forwarding must open exactly 1 TCP connection')
     assert.equal(Boolean(seenServername), false, 'IP literal target must not emit TLS SNI (RFC 6066)')
   } finally {

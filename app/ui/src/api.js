@@ -4,9 +4,9 @@
 const RETRY_MS = [500, 1000, 2000, 5000]
 const HEALTHY_MS = 5_000
 const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024
-// A Session that is gone, refused, malformed, stale, or oversized stops the follow loop instead of retrying forever.
+// A Session that is gone, refused, malformed, stale, corrupt, or oversized stops the follow loop instead of retrying forever.
 const STREAM_OVERFLOW_CODE = 'bot/stream-overflow'
-const TERMINAL_SESSION_ERRORS = new Set(['bot/not-found', 'bot/refused', 'bot/invalid', 'bot/stale', STREAM_OVERFLOW_CODE])
+const TERMINAL_SESSION_ERRORS = new Set(['bot/not-found', 'bot/refused', 'bot/invalid', 'bot/stale', 'bot/session-corrupt', STREAM_OVERFLOW_CODE])
 
 function parseEvent(block) {
   let event = 'message'

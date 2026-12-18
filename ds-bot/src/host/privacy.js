@@ -21,13 +21,16 @@ const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}
 const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path', read_document: 'path', open_canvas: 'path', open_reader: 'path' }
 const WRITE_TOOLS = ['write', 'edit', 'str_replace_editor']
 const SEARCH_TOOLS = ['glob', 'grep']
-const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', VAULT_SHELL_TOOL]
+const CODE_EXEC_TOOLS = new Set(['run_code', 'cua_run_code'])
+const isCodeExecTool = name => CODE_EXEC_TOOLS.has(name)
+const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', 'cua_run_code', VAULT_SHELL_TOOL]
 const SHELL_EXEC_FIELDS = {
   bash: ['command', 'cmd', 'script', 'args'],
   pwsh: ['command', 'cmd', 'script', 'args'],
   terminal_open: ['command', 'cmd', 'script', 'args'],
   terminal_send: ['text', 'input', 'command', 'cmd'],
   run_code: ['code', 'script'],
+  cua_run_code: ['code'],
   [VAULT_SHELL_TOOL]: ['command'],
 }
 const SHELL_METADATA_FIELDS = new Set([
@@ -5777,18 +5780,18 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(text, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
       const bot = await ownerInText(text, self, memo, {
         base: effectiveBase,
         bases: initialBases,
         localVars: initialLocalVars,
         vars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
         flats,
       })
       if (bot) refuse(bot)
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(text, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const targetBot = await ownerOfPath(resolved, { self, base: effectiveBase, memo })
@@ -5797,7 +5800,7 @@ export function install(rt) {
         }
         const otherPrivate = protectedBots().find(found => found.id !== self)
         if (otherPrivate !== undefined && typeof args.code === 'string' && hasDirectHostModuleAccess(args.code)) {
-          throw new Error(`${otherPrivate.name} is a private Bot, and other Bots cannot import or invoke direct host filesystem or process modules in run_code. Use tools.* instead.`)
+          throw new Error(`${otherPrivate.name} is a private Bot, and other Bots cannot import or invoke direct host filesystem or process modules in ${name}. Use tools.* instead.`)
         }
         if (isPrivate(self)) {
           const own = await spellings(rt.botOf(self).workDir, memo)
@@ -5806,7 +5809,7 @@ export function install(rt) {
             || !(await spellings(base, memo)).every(key => own.some(root => within(key, root)))
           if (baseOutside || policyMode === 'danger-full-access') {
             const botName = rt.botOf(self).name
-            const summary = typeof args.description === 'string' && args.description.trim() !== '' ? args.description.trim() : 'run_code'
+            const summary = typeof args.description === 'string' && args.description.trim() !== '' ? args.description.trim() : name
             await approve(exec, {
               en: `Let ${botName} run code (${summary}) outside its own folder fence?`,
               zh: `允许 ${botName} 在自己的文件夹围栏之外运行代码（${summary}）吗？`,
@@ -6087,19 +6090,19 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(rawText, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
-      const scriptTexts = name === 'run_code'
+      const scriptTexts = isCodeExecTool(name)
         ? [{ text: rawText, powerShell: false, comments: 'js' }]
         : (name === 'pwsh' ? [{ text: rawText, powerShell: true, comments: 'pwsh' }] : cache.getInlineScripts(rawText))
       const mentionsApiFile = flats.some(flat => referencesApiFile(flat, { powerShell: name === 'pwsh' }))
         || scriptTexts.some(script => referencesApiFileInCode(script.text, { powerShell: script.powerShell, comments: script.comments }))
-      if (name !== 'run_code' && (mentionsApiFile || flats.some(flat => flat.includes('mcp.json') || flat.includes('coordination.sqlite')))) throw closedApi()
+      if (!isCodeExecTool(name) && (mentionsApiFile || flats.some(flat => flat.includes('mcp.json') || flat.includes('coordination.sqlite')))) throw closedApi()
       for (const file of [...protectedSet.files, ...protectedSet.filePrefixes, ...protectedSet.dirs]) {
         const spelled = asShell(file)
         if (flats.some(flat => spelled.some(s => flat.includes(s)))) throw closedApi()
       }
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(rawText, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const keys = await spellings(resolved, memo)
@@ -6284,7 +6287,7 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(rawText, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
       const spelledFiles = protectedSet.files.flatMap(asShell)
       const spelledDirs = protectedSet.dirs.flatMap(asShell)
@@ -6292,7 +6295,7 @@ export function install(rt) {
         if (spelledFiles.some(spelled => hasFilePrefixMatch(flat, spelled))) throw closedHost()
         if (spelledDirs.some(spelled => hasDirPathMatch(flat, spelled))) throw closedHost()
       }
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(rawText, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const keys = await spellings(resolved, memo)
@@ -6555,7 +6558,7 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(rawText, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
       const flat = flats[0] ?? fold(normalizeSlashes(rawText))
       for (const spelled of refsRoot.flatMap(asShell)) {
@@ -6622,7 +6625,7 @@ export function install(rt) {
           }
         }
       }
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(rawText, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const keys = await spellings(resolved, memo)
