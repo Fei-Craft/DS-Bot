@@ -1,38 +1,35 @@
-# Built-in Grok Bot connector (Webhook Routines + Bidirectional Callbacks)
+# Built-in Grok Bot Connector (with Bidirectional Callbacks)
 
-Date: 2026-12-16. Code: `ds-bot/src/host/connectors/grok-bot/` (`protocol.js`, `callback-server.js`, `index.js`), wired through `ds-bot/src/host/connectors/catalog.js` and `index.js`, surfaced in `ds-bot/src/client/connectors.js`, `connectors-page.js`, `connector-marks.js`, and `bot-connectors.js`.
+## Goal
 
-## Architecture
+Add `grok-bot` as a built-in DS Bot connector (alongside `mail` and `x`) so any DS Bot — model Bot or local CLI Agent Bot — can trigger Grok Bot Webhook Routines and optionally receive asynchronous or synchronous callback replies back into DS Bot sessions.
 
-Grok Bot does not publish a synchronous external chat API; its official automation trigger is **Webhook Routines** using the Standard Webhooks specification. The built-in `grok-bot` connector pairs signed outbound webhook triggers with an inbound HTTP callback receiver so DS Bot agents can message Grok Bots and receive progress updates and final replies back automatically.
+## Real Grok Bot Webhook Contract
 
-### Outbound triggers (DS Bot → Grok Bot)
+Verified directly against Grok Bot desktop (`runWebhook` / `CreateAutomationWebhookApiKey`):
 
-- Users add one or more Grok Bot webhook targets (name, optional description, webhook URL, and `whsec_...` signing secret) in Settings → Connectors → Grok Bot.
-- Every signing secret is stored exclusively in DS Bot's encrypted Secrets vault (`CONNECTOR_GROK_BOT_TARGET_<ID>_SECRET`, `scope: []`), never in `state.json` or Bot shell environments.
-- Outbound POST requests follow the Standard Webhooks spec:
-  - Headers: `content-type: application/json`, `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64(HMAC-SHA256(key, "{id}.{ts}.{rawBody}"))>` (where `whsec_` secrets are base64-decoded per spec).
-  - Redirects are disabled (`redirect: 'error'`) and non-HTTPS URLs (except loopback for local testing) are rejected.
+- **Endpoint**: `POST <backendUrl>/automations/webhook/<automationId>`
+- **Outbound Auth (default)**: `Authorization: Bearer <apiKey>` + `Content-Type: application/json`
+- **Outbound Payload**: JSON containing `context` (formatted instruction + optional extra context + reachable callback instructions when enabled) plus structured `request_id`, `message`, `sender`, and `callback` metadata.
+- **Outbound Response**: JSON containing `{ runUuid }`, persisted on the request record and surfaced in tool/test feedback.
+- **Optional Relay Auth**: Explicit `standard-webhooks` mode (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<hmac_sha256>`) for custom webhook relays.
+- **Privacy**: Never reads `~/.grok/auth.json` or private Grok desktop credentials.
 
-### Inbound callbacks (Grok Bot → DS Bot)
+## Callback Modes & Reachability
 
-- When enabled on the lock-holding host (never on read-only hosts), the connector runs a bounded `node:http` callback receiver (default `127.0.0.1:17842`, configurable port and optional `https://` public base URL for reverse proxies, Cloudflare Tunnel, or Tailscale Funnel).
-- Routes:
-  - `GET /v1/grok-bot/health` — liveness probe (`200 { ok: true }`).
-  - `POST /v1/grok-bot/callback/:requestId` (or `POST /v1/grok-bot/callback` with `request_id` in body) — receives `progress`, `completed`, `failed`, or `canceled` callbacks.
-- Authentication:
-  - **Standard Webhooks HMAC-SHA256** verified against `CONNECTOR_GROK_BOT_CALLBACK_SECRET` (`scope: []`) with ±5-minute timestamp window, constant-time comparison, and `webhook-id` replay cache;
-  - Or a **per-request one-time `reply_token`** (`X-DSBot-Callback-Token` / `Authorization: Bearer`) whose SHA-256 hash is stored per pending request and wiped upon terminal status (disabled when `Require HMAC signature` is enabled).
-- Delivery modes:
-  - **Synchronous wait (`wait: true`)**: `grok_bot_send` awaits the callback up to `timeout_seconds` (1–300s) and returns the reply directly as the tool output without duplicating a chat delivery.
-  - **Asynchronous push (`wait: false` default, or after wait timeout)**: when the terminal callback arrives, the host delivers the formatted reply directly back to the originating Bot/session/room via `rt.deliver` with an idempotent key (`grok-bot:cb:<requestId>`).
-- Pending request metadata (never raw secrets or raw reply tokens) is persisted atomically under `<bot-home>/connectors/grok-bot/requests.json`, which is fenced from every Bot by `storage-manifest.js` (`connectors`, `privacyTier: 'host'`).
+- **One-way trigger mode (default)**: `callback.enabled` defaults to `false`. Outbound requests never embed unreachable `http://127.0.0.1` callback URLs.
+- **Public HTTPS bidirectional mode**: When `callback.enabled = true` and a public `https://` `publicBaseUrl` (e.g. Cloudflare Tunnel / Tailscale Funnel / reverse proxy) is configured, DS Bot listens locally (`127.0.0.1:17842` by default), embeds the public callback URL and a short-lived (1h) per-request `reply_token` (or enforces Standard Webhooks HMAC when `requireSignature = true`), and routes inbound replies to waiting `wait=true` callers or asynchronously via `rt.deliver`.
+- **Unreachable guard**: If `callback.enabled = true` without a public `https://` URL for cloud Grok Bot targets (and not in explicit `allowLoopback` local-dev mode), DS Bot flags `mode: 'unreachable'`, withholds `127.0.0.1` from outbound cloud payloads, and fails fast if a caller requests `wait=true`.
 
-## Bridged team tools
+## Architecture (`ds-bot/src/host/connectors/grok-bot/`)
 
-While enabled with at least one target, the connector registers 4 native bridged team tools usable by both model Bots and local CLI Agent Bots, subject to per-Bot `offFor` toggles:
+- `protocol.js`: Bearer / Standard Webhooks dispatch, three-state classification (`accepted` / `rejected` / `unknown`), SSRF literal & DNS IP blocking (loopback, RFC1918, link-local/metadata, CGNAT, ULA, IPv4-mapped IPv6), global secret redaction, UTF-8 safe truncation, and callback mode resolution.
+- `callback-server.js`: Bounded `node:http` receiver (512 KiB body cap, 15s timeout), in-flight + persisted `webhook-id` replay protection, reply-token expiry enforcement, and read-only `503` rejection.
+- `store.js`: Atomic lease-fenced persistence (`<bot-home>/connectors/grok-bot/requests.json`), per-request serialization (`serializeForRequest`), caller `idempotency_key` deduplication/conflict detection, persisted replay IDs, and active (`pending`/`unknown`) state retention.
+- `delivery.js`: Untrusted external content boundary wrapping (`<<<UNTRUSTED_EXTERNAL_CONTENT ...>>>`) with marker escaping and UTF-8 safe truncation, plus bounded async delivery retries transitioning to terminal `deliveryState: 'failed'` on exhaustion.
+- `tools.js`: Strict argument validation for `grok_bot_list`, `grok_bot_send`, `grok_bot_status`, and `grok_bot_cancel` (Bot ownership isolation, serialized cancel).
+- `index.js`: Connector lifecycle, target CRUD (`add-target`, `update-target`, `removeTargetId`, `test-target`), secret rotation, and `rowFor()` view projection.
 
-- `grok_bot_list` — list configured Grok Bot targets and callback receiver status.
-- `grok_bot_send` — trigger a target Grok Bot webhook routine with optional `context`, `wait`, and `timeout_seconds`.
-- `grok_bot_status` — inspect a specific `request_id` (including progress updates and callback reply) or list recent requests.
-- `grok_bot_cancel` — cancel a pending request so late callbacks are ignored.
+## Relationship to PR #3929
+
+PR #3929 proposes an external MCP plugin (`plugins/grok-bot-bridge`). This PR implements the built-in DS Bot connector (`grok-bot`) with native Settings UI and bidirectional callbacks per maintainer direction; both PRs remain open for final product consolidation.

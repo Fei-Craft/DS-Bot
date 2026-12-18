@@ -1,0 +1,329 @@
+// Request persistence, idempotency index, persisted HMAC replay cache,
+// per-request serialization, and write-lease fencing for the Grok Bot connector.
+import { createHash, randomBytes } from 'node:crypto'
+import { chmod, mkdir, readFile, rm, unlink } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { replaceFile, writeFileFlushed } from '../../files.js'
+import {
+  SIGNATURE_TOLERANCE_SEC,
+  redactSensitiveText,
+} from './protocol.js'
+
+export const MAX_TERMINAL_REQUESTS = 100
+export const MAX_PENDING_REQUESTS = 500
+export const MAX_PROGRESS_ENTRIES = 20
+export const PENDING_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_PERSISTED_WEBHOOK_IDS = 1000
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function isActiveStatus(status) {
+  return status === 'pending' || status === 'unknown'
+}
+
+export function fingerprintRequest({ targetId, message, extraContext }) {
+  const payload = JSON.stringify({
+    targetId: String(targetId ?? ''),
+    message: String(message ?? ''),
+    extraContext: extraContext === undefined ? null : extraContext,
+  })
+  return createHash('sha256').update(payload, 'utf8').digest('hex')
+}
+
+export function createRequestStore({
+  rt,
+  host,
+  connectorDir,
+  requestsFile,
+  isDisposed,
+  getLifecycleEpoch,
+  isHostWritable,
+  getKnownSecrets,
+}) {
+  const requests = new Map()
+  const persistedWebhookIds = new Map()
+  const callbackQueues = new Map()
+  let receivedCount = 0
+  let requestsLoaded = false
+  let persistQueue = Promise.resolve()
+
+  const redact = (text) => redactSensitiveText(text, {
+    secrets: getKnownSecrets?.() ?? [],
+    hostRedact: host.secrets?.redact,
+  })
+
+  function pruneWebhookIds(nowSec = Math.floor(Date.now() / 1000)) {
+    const cutoff = nowSec - SIGNATURE_TOLERANCE_SEC * 2
+    for (const [id, seenAt] of persistedWebhookIds) {
+      if (seenAt < cutoff) persistedWebhookIds.delete(id)
+      else break
+    }
+    while (persistedWebhookIds.size > MAX_PERSISTED_WEBHOOK_IDS) {
+      const oldest = persistedWebhookIds.keys().next().value
+      persistedWebhookIds.delete(oldest)
+    }
+  }
+
+  function hasPersistedWebhookId(id, nowSec = Math.floor(Date.now() / 1000)) {
+    pruneWebhookIds(nowSec)
+    return persistedWebhookIds.has(id)
+  }
+
+  function recordWebhookId(id, nowSec = Math.floor(Date.now() / 1000)) {
+    if (!id) return
+    pruneWebhookIds(nowSec)
+    persistedWebhookIds.set(id, nowSec)
+    while (persistedWebhookIds.size > MAX_PERSISTED_WEBHOOK_IDS) {
+      const oldest = persistedWebhookIds.keys().next().value
+      persistedWebhookIds.delete(oldest)
+    }
+  }
+
+  function deleteWebhookId(id) {
+    if (id) persistedWebhookIds.delete(id)
+  }
+
+  // Only prune terminal history; never drop active (`pending`/`unknown`) requests
+  // or callbacks whose async delivery is still actively retrying (`deliveryState === 'pending'`).
+  function pruneRequests() {
+    const now = Date.now()
+    for (const record of requests.values()) {
+      if (
+        record.replyTokenHash
+        && typeof record.replyTokenExpiresAt === 'number'
+        && now > record.replyTokenExpiresAt
+      ) {
+        delete record.replyTokenHash
+        delete record.replyTokenExpiresAt
+      }
+      if (isActiveStatus(record.status) && now - record.createdAt > PENDING_TTL_MS) {
+        record.status = 'timed_out'
+        record.updatedAt = now
+        delete record.replyTokenHash
+        delete record.replyTokenExpiresAt
+      }
+    }
+    const terminalIds = []
+    for (const [id, rec] of requests) {
+      if (!isActiveStatus(rec.status) && rec.deliveryState !== 'pending') {
+        terminalIds.push(id)
+      }
+    }
+    while (terminalIds.length > MAX_TERMINAL_REQUESTS) {
+      const oldest = terminalIds.shift()
+      requests.delete(oldest)
+    }
+    pruneWebhookIds(Math.floor(now / 1000))
+  }
+
+  function activeRequestCount() {
+    let count = 0
+    for (const rec of requests.values()) {
+      if (isActiveStatus(rec.status)) count += 1
+    }
+    return count
+  }
+
+  function findByIdempotencyKey(botId, idempotencyKey) {
+    if (!idempotencyKey) return undefined
+    for (const rec of requests.values()) {
+      if (rec.botId === botId && rec.idempotencyKey === idempotencyKey) {
+        return rec
+      }
+    }
+    return undefined
+  }
+
+  async function loadOnce() {
+    if (requestsLoaded) return
+    requestsLoaded = true
+    if (!requestsFile) return
+    try {
+      const raw = JSON.parse(await readFile(requestsFile, 'utf8'))
+      const list = Array.isArray(raw?.requests) ? raw.requests : []
+      for (const item of list) {
+        if (!isPlainObject(item) || typeof item.id !== 'string' || item.id === '') continue
+        const status = String(item.status ?? 'pending')
+        const keepToken = isActiveStatus(status)
+          && typeof item.replyTokenHash === 'string'
+          && (typeof item.replyTokenExpiresAt !== 'number' || Date.now() <= item.replyTokenExpiresAt)
+        requests.set(item.id, {
+          id: item.id,
+          targetId: String(item.targetId ?? ''),
+          targetName: String(item.targetName ?? ''),
+          botId: String(item.botId ?? ''),
+          sessionId: typeof item.sessionId === 'string' ? item.sessionId : undefined,
+          roomId: typeof item.roomId === 'string' ? item.roomId : undefined,
+          ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey !== '' ? { idempotencyKey: item.idempotencyKey } : {}),
+          ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
+          ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
+          messagePreview: String(item.messagePreview ?? ''),
+          status,
+          createdAt: Number(item.createdAt) || Date.now(),
+          updatedAt: Number(item.updatedAt) || Date.now(),
+          ...(typeof item.completedAt === 'number' ? { completedAt: item.completedAt } : {}),
+          ...(typeof item.reply === 'string' ? { reply: item.reply } : {}),
+          ...(typeof item.error === 'string' ? { error: item.error } : {}),
+          ...(Array.isArray(item.progress) ? { progress: item.progress.slice(-MAX_PROGRESS_ENTRIES) } : { progress: [] }),
+          ...(keepToken ? { replyTokenHash: item.replyTokenHash } : {}),
+          ...(keepToken && typeof item.replyTokenExpiresAt === 'number' ? { replyTokenExpiresAt: item.replyTokenExpiresAt } : {}),
+          ...(typeof item.authenticatedVia === 'string' ? { authenticatedVia: item.authenticatedVia } : {}),
+          ...(typeof item.deliveryState === 'string' ? { deliveryState: item.deliveryState } : {}),
+          ...(typeof item.deliveryAttempts === 'number' ? { deliveryAttempts: item.deliveryAttempts } : {}),
+          ...(typeof item.deliveryError === 'string' ? { deliveryError: item.deliveryError } : {}),
+        })
+      }
+      if (typeof raw?.receivedCount === 'number' && Number.isFinite(raw.receivedCount)) {
+        receivedCount = raw.receivedCount
+      }
+      if (Array.isArray(raw?.seenWebhookIds)) {
+        for (const entry of raw.seenWebhookIds) {
+          if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'number') {
+            persistedWebhookIds.set(entry[0], entry[1])
+          }
+        }
+      }
+      pruneRequests()
+    } catch { /* absent or unreadable */ }
+  }
+
+  function serializeRecordForDisk(rec) {
+    const keepToken = isActiveStatus(rec.status)
+      && typeof rec.replyTokenHash === 'string'
+      && (typeof rec.replyTokenExpiresAt !== 'number' || Date.now() <= rec.replyTokenExpiresAt)
+    return {
+      id: rec.id,
+      targetId: rec.targetId,
+      targetName: rec.targetName,
+      botId: rec.botId,
+      ...(rec.sessionId ? { sessionId: rec.sessionId } : {}),
+      ...(rec.roomId ? { roomId: rec.roomId } : {}),
+      ...(rec.idempotencyKey ? { idempotencyKey: rec.idempotencyKey } : {}),
+      ...(rec.requestFingerprint ? { requestFingerprint: rec.requestFingerprint } : {}),
+      ...(rec.runUuid ? { runUuid: rec.runUuid } : {}),
+      messagePreview: redact(rec.messagePreview),
+      status: rec.status,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+      ...(typeof rec.completedAt === 'number' ? { completedAt: rec.completedAt } : {}),
+      ...(typeof rec.reply === 'string' ? { reply: redact(rec.reply) } : {}),
+      ...(typeof rec.error === 'string' ? { error: redact(rec.error) } : {}),
+      progress: Array.isArray(rec.progress)
+        ? rec.progress.slice(-MAX_PROGRESS_ENTRIES).map(p => ({ at: p.at, text: redact(p.text) }))
+        : [],
+      ...(keepToken ? { replyTokenHash: rec.replyTokenHash } : {}),
+      ...(keepToken && typeof rec.replyTokenExpiresAt === 'number' ? { replyTokenExpiresAt: rec.replyTokenExpiresAt } : {}),
+      ...(typeof rec.authenticatedVia === 'string' ? { authenticatedVia: rec.authenticatedVia } : {}),
+      ...(typeof rec.deliveryState === 'string' ? { deliveryState: rec.deliveryState } : {}),
+      ...(typeof rec.deliveryAttempts === 'number' ? { deliveryAttempts: rec.deliveryAttempts } : {}),
+      ...(typeof rec.deliveryError === 'string' ? { deliveryError: redact(rec.deliveryError) } : {}),
+    }
+  }
+
+  function persistNow({ throwOnError = false, lease } = {}) {
+    if (!requestsFile) return Promise.resolve()
+    const myEpoch = getLifecycleEpoch()
+    const capturedLease = lease !== undefined ? lease : rt.teamWriteLease?.()
+    const assertWriteOk = () => {
+      if (isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) {
+        throw Object.assign(new Error('Host lost write lease for Grok Bot request store.'), { code: 'ELOCKLOST' })
+      }
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        rt.assertTeamWriteLease(capturedLease)
+      }
+    }
+    const run = persistQueue.catch(() => {}).then(async () => {
+      if (isDisposed() || myEpoch !== getLifecycleEpoch()) return
+      try {
+        assertWriteOk()
+      } catch (err) {
+        if (throwOnError) throw err
+        return
+      }
+      pruneRequests()
+      const snapshot = JSON.stringify({
+        version: 2,
+        receivedCount,
+        seenWebhookIds: [...persistedWebhookIds.entries()],
+        requests: [...requests.values()].map(serializeRecordForDisk),
+      }, null, 2)
+      await mkdir(dirname(requestsFile), { recursive: true })
+      const temp = `${requestsFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`
+      try {
+        await writeFileFlushed(temp, `${snapshot}\n`, { mode: 0o600 })
+        try { await chmod(temp, 0o600) } catch { /* windows */ }
+        assertWriteOk()
+        await replaceFile(temp, requestsFile, assertWriteOk)
+      } catch (error) {
+        await unlink(temp).catch(() => {})
+        if (throwOnError) throw error
+        rt.warn?.('ds-bot: grok-bot request store write failed: %s', redact(host.reason(error)))
+      }
+    })
+    persistQueue = run.catch((error) => {
+      if (!throwOnError) {
+        rt.warn?.('ds-bot: grok-bot request store write failed: %s', redact(host.reason(error)))
+      }
+    })
+    return throwOnError ? run : persistQueue
+  }
+
+  function serializeForRequest(requestId, task) {
+    const prev = callbackQueues.get(requestId) ?? Promise.resolve()
+    const current = prev.catch(() => {}).then(task)
+    callbackQueues.set(requestId, current)
+    const cleanup = () => {
+      if (callbackQueues.get(requestId) === current) callbackQueues.delete(requestId)
+    }
+    current.then(cleanup, cleanup)
+    return current
+  }
+
+  function snapshotRecord(record) {
+    return { ...record, progress: Array.isArray(record.progress) ? [...record.progress] : [] }
+  }
+
+  function restoreRecord(record, snapshot) {
+    for (const k of Object.keys(record)) delete record[k]
+    Object.assign(record, snapshot)
+  }
+
+  async function drain() {
+    if (callbackQueues.size > 0) {
+      await Promise.allSettled([...callbackQueues.values()])
+    }
+    await persistQueue.catch(() => {})
+  }
+
+  async function clearAndRemoveDir() {
+    await drain()
+    requests.clear()
+    persistedWebhookIds.clear()
+    receivedCount = 0
+    if (connectorDir) {
+      await rm(connectorDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  return {
+    requests,
+    loadOnce,
+    pruneRequests,
+    activeRequestCount,
+    findByIdempotencyKey,
+    hasPersistedWebhookId,
+    recordWebhookId,
+    deleteWebhookId,
+    persistNow,
+    serializeForRequest,
+    snapshotRecord,
+    restoreRecord,
+    drain,
+    clearAndRemoveDir,
+    getReceivedCount: () => receivedCount,
+    incrementReceivedCount: () => { receivedCount += 1 },
+    decrementReceivedCount: () => { receivedCount = Math.max(0, receivedCount - 1) },
+  }
+}

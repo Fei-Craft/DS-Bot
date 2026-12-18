@@ -435,8 +435,10 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const recent = grok.recentRequests ?? []
 
   const [adding, setAdding] = useState(targets.length === 0)
+  const [editingId, setEditingId] = useState(null)
   const [name, setName] = useState('')
   const [webhookUrl, setWebhookUrl] = useState('')
+  const [authMode, setAuthMode] = useState('bearer')
   const [secret, setSecret] = useState('')
   const [description, setDescription] = useState('')
   const [publicBaseUrl, setPublicBaseUrl] = useState(cb.publicBaseUrl ?? '')
@@ -446,8 +448,8 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const [urlCopyFailed, setUrlCopyFailed] = useState(false)
 
   useEffect(() => {
-    if (targets.length === 0) setAdding(true)
-  }, [targets.length])
+    if (targets.length === 0 && editingId === null) setAdding(true)
+  }, [targets.length, editingId])
   useEffect(() => {
     setPublicBaseUrl(cb.publicBaseUrl ?? '')
   }, [cb.publicBaseUrl])
@@ -455,30 +457,74 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
     if (cb.listenPort !== undefined) setListenPort(String(cb.listenPort))
   }, [cb.listenPort])
 
-  const callbackUrl = cb.callbackUrl ?? ''
+  const cbEnabled = cb.enabled === true
+  const cbUnreachable = cbEnabled && cb.mode === 'unreachable'
+  const displayedUrl = cbUnreachable ? (cb.localCallbackUrl ?? cb.callbackUrl ?? '') : (cb.callbackUrl ?? '')
   const routinePrompt = grok.routinePrompt ?? ''
-  const urlCopies = useSyncExternalStore(watchCopies, () => codeCopies.get(callbackUrl) ?? 0)
+  const urlCopies = useSyncExternalStore(watchCopies, () => codeCopies.get(displayedUrl) ?? 0)
   const promptCopies = useSyncExternalStore(watchCopies, () => codeCopies.get(routinePrompt) ?? 0)
 
-  const canAdd = !busy && !readOnly && name.trim() !== '' && webhookUrl.trim() !== '' && secret.trim() !== ''
+  const isEditing = editingId !== null
+  const formOpen = !readOnly && (adding || isEditing)
+  const canSubmit = !busy && !readOnly && name.trim() !== '' && webhookUrl.trim() !== '' && (isEditing || secret.trim() !== '')
   const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? '') || listenPort.trim() !== String(cb.listenPort ?? 17842)
 
+  const resetForm = () => {
+    setEditingId(null)
+    setName('')
+    setWebhookUrl('')
+    setAuthMode('bearer')
+    setSecret('')
+    setDescription('')
+    setAdding(false)
+  }
+
+  const startAdd = () => {
+    setEditingId(null)
+    setName('')
+    setWebhookUrl('')
+    setAuthMode('bearer')
+    setSecret('')
+    setDescription('')
+    setAdding(true)
+  }
+
+  const startEdit = (target) => {
+    setAdding(false)
+    setEditingId(target.id)
+    setName(target.name ?? '')
+    setWebhookUrl(target.webhookUrl ?? '')
+    setAuthMode(target.authMode === 'standard-webhooks' ? 'standard-webhooks' : 'bearer')
+    setSecret('')
+    setDescription(target.description ?? '')
+  }
+
   const submitTarget = () => {
-    if (!canAdd) return
+    if (!canSubmit) return
+    if (isEditing) {
+      void run(
+        actions.connectorConnect(connector.id, {
+          action: 'update-target',
+          targetId: editingId,
+          name: name.trim(),
+          webhookUrl: webhookUrl.trim(),
+          authMode,
+          description: description.trim(),
+          ...(secret.trim() !== '' ? { secret: secret.trim() } : {}),
+        }),
+        resetForm,
+      )
+      return
+    }
     void run(
       actions.connectorConnect(connector.id, {
         name: name.trim(),
         webhookUrl: webhookUrl.trim(),
+        authMode,
         secret: secret.trim(),
         ...(description.trim() !== '' ? { description: description.trim() } : {}),
       }),
-      () => {
-        setName('')
-        setWebhookUrl('')
-        setSecret('')
-        setDescription('')
-        setAdding(false)
-      },
+      resetForm,
     )
   }
 
@@ -500,7 +546,13 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
       actions.connectorConnect(connector.id, { action: 'test-target', targetId: target.id }),
       (res) => {
         const status = res?.testResult?.status
-        setTestNote({ id: target.id, text: status ? t('Delivered (HTTP {status})', { status }) : t('Delivered') })
+        const runUuid = res?.testResult?.runUuid
+        const text = status && runUuid
+          ? t('Delivered (HTTP {status} · {run})', { status, run: runUuid.slice(0, 8) })
+          : status
+            ? t('Delivered (HTTP {status})', { status })
+            : t('Delivered')
+        setTestNote({ id: target.id, text })
       },
     )
   }
@@ -530,6 +582,10 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
     )
   }
 
+  const credentialLabel = authMode === 'standard-webhooks'
+    ? (isEditing ? t('New signing secret (leave blank to keep)') : t('Signing secret (whsec_…)'))
+    : (isEditing ? t('New webhook API key (leave blank to keep)') : t('Webhook API key'))
+
   return h('div', { className: 'bt-connector-form bt-grokbot-form' },
     targets.length > 0 ? h('div', { className: 'bt-grokbot-list' },
       targets.map(target => h('div', { key: target.id, className: 'bt-mail-rule bt-grokbot-target' },
@@ -541,10 +597,11 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
             testNote?.id === target.id ? testNote.text : '',
           ].filter(Boolean).join(' · '))),
         h('span', { className: 'bt-connector-actions' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => startEdit(target) }, t('Edit')),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => testTarget(target) }, t('Test')),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => void run(actions.connectorSet(connector.id, { removeTargetId: target.id })) }, t('Remove')))))) : null,
 
-    !readOnly && adding
+    formOpen
       ? h('div', { className: 'bt-grokbot-add' },
         h('div', { className: 'bt-provider-pair' },
           h('input', {
@@ -568,45 +625,51 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
         h('input', {
           className: 'bt-input',
           'aria-label': t('Webhook URL'),
-          placeholder: 'https://grok.com/api/v1/automations/webhook/…',
+          placeholder: 'https://…/automations/webhook/…',
           value: webhookUrl,
           spellCheck: false,
           autoComplete: 'off',
           disabled: busy,
           onChange: e => setWebhookUrl(e.target.value),
         }),
+        h(Segmented, { label: t('Auth mode'), value: authMode, className: 'bt-look-seg' }, [
+          h('button', { key: 'bearer', type: 'button', 'aria-pressed': authMode === 'bearer', disabled: busy, onClick: () => setAuthMode('bearer') }, t('Bearer token')),
+          h('button', { key: 'standard-webhooks', type: 'button', 'aria-pressed': authMode === 'standard-webhooks', disabled: busy, onClick: () => setAuthMode('standard-webhooks') }, t('Standard Webhooks')),
+        ]),
         h('label', { className: 'bt-q-field bt-secret-field bt-x-field' },
           h(MaskedInput, {
             value: secret,
             onChange: setSecret,
             onEnter: submitTarget,
-            label: t('Signing secret (whsec_…)'),
+            label: credentialLabel,
             disabled: busy,
           })),
         h('div', { className: 'bt-connector-form-row' },
           h('span', { className: 'bt-connector-wait' }),
-          targets.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setAdding(false) }, t('Cancel')) : null,
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canAdd, onClick: submitTarget }, busy ? t('Connecting…') : (targets.length > 0 ? t('Add') : t('Connect')))))
+          (targets.length > 0 || isEditing) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: resetForm }, t('Cancel')) : null,
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canSubmit, onClick: submitTarget }, busy ? t('Saving…') : (isEditing ? t('Save') : (targets.length > 0 ? t('Add') : t('Connect'))))))
       : (!readOnly ? h('div', { className: 'bt-connector-form-row' },
-        h('button', { type: 'button', className: 'bt-connector-link', disabled: busy, onClick: () => setAdding(true) }, t('Add Grok Bot'))) : null),
+        h('button', { type: 'button', className: 'bt-connector-link', disabled: busy, onClick: startAdd }, t('Add Grok Bot'))) : null),
 
     targets.length > 0 ? h('div', { className: 'bt-grokbot-cb' },
       h(SwitchRow, {
         label: t('Bidirectional callback'),
-        on: cb.enabled !== false,
+        on: cbEnabled,
         disabled: busy || readOnly,
         onChange: checked => void run(actions.connectorSet(connector.id, { callback: { enabled: checked } })),
       }),
-      cb.enabled !== false ? [
-        callbackUrl ? h('div', { key: 'uri', className: 'bt-x-uri-row' },
-          h('span', { className: 'bt-x-uri-label' }, t('Callback URL')),
-          h('code', { className: 'bt-connector-uri bt-x-uri' }, callbackUrl),
+      cbEnabled ? [
+        cbUnreachable ? h('div', { key: 'warn', className: 'bt-grokbot-copy-err', role: 'status' },
+          t('Set a public https:// callback URL so cloud Grok Bot can post replies back')) : null,
+        displayedUrl ? h('div', { key: 'uri', className: 'bt-x-uri-row' },
+          h('span', { className: 'bt-x-uri-label' }, cbUnreachable ? t('Local receiver') : t('Callback URL')),
+          h('code', { className: 'bt-connector-uri bt-x-uri' }, displayedUrl),
           h('button', {
             type: 'button',
             className: 'bt-soft bt-soft-sm',
             onClick: () => {
               setUrlCopyFailed(false)
-              void copyCode(callbackUrl).then((copied) => { if (!copied) setUrlCopyFailed(true) })
+              void copyCode(displayedUrl).then((copied) => { if (!copied) setUrlCopyFailed(true) })
             },
           }, t('Copy')),
           h('span', { className: 'bt-connector-copied', role: urlCopyFailed ? 'alert' : 'status' },
@@ -617,7 +680,7 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
           h('input', {
             className: 'bt-input',
             'aria-label': t('Public callback URL'),
-            placeholder: t('Public callback URL (optional, https://…)'),
+            placeholder: t('Public callback URL (https://…)'),
             value: publicBaseUrl,
             spellCheck: false,
             autoComplete: 'off',
@@ -644,8 +707,8 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
         }),
         h('div', { key: 'tools', className: 'bt-connector-form-row bt-grokbot-actions' },
           h('span', { className: 'bt-x-links' },
-            h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t('Copy callback secret')),
-            h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t('Rotate secret')),
+            cb.requireSignature === true ? h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t('Copy callback secret')) : null,
+            cb.requireSignature === true ? h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t('Rotate secret')) : null,
             routinePrompt ? h('button', {
               type: 'button',
               className: 'bt-connector-link',
@@ -669,7 +732,7 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
       recent.map(item => h('div', { key: item.id, className: 'bt-grokbot-req' },
         h('span', { className: 'bt-grokbot-req-name' }, item.targetName),
         h('span', { className: 'bt-tag' }, item.status),
-        h('span', { className: 'bt-connector-status' }, item.replyPreview || item.error || item.id.slice(0, 8))))) : null)
+        h('span', { className: 'bt-connector-status' }, item.replyPreview || item.error || item.runUuid?.slice(0, 8) || item.id.slice(0, 8))))) : null)
 }
 
 export function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {

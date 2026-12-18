@@ -1355,6 +1355,7 @@ export function install(rt) {
         rejectSecretRefText(body.description)
         rejectSecretRefText(body.secret)
         rejectSecretRefText(body.webhookUrl)
+        rejectSecretRefText(body.authMode)
         rejectSecretRefText(body.callback?.publicBaseUrl)
         const extra = await grokBotApi.connect(body)
         return extra ? { ...connectorsView(), ...extra } : connectorsView()
@@ -1514,6 +1515,11 @@ export function install(rt) {
       }
       if (entry.id === 'grok-bot') {
         rejectSecretRefText(body.callback?.publicBaseUrl)
+        rejectSecretRefText(body.updateTarget?.name)
+        rejectSecretRefText(body.updateTarget?.description)
+        rejectSecretRefText(body.updateTarget?.secret)
+        rejectSecretRefText(body.updateTarget?.webhookUrl)
+        rejectSecretRefText(body.updateTarget?.authMode)
         await grokBotApi.set(body)
         return connectorsView()
       }
@@ -1656,6 +1662,8 @@ export function install(rt) {
       deleteSecret,
       value: name => rt.secretValue(name),
       load: () => rt.loadSecrets(),
+      isUnavailable: () => rt.groupVaultUnavailable?.() === true,
+      redact: text => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(text) : text),
     },
   })
 

@@ -50,6 +50,7 @@ var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
       "Trigger Grok Bot webhook routines and receive callback replies": "触发 Grok Bot Webhook 例程并接收双向回调回复",
+      "Delivered (HTTP {status} · {run})": "已送达（HTTP {status} · {run}）",
       "Delivered (HTTP {status})": "已送达（HTTP {status}）",
       "Delivered": "已送达",
       "Rotated and copied": "已轮换并复制",
@@ -58,11 +59,19 @@ var init_zh = __esm({
       "Grok Bot name": "Grok Bot 名称",
       "Description (optional)": "用途说明（可选）",
       "Webhook URL": "Webhook 地址",
+      "Auth mode": "认证方式",
+      "Bearer token": "Bearer 令牌",
+      "Standard Webhooks": "Standard Webhooks",
+      "Webhook API key": "Webhook API Key",
+      "New webhook API key (leave blank to keep)": "新 Webhook API Key（留空保持不变）",
       "Signing secret (whsec_…)": "签名密钥（whsec_…）",
+      "New signing secret (leave blank to keep)": "新签名密钥（留空保持不变）",
       "Add Grok Bot": "添加 Grok Bot",
       "Bidirectional callback": "双向回调接收",
+      "Local receiver": "本地接收地址",
+      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "请填写公网 https:// 回调地址，云端 Grok Bot 才能回传回复",
       "Public callback URL": "公网回调地址",
-      "Public callback URL (optional, https://…)": "公网回调地址（可选，https://…）",
+      "Public callback URL (https://…)": "公网回调地址（https://…）",
       "Callback port": "回调端口",
       "Require HMAC signature": "强制要求 HMAC 签名",
       "Copy callback secret": "复制回调密钥",
@@ -4217,6 +4226,7 @@ var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot の Webhook ルーチンを実行し、双方向コールバック返信を受信",
+      "Delivered (HTTP {status} · {run})": "送信完了（HTTP {status} · {run}）",
       "Delivered (HTTP {status})": "送信完了（HTTP {status}）",
       "Delivered": "送信完了",
       "Rotated and copied": "更新してコピーしました",
@@ -4225,11 +4235,19 @@ var init_ja = __esm({
       "Grok Bot name": "Grok Bot 名",
       "Description (optional)": "説明（任意）",
       "Webhook URL": "Webhook URL",
+      "Auth mode": "認証方式",
+      "Bearer token": "Bearer トークン",
+      "Standard Webhooks": "Standard Webhooks",
+      "Webhook API key": "Webhook API キー",
+      "New webhook API key (leave blank to keep)": "新しい Webhook API キー（空欄で維持）",
       "Signing secret (whsec_…)": "署名シークレット（whsec_…）",
+      "New signing secret (leave blank to keep)": "新しい署名シークレット（空欄で維持）",
       "Add Grok Bot": "Grok Bot を追加",
       "Bidirectional callback": "双方向コールバック受信",
+      "Local receiver": "ローカル受信先",
+      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "クラウド Grok Bot から返信を受け取るには公開 https:// コールバック URL を設定してください",
       "Public callback URL": "公開コールバック URL",
-      "Public callback URL (optional, https://…)": "公開コールバック URL（任意、https://…）",
+      "Public callback URL (https://…)": "公開コールバック URL（https://…）",
       "Callback port": "コールバックポート",
       "Require HMAC signature": "HMAC 署名を必須にする",
       "Copy callback secret": "コールバックシークレットをコピー",
@@ -8821,6 +8839,7 @@ var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot Webhook 루틴을 실행하고 양방향 콜백 응답을 수신",
+      "Delivered (HTTP {status} · {run})": "전송됨 (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "전송됨 (HTTP {status})",
       "Delivered": "전송됨",
       "Rotated and copied": "교체 후 복사됨",
@@ -8829,11 +8848,19 @@ var init_ko = __esm({
       "Grok Bot name": "Grok Bot 이름",
       "Description (optional)": "설명(선택 사항)",
       "Webhook URL": "Webhook URL",
+      "Auth mode": "인증 방식",
+      "Bearer token": "Bearer 토큰",
+      "Standard Webhooks": "Standard Webhooks",
+      "Webhook API key": "Webhook API 키",
+      "New webhook API key (leave blank to keep)": "새 Webhook API 키 (비워 두면 유지)",
       "Signing secret (whsec_…)": "서명 시크릿 (whsec_…)",
+      "New signing secret (leave blank to keep)": "새 서명 시크릿 (비워 두면 유지)",
       "Add Grok Bot": "Grok Bot 추가",
       "Bidirectional callback": "양방향 콜백 수신",
+      "Local receiver": "로컬 수신 주소",
+      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "클라우드 Grok Bot이 응답을 보낼 수 있도록 공개 https:// 콜백 URL을 설정하세요",
       "Public callback URL": "공개 콜백 URL",
-      "Public callback URL (optional, https://…)": "공개 콜백 URL (선택 사항, https://…)",
+      "Public callback URL (https://…)": "공개 콜백 URL (https://…)",
       "Callback port": "콜백 포트",
       "Require HMAC signature": "HMAC 서명 필수",
       "Copy callback secret": "콜백 시크릿 복사",
@@ -13470,6 +13497,7 @@ var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Activar rutinas webhook de Grok Bot y recibir respuestas por callback",
+      "Delivered (HTTP {status} · {run})": "Entregado (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Entregado (HTTP {status})",
       "Delivered": "Entregado",
       "Rotated and copied": "Rotado y copiado",
@@ -13478,11 +13506,19 @@ var init_es = __esm({
       "Grok Bot name": "Nombre de Grok Bot",
       "Description (optional)": "Descripción (opcional)",
       "Webhook URL": "URL del webhook",
+      "Auth mode": "Modo de autenticación",
+      "Bearer token": "Token Bearer",
+      "Standard Webhooks": "Standard Webhooks",
+      "Webhook API key": "Clave API del webhook",
+      "New webhook API key (leave blank to keep)": "Nueva clave API del webhook (dejar vacío para conservar)",
       "Signing secret (whsec_…)": "Secreto de firma (whsec_…)",
+      "New signing secret (leave blank to keep)": "Nuevo secreto de firma (dejar vacío para conservar)",
       "Add Grok Bot": "Añadir Grok Bot",
       "Bidirectional callback": "Callback bidireccional",
+      "Local receiver": "Receptor local",
+      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "Configura una URL pública https:// para que Grok Bot en la nube pueda devolver respuestas",
       "Public callback URL": "URL pública de callback",
-      "Public callback URL (optional, https://…)": "URL pública de callback (opcional, https://…)",
+      "Public callback URL (https://…)": "URL pública de callback (https://…)",
       "Callback port": "Puerto de callback",
       "Require HMAC signature": "Exigir firma HMAC",
       "Copy callback secret": "Copiar secreto de callback",
@@ -18119,6 +18155,7 @@ var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Déclencher des routines webhook Grok Bot et recevoir les réponses par callback",
+      "Delivered (HTTP {status} · {run})": "Livré (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Livré (HTTP {status})",
       "Delivered": "Livré",
       "Rotated and copied": "Renouvelé et copié",
@@ -18127,11 +18164,19 @@ var init_fr = __esm({
       "Grok Bot name": "Nom du Grok Bot",
       "Description (optional)": "Description (optionnel)",
       "Webhook URL": "URL du webhook",
+      "Auth mode": "Mode d’authentification",
+      "Bearer token": "Jeton Bearer",
+      "Standard Webhooks": "Standard Webhooks",
+      "Webhook API key": "Clé API du webhook",
+      "New webhook API key (leave blank to keep)": "Nouvelle clé API (laisser vide pour conserver)",
       "Signing secret (whsec_…)": "Secret de signature (whsec_…)",
+      "New signing secret (leave blank to keep)": "Nouveau secret de signature (laisser vide pour conserver)",
       "Add Grok Bot": "Ajouter un Grok Bot",
       "Bidirectional callback": "Callback bidirectionnel",
+      "Local receiver": "Récepteur local",
+      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "Définissez une URL publique https:// pour recevoir les réponses de Grok Bot cloud",
       "Public callback URL": "URL publique de callback",
-      "Public callback URL (optional, https://…)": "URL publique de callback (optionnel, https://…)",
+      "Public callback URL (https://…)": "URL publique de callback (https://…)",
       "Callback port": "Port de callback",
       "Require HMAC signature": "Exiger une signature HMAC",
       "Copy callback secret": "Copier le secret de callback",
@@ -22723,6 +22768,7 @@ var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Grok-Bot-Webhook-Routinen auslösen und Rückrufantworten empfangen",
+      "Delivered (HTTP {status} · {run})": "Zugestellt (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Zugestellt (HTTP {status})",
       "Delivered": "Zugestellt",
       "Rotated and copied": "Erneuert und kopiert",
@@ -22731,11 +22777,19 @@ var init_de = __esm({
       "Grok Bot name": "Grok-Bot-Name",
       "Description (optional)": "Beschreibung (optional)",
       "Webhook URL": "Webhook-URL",
+      "Auth mode": "Authentifizierung",
+      "Bearer token": "Bearer-Token",
+      "Standard Webhooks": "Standard Webhooks",
+      "Webhook API key": "Webhook-API-Schlüssel",
+      "New webhook API key (leave blank to keep)": "Neuer Webhook-API-Schlüssel (leer lassen zum Behalten)",
       "Signing secret (whsec_…)": "Signatur-Secret (whsec_…)",
+      "New signing secret (leave blank to keep)": "Neues Signatur-Secret (leer lassen zum Behalten)",
       "Add Grok Bot": "Grok Bot hinzufügen",
       "Bidirectional callback": "Bidirektionaler Callback",
+      "Local receiver": "Lokaler Empfänger",
+      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "Gib eine öffentliche https://-Callback-URL an, damit Cloud Grok Bot Antworten senden kann",
       "Public callback URL": "Öffentliche Callback-URL",
-      "Public callback URL (optional, https://…)": "Öffentliche Callback-URL (optional, https://…)",
+      "Public callback URL (https://…)": "Öffentliche Callback-URL (https://…)",
       "Callback port": "Callback-Port",
       "Require HMAC signature": "HMAC-Signatur erforderlich",
       "Copy callback secret": "Callback-Secret kopieren",
@@ -74946,8 +75000,10 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const cb = grok.callback ?? {};
   const recent = grok.recentRequests ?? [];
   const [adding, setAdding] = (0, import_react56.useState)(targets.length === 0);
+  const [editingId, setEditingId] = (0, import_react56.useState)(null);
   const [name, setName] = (0, import_react56.useState)("");
   const [webhookUrl, setWebhookUrl] = (0, import_react56.useState)("");
+  const [authMode, setAuthMode] = (0, import_react56.useState)("bearer");
   const [secret, setSecret] = (0, import_react56.useState)("");
   const [description, setDescription] = (0, import_react56.useState)("");
   const [publicBaseUrl, setPublicBaseUrl] = (0, import_react56.useState)(cb.publicBaseUrl ?? "");
@@ -74956,36 +75012,77 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const [secretFeedback, setSecretFeedback] = (0, import_react56.useState)(null);
   const [urlCopyFailed, setUrlCopyFailed] = (0, import_react56.useState)(false);
   (0, import_react56.useEffect)(() => {
-    if (targets.length === 0) setAdding(true);
-  }, [targets.length]);
+    if (targets.length === 0 && editingId === null) setAdding(true);
+  }, [targets.length, editingId]);
   (0, import_react56.useEffect)(() => {
     setPublicBaseUrl(cb.publicBaseUrl ?? "");
   }, [cb.publicBaseUrl]);
   (0, import_react56.useEffect)(() => {
     if (cb.listenPort !== void 0) setListenPort(String(cb.listenPort));
   }, [cb.listenPort]);
-  const callbackUrl = cb.callbackUrl ?? "";
+  const cbEnabled = cb.enabled === true;
+  const cbUnreachable = cbEnabled && cb.mode === "unreachable";
+  const displayedUrl = cbUnreachable ? cb.localCallbackUrl ?? cb.callbackUrl ?? "" : cb.callbackUrl ?? "";
   const routinePrompt = grok.routinePrompt ?? "";
-  const urlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(callbackUrl) ?? 0);
+  const urlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(displayedUrl) ?? 0);
   const promptCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(routinePrompt) ?? 0);
-  const canAdd = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && secret.trim() !== "";
+  const isEditing = editingId !== null;
+  const formOpen = !readOnly && (adding || isEditing);
+  const canSubmit = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && (isEditing || secret.trim() !== "");
   const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? "") || listenPort.trim() !== String(cb.listenPort ?? 17842);
+  const resetForm = () => {
+    setEditingId(null);
+    setName("");
+    setWebhookUrl("");
+    setAuthMode("bearer");
+    setSecret("");
+    setDescription("");
+    setAdding(false);
+  };
+  const startAdd = () => {
+    setEditingId(null);
+    setName("");
+    setWebhookUrl("");
+    setAuthMode("bearer");
+    setSecret("");
+    setDescription("");
+    setAdding(true);
+  };
+  const startEdit = (target) => {
+    setAdding(false);
+    setEditingId(target.id);
+    setName(target.name ?? "");
+    setWebhookUrl(target.webhookUrl ?? "");
+    setAuthMode(target.authMode === "standard-webhooks" ? "standard-webhooks" : "bearer");
+    setSecret("");
+    setDescription(target.description ?? "");
+  };
   const submitTarget = () => {
-    if (!canAdd) return;
+    if (!canSubmit) return;
+    if (isEditing) {
+      void run2(
+        actions.connectorConnect(connector.id, {
+          action: "update-target",
+          targetId: editingId,
+          name: name.trim(),
+          webhookUrl: webhookUrl.trim(),
+          authMode,
+          description: description.trim(),
+          ...secret.trim() !== "" ? { secret: secret.trim() } : {}
+        }),
+        resetForm
+      );
+      return;
+    }
     void run2(
       actions.connectorConnect(connector.id, {
         name: name.trim(),
         webhookUrl: webhookUrl.trim(),
+        authMode,
         secret: secret.trim(),
         ...description.trim() !== "" ? { description: description.trim() } : {}
       }),
-      () => {
-        setName("");
-        setWebhookUrl("");
-        setSecret("");
-        setDescription("");
-        setAdding(false);
-      }
+      resetForm
     );
   };
   const saveCallback = () => {
@@ -75005,7 +75102,9 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
       actions.connectorConnect(connector.id, { action: "test-target", targetId: target.id }),
       (res) => {
         const status = res?.testResult?.status;
-        setTestNote({ id: target.id, text: status ? t("Delivered (HTTP {status})", { status }) : t("Delivered") });
+        const runUuid = res?.testResult?.runUuid;
+        const text = status && runUuid ? t("Delivered (HTTP {status} · {run})", { status, run: runUuid.slice(0, 8) }) : status ? t("Delivered (HTTP {status})", { status }) : t("Delivered");
+        setTestNote({ id: target.id, text });
       }
     );
   };
@@ -75030,6 +75129,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
       }
     );
   };
+  const credentialLabel = authMode === "standard-webhooks" ? isEditing ? t("New signing secret (leave blank to keep)") : t("Signing secret (whsec_…)") : isEditing ? t("New webhook API key (leave blank to keep)") : t("Webhook API key");
   return (0, import_react56.createElement)(
     "div",
     { className: "bt-connector-form bt-grokbot-form" },
@@ -75052,12 +75152,13 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         (0, import_react56.createElement)(
           "span",
           { className: "bt-connector-actions" },
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => startEdit(target) }, t("Edit")),
           (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
           (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => void run2(actions.connectorSet(connector.id, { removeTargetId: target.id })) }, t("Remove"))
         )
       ))
     ) : null,
-    !readOnly && adding ? (0, import_react56.createElement)(
+    formOpen ? (0, import_react56.createElement)(
       "div",
       { className: "bt-grokbot-add" },
       (0, import_react56.createElement)(
@@ -75085,13 +75186,17 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
       (0, import_react56.createElement)("input", {
         className: "bt-input",
         "aria-label": t("Webhook URL"),
-        placeholder: "https://grok.com/api/v1/automations/webhook/…",
+        placeholder: "https://…/automations/webhook/…",
         value: webhookUrl,
         spellCheck: false,
         autoComplete: "off",
         disabled: busy,
         onChange: (e) => setWebhookUrl(e.target.value)
       }),
+      (0, import_react56.createElement)(Segmented, { label: t("Auth mode"), value: authMode, className: "bt-look-seg" }, [
+        (0, import_react56.createElement)("button", { key: "bearer", type: "button", "aria-pressed": authMode === "bearer", disabled: busy, onClick: () => setAuthMode("bearer") }, t("Bearer token")),
+        (0, import_react56.createElement)("button", { key: "standard-webhooks", type: "button", "aria-pressed": authMode === "standard-webhooks", disabled: busy, onClick: () => setAuthMode("standard-webhooks") }, t("Standard Webhooks"))
+      ]),
       (0, import_react56.createElement)(
         "label",
         { className: "bt-q-field bt-secret-field bt-x-field" },
@@ -75099,7 +75204,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           value: secret,
           onChange: setSecret,
           onEnter: submitTarget,
-          label: t("Signing secret (whsec_…)"),
+          label: credentialLabel,
           disabled: busy
         })
       ),
@@ -75107,35 +75212,40 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         "div",
         { className: "bt-connector-form-row" },
         (0, import_react56.createElement)("span", { className: "bt-connector-wait" }),
-        targets.length > 0 ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setAdding(false) }, t("Cancel")) : null,
-        (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canAdd, onClick: submitTarget }, busy ? t("Connecting…") : targets.length > 0 ? t("Add") : t("Connect"))
+        targets.length > 0 || isEditing ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: resetForm }, t("Cancel")) : null,
+        (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canSubmit, onClick: submitTarget }, busy ? t("Saving…") : isEditing ? t("Save") : targets.length > 0 ? t("Add") : t("Connect"))
       )
     ) : !readOnly ? (0, import_react56.createElement)(
       "div",
       { className: "bt-connector-form-row" },
-      (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy, onClick: () => setAdding(true) }, t("Add Grok Bot"))
+      (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy, onClick: startAdd }, t("Add Grok Bot"))
     ) : null,
     targets.length > 0 ? (0, import_react56.createElement)(
       "div",
       { className: "bt-grokbot-cb" },
       (0, import_react56.createElement)(SwitchRow, {
         label: t("Bidirectional callback"),
-        on: cb.enabled !== false,
+        on: cbEnabled,
         disabled: busy || readOnly,
         onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { enabled: checked } }))
       }),
-      cb.enabled !== false ? [
-        callbackUrl ? (0, import_react56.createElement)(
+      cbEnabled ? [
+        cbUnreachable ? (0, import_react56.createElement)(
+          "div",
+          { key: "warn", className: "bt-grokbot-copy-err", role: "status" },
+          t("Set a public https:// callback URL so cloud Grok Bot can post replies back")
+        ) : null,
+        displayedUrl ? (0, import_react56.createElement)(
           "div",
           { key: "uri", className: "bt-x-uri-row" },
-          (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Callback URL")),
-          (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, callbackUrl),
+          (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, cbUnreachable ? t("Local receiver") : t("Callback URL")),
+          (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, displayedUrl),
           (0, import_react56.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
             onClick: () => {
               setUrlCopyFailed(false);
-              void copyCode(callbackUrl).then((copied) => {
+              void copyCode(displayedUrl).then((copied) => {
                 if (!copied) setUrlCopyFailed(true);
               });
             }
@@ -75152,7 +75262,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           (0, import_react56.createElement)("input", {
             className: "bt-input",
             "aria-label": t("Public callback URL"),
-            placeholder: t("Public callback URL (optional, https://…)"),
+            placeholder: t("Public callback URL (https://…)"),
             value: publicBaseUrl,
             spellCheck: false,
             autoComplete: "off",
@@ -75184,8 +75294,8 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           (0, import_react56.createElement)(
             "span",
             { className: "bt-x-links" },
-            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")),
-            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret")),
+            cb.requireSignature === true ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")) : null,
+            cb.requireSignature === true ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret")) : null,
             routinePrompt ? (0, import_react56.createElement)("button", {
               type: "button",
               className: "bt-connector-link",
@@ -75214,7 +75324,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         { key: item.id, className: "bt-grokbot-req" },
         (0, import_react56.createElement)("span", { className: "bt-grokbot-req-name" }, item.targetName),
         (0, import_react56.createElement)("span", { className: "bt-tag" }, item.status),
-        (0, import_react56.createElement)("span", { className: "bt-connector-status" }, item.replyPreview || item.error || item.id.slice(0, 8))
+        (0, import_react56.createElement)("span", { className: "bt-connector-status" }, item.replyPreview || item.error || item.runUuid?.slice(0, 8) || item.id.slice(0, 8))
       ))
     ) : null
   );

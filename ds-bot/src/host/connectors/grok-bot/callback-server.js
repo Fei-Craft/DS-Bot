@@ -7,6 +7,7 @@ import {
   DEFAULT_CALLBACK_PORT,
   MAX_CALLBACK_BODY_BYTES,
   SIGNATURE_TOLERANCE_SEC,
+  redactSensitiveText,
   verifyReplyToken,
   verifyStandardWebhook,
 } from './protocol.js'
@@ -120,7 +121,9 @@ export function createCallbackServer({
   isSignatureRequired,
   isReadOnly = () => false,
   lookupRequest,
+  hasPersistedWebhookId,
   onCallback,
+  hostRedact,
   createServerImpl = createServer,
   warn = () => {},
 } = {}) {
@@ -132,6 +135,7 @@ export function createCallbackServer({
   let lifecycle = Promise.resolve()
   const sockets = new Set()
   const seenWebhookIds = new Map()
+  const inFlightWebhookIds = new Set()
 
   function pruneSeenWebhookIds(nowSec) {
     const cutoff = nowSec - SIGNATURE_TOLERANCE_SEC * 2
@@ -143,7 +147,9 @@ export function createCallbackServer({
 
   function hasSeenWebhookId(id, nowSec) {
     pruneSeenWebhookIds(nowSec)
-    return seenWebhookIds.has(id)
+    if (seenWebhookIds.has(id)) return true
+    if (hasPersistedWebhookId?.(id, nowSec) === true) return true
+    return false
   }
 
   function rememberWebhookId(id, nowSec) {
@@ -241,23 +247,31 @@ export function createCallbackServer({
     }
 
     const existing = lookupRequest?.(requestId)
+    let tokenExpired = false
     if (authenticatedVia === null && !requireSig) {
       const token = extractBearerOrToken(req.headers)
-      if (existing && verifyReplyToken(token, existing.replyTokenHash)) {
-        authenticatedVia = 'reply-token'
+      if (existing && token !== '') {
+        if (typeof existing.replyTokenExpiresAt === 'number' && Date.now() > existing.replyTokenExpiresAt) {
+          tokenExpired = true
+        } else if (verifyReplyToken(token, existing.replyTokenHash, existing.replyTokenExpiresAt)) {
+          authenticatedVia = 'reply-token'
+        }
       }
     }
 
     if (authenticatedVia === null) {
       const reason = requireSig
         ? `Invalid or missing Standard Webhooks signature (${sigResult?.reason ?? 'unauthorized'})`
-        : 'Unauthorized callback: provide a valid Standard Webhooks signature or X-DSBot-Callback-Token'
+        : tokenExpired
+          ? 'Callback reply token expired'
+          : 'Unauthorized callback: provide a valid Standard Webhooks signature or X-DSBot-Callback-Token'
       sendJson(res, 401, { ok: false, error: reason })
       return
     }
 
-    if (authenticatedVia === 'hmac' && sigResult?.webhookId) {
-      if (hasSeenWebhookId(sigResult.webhookId, nowSec)) {
+    const webhookId = authenticatedVia === 'hmac' && sigResult?.webhookId ? sigResult.webhookId : ''
+    if (webhookId !== '') {
+      if (inFlightWebhookIds.has(webhookId) || hasSeenWebhookId(webhookId, nowSec)) {
         sendJson(res, 409, { ok: false, error: 'Duplicate webhook-id' })
         return
       }
@@ -275,6 +289,10 @@ export function createCallbackServer({
       ? payload.metadata
       : undefined
 
+    // Reserve webhook-id BEFORE awaiting onCallback so two identical concurrent
+    // deliveries never slip past the replay check; release on failure/5xx so
+    // legitimate retries after transient errors still succeed.
+    if (webhookId !== '') inFlightWebhookIds.add(webhookId)
     try {
       const outcome = await onCallback?.({
         requestId,
@@ -283,16 +301,16 @@ export function createCallbackServer({
         error: errorText,
         metadata,
         authenticatedVia,
+        webhookId: webhookId || undefined,
+        webhookTimestampSec: webhookId ? nowSec : undefined,
         receivedAt: Date.now(),
       })
       if (outcome?.httpStatus && outcome.httpStatus >= 400) {
         sendJson(res, outcome.httpStatus, { ok: false, error: outcome.error || 'Callback rejected' })
         return
       }
-      // Record webhook-id only after the callback is durably accepted so a
-      // 503 retry with the same webhook-id can succeed.
-      if (authenticatedVia === 'hmac' && sigResult?.webhookId) {
-        rememberWebhookId(sigResult.webhookId, nowSec)
+      if (webhookId !== '') {
+        rememberWebhookId(webhookId, nowSec)
       }
       sendJson(res, 200, {
         ok: true,
@@ -302,8 +320,14 @@ export function createCallbackServer({
         ...(outcome?.ignored ? { ignored: true } : {}),
       })
     } catch (error) {
-      warn('ds-bot: grok-bot callback handling failed: %s', error?.message ?? String(error))
+      const safeMsg = redactSensitiveText(error?.message ?? String(error), {
+        secrets: [secret].filter(Boolean),
+        hostRedact,
+      })
+      warn('ds-bot: grok-bot callback handling failed: %s', safeMsg)
       sendJson(res, 500, { ok: false, error: 'Failed to process callback' })
+    } finally {
+      if (webhookId !== '') inFlightWebhookIds.delete(webhookId)
     }
   }
 
@@ -333,7 +357,8 @@ export function createCallbackServer({
       if (disposed) return
       const candidate = createServerImpl((req, res) => {
         void handleRequest(req, res).catch((error) => {
-          warn('ds-bot: grok-bot callback server error: %s', error?.message ?? String(error))
+          const safeMsg = redactSensitiveText(error?.message ?? String(error), { hostRedact })
+          warn('ds-bot: grok-bot callback server error: %s', safeMsg)
           sendJson(res, 500, { ok: false, error: 'Internal callback server error' })
         })
       })
@@ -356,18 +381,21 @@ export function createCallbackServer({
           candidate.listen(port, host)
         })
         if (disposed) {
-          for (const sock of sockets) {
-            try { sock.destroy() } catch { /* ignore */ }
-          }
-          sockets.clear()
-          await new Promise(resolve => candidate.close(() => resolve()))
+          await new Promise(resolve => {
+            try { candidate.close(() => resolve()) } catch { resolve() }
+          })
           return
         }
-        // Keep a persistent post-listen error handler so runtime socket errors
-        // (e.g. EMFILE or interface drop) never become uncaught exceptions.
         candidate.on('error', (err) => {
-          lastError = err?.message || 'Callback listener error'
-          warn('ds-bot: grok-bot callback listener error: %s', lastError)
+          lastError = err?.code === 'EADDRINUSE'
+            ? `Callback port ${port} is already in use`
+            : `Callback server error: ${err?.message ?? String(err)}`
+          warn('ds-bot: grok-bot callback server runtime error: %s', lastError)
+          if (server === candidate) {
+            server = null
+            boundHost = null
+            boundPort = null
+          }
         })
         const addr = candidate.address()
         server = candidate
@@ -376,12 +404,11 @@ export function createCallbackServer({
         lastError = null
       } catch (error) {
         try { candidate.close() } catch { /* ignore */ }
-        server = null
-        boundHost = null
-        boundPort = null
-        lastError = error?.code === 'EADDRINUSE'
+        const code = error?.code
+        lastError = code === 'EADDRINUSE'
           ? `Callback port ${port} is already in use`
-          : (error?.message || 'Could not start callback listener')
+          : `Could not listen on ${host}:${port} (${error?.message ?? String(error)})`
+        warn('ds-bot: grok-bot callback server failed: %s', lastError)
       }
     })
     return lifecycle
@@ -389,15 +416,17 @@ export function createCallbackServer({
 
   function stop() {
     lifecycle = lifecycle.catch(() => {}).then(async () => {
-      lastError = null
       await stopNow()
+      lastError = null
     })
     return lifecycle
   }
 
-  function dispose() {
+  async function dispose() {
     disposed = true
-    return stop()
+    await stop()
+    seenWebhookIds.clear()
+    inFlightWebhookIds.clear()
   }
 
   function status() {
