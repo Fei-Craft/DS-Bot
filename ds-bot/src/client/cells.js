@@ -1880,7 +1880,7 @@ export const PHRASES = {
   working: ['On it', 'Busy with it', 'Moving ahead', 'Taking care of it', 'Making headway'],
 }
 const TOOL_PHRASES = [
-  [/^cua(_driver_native__|$)|^computer_/, 'Using the computer'],
+  [/^cua(_driver_native__|_run_code|$)|^computer_/, 'Using the computer'],
   [/web_?search|search_?web/i, 'Searching online'],
   [/fetch|browse|browser|web/i, 'Reading a page'],
   [/shell|bash|pwsh|powershell|exec|command|terminal/i, 'Running shell commands'],
@@ -1894,6 +1894,7 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
+    case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
     case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
     case 'group_relay': return { relay: true, state: 'orbit' }
@@ -2152,9 +2153,7 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       return done ? h(MemoryEvent, { sessionId, scope: arg('scope'), tool, result: contentText(call.content), failed: call.isError === true, code: call.error?.code, roster, actions, findBot }) : h(CellEmpty)
     default:
       if (isComputerCall(tool)) {
-        return h(Fragment, null,
-          h(ComputerCallRow, { sessionId, call, roster, actions, hooks }),
-          h(AppAccessCall, { sessionId, callId: call.callId, roster, actions, heldCards, hooks }))
+        return h(AppAccessCall, { sessionId, callId: call.callId, roster, actions, heldCards, hooks })
       }
       return h(CellEmpty)
   }
@@ -2196,7 +2195,9 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   }) ?? ''
   const inlineApprovals = useMemo(() => (inlineApprovalsKey ? JSON.parse(inlineApprovalsKey) : []), [inlineApprovalsKey])
   // The newest call still running names the work, so a program reads as the tool it is in.
-  const running = !safeRoot || safeRoot.kind === 'tool-result' ? undefined : calls.findLast(call => call.kind !== 'tool-result')
+  const running = !safeRoot || (safeRoot.kind === 'tool-result' && !Array.isArray(safeRoot.computerGroup))
+    ? undefined
+    : calls.findLast(call => !isSettledCall(call))
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, bot) : null
   // A running tool shows only as the activity row's phrase.
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ''}`, note)
@@ -2207,15 +2208,56 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
       || (!isSettledCall(call) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call.callId, turn }).length > 0))
   if (visibleCalls.length === 0) return h(CellEmpty)
   const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
+  // Group only contiguous computer calls so interleaved visible Bot events keep exact
+  // chronological order, and keep a failed `cua_run_code` parent so script errors stay visible.
+  const isDroppedWrapper = call => toolName(call) === 'cua_run_code'
+    && call?.isError !== true
+    && Array.isArray(call.subCalls)
+    && call.subCalls.some(child => isComputerCall(toolName(child)))
+  // Bind unsettled parent `cua_run_code` running state directly to its computer descendants so
+  // leading non-computer Bot events before the first computer step never drop the running state.
+  const runningParentChildren = new Set()
+  for (const call of visibleCalls) {
+    if (isDroppedWrapper(call) && !isSettledCall(call)) {
+      for (const child of callTree(call)) {
+        if (child !== call && isComputerCall(toolName(child))) runningParentChildren.add(child)
+      }
+    }
+  }
+  const runAtStart = new Map()
+  let runStart = -1
+  let runCalls = []
+  let runForceRunning = false
+  const flushRun = () => {
+    if (runStart >= 0 && runCalls.length > 0) runAtStart.set(runStart, { calls: runCalls, forceRunning: runForceRunning })
+    runStart = -1
+    runCalls = []
+    runForceRunning = false
+  }
+  visibleCalls.forEach((call, index) => {
+    if (isComputerCall(toolName(call))) {
+      if (runStart < 0) runStart = index
+      if (!isDroppedWrapper(call)) {
+        runCalls.push(call)
+        if (runningParentChildren.has(call)) runForceRunning = true
+      }
+    } else {
+      flushRun()
+    }
+  })
+  flushRun()
   return h(Fragment, null, visibleCalls.map((call, index) => {
     const key = call.callId ?? index
     const name = toolName(call) || 'tool'
-    const isDrawn = DRAWN.has(name) || isComputerCall(name)
+    const isComp = isComputerCall(name)
+    const isDrawn = DRAWN.has(name) || isComp
+    const groupRun = runAtStart.get(index)
     const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call)
       ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call.callId, turn })
       : []
     return safeRenderCard(
       () => h(Fragment, { key },
+        groupRun ? h(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
         isDrawn ? renderCall(call, env) : null,
         callApprovals.length > 0
           ? h(InlineToolApprovals, {

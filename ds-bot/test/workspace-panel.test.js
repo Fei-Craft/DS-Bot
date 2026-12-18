@@ -2820,6 +2820,150 @@ test('outside-workspace read, media streaming, and reveal work while fencing pro
     () => rt.workspaceEndpoint('read', { sessionId: 'b1', path: mdFile, expectedRoot: workDir }),
     { code: 'bot/not-found' },
   )
+
+  // 9. Refused primary workspace inside protected data (#4085) still permits outside-workspace
+  // absolute read/reveal for non-protected files (e.g. presented attachments on Desktop), while
+  // keeping protected data, relative paths, explicit roots, action:open, list, and non-desktop refused.
+  const protectedBotWs = join(dshHome, 'bot', 'workspace', 'sess-protected')
+  mkdirSync(protectedBotWs, { recursive: true })
+  const insideProtectedWsFile = join(protectedBotWs, 'internal.md')
+  writeFileSync(insideProtectedWsFile, 'inside protected workspace')
+  const protectedOpened = []
+  const { rt: protectedPrimaryRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bProt: { id: 'bProt', name: 'ProtectedWsBot', sessionId: 'bProt', workDir: protectedBotWs },
+    },
+    extraRt: {
+      openWorkspacePath: async (args) => { protectedOpened.push(args) },
+    },
+  })
+  t.after(() => protectedPrimaryRt.terminalDispose())
+  const readWithProtectedPrimary = await protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile })
+  assert.equal(readWithProtectedPrimary.outsideWorkspace, true)
+  assert.equal(readWithProtectedPrimary.root, null)
+  assert.equal(readWithProtectedPrimary.path, realMd)
+  assert.match(readWithProtectedPrimary.text, /External Notes/)
+  const revealWithProtectedPrimary = await protectedPrimaryRt.workspaceEndpoint('open', { sessionId: 'bProt', action: 'reveal', path: mdFile })
+  assert.deepEqual(revealWithProtectedPrimary, { ok: true, action: 'reveal', path: realMd, outsideWorkspace: true })
+  assert.equal(protectedOpened.length, 1)
+  assert.equal(protectedOpened[0].target, realMd)
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: insideProtectedWsFile }),
+    err => err?.code === 'bot/refused' && /protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: secretFile }),
+    err => err?.code === 'bot/refused' && /protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: 'relative.md' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile, expectedRoot: protectedBotWs }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile, root: protectedBotWs }),
+    { code: 'bot/refused' },
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('open', { sessionId: 'bProt', action: 'open', path: mdFile }),
+    { code: 'bot/refused' },
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('list', { sessionId: 'bProt', path: '' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile }, undefined, { remote: true }),
+    { code: 'bot/refused' },
+  )
+  // Same protection when live session cwd points into protected data (line 1762 path), while non-desktop stays refused.
+  const liveProtectedSessions = new Map([['bLiveProt', { id: 'bLiveProt', header: { cwd: protectedBotWs } }]])
+  const { rt: liveProtectedRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bLiveProt: { id: 'bLiveProt', name: 'LiveProt', sessionId: 'bLiveProt' },
+    },
+    liveSessions: liveProtectedSessions,
+  })
+  t.after(() => liveProtectedRt.terminalDispose())
+  const readWithLiveProtected = await liveProtectedRt.workspaceEndpoint('read', { sessionId: 'bLiveProt', path: mdFile })
+  assert.equal(readWithLiveProtected.outsideWorkspace, true)
+  assert.equal(readWithLiveProtected.root, null)
+  assert.equal(readWithLiveProtected.path, realMd)
+  await assert.rejects(
+    () => liveProtectedRt.workspaceEndpoint('list', { sessionId: 'bLiveProt', path: '' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  const { rt: protectedPluginRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: {},
+    bots: {
+      bProt: { id: 'bProt', name: 'ProtectedWsBot', sessionId: 'bProt', workDir: protectedBotWs },
+    },
+  })
+  t.after(() => protectedPluginRt.terminalDispose())
+  await assert.rejects(
+    () => protectedPluginRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+
+  // 9b. Refused primary workspace + valid extraDirs: streaming media and resolveWorkspaceTarget
+  // with expectedRoot pointing at the authorized extraDir must work via resolveWorkspaceRoots
+  // while keeping the protected primary workspace excluded from authorized roots.
+  const extraDir = join(base, 'protected-primary-extra')
+  mkdirSync(extraDir, { recursive: true })
+  const extraClip = join(extraDir, 'clip.mp4')
+  writeFileSync(extraClip, mp4Bytes)
+  const realExtraDir = realpathSync.native(extraDir)
+  const realExtraClip = realpathSync.native(extraClip)
+  const { rt: protectedWithExtraRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bProtExtra: {
+        id: 'bProtExtra',
+        name: 'ProtectedWithExtra',
+        sessionId: 'bProtExtra',
+        workDir: protectedBotWs,
+        extraDirs: [extraDir],
+      },
+    },
+    extraRt: {
+      extraDirsOf: () => [extraDir],
+    },
+  })
+  t.after(() => protectedWithExtraRt.terminalDispose())
+  const extraClipRead = await protectedWithExtraRt.workspaceEndpoint('read', { sessionId: 'bProtExtra', path: extraClip })
+  assert.equal(extraClipRead.outsideWorkspace, undefined)
+  assert.equal(extraClipRead.root, realExtraDir)
+  assert.ok(typeof extraClipRead.mediaUrl === 'string' && extraClipRead.mediaUrl.length > 0)
+  const extraMediaRes = await protectedWithExtraRt.workspaceMediaRequest(
+    new Request(`http://127.0.0.1:4321/${extraClipRead.mediaUrl}`, { method: 'GET' }),
+  )
+  assert.equal(extraMediaRes.status, 200, 'media streaming from authorized extraDir must succeed when primary root is protected')
+  assert.deepEqual(Buffer.from(await extraMediaRes.arrayBuffer()), mp4Bytes)
+  const resolvedExtraTarget = await protectedWithExtraRt.resolveWorkspaceTarget({
+    sessionId: 'bProtExtra',
+    path: 'clip.mp4',
+    expectedRoot: extraDir,
+  })
+  assert.equal(resolvedExtraTarget.root, realExtraDir)
+  assert.equal(resolvedExtraTarget.target, realExtraClip)
+  await assert.rejects(
+    () => protectedWithExtraRt.resolveWorkspaceTarget({
+      sessionId: 'bProtExtra',
+      path: 'internal.md',
+      expectedRoot: protectedBotWs,
+    }),
+    { code: 'bot/stale' },
+    'protected primary root must stay excluded from resolveWorkspaceRoots',
+  )
 })
 
 test('outside-workspace preview enforces Private Bot isolation (active, deleted archive, and media re-check)', async (t) => {
