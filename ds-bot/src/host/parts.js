@@ -20,7 +20,7 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRateLimitFailure, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
@@ -1391,6 +1391,7 @@ export function install(rt) {
   const PI_CHARS_PER_TOKEN = 3.5
   const PI_SAFETY_TOKENS = 4_608
   const isSizeError = (error) => {
+    if (isRateLimitFailure(error)) return false
     const seen = new Set()
     let current = error
     for (let depth = 0; current !== undefined && current !== null && depth < 8; depth += 1) {
@@ -6620,7 +6621,7 @@ export function install(rt) {
   // its hard line. A real bad request on such a part costs one move: the fresh part is
   // below the line, so the same refusal then keeps its real error there.
   async function overflowed(agent, failure) {
-    if (isContentModerationFailure(failure) || isImageUrlRejection(failure)) return false
+    if (isContentModerationFailure(failure) || isImageUrlRejection(failure) || isRateLimitFailure(failure)) return false
     const message = String(failure?.message ?? '')
     if (isOutputConfigLimitMessage(message)) return false
     if (failure?.code === OVERFLOW || failure?.code === REQUEST_TOO_LARGE) return true

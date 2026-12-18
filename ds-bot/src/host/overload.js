@@ -48,7 +48,7 @@ const CONTENT_MODERATION_CODES = new Set([
 const GENERIC_REQUEST_CODES = new Set(['INVALID_REQUEST', 'BAD_REQUEST', 'PI_AI_ERROR', 'UNKNOWN'])
 const GENERIC_HTTP_REQUEST_CODE = /^HTTP_(?:400|404|413|422)$/
 
-const EMBEDDED_HTTP_STATUS = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?\s*[:=(]?\s*|(?:error\s*code|returned)\s*[:=(]?\s*)(4\d{2}|5\d{2})(?=$|[\s:,)\]-]|\.(?:\s|$))/i
+const EMBEDDED_HTTP_STATUS = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?["']?\s*[:=(]?\s*|(?:error\s*code|returned)["']?\s*[:=(]?\s*|api\s+error\s*\(\s*)(4\d{2}|5\d{2})(?=$|[\s:,)}\]-]|\.(?:\s|$))|"(?:status|statusCode|status_code|code)"\s*:\s*(4\d{2}|5\d{2})(?=$|[\s,}\]])/i
 
 function structuredHttpStatus(error) {
   const info = error?.codexErrorInfo
@@ -62,7 +62,9 @@ function structuredHttpStatus(error) {
 export function httpStatusOfError(error, message = typeof error?.message === 'string' ? error.message.trim() : '') {
   if (typeof error?.status === 'number') return error.status
   if (typeof error?.statusCode === 'number') return error.statusCode
-  const structured = [error, error?.data?.error, error?.data, error?.error].map(structuredHttpStatus).find(status => status !== undefined)
+  const structured = [error, error?.data?.error, error?.data, error?.details?.error, error?.details, error?.error]
+    .map(structuredHttpStatus)
+    .find(status => status !== undefined)
   if (structured !== undefined) return structured
   const codeMatch = /^HTTP_(\d{3})$/.exec(typeof error?.code === 'string' ? error.code : '')
   if (codeMatch !== null) {
@@ -78,7 +80,7 @@ export function httpStatusOfError(error, message = typeof error?.message === 'st
   }
   const embedded = EMBEDDED_HTTP_STATUS.exec(text)
   if (embedded !== null) {
-    const parsed = Number(embedded[1])
+    const parsed = Number(embedded[1] ?? embedded[2])
     if (parsed >= 400 && parsed <= 599) return parsed
   }
   return undefined
@@ -230,7 +232,11 @@ export const isToolHistoryInvalidMessage = (message) => {
   return text !== '' && TOOL_HISTORY_PATTERNS.some(pattern => pattern.test(text))
 }
 
-const NON_CONTEXT_LIMIT = /\b(?:rate[\s_-]*limit|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
+export const RATE_LIMIT_TEXT = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd)(?![a-z0-9])/i
+const RATE_LIMIT_CODE_RE = /^(?:RATE_LIMIT|HTTP_429|rate[\s_-]*limit(?:_error|_exceeded|error|exceeded|exception|ed)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tpm[\s_-]*limit(?:[\s_-]*exceeded)?|rpm[\s_-]*limit(?:[\s_-]*exceeded)?)$/i
+const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|limit)[\s_-]*exceeded|prompt[\s_-]*too[\s_-]*long|max[\s_-]*context[\s_-]*length[\s_-]*exceeded)$/i
+const QUOTA_FAILURE_INDICATOR = /(?<![a-z0-9])(?:insufficient[\s_-]*quota|quota[\s_-]*exceeded|quota|billing|payment\s+required|credit\s+balance|out\s+of\s+(?:quota|balance|credits?)|usage\s+limit\s+exceeded)(?![a-z0-9])/i
+const NON_CONTEXT_LIMIT = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)(?![a-z0-9])/i
 // Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
 // "max_tokens and input length exceed context limit") IS genuine context overflow; only
 // standalone output-parameter configuration errors are excluded.
@@ -257,10 +263,167 @@ export function isOutputConfigLimitMessage(message) {
   return OUTPUT_CONFIG_LIMIT.test(text)
 }
 
+function embeddedRateLimitInfo(text) {
+  const body = parseEmbeddedJsonObject(text)
+  if (body === undefined) {
+    return { body: undefined, status: undefined, rateLimitCode: false, contextOverflowCode: false, primaryMessage: undefined, prefixBeforeJson: '' }
+  }
+  const targets = [body.error, body.details?.error, body.details, body]
+    .filter(value => value !== null && typeof value === 'object' && !Array.isArray(value))
+  let status
+  let rateLimitCode = false
+  let contextOverflowCode = false
+  for (const item of targets) {
+    const numeric = [item.status, item.statusCode, item.httpStatusCode, item.code]
+      .find(value => Number.isInteger(value) && value >= 400 && value <= 599)
+    if (numeric === 429) status = 429
+    else if (status === undefined && numeric !== undefined) status = numeric
+    for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
+      if (typeof field !== 'string') continue
+      const trimmed = field.trim()
+      if (trimmed === '') continue
+      if (RATE_LIMIT_CODE_RE.test(trimmed)) rateLimitCode = true
+      if (EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) contextOverflowCode = true
+    }
+  }
+  const primaryMessage = [body.error?.message, body.details?.error?.message, body.details?.message, body.message]
+    .find(value => typeof value === 'string' && value.trim() !== '')
+  const jsonStart = text.indexOf('{')
+  const prefixBeforeJson = jsonStart > 0 ? text.slice(0, jsonStart) : ''
+  return { body, status, rateLimitCode, contextOverflowCode, primaryMessage, prefixBeforeJson }
+}
+
+export function hasExplicitRateLimitSignal(message) {
+  const text = String(message ?? '')
+  if (text === '') return false
+  if (httpStatusOfError(undefined, text) === 429) return true
+  const embedded = embeddedRateLimitInfo(text)
+  return embedded.status === 429 || embedded.rateLimitCode
+}
+
+function hasNonRateLimitContextOverflowClause(text) {
+  if (typeof text !== 'string' || text.trim() === '') return false
+  if (isOutputConfigLimitMessage(text)) return false
+  return text.split(/[.;\n]+/).some((clause) => {
+    const trimmed = clause.trim()
+    return trimmed !== '' && !NON_CONTEXT_LIMIT.test(trimmed) && CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(trimmed))
+  })
+}
+
+export function isRateLimitFailure(errorOrFailure) {
+  if (errorOrFailure === undefined || errorOrFailure === null) return false
+  if (typeof errorOrFailure === 'string') {
+    const status = httpStatusOfError(undefined, errorOrFailure)
+    if (status === 429) return true
+    const embedded = embeddedRateLimitInfo(errorOrFailure)
+    if (embedded.status === 429 || embedded.rateLimitCode) return true
+    const explicitStatus = status ?? embedded.status
+    if (explicitStatus !== undefined && explicitStatus !== 429) {
+      if (embedded.contextOverflowCode) return false
+      if (hasNonRateLimitContextOverflowClause(embedded.primaryMessage ?? errorOrFailure)) return false
+    }
+    if (embedded.body !== undefined && embedded.primaryMessage !== undefined) {
+      return RATE_LIMIT_TEXT.test(embedded.prefixBeforeJson) || RATE_LIMIT_TEXT.test(embedded.primaryMessage)
+    }
+    return RATE_LIMIT_TEXT.test(errorOrFailure)
+  }
+  const seen = new Set()
+  let current = errorOrFailure
+  let sawRateLimitText = false
+  let sawExplicitNon429Status = false
+  let sawExplicitContextOverflow = false
+  for (let depth = 0; current !== undefined && current !== null && depth < 8; depth += 1) {
+    if (typeof current === 'object') {
+      if (seen.has(current)) break
+      seen.add(current)
+    }
+    if (typeof current === 'string') {
+      if (isRateLimitFailure(current)) return true
+      break
+    }
+    const containers = [
+      current,
+      current.failure,
+      current.error,
+      current.data,
+      current.data?.error,
+      current.details,
+      current.details?.error,
+    ].filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
+    const messages = [
+      current.message,
+      current.failure?.message,
+      current.error?.message,
+      current.data?.error?.message,
+      current.data?.message,
+      current.details?.error?.message,
+      current.details?.message,
+    ].filter(value => typeof value === 'string' && value.trim() !== '')
+
+    for (const item of containers) {
+      const status = structuredHttpStatus(item) ?? (Number.isInteger(item.code) && item.code >= 400 && item.code <= 599 ? item.code : undefined)
+      if (status === 429) return true
+      if (status !== undefined && status !== 429) sawExplicitNon429Status = true
+      for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
+        if (typeof field !== 'string') continue
+        const trimmed = field.trim()
+        if (trimmed === '') continue
+        if (RATE_LIMIT_CODE_RE.test(trimmed) || RATE_LIMIT_TEXT.test(trimmed)) return true
+        if (EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) sawExplicitContextOverflow = true
+      }
+    }
+
+    const topStatus = httpStatusOfError(current, messages[0] ?? '')
+    if (topStatus === 429) return true
+    if (topStatus !== undefined && topStatus !== 429) sawExplicitNon429Status = true
+    if (current.failure !== null && typeof current.failure === 'object') {
+      const failStatus = httpStatusOfError(current.failure, typeof current.failure.message === 'string' ? current.failure.message : '')
+      if (failStatus === 429) return true
+      if (failStatus !== undefined && failStatus !== 429) sawExplicitNon429Status = true
+    }
+
+    for (const msg of messages) {
+      const msgStatus = httpStatusOfError(undefined, msg)
+      if (msgStatus === 429) return true
+      if (msgStatus !== undefined && msgStatus !== 429) sawExplicitNon429Status = true
+      const embedded = embeddedRateLimitInfo(msg)
+      if (embedded.status === 429 || embedded.rateLimitCode) return true
+      if (embedded.status !== undefined && embedded.status !== 429) sawExplicitNon429Status = true
+      if (embedded.contextOverflowCode) sawExplicitContextOverflow = true
+      if (hasNonRateLimitContextOverflowClause(embedded.primaryMessage ?? msg)) {
+        if (sawExplicitNon429Status || (embedded.body !== undefined && embedded.primaryMessage !== undefined)) {
+          sawExplicitContextOverflow = true
+        }
+      }
+      if (embedded.body !== undefined && embedded.primaryMessage !== undefined) {
+        if (RATE_LIMIT_TEXT.test(embedded.prefixBeforeJson) || RATE_LIMIT_TEXT.test(embedded.primaryMessage)) {
+          sawRateLimitText = true
+        }
+      } else if (RATE_LIMIT_TEXT.test(msg)) {
+        sawRateLimitText = true
+      }
+    }
+
+    current = current.cause ?? current.failure?.cause ?? current.error?.cause ?? current.details?.cause
+  }
+  if (sawExplicitContextOverflow && sawExplicitNon429Status) return false
+  return sawRateLimitText
+}
+
 export function isContextOverflowMessage(message) {
   const text = String(message ?? '')
-  if (text === '' || NON_CONTEXT_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
+  if (text === '' || hasExplicitRateLimitSignal(text) || isOutputConfigLimitMessage(text)) return false
   if (BYTE_PAYLOAD_LIMIT.test(text) && !/\btokens?\b/i.test(text)) return false
+  const embedded = embeddedRateLimitInfo(text)
+  const explicitStatus = httpStatusOfError(undefined, text) ?? embedded.status
+  if (embedded.body !== undefined && embedded.primaryMessage !== undefined) {
+    if (RATE_LIMIT_TEXT.test(embedded.prefixBeforeJson)) return false
+    if (NON_CONTEXT_LIMIT.test(embedded.primaryMessage)) return false
+    if (embedded.contextOverflowCode || CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(embedded.primaryMessage))) return true
+  }
+  if (NON_CONTEXT_LIMIT.test(text)) {
+    return explicitStatus !== undefined && explicitStatus !== 429 && hasNonRateLimitContextOverflowClause(text)
+  }
   return CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(text))
 }
 
@@ -327,6 +490,18 @@ export function isOverloadFailure(error) {
   return raw !== '' && OVERLOAD_MESSAGE.test(raw)
 }
 
+function isQuotaIndicator(error, raw) {
+  if (QUOTA_FAILURE_INDICATOR.test(raw) || NON_OVERLOAD_INDICATOR.test(raw)) return true
+  const containers = [error, error?.failure, error?.error, error?.data, error?.data?.error, error?.details, error?.details?.error]
+    .filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
+  for (const item of containers) {
+    for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode, item.message]) {
+      if (typeof field === 'string' && QUOTA_FAILURE_INDICATOR.test(field)) return true
+    }
+  }
+  return false
+}
+
 /**
  * Normalize raw provider failures across turn and retry paths.
  */
@@ -342,6 +517,9 @@ export function normalizeFailureCode(error) {
   if (rawCode === 'HTTP_402' || (rawCode === 'UNKNOWN' && status === 402)) return 'QUOTA'
   if ((rawCode === 'INVALID_REQUEST' || rawCode === 'BAD_REQUEST' || rawCode === 'HTTP_400') && inputContentBlocked(error, raw)) {
     return INPUT_CONTENT_BLOCKED
+  }
+  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' && isRateLimitFailure(error)) {
+    return isQuotaIndicator(error, raw) ? 'QUOTA' : 'RATE_LIMIT'
   }
   if ((rawCode === 'CONTEXT_WINDOW_EXCEEDED' || GENERIC_REQUEST_CODES.has(rawCode) || rawCode === 'HTTP_400')
     && isImageUrlRejection(error, raw)) return 'INVALID_REQUEST'
