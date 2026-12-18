@@ -71,7 +71,7 @@ const fakeCredentials = {
   async resolve() { return undefined },
 }
 
-async function startHost(t, { user, base = {}, discover, state = teamState(), settingsExtra = undefined } = {}) {
+async function startHost(t, { user, base = {}, discover, state = teamState(), settingsExtra = undefined, configurable = undefined } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-model-refresh-host-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(state))
   const root = new Context()
@@ -92,9 +92,10 @@ async function startHost(t, { user, base = {}, discover, state = teamState(), se
     listProviders: () => [{ id: 'magpie', name: 'Magpie' }, { id: 'deepseek-official', name: 'DeepSeek' }],
     listModels: async provider => {
       if (provider === 'deepseek-official') return [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }]
-      return (settings.value().user.providers.magpie?.models ?? []).map(model => ({ ...model, inputModalities: model.input }))
+      const models = settings.value().user.providers?.[provider]?.models ?? settings.value().user.providers.magpie?.models ?? []
+      return models.map(model => ({ ...model, inputModalities: model.input }))
     },
-    listConfigurableProviders: () => [
+    listConfigurableProviders: () => configurable ?? [
       { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
       { provider: 'magpie', displayName: 'Magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true },
     ],
@@ -323,4 +324,51 @@ test('the real providers module keeps the sync record honest on hand saves and e
   // Retargeting the route invalidates the whole record: the new endpoint starts clean.
   await rt.saveProvider({ provider: 'magpie', patch: { baseURL: 'https://other.example.com/v1' } })
   assert.equal(rt.state.providerSync.magpie, undefined)
+})
+
+test('manual model saves on subscription plan routes keep no sync record', async t => {
+  const configurable = [
+    { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
+    { provider: 'magpie', displayName: 'Magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true },
+    { provider: 'openai-chatgpt', displayName: 'ChatGPT Plan', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-chatgpt'], declared: true },
+    { provider: 'xai-plan', displayName: 'SpaceXSI Plan', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'xai-plan'], declared: true },
+  ]
+  const { rt, settings } = await startHost(t, {
+    configurable,
+    user: {
+      providers: {
+        'openai-chatgpt': { displayName: 'ChatGPT Plan', api: 'openai-responses', baseURL: 'http://127.0.0.1:51234/v1', apiKeyEnv: 'OPENAI_CHATGPT_API_KEY', models: [{ id: 'gpt-5' }, { id: 'gpt-5-mini' }] },
+      },
+    },
+    discover: async () => rows('gpt-5', 'gpt-5-mini', 'grok-4.3', 'grok-4.3-mini'),
+  })
+  // The sign-in flows refresh plan routes through saveProviderModels. Boot clears a
+  // signed-out xai-plan route, so restore it to exercise the same hook.
+  await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', 'xai-plan'], value: { displayName: 'SpaceXSI Plan', api: 'openai-responses', baseURL: 'http://127.0.0.1:51235/v1', apiKeyEnv: 'XAI_PLAN_API_KEY', models: [{ id: 'grok-4.3' }, { id: 'grok-4.3-mini' }] } }], settings.revision())
+  await rt.saveProviderModels({ provider: 'openai-chatgpt', models: [{ id: 'gpt-5' }] })
+  await rt.saveProviderModels({ provider: 'xai-plan', models: [{ id: 'grok-4.3' }] })
+  // The provider page saves through saveProvider.
+  await rt.saveProvider({ provider: 'openai-chatgpt', patch: { models: [{ id: 'gpt-5-mini' }] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(rt.state.providerSync ?? {}, {}, 'plan routes never enter the automatic refresh record')
+})
+
+test('resetting a catalog route to its built-in list drops the previous sync baseline', async t => {
+  const configurable = [
+    { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
+    { provider: 'magpie', displayName: 'Magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true },
+    { provider: 'anthropic', displayName: 'Anthropic', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'anthropic'], declared: false },
+  ]
+  const { rt } = await startHost(t, {
+    configurable,
+    base: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    user: { providers: { anthropic: { models: [{ id: 'claude-a' }, { id: 'claude-b' }, { id: 'claude-extra' }] } } },
+    discover: async () => rows('claude-a', 'claude-b'),
+  })
+  rt.state.providerSync = {
+    anthropic: { identity: 'old-identity', baseline: { 'claude-a': {}, 'claude-b': {} }, excluded: ['claude-extra'], added: [] },
+  }
+  await rt.saveProvider({ provider: 'anthropic', patch: { models: null } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rt.state.providerSync.anthropic, undefined, 'the built-in catalog starts a fresh baseline')
 })

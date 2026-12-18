@@ -695,6 +695,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
     // A field showing a value it cannot take (letters in a number) holds the save.
     const bad = page.current?.querySelector?.('[aria-invalid="true"]')
     if (bad) { setSaveError(t('Fix the highlighted fields')); bad.focus?.(); return }
+    // A retry clears the stale refusal before the confirmation warnings, so its
+    // message cannot hide the prompt that asks the user to confirm the overwrite.
+    setSaveError('')
     const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0
     const warnsStale = stale && patch.models !== undefined
     if ((warnsImpact && !confirmImpact) || (warnsStale && !confirmStale)) {
@@ -706,7 +709,6 @@ function ProviderEditor({ kind, id, actions, roster }) {
     // A read that answers after this save would show the provider as it was before it.
     loads.current += 1
     setSaving(true)
-    setSaveError('')
     try {
       const typedKey = typeof draft.key === 'string' && draft.key.trim() !== '' ? draft.key.trim() : undefined
       if (kind === 'custom') {

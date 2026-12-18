@@ -102515,6 +102515,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       bad.focus?.();
       return;
     }
+    setSaveError("");
     const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0;
     const warnsStale = stale && patch.models !== void 0;
     if (warnsImpact && !confirmImpact || warnsStale && !confirmStale) {
@@ -102525,7 +102526,6 @@ function ProviderEditor({ kind, id, actions, roster }) {
     busy.current = true;
     loads.current += 1;
     setSaving(true);
-    setSaveError("");
     try {
       const typedKey = typeof draft.key === "string" && draft.key.trim() !== "" ? draft.key.trim() : void 0;
       if (kind === "custom") {

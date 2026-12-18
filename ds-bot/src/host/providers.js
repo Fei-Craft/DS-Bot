@@ -2073,13 +2073,16 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       if (wrote) {
         rt.contextRuntime?.clearWindowCache?.()
         rt.contextRuntime?.clearLearnedCeiling?.(provider)
-        // An endpoint or protocol change makes the sync baseline of the old route
-        // worthless: what a different endpoint serves must never merge into this list.
-        if (apiChanged || Object.hasOwn(cleaned, 'baseURL')) rt.modelSyncInvalidate?.(provider)
-        // A model list saved by hand decides what automatic refresh may never bring
-        // back, same as the refresh page's own save.
-        else if (patch.models !== undefined && patch.models !== null) {
-          rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [], storedIds(user))
+        if (!isPlanRoute(entry)) {
+          // An endpoint, protocol or catalog reset makes the sync baseline of the old
+          // route worthless: what a different endpoint or catalog serves must never
+          // merge into this list.
+          if (apiChanged || Object.hasOwn(cleaned, 'baseURL') || patch.models === null) rt.modelSyncInvalidate?.(provider)
+          // A model list saved by hand decides what automatic refresh may never bring
+          // back, same as the refresh page's own save.
+          else if (patch.models !== undefined) {
+            rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [], storedIds(user))
+          }
         }
       }
     }
@@ -2149,7 +2152,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
     // A hand-picked model list decides what automatic refresh may never bring back:
     // the ids it drops go on the route's exclusion record, the ones it keeps come off.
-    rt.modelSyncRecordManual?.(provider, models.map(model => model.id), storedIds(profileOf(entry, map, 'user')))
+    if (!isPlanRoute(entry)) {
+      rt.modelSyncRecordManual?.(provider, models.map(model => model.id), storedIds(profileOf(entry, map, 'user')))
+    }
     rt.dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
     rt.contextRuntime?.clearLearnedCeiling?.(provider)

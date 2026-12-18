@@ -1851,6 +1851,42 @@ test('a save the host refuses as stale reads the provider again, so the next sav
   assert.equal(saved[1].revision, 901, 'the retry carries the revision the host has now')
 })
 
+test('retrying a stale model save shows the overwrite warning instead of the old refusal', async () => {
+  let revision = 950
+  let current = relayDetail()
+  const saved = []
+  const calls = await open('provider:relay', {
+    roster: teamRoster([]),
+    detail: () => ({ ...structuredClone(current), revision }),
+    acts: {
+      saveProvider: async (body) => {
+        saved.push(structuredClone(body))
+        if (body.revision === 950) throw Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
+        return { ...structuredClone(current), revision }
+      },
+    },
+  })
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  // The host moves on before the save lands; the stale refusal re-reads this list.
+  current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'd', name: 'D' }]) })
+  revision = 951
+  click('Save')
+  await settle()
+  assert.equal(saved.length, 1)
+  assert.equal(calls.detail.length, 2, 'the refusal reads the provider again')
+  assert.match(saveBar(), /changed in another window/)
+  click('Save')
+  assert.equal(saved.length, 1, 'the retry asks before overwriting the newer list')
+  assert.match(saveBar(), /Saving replaces the models that changed in the meantime with your list\./)
+  assert.doesNotMatch(saveBar(), /changed in another window/)
+  click('Save anyway')
+  await settle()
+  assert.equal(saved.length, 2)
+  assert.equal(saved[1].revision, 951, 'the retry carries the revision the host has now')
+  assert.deepEqual(plain(saved[1].patch.models), [{ id: 'a', name: 'A' }])
+})
+
 test('#4057: the Off level can be cancelled through the real pointer path and the save drops the key for good', async () => {
   // A route whose stored model still carries `off: null` (written by hand or an older
   // build): clicking Off through the full pointerdown/pointerup/click sequence must
