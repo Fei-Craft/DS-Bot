@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test'
 import type { TeamState } from '../connection.ts'
 import { pendingCountOf } from '../nav/pending.ts'
 import { createStreamingStore } from '../screens/chat/streaming-store.ts'
+import { acquireTransferHold } from './transfer-hold.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
@@ -90,6 +91,7 @@ function mountUseTeamLink(options: {
   onOpen?: (attempt: number, signal?: AbortSignal, args?: unknown[]) => void | Promise<void>
   onClose?: () => void
   onProbe?: (timeoutMs?: number) => void
+  bytesReceived?: () => number
   linkHooks?: any
 }) {
   let states: any[] = []
@@ -151,6 +153,7 @@ function mountUseTeamLink(options: {
         onClose(fn: () => void) { closeListener = fn },
         close: async () => { options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
+        getStats() { return { bytesReceived: options.bytesReceived?.() ?? 0 } },
       }
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
@@ -540,6 +543,97 @@ test('useTeamLink reconnects at once when returning to foreground while disconne
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(opens, 3, 'returning to foreground while disconnected connects at once')
   assert.equal(h.render().online, true)
+})
+
+test('a responsive relay cannot keep a silent computer link online indefinitely after resume', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const poll = async () => { t.mock.timers.tick(15_000); await settle() }
+  let opens = 0
+  let received = 100
+  let stalled = false
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    onClose() { h.dropLink() }, // RpcClient.close() notifies its close listeners.
+    bytesReceived: () => received,
+    async onStateCall() {
+      if (stalled && opens === 1) throw Object.assign(new Error('No reply'), { code: 'RPC_TIMEOUT' })
+      return { revision: opens, bots: [{ id: 'b1', name: 'Bot', preview: opens === 1 ? 'Old' : 'Missed reply' }] }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await settle()
+  assert.equal(h.render().team.bots[0].preview, 'Old')
+  stalled = true
+  await poll()
+  assert.equal(h.render().online, true, 'one timeout is transient')
+  h.appState('background')
+  h.appState('active')
+  await settle()
+  assert.equal(h.render().online, true, 'a timeout before sleep must not count against the new foreground session')
+  received += 50 // A reply or stream arrived between timeouts.
+  await poll()
+  assert.equal(opens, 1, 'a slow state call must not interrupt a live feed')
+  const release = acquireTransferHold()
+  t.after(release)
+  await poll()
+  assert.equal(h.render().online, true, 'do not cut off a transfer')
+  release()
+  await poll()
+  assert.equal(h.render().online, true)
+  await poll()
+  assert.equal(h.render().online, false)
+  t.mock.timers.tick(0)
+  await settle()
+  assert.equal(opens, 2, 'a silent link must reconnect even if the relay still answers probes')
+  assert.equal(h.render().team.bots[0].preview, 'Missed reply')
+  assert.equal(h.render().online, true)
+})
+
+test('recovering a silent link replaces an interrupted optimistic edit without resending it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
+  const saved = { revision: 1, bots: [{ id: 'b1', name: 'Saved' }] }
+  const reads: (number | undefined)[] = []
+  let writes = 0
+  let rejectEdit: ((error: Error) => void) | undefined
+  const h = mountUseTeamLink({
+    async onStateCall({ since }) {
+      if (h.openArgs.length === 1 && since === saved.revision) {
+        await new Promise(resolve => setTimeout(resolve, 30_000))
+        throw Object.assign(new Error('No reply'), { code: 'RPC_TIMEOUT' })
+      }
+      reads.push(since)
+      return since === saved.revision ? { revision: since, unchanged: true } as TeamState : saved
+    },
+    onCallBotState() {
+      writes += 1
+      return new Promise((_resolve, reject) => { rejectEdit = reject })
+    },
+    onClose() {
+      rejectEdit?.(Object.assign(new Error('Closed'), { code: 'CLIENT_CLOSED' }))
+      h.dropLink()
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await tick(0)
+  await tick(15_000)
+  await tick(30_000)
+  await tick(15_000)
+  await tick(29_000) // The edit starts one second before the second state timeout.
+  const edit = assert.rejects(h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }), { code: 'CLIENT_CLOSED' })
+  await tick(0)
+  assert.equal(h.render().team.bots[0].name, 'Unsaved')
+  await tick(1_000)
+  await edit
+  await tick(0)
+  assert.equal(h.render().team.bots[0].name, 'Saved')
+  await tick(15_000)
+  assert.equal(h.render().team.bots[0].name, 'Saved')
+  assert.deepEqual(reads, [-1, -1, 1], 'reload once, then resume incremental reads')
+  assert.equal(writes, 1)
 })
 
 test('useTeamLink closes socket after grace window in background when keepAliveInBackground is false, and reconnects on return', async (t) => {
