@@ -2794,7 +2794,6 @@ var init_zh = __esm({
       "File is too large for diff preview": "文件过大，暂不支持差异预览",
       "Earlier output was trimmed": "已省略较早的输出",
       "Conversation history was reloaded": "对话历史已重新加载",
-      "Group chat created": "群聊已创建",
       "New terminal": "新建终端",
       "Select shell": "选择 Shell",
       "Double-click to rename": "双击重命名",
@@ -7189,7 +7188,6 @@ var init_ja = __esm({
       "File is too large for diff preview": "ファイルが大きすぎて差分を表示できません",
       "Earlier output was trimmed": "以前の出力は省略されました",
       "Conversation history was reloaded": "会話履歴を再読み込みしました",
-      "Group chat created": "グループチャットを作成しました",
       "New terminal": "新しいターミナル",
       "Select shell": "シェルを選択",
       "Double-click to rename": "ダブルクリックで名前を変更",
@@ -11841,7 +11839,6 @@ var init_ko = __esm({
       "File is too large for diff preview": "파일이 너무 커서 차이를 미리 볼 수 없습니다",
       "Earlier output was trimmed": "이전 출력이 생략되었습니다",
       "Conversation history was reloaded": "대화 기록을 다시 불러왔습니다",
-      "Group chat created": "그룹 채팅이 생성되었습니다",
       "New terminal": "새 터미널",
       "Select shell": "셸 선택",
       "Double-click to rename": "더블 클릭하여 이름 변경",
@@ -16494,7 +16491,6 @@ var init_es = __esm({
       "File is too large for diff preview": "El archivo es demasiado grande para ver diferencias",
       "Earlier output was trimmed": "La salida anterior se omitió",
       "Conversation history was reloaded": "Se recargó el historial de la conversación",
-      "Group chat created": "Chat grupal creado",
       "New terminal": "Nueva terminal",
       "Select shell": "Seleccionar shell",
       "Double-click to rename": "Doble clic para renombrar",
@@ -21103,7 +21099,6 @@ var init_fr = __esm({
       "File is too large for diff preview": "Fichier trop volumineux pour l'aperçu des différences",
       "Earlier output was trimmed": "La sortie précédente a été omise",
       "Conversation history was reloaded": "L’historique de la conversation a été rechargé",
-      "Group chat created": "Discussion de groupe créée",
       "New terminal": "Nouveau terminal",
       "Select shell": "Choisir un shell",
       "Double-click to rename": "Double-cliquer pour renommer",
@@ -25755,7 +25750,6 @@ var init_de = __esm({
       "File is too large for diff preview": "Datei zu groß für Diff-Vorschau",
       "Earlier output was trimmed": "Frühere Ausgabe wurde ausgelassen",
       "Conversation history was reloaded": "Der Unterhaltungsverlauf wurde neu geladen",
-      "Group chat created": "Gruppenchat erstellt",
       "New terminal": "Neues Terminal",
       "Select shell": "Shell wählen",
       "Double-click to rename": "Doppelklicken zum Umbenennen",
@@ -95355,13 +95349,13 @@ function BrowserStage({ plugin, slotStatus, onOpen }) {
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
-  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : "ready";
-  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : t("In use");
+  const statusTone2 = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : "ready";
+  const statusLabel = statusTone2 === "error" ? t("Unavailable") : statusTone2 === "warn" ? t("Restart required") : t("In use");
   return (0, import_react93.createElement)(
     "div",
     {
       className: "bt-plg-stage",
-      "data-tone": statusTone,
+      "data-tone": statusTone2,
       "data-fresh": fresh ? "" : void 0
     },
     (0, import_react93.createElement)(
@@ -114746,8 +114740,25 @@ var STATUS = {
 };
 var TOOL_STATUS = { running: "Running", done: "Done", failed: "Failed", ended: "Ended" };
 var LIVE = /* @__PURE__ */ new Set(["starting", "running", "approval", "input", "waiting", "blocked"]);
-function ActivitySection({ title, text }) {
-  return text ? (0, import_react127.createElement)("section", null, (0, import_react127.createElement)("h3", null, title), (0, import_react127.createElement)("p", null, text)) : null;
+var statusTone = (status) => {
+  if (status === "running" || status === "starting") return "live";
+  if (status === "approval" || status === "input" || status === "waiting" || status === "blocked") return "warn";
+  if (status === "failed") return "danger";
+  return "muted";
+};
+var toolTone = (status) => {
+  if (status === "running") return "live";
+  if (status === "done") return "done";
+  if (status === "failed") return "danger";
+  return "muted";
+};
+function ActivitySection({ title, text, tone }) {
+  return text ? (0, import_react127.createElement)(
+    "section",
+    { className: "bt-group-activity-sec" },
+    (0, import_react127.createElement)("h3", { className: "bt-group-activity-label" }, title),
+    (0, import_react127.createElement)("p", { className: "bt-group-activity-box", "data-tone": tone }, text)
+  ) : null;
 }
 function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, useComputer, readOnly }) {
   const [snapshot, setSnapshot] = (0, import_react127.useState)(null);
@@ -114792,6 +114803,10 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
   const rows2 = snapshot?.rows ?? [];
   const started = snapshot?.startedAt;
   const finished = snapshot?.finishedAt;
+  const tone = snapshot ? statusTone(snapshot.status) : "muted";
+  const isLive = snapshot ? LIVE.has(snapshot.status) : false;
+  const markState = snapshot?.status === "approval" || snapshot?.status === "input" ? "alert" : snapshot?.status === "failed" ? "failed" : isLive ? "working" : "idle";
+  const durationNode = Number.isFinite(finished) && Number.isFinite(started) ? (0, import_react127.createElement)("span", { className: "bt-group-activity-dur" }, elapsedLabel(Math.max(0, finished - started))) : Number.isFinite(started) ? (0, import_react127.createElement)(Elapsed, { at: started, dot: false, className: "bt-group-activity-dur" }) : null;
   return (0, import_react127.createElement)(
     Dialog,
     {
@@ -114799,17 +114814,18 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
       title: (0, import_react127.createElement)(
         "span",
         { className: "bt-group-activity-title" },
-        (0, import_react127.createElement)(BotMark, { bot, size: 24 }),
-        t("Activity for {name}", { name: bot.name })
+        (0, import_react127.createElement)(BotMark, { bot, size: 24, state: markState, live: isLive }),
+        (0, import_react127.createElement)("span", { className: "bt-group-activity-name" }, t("Activity for {name}", { name: bot.name }))
       ),
+      className: "bt-group-activity-dialog",
       onClose: close,
       focusTrap: true,
-      size: "lg",
+      size: "md",
       footer: [
         canAct && snapshot?.canStop ? (0, import_react127.createElement)(StopMemberWork, { key: "stop", room: room2, bot, entry: { here: true, state: "work" }, actions: scopedActions }) : null,
         (0, import_react127.createElement)(
           "button",
-          { key: "chat", type: "button", className: "bt-soft", onClick: () => {
+          { key: "chat", type: "button", className: "bt-soft bt-group-activity-chat", onClick: () => {
             close();
             actions.openSession(bot.id);
           } },
@@ -114819,37 +114835,63 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
     },
     (0, import_react127.createElement)(
       "div",
-      { className: "bt-group-activity-body" },
+      { className: "bt-group-activity-meta" },
       (0, import_react127.createElement)(
-        "div",
-        { className: "bt-group-activity-state" },
-        (0, import_react127.createElement)("span", null, room2.name),
-        (0, import_react127.createElement)("strong", { role: "status" }, snapshot ? t(STATUS[snapshot.status] ?? snapshot.status) : t("Loading…")),
-        Number.isFinite(started) ? (0, import_react127.createElement)("time", { dateTime: new Date(started).toISOString() }, dayLabel(started)) : null,
-        Number.isFinite(finished) && Number.isFinite(started) ? (0, import_react127.createElement)("span", null, elapsedLabel(Math.max(0, finished - started))) : Number.isFinite(started) ? (0, import_react127.createElement)(Elapsed, { at: started, dot: false }) : null
+        "span",
+        { className: "bt-group-activity-badge", "data-tone": tone, role: "status" },
+        (0, import_react127.createElement)("span", { className: "bt-group-activity-dot", "data-tone": tone, "aria-hidden": true }),
+        snapshot ? t(STATUS[snapshot.status] ?? snapshot.status) : t("Loading…")
       ),
-      error ? (0, import_react127.createElement)("p", { role: "alert" }, error) : null,
+      (0, import_react127.createElement)("span", { className: "bt-group-activity-room", title: room2.name }, room2.name),
+      Number.isFinite(started) || durationNode ? (0, import_react127.createElement)(
+        "span",
+        { className: "bt-group-activity-when" },
+        Number.isFinite(started) ? (0, import_react127.createElement)("time", { dateTime: new Date(started).toISOString() }, dayLabel(started)) : null,
+        Number.isFinite(started) && durationNode ? (0, import_react127.createElement)("span", { className: "bt-group-activity-sep", "aria-hidden": true }, "·") : null,
+        durationNode
+      ) : null
+    ),
+    (0, import_react127.createElement)(
+      "div",
+      { className: "bt-group-activity-body" },
+      error ? (0, import_react127.createElement)("p", { className: "bt-group-activity-box", "data-tone": "danger", role: "alert" }, error) : null,
       (0, import_react127.createElement)(ActivitySection, { title: t("Group message"), text: snapshot?.trigger }),
       (0, import_react127.createElement)(ActivitySection, { title: t("Assignment"), text: snapshot?.goal }),
-      (0, import_react127.createElement)(ActivitySection, { title: t("Recent error"), text: snapshot?.recentError }),
+      (0, import_react127.createElement)(ActivitySection, { title: t("Recent error"), text: snapshot?.recentError, tone: "danger" }),
       approvals.length ? (0, import_react127.createElement)(MemberApprovals, { entry: { state: "ask", approvals }, bot, actions: scopedActions }) : null,
       snapshot ? (0, import_react127.createElement)(
         "section",
-        null,
-        (0, import_react127.createElement)("h3", null, Number.isInteger(snapshot.step) ? t("Execution · Step {step}", { step: snapshot.step }) : t("Execution")),
-        snapshot.truncated ? (0, import_react127.createElement)("p", null, t("Showing recent activity only.")) : null,
-        rows2.length ? (0, import_react127.createElement)("ol", { className: "bt-group-activity-log" }, rows2.map((row) => (0, import_react127.createElement)(
-          "li",
-          { key: row.seq },
-          (0, import_react127.createElement)(
-            "div",
-            { className: "bt-group-activity-row" },
-            (0, import_react127.createElement)("strong", null, row.kind === "tool" ? row.name || t("Tool call") : t("Bot output")),
-            row.status ? (0, import_react127.createElement)("span", null, t(TOOL_STATUS[row.status] ?? row.status)) : null,
-            Number.isInteger(row.step) ? (0, import_react127.createElement)("span", null, t("Step {step}", { step: row.step })) : null
-          ),
-          row.text ? (0, import_react127.createElement)("p", null, row.text) : null
-        ))) : (0, import_react127.createElement)("p", null, t("No execution steps recorded yet."))
+        { className: "bt-group-activity-sec" },
+        (0, import_react127.createElement)(
+          "div",
+          { className: "bt-group-activity-sec-head" },
+          (0, import_react127.createElement)("h3", { className: "bt-group-activity-label" }, Number.isInteger(snapshot.step) ? t("Execution · Step {step}", { step: snapshot.step }) : t("Execution")),
+          snapshot.truncated ? (0, import_react127.createElement)("span", { className: "bt-group-activity-hint" }, t("Showing recent activity only.")) : null
+        ),
+        rows2.length ? (0, import_react127.createElement)("ol", { className: "bt-group-activity-log" }, rows2.map((row) => {
+          const rowTone = toolTone(row.status);
+          return (0, import_react127.createElement)(
+            "li",
+            { key: row.seq },
+            (0, import_react127.createElement)(
+              "div",
+              { className: "bt-group-activity-row" },
+              (0, import_react127.createElement)("span", { className: "bt-group-activity-dot", "data-tone": rowTone, "aria-hidden": true }),
+              (0, import_react127.createElement)(
+                "span",
+                { className: row.kind === "tool" ? "bt-group-activity-tool" : "bt-group-activity-kind" },
+                row.kind === "tool" ? row.name || t("Tool call") : t("Bot output")
+              ),
+              (0, import_react127.createElement)(
+                "span",
+                { className: "bt-group-activity-row-meta" },
+                Number.isInteger(row.step) ? (0, import_react127.createElement)("span", { className: "bt-group-activity-step" }, t("Step {step}", { step: row.step })) : null,
+                row.status ? (0, import_react127.createElement)("span", { className: "bt-group-activity-status", "data-tone": rowTone }, t(TOOL_STATUS[row.status] ?? row.status)) : null
+              )
+            ),
+            row.text ? (0, import_react127.createElement)("p", { className: "bt-group-activity-text" }, row.text) : null
+          );
+        })) : (0, import_react127.createElement)("p", { className: "bt-group-activity-empty" }, t("No execution steps recorded yet."))
       ) : null
     )
   );
@@ -114858,15 +114900,47 @@ var GROUP_ACTIVITY_CSS = `
 .bt-activity-open{max-width:100%;border:0;background:none;border-radius:8px;padding:3px 6px;font:inherit;text-align:start;cursor:pointer}
 .bt-activity-open:hover{background:var(--bt-hover)}
 .bt-activity-open:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-group-activity-title,.bt-group-activity-state,.bt-group-activity-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.bt-group-activity-body{display:grid;gap:16px;overflow:auto;min-height:0;padding:12px 16px 4px;font-size:13px;line-height:18px;overflow-wrap:anywhere}
-.bt-group-activity-state,.bt-group-activity-row>span{color:var(--bt-ink-2)}
-.bt-group-activity-state strong{color:var(--bt-ink)}
-.bt-group-activity-body h3{margin:0 0 4px;font-size:13px;line-height:18px;font-weight:600}
-.bt-group-activity-body p{margin:0;white-space:pre-wrap}
-.bt-group-activity-log{display:grid;gap:6px;list-style:none;margin:0;padding:0}
-.bt-group-activity-log li{padding:8px 12px;border:1px solid var(--bt-line-2);border-radius:12px}
-.bt-group-activity-log li>p{margin-top:4px;max-height:144px;overflow:auto}
+.bt-group-activity-dialog>.bt-ui-dialog-head{padding:16px 18px 10px}
+.bt-group-activity-dialog>.bt-ui-dialog-foot{padding:12px 18px 14px;border-top:.5px solid var(--bt-line)}
+.bt-group-activity-dialog .bt-member-stop{margin-right:auto;height:32px;padding:0 12px;font-size:13px}
+.bt-group-activity-chat{height:32px;padding:0 14px;font-size:13px}
+.bt-group-activity-title{display:flex;align-items:center;gap:9px;min-width:0}
+.bt-group-activity-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-group-activity-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 18px 12px;border-bottom:.5px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-group-activity-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-ink);font-size:12px;line-height:16px;font-weight:500;white-space:nowrap}
+.bt-group-activity-badge[data-tone=live]{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:var(--bt-ink)}
+.bt-group-activity-badge[data-tone=warn]{background:color-mix(in srgb,var(--bt-star) 14%,transparent);color:var(--bt-warn)}
+.bt-group-activity-badge[data-tone=danger]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
+.bt-group-activity-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--bt-ink-3)}
+.bt-group-activity-dot[data-tone=live]{background:var(--bt-green)}
+.bt-group-activity-dot[data-tone=done]{background:var(--bt-green);opacity:.65}
+.bt-group-activity-dot[data-tone=warn]{background:var(--bt-star)}
+.bt-group-activity-dot[data-tone=danger]{background:var(--bt-danger)}
+.bt-group-activity-room{min-width:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2)}
+.bt-group-activity-when{display:inline-flex;align-items:center;gap:5px;margin-left:auto;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-group-activity-sep{opacity:.6}
+.bt-group-activity-dur{font-variant-numeric:tabular-nums}
+.bt-group-activity-body{display:grid;gap:14px;overflow:auto;min-height:0;padding:14px 18px 16px;font-size:13px;line-height:18px;overflow-wrap:anywhere}
+.bt-group-activity-sec{display:grid;gap:6px}
+.bt-group-activity-sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.bt-group-activity-label{margin:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-group-activity-hint{font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-group-activity-box{margin:0;padding:10px 12px;border-radius:10px;background:var(--bt-card);border:1px solid var(--bt-line);color:var(--bt-ink);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:120px;overflow:auto}
+.bt-group-activity-box[data-tone=danger]{background:color-mix(in srgb,var(--bt-danger) 8%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-danger) 24%,transparent);color:var(--bt-danger)}
+.bt-group-activity-log{display:flex;flex-direction:column;list-style:none;margin:0;padding:0;border-radius:10px;background:var(--bt-card);border:1px solid var(--bt-line);overflow:hidden}
+.bt-group-activity-log li{padding:9px 12px}
+.bt-group-activity-log li+li{border-top:.5px solid var(--bt-line)}
+.bt-group-activity-row{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-group-activity-tool{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:18px;font-weight:500;color:var(--bt-ink)}
+.bt-group-activity-kind{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
+.bt-group-activity-row-meta{display:inline-flex;align-items:center;gap:8px;margin-left:auto;flex:none;font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-group-activity-step{color:var(--bt-ink-3)}
+.bt-group-activity-status{color:var(--bt-ink-2);font-weight:500}
+.bt-group-activity-status[data-tone=live]{color:var(--bt-green)}
+.bt-group-activity-status[data-tone=danger]{color:var(--bt-danger)}
+.bt-group-activity-status[data-tone=done]{color:var(--bt-ink-3)}
+.bt-group-activity-text{margin:6px 0 0 14px;color:var(--bt-ink-2);font-size:12.5px;line-height:18px;white-space:pre-wrap;max-height:136px;overflow:auto}
+.bt-group-activity-empty{margin:0;padding:12px;border-radius:10px;background:var(--bt-card);border:1px solid var(--bt-line);color:var(--bt-ink-3);font-size:12px;line-height:16px;text-align:center}
 `;
 
 // src/client/paste-card.js

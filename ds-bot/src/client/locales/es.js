@@ -3005,7 +3005,6 @@ export const ES = {
   "File is too large for diff preview": "El archivo es demasiado grande para ver diferencias",
   "Earlier output was trimmed": "La salida anterior se omitió",
   "Conversation history was reloaded": "Se recargó el historial de la conversación",
-  "Group chat created": "Chat grupal creado",
   "New terminal": "Nueva terminal",
   "Select shell": "Seleccionar shell",
   "Double-click to rename": "Doble clic para renombrar",

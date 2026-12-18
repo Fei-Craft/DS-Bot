@@ -3005,7 +3005,6 @@ export const KO = {
   "File is too large for diff preview": "파일이 너무 커서 차이를 미리 볼 수 없습니다",
   "Earlier output was trimmed": "이전 출력이 생략되었습니다",
   "Conversation history was reloaded": "대화 기록을 다시 불러왔습니다",
-  "Group chat created": "그룹 채팅이 생성되었습니다",
   "New terminal": "새 터미널",
   "Select shell": "셸 선택",
   "Double-click to rename": "더블 클릭하여 이름 변경",

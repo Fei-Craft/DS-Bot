@@ -2739,7 +2739,6 @@ export const ZH = {
   "File is too large for diff preview": "文件过大，暂不支持差异预览",
   "Earlier output was trimmed": "已省略较早的输出",
   "Conversation history was reloaded": "对话历史已重新加载",
-  "Group chat created": "群聊已创建",
   "New terminal": "新建终端",
   "Select shell": "选择 Shell",
   "Double-click to rename": "双击重命名",
