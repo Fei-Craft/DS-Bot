@@ -1542,6 +1542,7 @@ export function install(rt) {
           // Legacy dismissals without an ID must never follow an old part to a newer card.
           const sessionId = id === undefined ? body.sessionId : ownThreadTarget(body.sessionId) ?? body.sessionId
           const cards = pendingCards(state, kind, sessionId)
+          if (id === undefined && cards.length > 1) return fail('Select the card to dismiss', 'bot/stale')
           const card = id === undefined ? cards[0] : cards.find(item => item.id === id)
           if (!card) return id === undefined ? ok(true) : fail('This card is no longer open', 'bot/stale')
           rt.closeCard(sessionId, card, 'dismissed')

@@ -2066,7 +2066,7 @@ export function install(rt) {
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_question')
-      return `The card is on screen; the user's answer arrives as their next message. Card ID: ${pending.id}`
+      return `The card is on screen. Look for answer_to_pending_question with this card ID. Other chat messages do not answer it. Card ID: ${pending.id}`
     },
   }))
 

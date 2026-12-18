@@ -3133,17 +3133,14 @@ export function install(rt) {
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }
-          // Card buttons claim their own ID before delivering REPLY_KIND.
-          // A separate chat message is only an answer when it identifies a
-          // choice unambiguously, or an active API run owns the composer reply.
+          // Only a card submission carries its answer and ID. A chat message
+          // can match an option by accident. API runs retain their separate
+          // composer and cancellation contract in onApiCardClosed.
           if (source.kind === 'user') {
             const workId = source.coordWorkId ?? `fg:${own ?? id}`
             const forWork = card => card.workId === undefined || card.workId === workId
             const questions = pendingCards(state, 'question', id).filter(forWork)
             const views = pendingCards(state, 'view', id).filter(forWork)
-            const content = event.data.content
-            const answer = Array.isArray(content) && content.length === 1 && content[0]?.type === 'text'
-              ? content[0].text?.trim() : undefined
             // Publishing an issue requires a fresh, explicit approval of the draft.
             const drafts = views.filter(view => view.issueDraft !== undefined)
             for (const draft of drafts) {
@@ -3154,8 +3151,7 @@ export function install(rt) {
             const remaining = views.filter(view => view.issueDraft === undefined)
             if (questions.length + remaining.length === 1) {
               const card = questions[0] ?? remaining[0]
-              const choice = questions[0]?.options?.some(option => (option?.label ?? option) === answer)
-              if ((answer && choice) || rt.apiHasPendingCard?.(card.id)) {
+              if (rt.apiHasPendingCard?.(card.id)) {
                 const kind = questions.length ? 'question' : 'view'
                 rt.closeCard(id, card, 'replied', { session, source, ownerComposer })
                 removeCard(state, kind, id, card)

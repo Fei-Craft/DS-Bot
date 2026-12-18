@@ -656,7 +656,7 @@ test('Empirical #1 (real ReactLoopAgent): preStep hard error (info === undefined
   assert.equal(dmB.inbox.nextTurn.some(m => m.id === userFacingQueued.id), true, 'user-facing message must stay untouched in inbox')
 })
 
-test('R1 P0-1 & P2-1: direct user text reply closes user_question wait without phantom wake; pending inbox wakes on resolve; startup cancels orphan approval waits', async (t) => {
+test('R1 P0-1 & P2-1: an explicit card reply closes user_question wait without phantom wake; pending inbox wakes on resolve; startup cancels orphan approval waits', async (t) => {
   const { rt, agents, emit } = await startHost(t)
   rt.coordDb.ensureForegroundWork({ botId: 'a', sessionId: 'dm-a' })
 
@@ -671,14 +671,19 @@ test('R1 P0-1 & P2-1: direct user text reply closes user_question wait without p
   })
   assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 1)
 
-  // User replies directly in chat text (instead of clicking the card) -> closeCard closes SQLite wait.
+  // Chat text alone has no card ID, even when it matches an option (#4130).
   const callsBefore = agents.get('dm-a').calls.length
   emit('dm-a', 'turn/start', { turn: 1 })
   emit('dm-a', 'user/message', { content: textBlock('Yes, go ahead'), source: { kind: 'user' } })
   emit('dm-a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 1)
+  assert.equal(rt.state.questions['dm-a'].id, 'q-direct-1')
+  await rt.answerQuestion('dm-a', 'q-direct-1', { selected: ['Yes, go ahead'] })
   await realDelay(30)
-  assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 0, 'direct user text reply must close user_question wait')
-  assert.equal(agents.get('dm-a').calls.length, callsBefore, 'closing user_question wait with empty inbox must NOT fire phantom "(continue work)"')
+  assert.equal(rt.coordDb.listWaits({ workId: 'fg:a', status: 'open' }).length, 0)
+  const delivered = agents.get('dm-a').calls.slice(callsBefore)
+  assert.equal(delivered.length, 1, 'only the explicit answer may arrive, never a phantom continuation')
+  assert.equal(JSON.parse(textOf(delivered[0][1].content)).kind, 'answer_to_pending_question')
 
   // 2) P2-1: when an unread waking message IS queued while a user_question wait is open, resolving the wait wakes fg:a!
   rt.coordDb.addWait({

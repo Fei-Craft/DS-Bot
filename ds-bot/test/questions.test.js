@@ -64,7 +64,7 @@ async function start(existingHome) {
 const text = value => [{ type: 'text', text: value }]
 
 test('a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it records at that call', async (t) => {
-  const { emit, ask, questions, stop } = await start()
+  const { emit, ask, call, questions, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
   emit('writer', 'user/message', { content: text('[Message from Chief]\nThe user wants a new Bot; ask them for its name'), source: { kind: 'bot', role: 'request', senderSessionId: 'chief', senderName: 'Chief', exchangeId: 'x1', hop: 0 } })
@@ -72,26 +72,64 @@ test('a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it
   const asked = (await questions()).writer
   assert.equal(asked.question, 'Which name?')
   assert.equal(asked.callId, 'call-1')
-  emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' } })
+  assert.equal((await call('dismiss-question', { sessionId: 'writer', questionId: asked.id })).ok, true)
   assert.equal((await questions()).writer, undefined)
-  assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
+  assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'dismissed' } })
 })
 
-// The user's message already answered the card, so a later click on it is refused
-// rather than sent as a second, contradicting answer (#2357).
-test('answering a card after the user typed its only matching choice is refused as stale and sends nothing', async (t) => {
+test('a message or image never claims an ordinary question, even if the text matches an option (#4130)', async t => {
   const { emit, ask, call, questions, followups, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
-  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
   await ask('writer', 'call-1')
   const { id } = (await questions()).writer
-  emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' } })
-  const late = await call('answer-question', { sessionId: 'writer', questionId: id, answer: { selected: ['Lookout'] } })
+  for (const content of [text('Another task'), [{ type: 'image', mimeType: 'image/png', data: 'AA==' }], text('Scout')]) {
+    emit('writer', 'user/message', { content, source: { kind: 'user' } })
+    assert.equal((await questions()).writer?.id, id)
+    assert.deepEqual(rt.state.closedCards, {})
+    assert.deepEqual(followups, [])
+  }
+  const pick = label => call('answer-question', { sessionId: 'writer', questionId: id, answer: { selected: [label] } })
+  assert.equal((await pick('Lookout')).ok, true)
+  assert.equal((await questions()).writer, undefined)
+  const late = await pick('Scout')
   assert.equal(late.ok, false)
   assert.equal(late.error.code, 'bot/stale')
-  assert.deepEqual(followups, [])
-  assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
+  assert.equal(followups.length, 1)
+  const reply = JSON.parse(followups[0].content[0].text)
+  assert.equal(reply.kind, 'answer_to_pending_question')
+  assert.deepEqual(reply.answers, [{ id, selected: ['Lookout'] }])
+})
+
+test('the custom field explicitly answers its card even when chat already contains that text (#4130)', async t => {
+  const { emit, call, questions, followups, stop } = await start()
+  t.after(stop)
+  await rt.teamTools.find(d => d.name === 'ask_user').execute(
+    { question: 'Which name?', options: [{ label: 'Lookout' }, { label: 'Scout' }], allowCustom: true },
+    { agent: { id: 'writer' }, callId: 'custom-name', concludeTurn() {} },
+  )
+  const { id } = (await questions()).writer
+  emit('writer', 'user/message', { content: text('Compass'), source: { kind: 'user' } })
+  assert.equal((await questions()).writer.id, id)
+  const result = await call('answer-question', { sessionId: 'writer', questionId: id, answer: { custom: 'Compass' } })
+  assert.equal(result.ok, true)
+  assert.equal((await questions()).writer, undefined)
+  assert.deepEqual(JSON.parse(followups[0].content[0].text).answers, [{ id, selected: [], custom: 'Compass' }])
+})
+
+test('a legacy dismissal without a target cannot take the first of several questions', async t => {
+  const { ask, call, questions, stop } = await start()
+  t.after(stop)
+  await ask('writer', 'one')
+  await ask('writer', 'two')
+  const before = (await questions()).writer
+  const legacy = await call('dismiss-question', { sessionId: 'writer' })
+  assert.equal(legacy.error?.code, 'bot/stale')
+  assert.deepEqual((await questions()).writer, before)
+  assert.equal((await call('dismiss-question', { sessionId: 'writer', questionId: before.queued[0].id })).ok, true)
+  assert.equal((await questions()).writer.id, before.id)
+  assert.equal((await call('dismiss-question', { sessionId: 'writer' })).ok, true)
+  assert.equal((await questions()).writer, undefined)
 })
 
 test('a later question keeps the first set of options answerable (#2172)', async (t) => {
