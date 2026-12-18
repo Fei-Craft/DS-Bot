@@ -641,6 +641,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     schedules: () => call('schedules'),
     scheduleEnable: () => call('schedule-enable'),
     scheduleCreate: task => call('schedule-create', task),
+    scheduleEdit: changes => call('schedule-edit', changes),
     scheduleDelete: (sessionId, id) => call('schedule-delete', { sessionId, id }),
     schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
     scheduleRun: (id, dryRun = false) => call('schedule-run', { id, dryRun }),
