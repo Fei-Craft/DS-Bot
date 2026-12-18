@@ -238,9 +238,60 @@ test('doctor reads a linked plugin without changing its nested protocol package'
   mkdirSync(modules)
   symlinkSync(dir, join(modules, 'ds-bot'))
   const plan = planRepair({ home: linked, dshVersion: RUNNING })
-  assert.deepEqual(plan[0].nested.map(copy => copy.name), [protocol])
+  assert.deepEqual(plan[0].peerConflicts.map(copy => copy.name), [protocol])
   assert.deepEqual(repair(plan, { pnpm: FAKE_PNPM }), [])
   assert.equal(JSON.parse(readFileSync(join(dir, 'node_modules', protocol, 'package.json'), 'utf8')).version, '0.1.1-rc.2')
+})
+
+test('doctor follows the first peer from a pnpm virtual store and keeps findings under their profile', { skip: process.platform === 'win32' }, t => {
+  const home = homeWith({
+    desktop: manifest({ '@deepseek-ai/dsh-web-app': '0.2.1-rc.5' }),
+    web: manifest({ 'ds-bot': '0.4.12' }),
+  })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const modules = join(home, 'profiles', 'web', 'node_modules')
+  const store = join(modules, '.pnpm', 'ds-bot@0.4.12', 'node_modules')
+  const llm = '@deepseek-ai/dsh-llm'
+  const put = (parent, name, pkg) => {
+    mkdirSync(join(parent, name), { recursive: true })
+    writeFileSync(join(parent, name, 'package.json'), JSON.stringify({ name, ...pkg }))
+  }
+  put(store, 'ds-bot', { peerDependencies: { [llm]: '>=0.2.2-rc.5' } })
+  symlinkSync(join(store, 'ds-bot'), join(modules, 'ds-bot'))
+  put(store, llm, { version: '0.0.1-rc.5' })
+  const run = (...args) => spawnSync(process.execPath, [DOCTOR, 'doctor', '--home', home, '--dsh-version', RUNNING, ...args], {
+    encoding: 'utf8', env: { ...process.env, DSH_PNPM: FAKE_PNPM },
+  })
+  for (const args of [[], ['--fix']]) {
+    const result = run(...args)
+    assert.equal(result.status, 1, result.stdout)
+    assert.match(result.stdout, /web:\r?\n  @deepseek-ai\/dsh-llm@0\.0\.1-rc\.5/)
+    assert.match(result.stdout, /running DSH .*also/)
+    assert.equal(result.stdout.match(/DSH plugin manager/g)?.length, 1)
+  }
+  put(join(store, 'ds-bot', 'node_modules'), llm, { version: '0.2.2-rc.5' })
+  assert.equal(run().status, 0, 'a compatible nearer copy wins')
+})
+
+test('doctor checks hoisted protocol peers once and respects bounded peers beyond the legacy list', t => {
+  const protocol = '@deepseek-ai/dsh-typert-protocol'
+  const sandbox = '@deepseek-ai/dsh-sandbox'
+  const llm = '@deepseek-ai/dsh-llm'
+  const { home, dir, check } = nestedFixture({
+    [protocol]: '*', [llm]: '*', [sandbox]: '>=0.2.2-rc.5', '@deepseek-ai/dsh-test': 'invalid',
+  }, { [sandbox]: '0.0.1-rc.1', '@deepseek-ai/dsh-test': '0.1.0' })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  for (const name of [protocol, llm]) {
+    const copy = join(dirname(dir), name)
+    mkdirSync(copy, { recursive: true })
+    writeFileSync(join(copy, 'package.json'), JSON.stringify({ name, version: '0.0.1-rc.5' }))
+  }
+  const result = check()
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout.match(/dsh-typert-protocol@0\.0\.1-rc\.5/g)?.length, 1)
+  assert.equal(result.stdout.match(/dsh-llm@0\.0\.1-rc\.5/g)?.length, 1)
+  assert.match(result.stdout, /dsh-sandbox@0\.0\.1-rc\.1/)
+  assert.doesNotMatch(result.stdout, /dsh-test/)
 })
 
 test('doctor ignores compatible, missing and undeclared nested packages', t => {

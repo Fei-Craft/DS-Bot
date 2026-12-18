@@ -20,7 +20,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import semver from 'semver'
 import { findExecutable, launchOf } from '../src/host/local-agents/discover.js'
@@ -46,6 +46,10 @@ const NON_PLUGIN_LIBS = new Set([
 export const KNOWN_RETIRED_BUNDLES = new Set([
   '@deepseek-ai/dsh-experimental-schedule-bundle',
   '@deepseek-ai/dsh-experimental-agent-team-profile',
+  '@deepseek-ai/dsh-personalized-recommendations',
+  '@deepseek-ai/dsh-deepseek-chat-import',
+  '@deepseek-ai/dsh-cua-bundle',
+  '@deepseek-ai/dsh-client-ui-rewind',
 ])
 
 // Fallback allowlist of always-bundled core DSH runtime, bundle, and built-in plugin packages
@@ -62,6 +66,8 @@ const KNOWN_BUNDLED = new Set([
   'dsh-authorization', 'dsh-base', 'dsh-bash-local', 'dsh-bash-sandbox', 'dsh-client-connection',
   'dsh-command-compact', 'dsh-command-goal', 'dsh-compaction-basic',
   'dsh-compaction-tool-result-pruner', 'dsh-cordis-client-runner', 'dsh-cordis-host-runner',
+  'dsh-cua', 'dsh-cua-macos', 'dsh-cua-windows', 'dsh-read-aloud-bundle', 'dsh-session-auto-resume',
+  'dsh-session-store', 'dsh-speech-to-text-deepseek', 'dsh-tool-registry-ptc',
   'dsh-fs-local', 'dsh-goal', 'dsh-goal-round-driver', 'dsh-harness-dev-context', 'dsh-headless',
   'dsh-hmr', 'dsh-host-frontend-static', 'dsh-host-plugin-inventory', 'dsh-host-webserver',
   'dsh-jobs-local', 'dsh-llm', 'dsh-mcp-client', 'dsh-persona', 'dsh-plan-mode',
@@ -323,19 +329,37 @@ const LEGACY_PEER_FLOORS = {
   '@deepseek-ai/dsh-typert-protocol': '>=0.1.2-alpha.2',
 }
 
-// A plugin-local copy wins before profile-level resolution. Only read manifests:
-// even a linked plugin must never become a target for pin removal or pnpm install.
-function nestedPeerConflicts(dir, dshVersion) {
-  const plugin = join(dir, 'node_modules', 'ds-bot')
-  let pkg
-  try { pkg = readJson(join(plugin, 'package.json')) } catch { return [] }
+// Node starts at the plugin's real directory, including pnpm's virtual store.
+// Stop at the profile. A linked checkout may live outside it, where the
+// checkout's parents are unrelated to this profile.
+function peerRoots(profile, plugin) {
+  const roots = [join(plugin, 'node_modules')]
+  if (plugin.startsWith(profile + sep)) {
+    for (let dir = dirname(plugin); dir !== profile; dir = dirname(dir)) {
+      if (basename(dir) !== 'node_modules') roots.push(join(dir, 'node_modules'))
+    }
+  }
+  roots.push(join(profile, 'node_modules'))
+  return roots
+}
+
+function pluginPeerConflicts(dir, reported) {
+  let plugin, pkg, profile
+  try {
+    profile = realpathSync(dir)
+    plugin = realpathSync(join(dir, 'node_modules', 'ds-bot'))
+    pkg = readJson(join(plugin, 'package.json'))
+  } catch { return [] }
   if (pkg?.name !== 'ds-bot') return []
+  const roots = peerRoots(profile, plugin)
   const conflicts = []
-  for (const [name, floor] of Object.entries(LEGACY_PEER_FLOORS)) {
-    const declared = pkg.peerDependencies?.[name]
-    const range = declared === '*' ? floor : declared
-    if (typeof range !== 'string' || !semver.satisfies(dshVersion, range, { includePrerelease: true })) continue
-    const path = join(plugin, 'node_modules', name)
+  for (const [name, declared] of Object.entries(pkg.peerDependencies ?? {})) {
+    if (!/^@deepseek-ai\/[a-z0-9][a-z0-9._-]*$/u.test(name)) continue
+    const range = declared === '*' ? LEGACY_PEER_FLOORS[name] : declared
+    if (typeof range !== 'string' || !range.trim() || semver.validRange(range) === null) continue
+    const root = roots.find(base => existsSync(join(base, name, 'package.json')))
+    if (!root || (root === roots.at(-1) && reported.has(name))) continue
+    const path = join(root, name)
     let peer
     try { peer = readJson(join(path, 'package.json')) } catch { continue }
     if (peer?.name !== name || !semver.valid(peer.version)) continue
@@ -346,12 +370,14 @@ function nestedPeerConflicts(dir, dshVersion) {
   return conflicts
 }
 
-function reportNested(copies, dshVersion) {
-  if (copies.length === 0) return
-  for (const copy of copies) {
-    console.log(`  ${copy.name}@${copy.version} at ${copy.path} shadows DSH ${dshVersion} (expected ${copy.range})`)
-  }
-  console.log('Nested peers belong to the plugin. --fix will not remove them. Use the DSH plugin manager to update or reinstall ds-bot, then run doctor again.')
+function reportPeer(copy, dshVersion) {
+  const host = OFFICIAL.test(copy.name) && !semver.satisfies(dshVersion, copy.range, { includePrerelease: true })
+    ? ` — running DSH ${dshVersion} also falls outside this range` : ''
+  console.log(`  ${copy.name}@${copy.version} at ${copy.path} (ds-bot requires ${copy.range})${host}`)
+}
+
+function peerAdvice() {
+  console.log('Use the DSH plugin manager to update or reinstall ds-bot with a compatible DSH, then run doctor again. --fix does not delete plugin peers.')
 }
 
 /** What a repair run would do, without writing anything. */
@@ -367,12 +393,14 @@ export function planRepair({ home, dshVersion, bundledPackages, retiredBundles, 
     try {
       manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     } catch (error) {
-      return { dir, error: error?.message ?? String(error), stale: [], profileOnly: [], hoisted: [], nested: [] }
+      return { dir, error: error?.message ?? String(error), stale: [], profileOnly: [], hoisted: [], peerConflicts: [] }
     }
     const { stale, profileOnly } = classifyStalePins(manifest, dshVersion, scope)
     const pinnedNames = new Set([...stale.map(pin => pin.name), ...profileOnly.map(pin => pin.name)])
     const { hoisted, profileOnlyInstalled } = scanInstalledOfficial(dir, manifest, dshVersion, pinnedNames, scope)
-    return { dir, manifest, stale, profileOnly: [...profileOnly, ...profileOnlyInstalled], hoisted, nested: nestedPeerConflicts(dir, dshVersion) }
+    const reported = new Set([...pinnedNames, ...hoisted.map(p => p.name), ...profileOnlyInstalled.map(p => p.name)])
+    const peerConflicts = pluginPeerConflicts(dir, reported)
+    return { dir, manifest, stale, profileOnly: [...profileOnly, ...profileOnlyInstalled], hoisted, peerConflicts }
   })
 }
 
@@ -443,8 +471,9 @@ function main(argv) {
   const found = plan.filter(entry => entry.stale.length > 0)
   const profileOnlyEntries = plan.filter(entry => entry.profileOnly.length > 0)
   const hoistedEntries = plan.filter(entry => entry.hoisted.length > 0)
-  const nested = plan.flatMap(entry => entry.nested)
-  for (const entry of plan.filter(entry => entry.stale.length > 0 || entry.profileOnly.length > 0 || entry.hoisted.length > 0)) {
+  const reportPeers = !fix || found.length === 0
+  const hasPeers = plan.some(entry => entry.peerConflicts.length > 0)
+  for (const entry of plan.filter(entry => entry.stale.length > 0 || entry.profileOnly.length > 0 || entry.hoisted.length > 0 || (reportPeers && entry.peerConflicts.length > 0))) {
     console.log(`${entry.dir}:`)
     for (const pin of entry.stale) {
       const section = pin.field ? ` (${pin.field})` : ''
@@ -458,9 +487,10 @@ function main(argv) {
     for (const copy of entry.hoisted) {
       console.log(`  ${copy.name}@${copy.version} (hoisted in node_modules) — running DSH is ${dshVersion}`)
     }
+    if (reportPeers) for (const copy of entry.peerConflicts) reportPeer(copy, dshVersion)
   }
-  if (!fix || found.length === 0) reportNested(nested, dshVersion)
-  if (found.length === 0 && profileOnlyEntries.length === 0 && hoistedEntries.length === 0 && nested.length === 0) {
+  if (reportPeers && hasPeers) peerAdvice()
+  if (found.length === 0 && profileOnlyEntries.length === 0 && hoistedEntries.length === 0 && !hasPeers) {
     console.log(`ds-bot doctor: no profile pins an official DSH package at a version the running DSH does not satisfy (${dshVersion}).`)
     console.log('If DSH still does not start, another plugin\'s dependencies may have hoisted an older copy of a DSH package into the profile. Find it there with: pnpm why @deepseek-ai/<package>')
     return broken.length > 0 ? 2 : 0
@@ -495,12 +525,15 @@ function main(argv) {
     }
   }
   // pnpm may have replaced the plugin along with the profile pins.
-  const remainingNested = plan.flatMap(entry => entry.error === undefined ? nestedPeerConflicts(entry.dir, dshVersion) : [])
-  reportNested(remainingNested, dshVersion)
+  const refreshed = planRepair({ home, dshVersion, dshInstall })
+  const remainingPeers = refreshed.filter(entry => entry.peerConflicts.length > 0)
+  for (const entry of remainingPeers) {
+    console.log(`${entry.dir}:`)
+    for (const copy of entry.peerConflicts) reportPeer(copy, dshVersion)
+  }
+  if (remainingPeers.length > 0) peerAdvice()
   if (installFailed) return 1
-  const anchor = findDshInstallAnchor({ dshInstall, dshVersion })
-  const bundledPackages = anchor !== undefined ? bundledDshPackages(anchor) : undefined
-  const remainingHoisted = plan.flatMap(entry => (entry.error !== undefined ? [] : staleInstalled(entry.dir, entry.manifest, dshVersion, new Set(entry.profileOnly.map(p => p.name)), { bundledPackages }).map(copy => ({ dir: entry.dir, copy }))))
+  const remainingHoisted = refreshed.flatMap(entry => entry.hoisted.map(copy => ({ dir: entry.dir, copy })))
   if (profileOnlyEntries.length > 0) {
     console.log('Profile-only official packages were kept because the running DSH does not bundle replacements:')
     for (const entry of profileOnlyEntries) {
@@ -515,7 +548,7 @@ function main(argv) {
       console.log(`  ${dir}: ${copy.name}@${copy.version} — check with \`pnpm why ${copy.name}\``)
     }
   }
-  if (remainingNested.length > 0) return broken.length > 0 ? 2 : 1
+  if (remainingPeers.length > 0) return broken.length > 0 ? 2 : 1
   console.log('Restart DSH. The Bot team reads the chats written before the upgrade from the same DSH home.')
   return broken.length > 0 ? 2 : ((remainingHoisted.length > 0 || profileOnlyEntries.length > 0) ? 1 : 0)
 }

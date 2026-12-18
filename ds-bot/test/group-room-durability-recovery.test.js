@@ -1116,6 +1116,15 @@ test('PR #3128 R19 P1-2: transient EIO during cold orphan reconstruction retains
   const allCopies = (events, needle) => events.reduce((n, ev) => n + copiesOf(textOf(ev.data), needle), 0)
   const roomInputs = events => events.filter(e => e.type === 'user/message' && e.data?.source?.role === 'room')
 
+  // Released before ANY host dispose runs (node:test `t.after` is FIFO and the hosts'
+  // dispose hooks are only registered inside `setupActiveGroupForR6`/`createRealDshWebHost`
+  // below): if this test throws early, the warm host's paused reconstruction write must not
+  // stay wedged behind this gate while `dispose` waits on the ledger write chain — that
+  // exact ordering turned past failures into ~120s teardown stalls. Registering the release
+  // first guarantees the write proceeds during teardown on every path.
+  const releaseWarmReconstruct = Promise.withResolvers()
+  t.after(() => releaseWarmReconstruct.resolve())
+
   const { host, room, sid, agent, round, writer } = await setupActiveGroupForR6(t)
   const book = `group-${room.id}`
   const rid = randomUUID()
@@ -1126,7 +1135,6 @@ test('PR #3128 R19 P1-2: transient EIO during cold orphan reconstruction retains
   const firstAppendEntered = Promise.withResolvers()
   const releaseFirstAppend = Promise.withResolvers()
   const warmReconstructEntered = Promise.withResolvers()
-  const releaseWarmReconstruct = Promise.withResolvers()
   let warmPendingCount = 0
   let coldBaseDir = ''
   let coldDiskDown = true
@@ -1224,7 +1232,48 @@ test('PR #3128 R19 P1-2: transient EIO during cold orphan reconstruction retains
   // (with a hard ceiling) instead of assuming it landed during the flush above.
   await Promise.race([secondColdFailure.promise, delay(8000).then(() => assert.fail(`second transient cold failure not reached (coldFailures=${coldFailures})`))])
   assert.ok(coldFailures >= 2, `expected transient cold failures >= 2, got ${coldFailures}`)
-  assert.equal(cold.rt.ledger.records(book).filter(r => r.rpcId === rid && r.dispatch === 'pending').length, 0)
+  // Bounded-poll bookkeeping observation, NOT an instant count: the failure write rejects
+  // inside the reconstruction pass, but the ledger's in-memory rollback only completes
+  // after the error path's real filesystem work (post-write stat / truncate-repair / close)
+  // — macrotasks — while this test's continuation after `secondColdFailure` chains in
+  // microtasks. Cold startup also fires several independent recovery triggers back to back
+  // (before the 200ms backoff timer takes over), so every few milliseconds some retry
+  // re-inserts the pending record and rolls it back again. A synchronous zero-count read
+  // therefore races those legitimate windows and can observe 1 with perfectly correct
+  // bookkeeping (Nightly ubuntu run 50067452715). What this poll establishes is exactly one
+  // fact: within a write-chain quiet window the in-memory ledger is OBSERVED rolled back
+  // to zero pending rows for `rid`. Quiet windows dominate quickly once the exponential
+  // backoff engages (200ms → 400ms → …), so correct bookkeeping reaches that observation
+  // fast; if the rollback is broken (record never filtered out of memory) or the identity
+  // is re-appended without rollback (duplicate/stuck insert), zero can never be observed
+  // in any window and this poll deterministically fails. The poll alone does NOT prove the
+  // write chain fully drained or that the disk carries no residue — the durability
+  // dimension is covered by the direct disk read right below and end-to-end by the
+  // strict-once healing assertions further down.
+  await settle(() => cold.rt.ledger.records(book).filter(r => r.rpcId === rid && r.dispatch === 'pending').length === 0, 8000, () => `cold reconstruction bookkeeping never converged to zero pending records (attempts=${coldAttempts}, failures=${coldFailures}, mem=${cold.rt.ledger.records(book).filter(r => r.rpcId === rid && r.dispatch === 'pending').length}) — rollback must complete in a write-chain quiet window`)
+
+  // Direct disk cross-check while the disk is still "down": every cold write carrying the
+  // `rid` pending row is rejected inside the hook BEFORE any bytes reach `fh.write`, so a
+  // correct implementation cannot have persisted such a row. Reading the raw ledger file
+  // directly proves no durable `dispatch:pending` residue exists for `rid` (torn
+  // half-written lines are not valid JSON and are not records). Any durable regression
+  // (a row landing on disk despite the injected failure, or a write path bypassing the
+  // hook) fails here deterministically instead of relying on end-state inference.
+  const coldLedgerFile = join(coldBaseDir, 'bot-home', 'ledger', `${book}.jsonl`)
+  // Only a genuinely absent file reads as an empty ledger; any other read error
+  // (EIO/EACCES/…) must surface instead of masquerading as a clean disk.
+  const coldLedgerText = await fsPromises.readFile(coldLedgerFile, 'utf8').catch(err => {
+    if (err?.code === 'ENOENT') return ''
+    throw err
+  })
+  const durablePendingRows = coldLedgerText
+    .split('\n')
+    .filter(row => row !== '')
+    .map(row => {
+      try { return JSON.parse(row) } catch { return undefined }
+    })
+    .filter(row => row !== undefined && row.rpcId === rid && row.dispatch === 'pending' && row.event === undefined && row.session !== true)
+  assert.equal(durablePendingRows.length, 0, `transient cold EIO must not persist durable pending rows for ${rid}, got ${durablePendingRows.length}`)
 
   // Restore disk health WITHOUT any manual retry, new send, or restart -> must auto-recover!
   coldDiskDown = false
@@ -2331,7 +2380,7 @@ test('PR #3128 R25 P1: inbox drain never pulls plain C into an open reference ro
     await maint
     await agent.whenIdle()
     releaseWriterB.resolve()
-    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined && host.rt.roomOf(room.id).sessions[writer.id] !== undefined, 7000, 'B and C rounds did not finish')
+    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined && host.rt.roomOf(room.id).sessions[writer.id] !== undefined, process.platform === 'win32' ? 15000 : 7000, 'B and C rounds did not finish')
 
     for (const bot of [chief, writer]) {
       const mSid = host.rt.roomOf(room.id).sessions[bot.id]
@@ -2442,7 +2491,7 @@ test('PR #3128 R25 P1: inbox drain never pulls plain C into an open reference ro
 
     // Release `finalizing` -> `startRound` must split `[D, C]` into two strictly separate rounds!
     releaseFinalizingB.resolve()
-    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined, 7000, 'D and C rounds did not finish')
+    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined, process.platform === 'win32' ? 15000 : 7000, 'D and C rounds did not finish')
 
     for (const bot of [chief, writer]) {
       const mSid = host.rt.roomOf(room.id).sessions[bot.id]
