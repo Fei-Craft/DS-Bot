@@ -687,10 +687,17 @@ export function AccountRow({
       named && onEdit ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onEdit }, t('Edit')) : null,
       named ? h('button', {
         type: 'button',
-        disabled: busy || (armedRemove && referencesLoading),
+        disabled: busy,
+        'aria-disabled': !busy && armedRemove && referencesLoading ? 'true' : undefined,
         className: armedRemove ? 'bt-soft bt-soft-sm bt-danger bt-la-armed' : 'bt-soft bt-soft-sm bt-danger',
         'aria-label': armedRemove ? t('Click again to remove') : t('Remove'),
-        onClick: onRemove,
+        onClick: (event) => {
+          if (armedRemove && referencesLoading) {
+            event?.preventDefault?.()
+            return
+          }
+          onRemove?.(event)
+        },
         onBlur: onBlurRemove,
       }, armedRemove ? t('Remove?') : h(TrashIcon)) : null,
       h(AccountMoreMenu, {

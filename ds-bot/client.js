@@ -45958,7 +45958,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-swatch-custom input{position:absolute;inset:-4px;width:calc(100% + 8px);height:calc(100% + 8px);opacity:0;cursor:pointer;border:0;padding:0}
 .bt-swatch-default{background:linear-gradient(135deg,var(--bt-card) 0 46%,var(--bt-line-2) 46% 54%,var(--bt-card) 54%);box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-tabs{flex-wrap:wrap}
-.bt-soft:disabled{opacity:.4;cursor:default}
+.bt-soft:disabled,.bt-soft[aria-disabled="true"]{opacity:.4;cursor:default}
 .bt-group-role{margin-left:6px;font-size:11px;line-height:14px;padding:1px 5px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);vertical-align:1px}
 .bt-mini{flex:none;border:0;background:none;border-radius:6px;padding:2px 6px;font:inherit;font-size:12px;line-height:18px;color:var(--bt-ink-2);cursor:pointer;white-space:nowrap}
 .bt-mini:hover{background:var(--bt-active);color:var(--bt-ink)}
@@ -94986,10 +94986,17 @@ function AccountRow({
       named && onEdit ? (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onEdit }, t("Edit")) : null,
       named ? (0, import_react88.createElement)("button", {
         type: "button",
-        disabled: busy || armedRemove && referencesLoading,
+        disabled: busy,
+        "aria-disabled": !busy && armedRemove && referencesLoading ? "true" : void 0,
         className: armedRemove ? "bt-soft bt-soft-sm bt-danger bt-la-armed" : "bt-soft bt-soft-sm bt-danger",
         "aria-label": armedRemove ? t("Click again to remove") : t("Remove"),
-        onClick: onRemove,
+        onClick: (event) => {
+          if (armedRemove && referencesLoading) {
+            event?.preventDefault?.();
+            return;
+          }
+          onRemove?.(event);
+        },
         onBlur: onBlurRemove
       }, armedRemove ? t("Remove?") : (0, import_react88.createElement)(TrashIcon)) : null,
       (0, import_react88.createElement)(AccountMoreMenu, {

@@ -1010,7 +1010,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       forkedRoute: sameRouteRecord?.forkedRoute === true,
       forkFallbackContext: crossRouteForkFallback
         ?? (typeof sameRouteRecord?.forkFallbackContext === 'string' && sameRouteRecord.forkFallbackContext !== '' ? sameRouteRecord.forkFallbackContext : undefined),
-      ...(crossRouteForkFallback !== undefined ? { applyForkFallback: true } : {}),
+      ...(crossRouteForkFallback !== undefined || sameRouteRecord?.applyForkFallback === true ? { applyForkFallback: true } : {}),
       // What the CLI reported of its own context ({used, size, stale}) and how often
       // it condensed in this Session; the parts module decides with them.
       context: sameRouteRecord?.context,
@@ -1097,11 +1097,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         const hadFlushed = live.flushedContext !== undefined
-        const hadForkMeta = live.forkedRoute === true || (live.applyForkFallback !== true && live.forkFallbackContext !== undefined)
+        const hadForkMeta = live.forkedRoute === true || live.applyForkFallback === true || live.forkFallbackContext !== undefined
         live.turnConfirmed = true
         live.flushedContext = undefined
         live.forkedRoute = false
-        if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+        live.applyForkFallback = false
+        live.forkFallbackContext = undefined
         if (hadFlushed || hadForkMeta) {
           this.persistLiveRecord(live)
         }
@@ -1436,6 +1437,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       ...(live.effort === undefined ? {} : { effort: live.effort }),
       ...(live.forkFrom === true ? { forkFrom: true } : {}),
       ...(live.forkedRoute === true ? { forkedRoute: true } : {}),
+      ...(live.applyForkFallback === true ? { applyForkFallback: true } : {}),
       ...(typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== '' ? { forkFallbackContext: live.forkFallbackContext } : {}),
       ...(live.context === undefined ? {} : { context: live.context }),
       ...(live.compactions > 0 ? { compactions: live.compactions } : {}),
@@ -2873,6 +2875,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         return
       }
       const isForkOpen = live.forkFrom === true && priorCliId !== undefined
+      const allowForkFallbackStart = live.forkedRoute === true
+        && priorCliId !== undefined
+        && typeof live.forkFallbackContext === 'string'
+        && live.forkFallbackContext !== ''
       try {
         await this.openEngineSession(live, sessionId, permissionArgs => ({
           cwd,
@@ -2880,7 +2886,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           mcp,
           resumeId: priorCliId,
           forkSession: isForkOpen,
-          resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
+          resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen && !allowForkFallbackStart,
           ...permissionArgs,
           model: options.model,
           defaultEffort: live.defaultEffort,
@@ -2924,7 +2930,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // switch instead of silently replaying inside the same part.
       const reportedId = live.engineSession.acpSessionId ?? live.engineSession.threadId ?? live.engineSession.cliSessionId
       if (!freshCli && !isForkOpen && (live.engineSession.resumed === false || (reportedId !== undefined && reportedId !== priorCliId))) {
-        if (switchOnResumeLost) {
+        if (switchOnResumeLost && !allowForkFallbackStart) {
           const opened = live.engineSession
           live.engineSession = undefined
           await live.engine.closeSession?.(opened).catch(() => {})
@@ -2933,6 +2939,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           throw new LlmError('the saved local agent session could not be resumed', 'LOCAL_AGENT_SESSION_LOST')
         }
         resumeDropped = true
+        if (allowForkFallbackStart) live.applyForkFallback = true
         live.context = live.context?.size === undefined ? undefined : { size: live.context.size }
         live.compactions = 0
         live.promptHash = undefined
@@ -3027,9 +3034,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         ? live.forkFallbackContext
         : undefined)
     if (effectiveForkFallback !== undefined) {
+      // Keep `applyForkFallback` and `forkFallbackContext` until the CLI actually
+      // accepts/confirms the turn so a pre-send gate retry or reroute still
+      // delivers the parent summary on the retry.
+      live.applyForkFallback = true
       promptBlocks = mergeTextBlocks([{ type: 'text', text: effectiveForkFallback }, ...promptBlocks])
-      live.applyForkFallback = false
-      live.forkFallbackContext = undefined
     }
     let sentInstructions = live.spec.kind !== 'acp' && startedFreshCli && instructions !== undefined
     let nextPromptHash = live.promptHash
@@ -3560,11 +3569,12 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.dispatched = true
             onDispatch?.()
             const hadFlushed = live.flushedContext !== undefined
-            const hadForkMeta = live.forkedRoute === true || (live.applyForkFallback !== true && live.forkFallbackContext !== undefined)
+            const hadForkMeta = live.forkedRoute === true || live.applyForkFallback === true || live.forkFallbackContext !== undefined
             live.turnConfirmed = true
             live.flushedContext = undefined
             live.forkedRoute = false
-            if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+            live.applyForkFallback = false
+            live.forkFallbackContext = undefined
             if (hadFlushed || hadForkMeta) {
               this.persistLiveRecord(live)
             }
@@ -3663,12 +3673,13 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.spec.kind === 'codex') {
             if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
             const hadFlushed = live.flushedContext !== undefined
-            const hadForkMeta = live.forkedRoute === true || (live.applyForkFallback !== true && live.forkFallbackContext !== undefined)
+            const hadForkMeta = live.forkedRoute === true || live.applyForkFallback === true || live.forkFallbackContext !== undefined
             live.turnConfirmed = true
             live.dispatched = true
             live.flushedContext = undefined
             live.forkedRoute = false
-            if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+            live.applyForkFallback = false
+            live.forkFallbackContext = undefined
             if (turnId !== undefined) live.turnTag = turnId
             if (hadFlushed || hadForkMeta) {
               this.persistLiveRecord(live)

@@ -8914,3 +8914,196 @@ test('CodexEngine.fork guards thread/fork synchronously inside JsonRpcPeer onBef
   assert.equal(forked?.cliSessionId, 'thr-r49-forked')
   assert.equal(written.length, 1, 'thread/fork must retry once after late transient gate releases and write exactly once')
 })
+
+test('fork fallback summary survives a pre-send transient gate retry and clears only after turn confirmation (R50 P1-1)', async (t) => {
+  const { CodexEngine } = await import('../src/host/local-agents/codex.js')
+  const { JsonRpcPeer } = await import('../src/host/local-agents/jsonrpc.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'BackupB' })
+  const routeB = added.route
+  const adapter = host.getAdapter()
+
+  const parentId = 's-r50-p11-parent'
+  const childId = 's-r50-p11-child'
+  const bot = { id: 'bot-r50-p11', sessionId: parentId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => ([parentId, childId].includes(sid) ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  adapter.deps.onQuotaFailover({ sessionId: parentId, requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: routeB })
+  await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  host.rt.state.localAgents.sessions[parentId] = { route: routeB, cliSessionId: 'thr-r50-parent', cwd: process.cwd(), model: 'default' }
+
+  const sentTurnTexts = []
+  let gateFirstTurnWrite = true
+  let releaseGate = null
+  adapter.deps.spawnEngine = (_kind, route) => {
+    const engine = new CodexEngine(ENGINES[route] ?? ENGINES['local-codex-cli'], () => '/usr/bin/codex', {})
+    const peer = new JsonRpcPeer((msg) => {
+      if (msg.method === 'thread/fork') {
+        peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-r50-fork-B' } } }))
+        return
+      }
+      if (msg.method === 'thread/start') {
+        peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-r50-fresh-A' } } }))
+        return
+      }
+      if (msg.method === 'turn/start') {
+        const text = (msg.params?.input ?? []).map(item => item.text ?? '').join('\n')
+        sentTurnTexts.push(text)
+        peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: `turn-${sentTurnTexts.length}` } } }))
+        queueMicrotask(() => {
+          peer.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: msg.params.threadId, turnId: `turn-${sentTurnTexts.length}`, delta: 'done' } }))
+          peer.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: `turn-${sentTurnTexts.length}`, status: 'completed' } } }))
+        })
+      }
+    })
+    peer.notificationHandler = (method, params) => engine.onNotice(method, params)
+    const origRequest = peer.request.bind(peer)
+    peer.request = (method, params, opts) => {
+      if (route === 'local-codex-cli' && method === 'turn/start' && gateFirstTurnWrite) {
+        gateFirstTurnWrite = false
+        releaseGate = adapter.gateRoute('local-codex-cli')
+        setTimeout(() => releaseGate(), 20)
+      }
+      return origRequest(method, params, opts)
+    }
+    engine.ensure = async () => {
+      engine.peer = peer
+      return peer
+    }
+    return engine
+  }
+
+  const forked = await adapter.forkSession(parentId, childId, {
+    cwd: process.cwd(),
+    fallbackContext: 'R50_PARENT_SUMMARY_SURVIVES_RETRY',
+  })
+  assert.equal(forked?.cliSessionId, 'thr-r50-fork-B')
+
+  // Disable B so child falls back to A, then A hits a transient gate right before turn/start writes.
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: added.id, enabled: false })
+  for await (const ev of adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: childId,
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 prompt' }] }],
+  })) { void ev }
+  assert.equal(sentTurnTexts.length, 1, 'turn/start must write exactly once after pre-send gate lifts')
+  assert.match(sentTurnTexts[0], /R50_PARENT_SUMMARY_SURVIVES_RETRY/, 'parent summary must survive pre-send transient gate retry')
+
+  // Turn 2 must NOT repeat the parent summary once turn 1 confirmed.
+  for await (const ev of adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: childId,
+    messages: [
+      { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 prompt' }] },
+      { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 prompt' }] },
+    ],
+  })) { void ev }
+  assert.equal(sentTurnTexts.length, 2)
+  assert.equal(sentTurnTexts[1].includes('R50_PARENT_SUMMARY_SURVIVES_RETRY'), false, 'confirmed turn 1 must clear forkFallbackContext before turn 2')
+})
+
+test('real CodexEngine falls back from missing thread/resume to thread/start with fallbackContext on unconfirmed forked child even when switchOnResumeLost is true (R50 P1-2)', async (t) => {
+  const { CodexEngine } = await import('../src/host/local-agents/codex.js')
+  const { JsonRpcPeer } = await import('../src/host/local-agents/jsonrpc.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+
+  const parentId = 's-r50-p12-parent'
+  const childId = 's-r50-p12-child'
+  const bot = { id: 'bot-r50-p12', sessionId: parentId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => ([parentId, childId].includes(sid) ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+  // Real Bot tasks register chatOwners before turn 1, making switchOnResumeLost return true.
+  adapter.deps.switchOnResumeLost = () => true
+  host.rt.state.localAgents.sessions[parentId] = { route: 'local-codex-cli', cliSessionId: 'thr-r50-p12-parent', cwd: process.cwd(), model: 'default' }
+
+  const methods = []
+  const sentTurnTexts = []
+  let failResume = true
+  adapter.deps.spawnEngine = () => {
+    const engine = new CodexEngine(ENGINES['local-codex-cli'], () => '/usr/bin/codex', {})
+    const peer = new JsonRpcPeer((msg) => {
+      methods.push(msg.method)
+      if (msg.method === 'thread/fork') {
+        peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-r50-p12-forked' } } }))
+        return
+      }
+      if (msg.method === 'thread/resume') {
+        if (failResume) {
+          peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'thread not found' } }))
+        } else {
+          peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: msg.params.threadId } } }))
+        }
+        return
+      }
+      if (msg.method === 'thread/start') {
+        peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-r50-p12-started' } } }))
+        return
+      }
+      if (msg.method === 'turn/start') {
+        sentTurnTexts.push((msg.params?.input ?? []).map(item => item.text ?? '').join('\n'))
+        peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1' } } }))
+        queueMicrotask(() => {
+          peer.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: msg.params.threadId, turnId: 'turn-1', delta: 'ok' } }))
+          peer.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'turn-1', status: 'completed' } } }))
+        })
+      }
+    })
+    peer.notificationHandler = (method, params) => engine.onNotice(method, params)
+    engine.ensure = async () => {
+      engine.peer = peer
+      return peer
+    }
+    return engine
+  }
+
+  const forked = await adapter.forkSession(parentId, childId, {
+    cwd: process.cwd(),
+    fallbackContext: 'R50_CODEX_RESUME_LOST_SUMMARY',
+  })
+  assert.equal(forked?.cliSessionId, 'thr-r50-p12-forked')
+
+  // Turn 1: thread/resume fails -> must fall back to thread/start and inject fallbackContext.
+  for await (const ev of adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: childId,
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'child task prompt' }] }],
+  })) { void ev }
+  assert.deepEqual(methods, ['thread/fork', 'thread/resume', 'thread/start', 'turn/start'])
+  assert.match(sentTurnTexts[0] ?? '', /R50_CODEX_RESUME_LOST_SUMMARY/, 'missing forked Codex thread must start fresh thread with fallbackContext')
+
+  // Turn 2 (now established): close live so resume runs again; missing thread must throw LOCAL_AGENT_SESSION_LOST (normal part switch).
+  await adapter.closeSession(childId)
+  const err = await (async () => {
+    try {
+      for await (const ev of adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: childId,
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'child task prompt' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'follow up' }] },
+        ],
+      })) { void ev }
+    } catch (caught) {
+      return caught
+    }
+    return null
+  })()
+  assert.equal(err?.code, 'LOCAL_AGENT_SESSION_LOST', 'established session with missing thread must still escalate to LOCAL_AGENT_SESSION_LOST')
+})
