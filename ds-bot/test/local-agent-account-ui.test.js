@@ -2451,3 +2451,74 @@ test('LocalAgentsPage reloads live when invalidationKey or readOnly changes with
   assert.ok(find(tree, node => node.type === 'input' && node.props?.value === 'Unsaved Draft'), 'live reload must preserve open edit draft')
   harness.unmount()
 })
+
+test('LocalAgentsPage invalidates cached client quota and refetches when another window bumps route configGen (R39 P2-1)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let round = 0
+  let quotaRound = 0
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+          supportsQuota: true, configGen: 0,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          supportsQuota: true, configDir: round === 1 ? '/tmp/dir-a' : '/tmp/dir-b',
+          configGen: round === 1 ? 1 : 2,
+          quota: null,
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      if (payload?.route === 'local-codex-cli@work') {
+        quotaRound += 1
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: quotaRound === 1 ? 0.15 : 0.95 }] }] }
+      }
+      return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.9 }] }] }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = (invalidationKey) => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+    invalidationKey,
+  }))
+  let tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 1)
+
+  // Window B rebinds local-codex-cli@work to dir-b -> host bumps configGen 1 -> 2 and roster revision bumps.
+  tree = render('2#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('2#local-codex-cli@work:Codex CLI (Work)')
+  assert.equal(
+    calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length,
+    2,
+    'route configGen bump must invalidate cached client quota and re-fetch local-agent-quota',
+  )
+  // Trigger hover on the Work row to verify the freshly fetched 95% quota renders (not stale 15%).
+  const hoverHost = findAll(tree, node => typeof node.props?.onMouseEnter === 'function' && textOf(node).includes('Work')).at(-1)
+  assert.ok(hoverHost)
+  hoverHost.props.onMouseEnter()
+  tree = render('2#local-codex-cli@work:Codex CLI (Work)')
+  assert.match(textOf(tree), /95%/, 'hover popover must show new account quota (95%), not stale 15%')
+  assert.equal(textOf(tree).includes('15%'), false, 'stale quota from previous configDir must not linger')
+  harness.unmount()
+})

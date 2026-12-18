@@ -1363,6 +1363,7 @@ export function install(rt, {
       supportsQuota: enabled && supportsQuota(ENGINES[entry.route]?.quota, entry.version),
       quota,
       cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),
+      configGen: routeConfigGen.get(entry.route) ?? 0,
     }
   })
   const profileViewOf = (profile) => {
@@ -1393,6 +1394,7 @@ export function install(rt, {
       supportsQuota: enabled && available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
       cooldown: quotaFailover.statusOf(route, { quotaView: quota }),
+      configGen: routeConfigGen.get(route) ?? 0,
     }
   }
   const profilesView = () => visibleProfiles()
@@ -1694,11 +1696,13 @@ export function install(rt, {
           if (clean.baseRoute === 'local-grok-cli') {
             await scan()
             await probeVersions()
+            assertWriteLease(leaseState)
             const version = found.get(clean.baseRoute)?.version
             if (!grokSocketIsolationAvailable(version)) {
               throw invalid(`A named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`)
             }
           }
+          assertWriteLease(leaseState)
           const managed = clean.configDir === undefined
           const dir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
           validateProfileDirUnique(clean.baseRoute, dir, store().profiles, { home: rt.home })
@@ -1709,6 +1713,7 @@ export function install(rt, {
           let committed = false
           try {
             if (!found.has(clean.baseRoute)) await scan()
+            assertWriteLease(leaseState)
             const [, candidateSignedIn] = await Promise.all([probeVersions(), probeCandidateProfileSignIn(clean)])
             const publishAddedProbe = () => {
               bumpRouteConfigGen(addedRoute)
@@ -2363,6 +2368,7 @@ export function install(rt, {
       return targets !== null && !hasMatchingRouteSessions(route, targets)
     }
     const refreshLiveSignInOnly = async () => {
+      bumpRouteConfigGen(route)
       manager.clearIdentityCache(route)
       quotaProbes.invalidate(route, { dropLastGood: true })
       quotaFailover.clear(route)
@@ -2414,6 +2420,7 @@ export function install(rt, {
     const scopedTargets = currentScopedTargets()
     const capturedTargets = scopedTargets ?? (hasEpochChanged() ? preCloseTargets : snapshotRouteSessions(route))
     const effectiveSignedIn = currentEffectiveSignedIn()
+    bumpRouteConfigGen(route)
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)

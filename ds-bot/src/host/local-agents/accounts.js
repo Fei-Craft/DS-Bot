@@ -520,8 +520,9 @@ export class AccountManager {
     this.identityInflight = new Map() // route -> promise<{ accountLabel, plan }>
     this.identityEpoch = new Map() // route -> number
     this.globalIdentityEpoch = 0
-    this.children = new Set()    // live login child processes, for host dispose
+    this.children = new Set()    // live login/logout child processes, for host dispose
     this.activeLogouts = new Set() // live logout subprocesses, for lease-loss abort and host dispose
+    this.unsettledLogouts = new Map() // route -> logout ChildProcess whose process group could not be proven down
     this.invalidationChains = new Map() // route -> in-flight invalidation promise chain
     this.pendingReleases = new Map() // route -> route-gate releases parked on failed cleanups
     this.pendingBegins = new Map() // route -> Set<{ cancelled, wake }>
@@ -568,6 +569,15 @@ export class AccountManager {
         }),
       ]).finally(() => { clearTimeout(timer) })
       if (!settled) remaining += 1
+      if (op.child !== undefined && (process.platform !== 'win32' ? processGroupAlive(op.child.pid) : (op.child.exitCode == null && op.child.signalCode == null))) {
+        try { terminateChild(op.child, { processGroup }) } catch {}
+        const leftChild = Math.max(0, deadline - this.now())
+        const childDown = leftChild === 0 ? false : await this.awaitChildSettled(op.child, leftChild)
+        if (!childDown) {
+          this.children.add(op.child)
+          if (settled) remaining += 1
+        }
+      }
     }
     // A close-started settlement — probe, invalidation, persistence — still in
     // flight is as unproven as a live process: the host does not report a
@@ -649,6 +659,23 @@ export class AccountManager {
   adapterFor(spec) {
     if (spec === undefined) return undefined
     return ACCOUNT_ADAPTERS[spec.id]
+  }
+
+  // Confirms any previously unsettled logout process group for `route` has exited
+  // before a retry login, logout, or heal may touch credentials or release gates.
+  async settleUnsettledLogout(route) {
+    const stray = this.unsettledLogouts.get(route)
+    if (stray === undefined) return true
+    try {
+      terminateChild(stray, { processGroup: process.platform !== 'win32' })
+    } catch {}
+    const down = await this.awaitChildSettled(stray)
+    if (down) {
+      this.unsettledLogouts.delete(route)
+      this.children.delete(stray)
+      return true
+    }
+    return false
   }
 
   // Serializes login begin/logout/cancel per account route; read-only status
@@ -803,6 +830,12 @@ export class AccountManager {
                 { code: 'bot/invalid' },
               )
             }
+          }
+          if (!(await this.settleUnsettledLogout(clean))) {
+            throw Object.assign(
+              new Error('The previous logout process did not stop in time; retry before signing in'),
+              { code: 'bot/invalid' },
+            )
           }
           if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
@@ -1207,12 +1240,52 @@ export class AccountManager {
     if (run.child !== undefined && process.platform !== 'win32' && processGroupAlive(run.child.pid)) {
       signalProcessGroup(run.child.pid, 'SIGTERM')
     }
-    // A cancelled round only skips verification when the CLI confirms nothing
-    // was written. exit 0 means the credentials may already be on disk — the
-    // kill can land after the CLI's final write — so the probe and the
-    // invalidation still run; what the cancel suppresses is the signed-in
-    // backfill and the terminal spelling, never the session cleanup.
+    // A cancelled round with non-zero exit (e.g. user cancel or host write-lease
+    // loss) may still have written credentials before termination arrived. When
+    // the route already holds CLI sessions or credentials are present on disk,
+    // invalidate old sessions before releasing the route gate (and fail closed
+    // by parking the gate if persistence fails) while still reporting cancelled.
     if (run.cancelled && code !== 0) {
+      const trackedSessions = run.sessionTracker?.sessions ?? run.baselineSessions
+      const currentSessions = this.deps.snapshotRouteSessions?.(run.route)
+      const hasRouteSessions = (trackedSessions instanceof Map && trackedSessions.size > 0)
+        || (currentSessions instanceof Map && currentSessions.size > 0)
+      const probeAfterCancel = hasRouteSessions
+        ? null
+        : await this.probeSignIn(run).catch(() => null)
+      if (!this.disposed && (hasRouteSessions || probeAfterCancel === true)) {
+        if (typeof this.deps.holdRoute === 'function' && run.releaseHold === undefined) {
+          run.releaseHold = this.deps.holdRoute(run.route)
+        }
+        run.sessionTracker?.stop?.()
+        run.sessionTracker = null
+        let cleanupError = null
+        try {
+          await this.invalidateIdentity(run.route, {
+            signedIn: undefined,
+            expectedConfigFingerprint: run.configFingerprint,
+            expectedStateEpoch: run.stateEpoch,
+            ...(trackedSessions instanceof Map ? { baselineSessions: trackedSessions } : {}),
+          })
+        } catch (error) {
+          cleanupError = error
+        }
+        if (cleanupError !== null) {
+          this.deps.warn?.('ds-bot: cancelled login invalidation failed: %s', cleanupError)
+          if (run.releaseHold !== undefined) {
+            this.deferRelease(run.route, run.releaseHold, {
+              expectedConfigFingerprint: run.configFingerprint,
+              expectedStateEpoch: run.stateEpoch,
+              targetSessions: cleanupError?.targetSessions ?? trackedSessions,
+            })
+            run.releaseHold = undefined
+          }
+        } else if (typeof run.releaseHold === 'function') {
+          const release = run.releaseHold
+          run.releaseHold = undefined
+          release()
+        }
+      }
       this.finishRun(run, { state: 'cancelled' })
       return
     }
@@ -1424,6 +1497,12 @@ export class AccountManager {
   // mutation then, because the memory/disk baseline the mutation rolls back
   // to is only trustworthy once the heal landed.
   async healRoute(route) {
+    if (!(await this.settleUnsettledLogout(route))) {
+      throw Object.assign(
+        new Error('The previous logout process did not stop in time; retry before continuing'),
+        { code: 'bot/invalid' },
+      )
+    }
     const pending = this.pendingReleases.get(route)
     if (pending === undefined || pending.length === 0) return 'nothing'
     const currentSpec = await this.specForRoute(route).catch(() => undefined)
@@ -1622,6 +1701,12 @@ export class AccountManager {
           if (this.deps.hasConfigGate?.(clean)) {
             return { retryGate: true }
           }
+          if (!(await this.settleUnsettledLogout(clean))) {
+            throw Object.assign(
+              new Error('The previous logout process did not stop in time; retry the logout'),
+              { code: 'bot/invalid' },
+            )
+          }
           this.deps.assertWriteLease?.(writeLease)
           const spec = this.deps.specForRoute(clean)
           if (spec === undefined) throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
@@ -1673,22 +1758,43 @@ export class AccountManager {
             this.deps.assertWriteLease?.(writeLease)
             const logoutController = new AbortController()
             const logoutDone = Promise.withResolvers()
-            const logoutOp = { route: clean, writeLease, controller: logoutController, done: logoutDone.promise }
+            const logoutOp = { route: clean, writeLease, controller: logoutController, done: logoutDone.promise, child: undefined }
             this.activeLogouts.add(logoutOp)
             try {
               result = await runProbeCommand(launch.file, launch.args, {
                 env: cleanEnv(spec.env ?? {}),
                 timeoutMs: this.deps.logoutTimeoutMs ?? 15_000,
                 signal: logoutController.signal,
+                onSpawn: (child) => { logoutOp.child = child },
                 spawnOptions: { ...launch.options, windowsHide: true },
               })
             } finally {
               this.activeLogouts.delete(logoutOp)
               logoutDone.resolve()
             }
-            if (result.processSettled === false) {
-              // Subprocess could not be confirmed exited after kill: keep the
-              // route gated (fail closed) instead of releasing over an active writer.
+            // Reuse login's full POSIX process-group verification so a leader
+            // exiting while a credential-writing child in its group still lives
+            // is never treated as settled.
+            const needGroupProof = logoutOp.child !== undefined && (
+              result.processSettled === false
+              || result.aborted
+              || result.timedOut
+              || (process.platform !== 'win32' && processGroupAlive(logoutOp.child.pid))
+            )
+            let childGroupSettled = result.processSettled !== false
+            if (needGroupProof) {
+              try {
+                terminateChild(logoutOp.child, { processGroup: process.platform !== 'win32' })
+              } catch {}
+              childGroupSettled = await this.awaitChildSettled(logoutOp.child)
+            }
+            if (!childGroupSettled) {
+              // Retain the live handle so retries and host dispose terminate and
+              // verify the process group before touching credentials or unlocking.
+              if (logoutOp.child !== undefined) {
+                this.unsettledLogouts.set(clean, logoutOp.child)
+                this.children.add(logoutOp.child)
+              }
               parkLogoutGate()
               throw Object.assign(new Error(`${spec.name} logout did not stop cleanly; retry the logout`), { code: 'bot/invalid' })
             }

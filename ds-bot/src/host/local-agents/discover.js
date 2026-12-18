@@ -289,6 +289,7 @@ export function runProbeCommand(file, args, {
   forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS,
   maxOutputBytes = MAX_PROBE_OUTPUT_BYTES,
   signal,
+  onSpawn,
   spawnOptions = {},
   spawnCommand = spawn,
 } = {}) {
@@ -313,6 +314,7 @@ export function runProbeCommand(file, args, {
       resolve({ ok: false, timedOut: false, aborted: false, overflowed: false, processSettled: true, stdout: '', stderr: '', code: null, signal: null, error })
       return
     }
+    try { onSpawn?.(child) } catch {}
 
     let settled = false
     let timedOut = false

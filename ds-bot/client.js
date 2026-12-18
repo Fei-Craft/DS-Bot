@@ -93811,6 +93811,8 @@ function LocalAgentsPage({ run: run2, readOnly = false, invalidationKey = "" }) 
   const latestViewRef = (0, import_react87.useRef)(null);
   const latestLoadPromiseRef = (0, import_react87.useRef)(null);
   const droppedRoutesRef = (0, import_react87.useRef)(/* @__PURE__ */ new Set());
+  const routeConfigGenRef = (0, import_react87.useRef)(/* @__PURE__ */ new Map());
+  const refreshRoutesRef = (0, import_react87.useRef)(null);
   const loadAccounts = () => {
     const mine = ++accountsSeq.current;
     setAccountsLoading(true);
@@ -93838,6 +93840,27 @@ function LocalAgentsPage({ run: run2, readOnly = false, invalidationKey = "" }) 
       if (mine !== loadSeq.current) return next;
       latestViewRef.current = next;
       droppedRoutesRef.current.clear();
+      const prevGens = routeConfigGenRef.current;
+      const nextGens = /* @__PURE__ */ new Map();
+      const changedQuotaRoutes = [];
+      const refetchQuotaRoutes = [];
+      for (const entry of [...next?.detected ?? [], ...next?.profiles ?? []]) {
+        if (typeof entry?.route !== "string" || entry.route === "") continue;
+        if (typeof entry.configGen === "number") {
+          nextGens.set(entry.route, entry.configGen);
+          if (prevGens.has(entry.route) && prevGens.get(entry.route) !== entry.configGen) {
+            changedQuotaRoutes.push(entry.route);
+            if (entry.enabled !== false && entry.signedIn !== false && entry.supportsQuota === true) {
+              refetchQuotaRoutes.push(entry.route);
+            }
+          }
+        }
+      }
+      routeConfigGenRef.current = nextGens;
+      if (changedQuotaRoutes.length > 0) {
+        invalidateClientQuotas(changedQuotaRoutes);
+        if (refetchQuotaRoutes.length > 0) refreshRoutesRef.current?.(refetchQuotaRoutes, false);
+      }
       setView(next);
       setFailed(false);
       void loadAccounts();
@@ -93900,6 +93923,7 @@ function LocalAgentsPage({ run: run2, readOnly = false, invalidationKey = "" }) 
     return { quotaRoutes: routes, initialQuotas: initial };
   }, [groups]);
   const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas);
+  refreshRoutesRef.current = refreshRoutes;
   const [cooldownNow, setCooldownNow] = (0, import_react87.useState)(() => Date.now());
   const currentNow = Math.max(cooldownNow, Date.now());
   const nextCooldownTick = (0, import_react87.useMemo)(() => {

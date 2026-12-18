@@ -6968,3 +6968,129 @@ test('local profile configDir rebind clears old account runtime cooldown and ren
   assert.equal(afterDirChange.route, workRoute, 'rebinding configDir locally must clear old account cooldown')
   assert.equal(afterDirChange.allExhausted, false)
 })
+
+test('logout checks POSIX process group settlement and blocks retry while an unsettled logout child lives (R39 P1-1)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r39-logout-pg-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  const fakeBin = join(home, 'codex-pg-logout.sh')
+  // Leader spawns a child in the same process group with closed stdio, then exits immediately.
+  writeFileSync(fakeBin, `#!/bin/sh
+(sleep 10 >/dev/null 2>&1 </dev/null &)
+exit 0
+`)
+  chmodSync(fakeBin, 0o755)
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const mgr = new AccountManager({
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    scan: async () => {},
+    specForRoute: () => ({ id: 'codex-cli', name: 'Codex CLI', command: 'codex', baseRoute: 'local-codex-cli', profile: false, env: {} }),
+    executableForBase: () => fakeBin,
+    probeSignIn: async () => false,
+    holdRoute: () => () => {},
+    snapshotRouteSessions: () => new Map(),
+    invalidateRoute: async () => {},
+  })
+  t.after(async () => { await mgr.dispose() })
+
+  // Logout detects the stray process group member, terminates it via awaitChildSettled, and settles cleanly.
+  const res = await mgr.logout('local-codex-cli')
+  assert.equal(res.ok, true)
+  assert.equal(mgr.unsettledLogouts.size, 0)
+
+  // If a logout child handle is unsettled (cannot be proven dead), retry login/heal refuses to proceed.
+  const undead = { pid: process.pid, exitCode: null, signalCode: null, kill() {} }
+  mgr.unsettledLogouts.set('local-codex-cli', undead)
+  mgr.awaitChildSettled = async () => false
+  await assert.rejects(mgr.healRoute('local-codex-cli'), /previous logout process did not stop/i)
+  mgr.unsettledLogouts.delete('local-codex-cli')
+})
+
+test('cancelling a re-login with non-zero exit still invalidates old route sessions and parks gate if read-only (R39 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r39-cancel-inv-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  const fakeBin = join(home, 'codex-cancel-relogin.mjs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setInterval(() => {}, 1000);\n')
+  chmodSync(fakeBin, 0o755)
+  const host = makeHost(t, {
+    executables: { codex: fakeBin },
+    probeSignIn: async () => true,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  host.rt.state.localAgents.sessions['s-relogin-cancel'] = {
+    route: 'local-codex-cli',
+    cliSessionId: 'old-account-thread-1',
+  }
+
+  await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  const cancelled = await host.rt.localAgentsEndpoint('local-agent-login-cancel', { route: 'local-codex-cli' })
+  assert.equal(cancelled.state, 'cancelled', 'UI still reports cancelled')
+  assert.equal(
+    host.rt.state.localAgents.sessions['s-relogin-cancel'],
+    undefined,
+    'cancelling re-login over existing sessions must invalidate stale cliSessionId instead of trusting non-zero exit',
+  )
+})
+
+test('adding a Grok profile re-checks write lease after version probe before creating profile dir (R39 P2-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r39-grok-lease-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { existsSync } = await import('node:fs')
+  let leaseEpoch = 1
+  let releaseProbe
+  const probeGate = new Promise(resolve => { releaseProbe = resolve })
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    readOnly: () => undefined,
+    teamWriteLease: () => leaseEpoch,
+    assertTeamWriteLease: (captured) => {
+      if (captured !== leaseEpoch) throw Object.assign(new Error('write lease lost'), { code: 'ELOCKLOST' })
+    },
+    teamTools: [],
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'grok' ? '/fake/bin/grok' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => {
+      await probeGate
+      return { ok: true, version: '0.2.0' }
+    },
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+
+  const addP = rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-grok-cli', id: 'alt', name: 'Grok Alt' })
+  await new Promise(r => setTimeout(r, 20))
+  leaseEpoch = 2
+  releaseProbe()
+  await assert.rejects(addP, err => err?.code === 'ELOCKLOST')
+  const expectedDir = join(home, 'local-agents', 'local-grok-cli', 'alt')
+  assert.equal(existsSync(expectedDir), false, 'stale Grok profile-add must not create profile dir after losing write lease')
+})

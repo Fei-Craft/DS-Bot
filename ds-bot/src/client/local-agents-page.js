@@ -490,6 +490,8 @@ export function LocalAgentsPage({ run, readOnly = false, invalidationKey = '' })
   const latestViewRef = useRef(null)
   const latestLoadPromiseRef = useRef(null)
   const droppedRoutesRef = useRef(new Set())
+  const routeConfigGenRef = useRef(new Map())
+  const refreshRoutesRef = useRef(null)
 
   // Only a host that does not know the endpoint falls back to the copy-command sign-in; any
   // other failure is shown, so a CLI with guided sign-in is never quietly downgraded.
@@ -520,6 +522,27 @@ export function LocalAgentsPage({ run, readOnly = false, invalidationKey = '' })
       if (mine !== loadSeq.current) return next
       latestViewRef.current = next
       droppedRoutesRef.current.clear()
+      const prevGens = routeConfigGenRef.current
+      const nextGens = new Map()
+      const changedQuotaRoutes = []
+      const refetchQuotaRoutes = []
+      for (const entry of [...(next?.detected ?? []), ...(next?.profiles ?? [])]) {
+        if (typeof entry?.route !== 'string' || entry.route === '') continue
+        if (typeof entry.configGen === 'number') {
+          nextGens.set(entry.route, entry.configGen)
+          if (prevGens.has(entry.route) && prevGens.get(entry.route) !== entry.configGen) {
+            changedQuotaRoutes.push(entry.route)
+            if (entry.enabled !== false && entry.signedIn !== false && entry.supportsQuota === true) {
+              refetchQuotaRoutes.push(entry.route)
+            }
+          }
+        }
+      }
+      routeConfigGenRef.current = nextGens
+      if (changedQuotaRoutes.length > 0) {
+        invalidateClientQuotas(changedQuotaRoutes)
+        if (refetchQuotaRoutes.length > 0) refreshRoutesRef.current?.(refetchQuotaRoutes, false)
+      }
       setView(next)
       setFailed(false)
       void loadAccounts()
@@ -588,6 +611,7 @@ export function LocalAgentsPage({ run, readOnly = false, invalidationKey = '' })
   }, [groups])
 
   const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas)
+  refreshRoutesRef.current = refreshRoutes
   const [cooldownNow, setCooldownNow] = useState(() => Date.now())
   const currentNow = Math.max(cooldownNow, Date.now())
   const nextCooldownTick = useMemo(() => {
