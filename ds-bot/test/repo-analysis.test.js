@@ -340,6 +340,32 @@ test('a cancelled request stops at once', { skip }, async (t) => {
   const res = await pending
   assert.equal(res.ok, false)
   assert.equal(res.error.code, 'bot/aborted')
+
+  // A cached probe answer skips the probe; a request cancelled before it starts is still refused.
+  const warm = await call('repo-analysis-repos', { sessionId: 's1' })
+  assert.equal(warm.ok, true, warm.error?.message)
+  const before = new AbortController()
+  before.abort()
+  const again = await call('repo-analysis-repos', { sessionId: 's1' }, before.signal)
+  assert.equal(again.ok, false)
+  assert.equal(again.error.code, 'bot/aborted')
+})
+
+test('a cancelled request is refused even when no Git is on PATH', { skip }, async (t) => {
+  const { call } = start(t)
+  const controller = new AbortController()
+  controller.abort()
+  const savedPath = process.env.PATH
+  const empty = mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-nogit-'))
+  process.env.PATH = empty
+  try {
+    const res = await call('repo-analysis-repos', { sessionId: 's1' }, controller.signal)
+    assert.equal(res.ok, false)
+    assert.equal(res.error.code, 'bot/aborted')
+  } finally {
+    process.env.PATH = savedPath
+    rmSync(empty, { recursive: true, force: true, maxRetries: 5 })
+  }
 })
 
 test('views that open a cold repository share one build', { skip }, async (t) => {

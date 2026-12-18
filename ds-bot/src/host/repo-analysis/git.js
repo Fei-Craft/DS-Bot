@@ -161,19 +161,36 @@ export function hostError(error) {
   return Object.assign(new Error(error.message), { code: HOST_CODES[error.code] ?? 'bot/refused' });
 }
 
-/** Whether this computer has a git the analysis can run. Never touches a repository. */
-export function probeGit() {
-  return new Promise((resolvePromise) => {
-    const child = spawn('git', ['--version'], { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
+/**
+ * Whether this computer has a git the analysis can run. Never touches a repository.
+ * A cancelled request takes the probe with it: an already cancelled one never starts it, and
+ * a probe that is still running is killed and answers `aborted`.
+ * @param {{ signal?: AbortSignal, spawn?: typeof spawn }} [options]
+ * @returns {Promise<boolean>}
+ */
+export function probeGit({ signal, spawn: spawnImpl = spawn } = {}) {
+  return new Promise((resolvePromise, reject) => {
+    if (signal?.aborted) {
+      reject(abortedError());
+      return;
+    }
+    const child = spawnImpl('git', ['--version'], { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
+    let settled = false;
+    const finish = (settle) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = () => {
+      child.kill('SIGKILL');
+      finish(() => reject(abortedError()));
+    };
     const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolvePromise(false);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolvePromise(code === 0);
-    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.on('error', () => finish(() => resolvePromise(false)));
+    child.on('close', (code) => finish(() => resolvePromise(code === 0)));
   });
 }
 

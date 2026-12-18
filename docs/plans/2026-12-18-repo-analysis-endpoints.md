@@ -89,7 +89,10 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
   dropped from the inherited environment first, so no two spellings of one name reach the
   child. `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` keep working, because mailmap and
   `safe.directory` matter.
-- The only network-free probe is `git --version`, used once a minute for `gitAvailable`.
+- The only network-free probe is `git --version`, used once a minute for `gitAvailable`. It
+  takes the request signal: an already cancelled request never starts it and a running one is
+  killed, and `repo-analysis-repos` checks the signal again after the probe and before any
+  answer, so a cancelled request is refused even when no Git is on `PATH`.
 
 ### Caps
 

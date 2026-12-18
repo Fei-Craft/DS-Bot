@@ -290,8 +290,12 @@ export function repoAnalysisRoutes(rt) {
 
   async function repos(body, signal) {
     const roots = await authorizeSession(body.sessionId)
+    if (signal?.aborted) throw abortedError()
     const now = Date.now()
-    if (gitProbe === undefined || now - gitProbe.at > GIT_PROBE_TTL_MS) gitProbe = { at: now, ok: await probeGit() }
+    if (gitProbe === undefined || now - gitProbe.at > GIT_PROBE_TTL_MS) gitProbe = { at: now, ok: await probeGit({ signal }) }
+    // The probe can take seconds, and a cached answer skips it: a request cancelled while it
+    // ran, or before it started, is refused before any answer, whatever the probe said.
+    if (signal?.aborted) throw abortedError()
     if (!gitProbe.ok) return { gitAvailable: false, repos: [] }
     const found = await discover(roots, signal)
     const list = []
@@ -321,6 +325,7 @@ export function repoAnalysisRoutes(rt) {
         if (error?.code === 'aborted' || signal?.aborted) throw error
       }
     }
+    if (signal?.aborted) throw abortedError()
     return { gitAvailable: true, repos: list }
   }
 

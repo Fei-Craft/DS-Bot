@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { buildModel } from '../src/host/repo-analysis/analyze.js'
-import { GitError, childEnv, createGitRunner, gitArgv, hostError, parseBlobs, selectBlobs } from '../src/host/repo-analysis/git.js'
+import { GitError, childEnv, createGitRunner, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
 
 // The repository x-ray core without a window: what every git call runs with, what a failure
@@ -149,6 +149,42 @@ test('a model is built from one commit, whatever HEAD says now', { skip }, async
   const now = await buildModel(repo, { run: runner.git })
   assert.equal(now.commits.length, 2)
   assert.equal(now.treeSet.has('later.js'), true)
+})
+
+test('the git probe answers, and a cancelled request takes it with it', async () => {
+  const answering = (code) => () => {
+    const child = new EventEmitter()
+    child.killed = false
+    child.kill = () => { child.killed = true }
+    setTimeout(() => {
+      if (code === 'error') child.emit('error', new Error('spawn failed'))
+      else child.emit('close', code)
+    }, 0)
+    return child
+  }
+  assert.equal(await probeGit({ spawn: answering(0) }), true)
+  assert.equal(await probeGit({ spawn: answering(1) }), false)
+  assert.equal(await probeGit({ spawn: answering('error') }), false)
+
+  // An already cancelled request never starts the probe.
+  const cancelled = new AbortController()
+  cancelled.abort()
+  let started = 0
+  await assert.rejects(
+    () => probeGit({ signal: cancelled.signal, spawn: () => { started += 1; return new EventEmitter() } }),
+    error => error instanceof GitError && error.code === 'aborted',
+  )
+  assert.equal(started, 0)
+
+  // A probe that never answers is killed and answers `aborted` with the request.
+  const hanging = new EventEmitter()
+  hanging.killed = false
+  hanging.kill = () => { hanging.killed = true }
+  const controller = new AbortController()
+  const pending = probeGit({ signal: controller.signal, spawn: () => hanging })
+  controller.abort()
+  await assert.rejects(pending, error => error instanceof GitError && error.code === 'aborted')
+  assert.equal(hanging.killed, true)
 })
 
 test('a packageManager field adds to the count its lock file started', () => {
