@@ -499,6 +499,7 @@ export function install(rt, {
     return true
   }
   let manager
+  let adoptionEpoch = 0
   const isRouteParked = candidate => manager?.isRouteParked?.(candidate) === true
   const captureWriteLease = () => {
     const hasLeaseApi = typeof rt.teamWriteLease === 'function'
@@ -815,6 +816,7 @@ export function install(rt, {
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
   }
   const offAdopted = rt.onAdopted?.(() => {
+    adoptionEpoch += 1
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
     const routesToReset = new Set([...profileProbes.keys(), ...found.keys()])
@@ -839,6 +841,7 @@ export function install(rt, {
       quotaProbes.invalidate(route, { dropLastGood: true })
       quotaFailover.clear(route)
     }
+    adapter.invalidateStaleRoutes()
     applyRoutes()
   })
   // The callback returns the disposer: running adapter.dispose() inside the
@@ -1931,6 +1934,13 @@ export function install(rt, {
   // already established, so the view flips immediately instead of waiting on a
   // probe TTL or re-asking a probe that cannot tell.
   async function invalidateRouteIdentity(route, outcome) {
+    const isOutdatedAfterAdoption = () => {
+      if (outcome?.expectedStateEpoch === undefined || outcome.expectedStateEpoch === adoptionEpoch) return false
+      if (outcome.expectedConfigFingerprint === undefined) return false
+      const specNow = adapter.specOf(route)
+      return specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint
+    }
+    if (isOutdatedAfterAdoption()) return
     const leaseState = captureWriteLease()
     const readOnlyReason = rt.readOnly?.()
     if (readOnlyReason !== undefined) {
@@ -1942,6 +1952,7 @@ export function install(rt, {
     // rollback-written record — carrying the old account's cliSessionId —
     // behind (Hiro P1-3).
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+    if (isOutdatedAfterAdoption()) return
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
@@ -2021,6 +2032,7 @@ export function install(rt, {
     holdRoute: route => adapter.gateRoute(route),
     onRouteParked: route => adapter.notifyRouteParked(route),
     onLoginComplete: route => unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true }),
+    stateEpoch: () => adoptionEpoch,
     hasConfigGate,
     waitConfigGate,
     versionForBase: baseRoute => found.get(baseRoute)?.version,

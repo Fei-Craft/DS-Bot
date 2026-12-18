@@ -809,6 +809,7 @@ export class AccountManager {
             route: clean,
             spec,
             configFingerprint: this.fingerprintOf(spec),
+            stateEpoch: this.deps.stateEpoch?.(),
             adapter,
             executable,
             ptyPython,
@@ -1157,7 +1158,18 @@ export class AccountManager {
         // the route are still dropped either way.
         const currentSpec = await this.specForRoute(run.route).catch(() => undefined)
         const sameConfig = currentSpec !== undefined && this.fingerprintOf(currentSpec) === run.configFingerprint
+        const stateEpochChanged = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
         if (this.disposed) return
+        // If external team-state adoption swapped this route to a different
+        // configuration while this login ran, the credentials just written belong
+        // to the old directory — never delete sessions or overwrite login state
+        // of the newly adopted configuration.
+        if (!sameConfig && stateEpochChanged) {
+          if (!run.done) {
+            this.finishRun(run, { state: 'failed', error: `${run.spec.name} login finished under an outdated configuration; retry the login` })
+          }
+          return
+        }
         // exit 0 plus the absence of a definitive contradiction establishes the
         // sign-in. The invalidation runs even when a cancel or logout arrived
         // while the probe was in flight — and even when the round already
@@ -1172,7 +1184,11 @@ export class AccountManager {
         // route, and the next login or logout is what retries the cleanup.
         let cleanupError = null
         try {
-          await this.invalidateIdentity(run.route, { signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined })
+          await this.invalidateIdentity(run.route, {
+            signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
+            expectedConfigFingerprint: run.configFingerprint,
+            expectedStateEpoch: run.stateEpoch,
+          })
         } catch (error) {
           cleanupError = error
         }
@@ -1472,6 +1488,8 @@ export class AccountManager {
           const executable = this.executableOf(spec)
           if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
           let result = { ok: true, timedOut: false }
+          const startFingerprint = this.fingerprintOf(spec)
+          const startStateEpoch = this.deps.stateEpoch?.()
           if (fileLogout) {
             removeAntigravityProfileTokens(spec.profileDir)
           } else {
@@ -1495,6 +1513,12 @@ export class AccountManager {
             // trusted channel, and a credential store error needs no echo.
             throw Object.assign(new Error(`${spec.name} logout failed`), { code: 'bot/invalid' })
           }
+          const currentSpec = await this.specForRoute(clean).catch(() => undefined)
+          const sameConfigAfter = currentSpec !== undefined && this.fingerprintOf(currentSpec) === startFingerprint
+          const stateEpochChanged = startStateEpoch !== undefined && this.deps.stateEpoch?.() !== startStateEpoch
+          if (!sameConfigAfter && stateEpochChanged) {
+            throw Object.assign(new Error(`${spec.name} logout finished under an outdated configuration; retry the logout`), { code: 'bot/invalid' })
+          }
           this.statusCache.delete(clean)
           this.clearIdentityCache(clean)
           // Identity is gone even when the directory is unchanged: the route's
@@ -1503,7 +1527,11 @@ export class AccountManager {
           // that never persisted fails the logout honestly — the gate stays
           // parked, and the retry of any login or logout finishes the job.
           try {
-            await this.invalidateIdentity(clean, { signedIn: false })
+            await this.invalidateIdentity(clean, {
+              signedIn: false,
+              expectedConfigFingerprint: startFingerprint,
+              expectedStateEpoch: startStateEpoch,
+            })
           } catch (error) {
             this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
             if (release !== undefined) {

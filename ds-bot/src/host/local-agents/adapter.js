@@ -178,6 +178,15 @@ const RESUME_RETRIED = Symbol('resume retried')
 // Marks the one reconnect of a warm ACP worker that died before confirming a turn.
 const EXIT_RETRIED = Symbol('exit retried')
 const EXIT_ORPHANED = Symbol('exit orphaned')
+const specConfigChanged = (prev, next) => prev === undefined
+  || next === undefined
+  || prev.kind !== next.kind
+  || prev.command !== next.command
+  || prev.profileDir !== next.profileDir
+  || prev.socketDir !== next.socketDir
+  || !isDeepStrictEqual(prev.args ?? [], next.args ?? [])
+  || !isDeepStrictEqual(prev.env ?? {}, next.env ?? {})
+
 // Carries already-spliced staged context across pre-send reroutes so retries never drop it.
 const RETRY_CONTEXT = Symbol('retry context')
 // Carries cross-account quota failover state across recursive stream/ask attempts.
@@ -604,6 +613,37 @@ export class LocalAgentAdapter extends LlmAdapter {
       context: { contextWindow: positiveInt(spec?.contextWindow) ?? this.windowOf(route, model) ?? DEFAULT_CONTEXT_WINDOW },
       // The thinking levels the engine advertises for this model, if any.
       ...(listed?.reasoning ? { reasoning: listed.reasoning } : {}),
+    }
+  }
+
+  // Synchronously invalidates any live session, engine, maintenance job, or
+  // in-flight side request whose baked spec no longer matches the newly adopted
+  // route configuration (e.g. changed configDir/env or disabled/removed route).
+  invalidateStaleRoutes() {
+    const stale = new Set()
+    for (const live of this.live.values()) {
+      const current = this.specOf(live.route)
+      if (current === undefined || current.enabled === false || specConfigChanged(live.spec, current)) {
+        live.configInvalidated = true
+        stale.add(live.route)
+      }
+    }
+    for (const [route, baked] of this.engineSpecs) {
+      const current = this.specOf(route)
+      if (current === undefined || current.enabled === false || specConfigChanged(baked, current)) {
+        stale.add(route)
+      }
+    }
+    for (const request of this.sideRequests) {
+      if (request?.route === undefined) continue
+      const current = this.specOf(request.route)
+      if (current === undefined || current.enabled === false || (request.spec !== undefined && specConfigChanged(request.spec, current))) {
+        stale.add(request.route)
+        request.controller?.abort(new LlmError('the local agent configuration changed after state reload', 'LOCAL_AGENT_EXIT'))
+      }
+    }
+    for (const route of stale) {
+      void this.closeRoute(route, 'the local agent configuration changed after state reload', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {})
     }
   }
 
@@ -2685,6 +2725,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           || effSpec.autoFailover === false
           || reqSpec.autoFailover === false
           || targetLive.configInvalidated === true
+          || specConfigChanged(targetLive.spec, effSpec)
           || this.hasRouteGate(effRoute)
           || this.hasRouteGate(requestedRoute)) {
           throw new LlmError(`${effSpec?.name ?? effRoute} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
@@ -2699,7 +2740,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           'LOCAL_AGENT_MISSING',
         )
       }
-      if (targetLive.configInvalidated === true || this.hasRouteGate(effRoute)) {
+      if (targetLive.configInvalidated === true || specConfigChanged(targetLive.spec, effSpec) || this.hasRouteGate(effRoute)) {
         throw new LlmError(`${effSpec.name} is temporarily gated for an account update`, 'LOCAL_AGENT_EXIT')
       }
     }
@@ -4575,7 +4616,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     const warmRoute = named === undefined && boundRoute !== undefined && record?.route !== undefined && record.route !== boundRoute
       ? record.route
       : undefined
-    const reboundChanged = () => named === undefined && this.deps.boundRouteFor?.(sid) !== boundRoute
+    const reboundChanged = () => named === undefined && (
+      this.deps.boundRouteFor?.(sid) !== boundRoute
+      || this.deps.boundModelFor?.(sid) !== boundModel
+    )
     if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !this.isRouteParked(requestedRoute)) {
       await this.waitAnyGate([requestedRoute], signal)
       signal?.throwIfAborted()
@@ -4677,7 +4721,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(route) : undefined
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
-    const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
+    const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route, spec }
     this.sideRequests.add(request)
     const effectiveSignal = AbortSignal.any([request.controller.signal, ...(signal === undefined ? [] : [signal])])
     const sideId = `dsbot-side-${randomUUID()}`
@@ -4720,6 +4764,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         const boundNow = named ?? this.deps.boundRouteFor?.(sid)
         const specNow = this.specOf(route)
+        const configChangedNow = specConfigChanged(spec, specNow)
         const invalidatedNow = request.controller.signal.aborted && signal?.aborted !== true
         if (boundNow !== undefined && route !== boundNow) {
           const boundSpecNow = this.specOf(boundNow)
@@ -4733,6 +4778,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             throw policyError
           }
           if (invalidatedNow
+            || configChangedNow
             || specNow === undefined
             || specNow.enabled === false
             || specNow.autoFailover === false
@@ -4754,7 +4800,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           policyError = new LlmError(`${specNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
           throw policyError
         }
-        if (this.hasRouteGate(route)) {
+        if (configChangedNow || this.hasRouteGate(route)) {
           policyReroute = new Set(tried)
           throw askPreSendAbort
         }

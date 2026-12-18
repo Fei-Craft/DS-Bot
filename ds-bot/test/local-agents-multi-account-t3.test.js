@@ -3797,3 +3797,224 @@ test('onAdopted invalidates stale profile sign-in probe and re-probes adopted co
   await rt.localAgentsEndpoint('local-agent-profile-remove', { route: 'local-codex-cli@work' })
   assert.equal(rt.isLocalAgentEnabled('local-codex-cli@work'), false, 'deleted profile must report isLocalAgentEnabled=false even if an old Bot references it')
 })
+
+test('ask() re-opens with adopted configDir and with same-route updated bound model instead of sending on stale session (R22 P1-1 & P2-1)', async (t) => {
+  let onAdoptedCb
+  const dirOld = join(tmpdir(), `dsb-r22-old-${Date.now()}`)
+  const dirNew = join(tmpdir(), `dsb-r22-new-${Date.now()}`)
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r22-ask-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: { b1: { id: 'b1', name: 'Bot', model: 'local-codex-cli@work/gpt-old' } },
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirOld }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => { if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() } },
+    catalog: async () => {},
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    selfOf: () => 'b1',
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  let openCount = 0
+  let pauseFirstOpen = true
+  let firstOpenEntered
+  let releaseFirstOpen
+  const firstOpenReady = new Promise(r => { firstOpenEntered = r })
+  const prompted = []
+  adapter.deps.spawnEngine = (_kind, _route, spec) => ({
+    open: async (_sid, opts = {}) => {
+      openCount += 1
+      if (pauseFirstOpen) {
+        pauseFirstOpen = false
+        firstOpenEntered()
+        await new Promise(r => { releaseFirstOpen = r })
+      }
+      const queue = []
+      let waiter
+      return {
+        dead: false,
+        codexHome: spec.env?.CODEX_HOME,
+        openedModel: opts.model,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, _blocks, opts = {}) => {
+      opts.beforeSend?.()
+      prompted.push({ codexHome: sess.codexHome, model: sess.openedModel })
+      sess.push({ type: 'text', text: `${sess.codexHome}:${sess.openedModel}` })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  // Case 1 (R22 P1-1): adopt new configDir during open().
+  const ask1 = adapter.ask('s-r22-adopt', { system: 'sys', prompt: 'hello' })
+  await firstOpenReady
+  rt.state.localAgents.profiles = [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirNew }]
+  onAdoptedCb()
+  releaseFirstOpen()
+  const ans1 = await ask1
+  assert.equal(prompted.length, 1, 'old-dir session must never send a prompt')
+  assert.equal(prompted[0].codexHome, dirNew, 'prompt must be sent on the newly adopted configDir')
+  assert.equal(ans1, `${dirNew}:gpt-old`)
+
+  // Case 2 (R22 P2-1): change model on the same route during open().
+  pauseFirstOpen = true
+  let secondOpenEntered
+  let releaseSecondOpen
+  const secondOpenReady = new Promise(r => { secondOpenEntered = r })
+  firstOpenEntered = secondOpenEntered
+  const origSpawn = adapter.deps.spawnEngine
+  adapter.deps.spawnEngine = (kind, route, spec) => {
+    const eng = origSpawn(kind, route, spec)
+    const origOpen = eng.open
+    eng.open = async (sid, opts) => {
+      if (pauseFirstOpen) {
+        pauseFirstOpen = false
+        secondOpenEntered()
+        await new Promise(r => { releaseSecondOpen = r })
+      }
+      return origOpen(sid, opts)
+    }
+    return eng
+  }
+  const ask2 = adapter.ask('s-r22-model', { system: 'sys', prompt: 'hello' })
+  await secondOpenReady
+  rt.state.bots.b1.model = 'local-codex-cli@work/gpt-new'
+  releaseSecondOpen()
+  const ans2 = await ask2
+  assert.equal(prompted.length, 2)
+  assert.equal(prompted[1].model, 'gpt-new', 'implicit ask() must re-open with newly bound same-route model')
+  assert.equal(ans2, `${dirNew}:gpt-new`)
+  assert.ok(openCount >= 3)
+})
+
+test('stale logout superseded by external state adoption never deletes newly adopted sessions (R22 P1-2)', async (t) => {
+  let onAdoptedCb
+  const dirOld = join(tmpdir(), `dsb-r22-lo-old-${Date.now()}`)
+  const dirNew = join(tmpdir(), `dsb-r22-lo-new-${Date.now()}`)
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r22-logout-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirOld }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-old': { route: 'local-codex-cli@work', cliSessionId: 'old-id' } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => { if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() } },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  let pauseProbe = false
+  let probeEntered
+  let releaseProbe
+  const probeReady = new Promise(r => { probeEntered = r })
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => {
+      if (pauseProbe) {
+        pauseProbe = false
+        probeEntered()
+        await new Promise(r => { releaseProbe = r })
+        return false
+      }
+      return true
+    },
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  pauseProbe = true
+  const logoutP = rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli@work' })
+  await probeReady
+
+  // External adoption swaps work to dirNew with a brand-new cliSessionId while old logout probe runs.
+  rt.state.localAgents = {
+    custom: [],
+    profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirNew }],
+    retiredProfiles: [],
+    globals: {},
+    sessions: { 's-new': { route: 'local-codex-cli@work', cliSessionId: 'adopted-new-id' } },
+    windows: {},
+  }
+  onAdoptedCb()
+  releaseProbe()
+
+  await assert.rejects(logoutP, /outdated configuration/i)
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-new'],
+    { route: 'local-codex-cli@work', cliSessionId: 'adopted-new-id' },
+    'stale logout from old directory must never delete sessions adopted for the new directory',
+  )
+})
