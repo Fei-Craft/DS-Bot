@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, dirname, join } from 'node:path'
 import { within } from './folders.js'
 
 const HEADING_RE = /^#{1,3}\s+\S/
@@ -193,53 +193,84 @@ export async function hashAgentsFile(folder, { maxReadBytes = DEFAULT_MAX_READ_B
   return createHash('sha256').update(raw).digest('hex').slice(0, 16)
 }
 
+const MAX_ANCESTOR_DEPTH = 16
+
+async function ancestorChainToProjectRoot(startFolder) {
+  const realStart = await realpath(startFolder).catch(() => undefined)
+  if (typeof realStart !== 'string' || !isAbsolute(realStart)) return []
+  const chain = []
+  let current = realStart
+  let foundGitRoot = false
+  for (let depth = 0; depth < MAX_ANCESTOR_DEPTH; depth += 1) {
+    chain.push(current)
+    const gitStat = await lstat(join(current, '.git')).catch(() => undefined)
+    if (gitStat !== undefined) {
+      foundGitRoot = true
+      break
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  // Match DSH project-root discovery: only walk upward when inside a `.git` repo;
+  // otherwise stay strictly in `startFolder` instead of walking into parent directories.
+  return foundGitRoot ? chain : [realStart]
+}
+
 export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
   if (!bot) return undefined
-  const candidates = []
-  // Only inspect an already-live session synchronously so background memory passes
-  // never trigger cold-session replay or wake dormant Agents.
+  // If an already-live session has an explicit working directory, treat that
+  // session's workspace (walking up to its `.git` project root like DSH) as the
+  // sole source — never mix in a different project from `bot.workDir` or `teamFolder`.
+  let bases = []
   if (typeof sessionId === 'string' && sessionId !== '' && typeof rt?.sessionFolder === 'function') {
     const liveSession = rt.ctx?.get?.('sessions')?.get?.(sessionId) ?? rt.ctx?.get?.('agents')?.get?.(sessionId)?.session
     if (liveSession !== undefined) {
       try {
         const live = rt.sessionFolder(liveSession)
-        if (typeof live === 'string' && isAbsolute(live)) candidates.push(live)
+        if (typeof live === 'string' && isAbsolute(live)) bases = [live]
       } catch { /* best-effort */ }
     }
   }
-  if (typeof bot.workDir === 'string' && isAbsolute(bot.workDir)) candidates.push(bot.workDir)
-  if (!bot.workDir && bot.private !== true && (typeof rt?.teamFolder === 'function' || typeof rt?.defaultTeamFolder === 'function')) {
-    try {
-      const team = rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
-      if (typeof team === 'string' && isAbsolute(team)) candidates.push(team)
-    } catch { /* best-effort */ }
+  if (bases.length === 0) {
+    if (typeof bot.workDir === 'string' && isAbsolute(bot.workDir)) {
+      bases = [bot.workDir]
+    } else if (!bot.workDir && bot.private !== true && (typeof rt?.teamFolder === 'function' || typeof rt?.defaultTeamFolder === 'function')) {
+      try {
+        const team = rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
+        if (typeof team === 'string' && isAbsolute(team)) bases = [team]
+      } catch { /* best-effort */ }
+    }
   }
 
   const seen = new Set()
-  for (const candidate of candidates) {
-    let folder = candidate
-    try {
-      folder = typeof rt?.real === 'function' ? await rt.real(candidate) : candidate
-    } catch {
-      continue
-    }
-    if (typeof folder !== 'string' || !isAbsolute(folder) || seen.has(folder)) continue
-    seen.add(folder)
-    if (typeof rt?.workFolder === 'function') {
+  for (const base of bases) {
+    const chain = await ancestorChainToProjectRoot(base)
+    for (const candidate of chain) {
+      let folder = candidate
       try {
-        await rt.workFolder(folder)
+        folder = typeof rt?.real === 'function' ? await rt.real(candidate) : candidate
       } catch {
         continue
       }
-    }
-    if (typeof rt?.isPrivatePathBlocked === 'function') {
-      try {
-        if (await rt.isPrivatePathBlocked(folder, bot.id)) continue
-      } catch {
-        continue
+      if (typeof folder !== 'string' || !isAbsolute(folder) || seen.has(folder)) continue
+      seen.add(folder)
+      if (typeof rt?.workFolder === 'function') {
+        try {
+          await rt.workFolder(folder)
+        } catch {
+          continue
+        }
       }
+      if (typeof rt?.isPrivatePathBlocked === 'function') {
+        try {
+          if (await rt.isPrivatePathBlocked(folder, bot.id)) continue
+        } catch {
+          continue
+        }
+      }
+      if ((await resolveSafeAgentsTarget(folder, rt, bot.id)).status === 'ok') return folder
     }
-    if ((await resolveSafeAgentsTarget(folder, rt, bot.id)).status === 'ok') return folder
   }
   return undefined
 }

@@ -715,3 +715,67 @@ test('atomic retire rejects recreated skills, handles pack-inheritance at both r
   assert.match(agentsProblem({ action: 'edit', edits: [{ op: 'add', after: '', text: '- Follow pattern from #123.', why: 'Ref.' }] }, '# R\n'), /number, date, or version/)
   assert.match(agentsProblem({ action: 'edit', edits: [{ op: 'add', after: '', text: '- Requires v1.2 release.', why: 'Ver.' }] }, '# R\n'), /number, date, or version/)
 })
+
+test('AGENTS.md hygiene skips secret-bearing files, drops mid-flight deleted-Bot proposals, and refuses overwriting in-repo symlinks', async (t) => {
+  // 1. Secret-bearing AGENTS.md is skipped BEFORE sending to LLM in Phase 4 hygiene.
+  const secretToken = 'vault-secret-inside-agents-987654'
+  const secFolder = projectFolder(t, {
+    agents: `# Rules\n- Accidental leak ${secretToken}\n- Legacy helper \`scripts/dead-sec.mjs\` on 2024-01-01.\n`,
+  })
+  const seedSec = JSON.parse(JSON.stringify(TEAM))
+  seedSec.bots.b2.workDir = secFolder
+  const envSec = start({
+    seed: seedSec,
+    replies: [noneReply],
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envSec.stop())
+  envSec.rt.redactSecrets = text => String(text ?? '').replaceAll(secretToken, '[secret:LEAK]')
+  await envSec.call('state')
+  assert.equal(await envSec.rt.learningRun(), 0)
+  assert.equal(envSec.requests.length, 0, 'secret-bearing AGENTS.md must never be sent to LLM')
+
+  // 2. Deleting a Bot mid-flight during hygiene discards its proposal instead of leaving an invisible folder blocker.
+  const sharedFolder = projectFolder(t, {
+    agents: '# Rules\n- Keep builds green.\n- Legacy helper `scripts/dead-shared.mjs` on 2024-01-01.\n',
+  })
+  const seedShared = JSON.parse(JSON.stringify(TEAM))
+  seedShared.bots.b2.workDir = sharedFolder
+  seedShared.bots.b3.workDir = sharedFolder
+  let envShared
+  envShared = start({
+    seed: seedShared,
+    replies: async () => {
+      // Delete b2 while its hygiene LLM call is in flight!
+      await envShared.rt.deleteBot('b2')
+      return JSON.stringify({
+        action: 'edit',
+        edits: [{ op: 'remove', old: '- Legacy helper `scripts/dead-shared.mjs` on 2024-01-01.', why: 'Dead path.' }],
+      })
+    },
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envShared.stop())
+  await envShared.call('state')
+  const made = await envShared.rt.learningRun()
+  assert.equal(envShared.requests.length, 1, 'hygiene LLM call must have run before mid-flight deleteBot')
+  assert.equal(envShared.rt.botOf('b2'), undefined, 'b2 must actually be deleted mid-flight')
+  assert.equal(made, 0, 'proposal for a Bot deleted mid-flight must not be saved')
+  assert.deepEqual(envShared.learningState().proposals, {}, 'deleted Bot must not leave invisible folder-blocking proposal')
+
+  // 3. In-repo symlink AGENTS.md -> CLAUDE.md is blocked for writable hygiene edits so approval cannot clobber the symlink.
+  const symFolder = projectFolder(t, { agents: null })
+  writeFileSync(join(symFolder, 'CLAUDE.md'), '# Shared Rules\n- Legacy helper `scripts/dead-sym.mjs` on 2024-01-01.\n')
+  symlinkSync(join(symFolder, 'CLAUDE.md'), join(symFolder, 'AGENTS.md'))
+  const seedSym = JSON.parse(JSON.stringify(TEAM))
+  seedSym.bots.b2.workDir = symFolder
+  const envSym = start({
+    seed: seedSym,
+    replies: [noneReply],
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => envSym.stop())
+  await envSym.call('state')
+  assert.equal(await envSym.rt.learningRun(), 0)
+  assert.equal(envSym.requests.length, 0, 'in-repo symlink AGENTS.md must not produce writable hygiene edits')
+})

@@ -713,6 +713,21 @@ export function install(rt) {
     return count
   }
   const waitingFor = botId => Object.values(data().proposals).filter(entry => entry.botId === botId)
+  const pruneOrphanProposals = (store) => {
+    if (Object.keys(state.bots ?? {}).length === 0) return false
+    let pruned = false
+    for (const [id, proposal] of Object.entries(store.proposals ?? {})) {
+      if (proposal?.botId !== undefined && rt.botOf(proposal.botId) === undefined) {
+        delete store.proposals[id]
+        pruned = true
+      }
+    }
+    return pruned
+  }
+  const botStillActive = (botId) => {
+    const cur = rt.botOf(botId)
+    return cur !== undefined && cur.hidden !== true
+  }
 
   async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
@@ -789,6 +804,12 @@ export function install(rt) {
   }
 
   async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [] } = {}) {
+    await rt.loadSecrets?.()
+    if (rt.groupVaultUnavailable?.() === true) return undefined
+    if (typeof current === 'string' && current !== '' && scrubReference(current) !== current) {
+      rt.warn('ds-bot: skipped AGENTS.md review of %s because the file contains a saved or detected secret', folder)
+      return undefined
+    }
     const language = records.length > 0 ? writtenIn(ownerBodies(records), rt.uiLanguage?.()) : rt.uiLanguage?.()
     const enforceTrim = trimOnly || (current !== undefined && current.length >= settings.agentsTrimThreshold)
     const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: data().declined, language, trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold, staleDays: settings.agentsHygieneStaleDays, hygiene, instructions })
@@ -840,6 +861,11 @@ export function install(rt) {
     // rejected as oversized before compaction mode can run.
     const byteBudget = Math.max(settings.agentsFileMax * 4, 65_536)
     const res = await readAgentsFileStatus(folder, { maxReadBytes: byteBudget, maxFileBytes: Math.max(byteBudget, 1_048_576), rt, botId })
+    // Reject symlinks for writable AGENTS.md proposals so approving an edit can never
+    // replace an in-repo symlink (e.g. AGENTS.md -> CLAUDE.md) with a diverged plain file.
+    if (res.status === 'ok' && res.realTarget !== join(res.realFolder, 'AGENTS.md')) {
+      return { status: 'blocked' }
+    }
     if (res.status === 'ok' && res.text.length > settings.agentsFileMax) {
       return { status: 'oversized', size: res.size }
     }
@@ -940,6 +966,7 @@ export function install(rt) {
     running = (async () => {
       const store = data()
       if (!active() || stuck !== undefined) return 0
+      pruneOrphanProposals(store)
       let made = 0
       let succeeded = 0
       let failed = 0
@@ -1092,7 +1119,7 @@ export function install(rt) {
             if (stopped) return made
             if (!active()) break
             succeeded += 1
-            if (proposal !== undefined) {
+            if (proposal !== undefined && botStillActive(bot.id)) {
               store.proposals[proposal.id] = proposal
               rt.inboxChanged?.()
               made += 1
@@ -1207,6 +1234,15 @@ export function install(rt) {
               continue
             }
             const current = fileState.text
+            await rt.loadSecrets?.()
+            if (stopped) return made
+            if (!active()) break
+            if (rt.groupVaultUnavailable?.() === true) continue
+            if (scrubReference(current) !== current) {
+              rt.warn('ds-bot: skipped AGENTS.md hygiene audit of %s because the file contains a saved or detected secret', folder)
+              markHygieneChecked(store, bot.workDir, folder, now)
+              continue
+            }
             const hygiene = await scanAgentsHygiene(folder, current, {
               nowMs: now,
               trimThreshold: settings.agentsTrimThreshold,
@@ -1226,7 +1262,7 @@ export function install(rt) {
             if (!active()) break
             succeeded += 1
             markHygieneChecked(store, bot.workDir, folder, now)
-            if (proposal !== undefined) {
+            if (proposal !== undefined && botStillActive(bot.id)) {
               store.proposals[proposal.id] = proposal
               rt.inboxChanged?.()
               made += 1
@@ -1266,6 +1302,7 @@ export function install(rt) {
     if (now < failedRunUntil) return false
     const store = data()
     if (stuck !== undefined) return false
+    pruneOrphanProposals(store)
     const hasPending = Object.values(store.pending).some(sessions => sessions.length > 0)
       || (config.agentsMd !== false && Object.values(store.agentsPending).some(queue => queue.records?.length > 0))
     const hygieneDue = hasDueHygiene(store, now)
@@ -1384,7 +1421,9 @@ export function install(rt) {
         const limit = Math.max(settings.agentsFileMax, 1_048_576)
         const res = await readAgentsFileStatus(folder, { maxReadBytes: limit, maxFileBytes: limit, rt, botId: proposal.botId })
         if (res.status === 'missing') return undefined
-        if (res.status !== 'ok') throw new Error('AGENTS.md changed since this was proposed')
+        if (res.status !== 'ok' || res.realTarget !== join(res.realFolder, 'AGENTS.md')) {
+          throw new Error('AGENTS.md changed since this was proposed')
+        }
         return res.text
       }
       const checkCurrent = current => {
