@@ -1597,3 +1597,35 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
+
+test('pending group member shows its room work while its DM runs concurrently, and ignores legacy task entries (#1274)', () => {
+  const running = call('group_relay', 'activity-round', { running: true })
+  const work = {
+    sessions: { writer: { botId: 'writer', since: 100, tool: 'read_file', note: 'Review the private outline', toolSince: 110 } },
+    bots: { writer: { since: 100, tool: 'read_file', note: 'Review the private outline', toolSince: 110 } },
+    rooms: {
+      other: [{ botId: 'writer', since: 100, tool: 'bash', note: 'Other group build', toolSince: 110 }],
+      room: [
+        { botId: 'chief', since: 100 },
+        { botId: 'writer', since: 100, tool: 'write_file', note: 'Write the group minutes', toolSince: 110 },
+      ],
+    },
+  }
+  const relay = find(ToolCell({
+    ...props(running, { sessionId: 'room' }),
+    useWork: pick => pick(work),
+  }), node => node.type?.name === 'GroupReplies')
+  const prevState = react.useState
+  react.useState = initial => (Array.isArray(initial?.speaking)
+    ? [{ replies: [], speaking: ['writer', 'chief'] }, () => {}]
+    : prevState(initial))
+  try {
+    const phrases = () => findAll(expand(relay), node => String(node.props?.className).includes('bt-activity')).map(text)
+    assert.deepEqual(phrases(), ['Writer · Write the group minutes…', 'Chief is typing…'])
+    work.rooms.room[1] = { botId: 'writer', since: 90, tool: 'task', note: 'Old background task' }
+    assert.deepEqual(phrases(), ['Writer is typing…', 'Chief is typing…'])
+  } finally {
+    react.useState = prevState
+    effects = []
+  }
+})

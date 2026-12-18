@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt } from './src/client/activity-row.js'",
+      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, dmHostWork, selectHostWork, hostWorkNote, isSteerNewer } from './src/client/activity-row.js'",
       "export { clientErrors } from './src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -44,7 +44,7 @@ runInNewContext(outputFiles[0].text, {
   cancelAnimationFrame: id => clearTimeout(id),
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, clientErrors } = module.exports
+const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, dmHostWork, selectHostWork, hostWorkNote, isSteerNewer, clientErrors } = module.exports
 
 // The shell renders its running status inside the flow, before the pending steering
 // rows, so hosting the row there puts it above an interjection's echo until the echo
@@ -682,5 +682,510 @@ test('ActivityIndicator keeps the real turn clock and tool label while a steer o
     assert.match(textOf(elapsed3), /^· (20|21)s$/, 'next turn uses its own server start without leaking previous steeredAt')
   } finally {
     unmount()
+  }
+})
+
+test('ActivityIndicator displays real host workPhrase across all DM tools, isolates concurrent group/part work, and honors mid-turn steer (#1274)', async () => {
+  const { outputFiles: compFiles } = await build({
+    stdin: { contents: "export { ActivityIndicator } from './src/client/activity-row.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const renderLabel = (over = {}) => {
+    const { React: baseReact, render: baseRender, unmount } = makeStatefulReact()
+    const deferredEffects = []
+    const React = {
+      ...baseReact,
+      useEffect: (fn, deps) => baseReact.useEffect(() => {
+        let cleanup
+        deferredEffects.push(() => { cleanup = fn() })
+        return () => { if (typeof cleanup === 'function') cleanup() }
+      }, deps),
+    }
+    const render = (el) => {
+      const tree = baseRender(el)
+      while (deferredEffects.length > 0) deferredEffects.shift()()
+      return tree
+    }
+    const compDom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"><div data-bt-running></div></div></body>')
+    const compMod = { exports: {} }
+    runInNewContext(compFiles[0].text, {
+      module: compMod, exports: compMod.exports,
+      document: compDom.window.document,
+      window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+      Element: compDom.window.Element,
+      MutationObserver: compDom.window.MutationObserver,
+      requestAnimationFrame: fn => setTimeout(fn, 0),
+      cancelAnimationFrame: id => clearTimeout(id),
+      setTimeout: () => 1, clearTimeout: () => {},
+      require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+    })
+    const { ActivityIndicator } = compMod.exports
+    const findNode = (node, pred) => {
+      if (!node || typeof node !== 'object') return null
+      if (pred(node)) return node
+      for (const child of node.children ?? []) {
+        const hit = findNode(child, pred)
+        if (hit) return hit
+      }
+      return null
+    }
+    const textOf = (node) => {
+      if (typeof node === 'string' || typeof node === 'number') return String(node)
+      if (!node || typeof node !== 'object') return ''
+      return (node.children ?? []).map(textOf).join('')
+    }
+    const writer = { id: 'writer', sessionId: 'private-part', name: 'Writer', parts: ['old-part'] }
+    const baseProps = {
+      sessionId: 'private-part',
+      away: false,
+      useRoster: sel => sel({
+        byId: { 'private-part': writer, 'old-part': writer, writer },
+        roomsById: { room: { id: 'room', name: 'Ops', members: ['writer'] } },
+      }),
+      useSessionStatus: sel => sel(new Map([['private-part', { running: true }], ['old-part', { running: true }]])),
+      useSession: sel => sel({ pendingSubmissions: [] }),
+      useLive: sel => sel({}),
+      useWork: sel => sel({}),
+      actions: { clearLive() {}, reportError() {} },
+    }
+    try {
+      let tree = render(React.createElement(ActivityIndicator, { ...baseProps, ...over }))
+      tree = render(React.createElement(ActivityIndicator, { ...baseProps, ...over }))
+      const label = findNode(tree, n => n.props?.className === 'bt-typing-label')
+      return label ? textOf(label) : ''
+    } finally {
+      unmount()
+    }
+  }
+
+  const workOf = (sessions, extra = {}) => sel => sel({
+    sessions,
+    bots: extra.bots ?? {},
+    rooms: extra.rooms ?? { room: [{ botId: 'writer', since: 100, tool: 'write_file', note: 'Write the group minutes', toolSince: 105 }] },
+    turns: extra.turns ?? { 'private-part': 100 },
+    steered: extra.steered ?? {},
+  })
+
+  // 1. All DM tool types surface real workPhrase when local useLive has no labeled tool.
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Run unit tests', toolSince: 120 } }) }), /Run unit tests/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'edit_file', target: 'turns.js', toolSince: 120 } }) }), /Writing changes · turns\.js/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'web_search', target: 'DS Bot #1274', toolSince: 120 } }) }), /Searching online · DS Bot #1274/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'read', target: 'dump.py', toolSince: 120 } }) }), /Opening a file · dump\.py/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'read_file', said: 'Checking the schema', toolSince: 120 } }) }), /Checking the schema/)
+  assert.match(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'subagent', note: 'Inspect auth middleware' } }, { turns: {} }) }), /Inspect auth middleware/)
+
+  // 2. Unlabeled local useLive entry (e.g. MCP/custom ToolCell with label: null) falls back to host workPhrase;
+  // a concrete local label still takes precedence.
+  const mcpWork = workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'mcp__github__get_issue', note: 'Fetch issue #1274', toolSince: 120 } })
+  assert.match(renderLabel({
+    useWork: mcpWork,
+    useLive: sel => sel({ 'private-part': { 'tool:c1': { label: null, state: 'working', at: Date.now() + 60_000 } } }),
+  }), /Fetch issue #1274/)
+  assert.match(renderLabel({
+    useWork: mcpWork,
+    useLive: sel => sel({ 'private-part': { 'tool:c1': { label: 'Local tool label', state: 'working', at: 101 } } }),
+  }), /Local tool label/)
+
+  // 3. Concurrent group work and archived DM parts never leak into the active DM session.
+  assert.doesNotMatch(renderLabel({
+    useWork: workOf({}, { bots: { writer: { roomId: 'room', since: 100, tool: 'write_file', note: 'Write the group minutes', toolSince: 105 } } }),
+  }), /Write the group minutes/)
+  assert.doesNotMatch(renderLabel({
+    useWork: workOf({ 'old-part': { botId: 'writer', since: 50, tool: 'read_file', note: 'Old part work', toolSince: 60 } }),
+  }), /Old part work/)
+  assert.doesNotMatch(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 50, tool: 'bash', note: 'Stale turn tool', toolSince: 60 } }, { turns: { 'private-part': 100 } }),
+  }), /Stale turn tool/)
+
+  // 4. Legacy snapshot without work.sessions falls back to work.bots only when unambiguous and matching session/since.
+  const legacyWork = (botEntry, turns = { 'private-part': 100 }) => sel => sel({ bots: { writer: botEntry }, turns, steered: {} })
+  assert.match(renderLabel({ useWork: legacyWork({ since: 100, tool: 'bash', note: 'Legacy DM bash', toolSince: 110 }) }), /Legacy DM bash/)
+  assert.doesNotMatch(renderLabel({ useWork: legacyWork({ roomId: 'room', since: 100, tool: 'write_file', note: 'Write the group minutes' }) }), /Write the group minutes/)
+  assert.doesNotMatch(renderLabel({ useWork: legacyWork({ since: 50, tool: 'bash', note: 'Wrong since' }) }), /Wrong since/)
+  assert.doesNotMatch(renderLabel({ sessionId: 'old-part', useWork: legacyWork({ since: 100, tool: 'bash', note: 'Current part only' }) }), /Current part only/)
+  assert.doesNotMatch(renderLabel({ useWork: legacyWork({ since: 100, tool: 'bash', note: 'Ambiguous parts' }, { 'private-part': 100, 'old-part': 100 }) }), /Ambiguous parts/)
+
+  // 5. Silent/UI tools do not surface generic tool phrases, and streaming final text hides host-only tool activity.
+  assert.doesNotMatch(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'ask_user', note: 'Ask question', toolSince: 120 } }) }), /Ask question/)
+  assert.doesNotMatch(renderLabel({ useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'task', note: 'Old task', toolSince: 120 } }) }), /Old task/)
+  assert.equal(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Run unit tests', toolSince: 120 } }),
+    useLive: sel => sel({ 'private-part': { reply: { text: true, at: 130 } } }),
+  }), '')
+
+  // 6. Mid-turn steer (work.steered) takes precedence over older/unconfirmed host tools, while a post-steer host tool or local tool wins.
+  assert.doesNotMatch(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Pre-steer command', toolSince: 200 } }, { steered: { 'private-part': 500 } }),
+  }), /Pre-steer command/)
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
+  }), /Post-steer build/)
+  assert.doesNotMatch(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Untimed host tool' } }, { steered: { 'private-part': 500 } }),
+  }), /Untimed host tool/)
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Pre-steer command', toolSince: 200 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:c2': { label: 'Post-steer local tool', state: 'working', at: 600 } } }),
+  }), /Post-steer local tool/)
+
+  // 6b. Pre-steer or slow-clock ToolCell (at < inputAt) must not mask a host-clock-verified post-steer host tool.
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:old': { label: 'Pre-steer stale cell', state: 'working', at: 200 } } }),
+  }), /Post-steer build/)
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:skew': { label: 'Slow-clock cell', state: 'working', at: 400 } } }),
+  }), /Post-steer build/)
+  // Active group relay cell still suppresses the row even when its client timestamp predates inputAt.
+  assert.equal(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolSince: 600 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:relay': { label: null, relay: true, at: 200 } } }),
+  }), '')
+
+  // 7. Local CLI waiting status continues to use localActivityNote and preserve waiting state.
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolSince: 120 } }),
+  }), /Waiting on subagent · Probe Reader/)
+
+  // 8. Mid-turn folder switch (work.turns[sid] !== switching entry.since) still shows "Switching working folder".
+  assert.match(renderLabel({
+    useWork: workOf(
+      { 'private-part': { botId: 'writer', since: 2_000, switching: true, folder: true } },
+      { turns: { 'private-part': 1_000 } },
+    ),
+  }), /Switching working folder/)
+})
+
+test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart enforce session scoping and steer ordering (#1274)', () => {
+  const bot = { id: 'b1', sessionId: 'b1-p2', parts: ['b1-p1'] }
+  assert.equal(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: { sessions: { 'b1-p2': { botId: 'b1', since: 100, tool: 'bash', toolSince: 120 } }, turns: { 'b1-p2': 100 } },
+  })?.tool, 'bash')
+  assert.equal(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: { sessions: { 'b1-p2': { botId: 'b2', since: 100, tool: 'bash' } }, turns: { 'b1-p2': 100 } },
+  }), undefined, 'mismatched botId on work.sessions entry is rejected')
+  assert.equal(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: { sessions: {}, bots: { b1: { since: 100, tool: 'bash' } }, turns: { 'b1-p2': 100 } },
+  }), undefined, 'presence of work.sessions prevents falling back to Bot-wide work.bots')
+
+  // hostWorkNote keeps local CLI waiting/masking intact while mapping DSH tools via workPhrase.
+  const waitingNote = hostWorkNote({ tool: 'cli', note: 'Waiting on subagent · Analyst', waiting: true })
+  assert.equal(waitingNote?.waiting, true)
+  assert.equal(waitingNote?.state, 'waiting')
+  assert.equal(waitingNote?.fallbackOnly, undefined)
+  assert.equal(hostWorkNote({ tool: 'cli', note: 'search_tool(query: secret)' })?.label, null)
+  const bashNote = hostWorkNote({ tool: 'bash', note: 'Run suite' })
+  assert.equal(bashNote?.label, 'Run suite')
+  assert.equal(bashNote?.state, 'working')
+  assert.equal(bashNote?.fallbackOnly, true)
+  assert.equal(hostWorkNote({ tool: 'show_view', note: 'Dashboard' }), null)
+
+  // pickActivity lets fallbackOnly host work fill unlabeled local tools without overriding labeled local tools.
+  assert.equal(pickActivity({
+    tools: [{ label: null, state: 'working', at: 500 }],
+    localNote: bashNote,
+    localAt: 100,
+    streaming: false,
+  })?.label, 'Run suite')
+  assert.equal(pickActivity({
+    tools: [{ label: 'Delegating to Writer', state: 'sending', at: 100 }],
+    localNote: bashNote,
+    localAt: 500,
+    streaming: false,
+  })?.label, 'Delegating to Writer')
+
+  // isSteerNewer compares host clock against host clock for host-sourced notes.
+  assert.equal(isSteerNewer(0, { source: 'local', hostToolSince: 100 }), false)
+  assert.equal(isSteerNewer(500, { source: 'local', hostToolSince: 200 }), true)
+  assert.equal(isSteerNewer(500, { source: 'local', hostToolSince: 500 }), false)
+  assert.equal(isSteerNewer(500, { source: 'local', hostToolSince: 600 }), false)
+  assert.equal(isSteerNewer(500, { source: 'local', hostSince: 500 }), true)
+  assert.equal(isSteerNewer(500, { source: 'local', hostSince: 600 }), false)
+
+  // serverTurnStart reads work.sessions before Bot-wide work.bots when available.
+  assert.equal(serverTurnStart({
+    sessionId: 'b1-p2',
+    bot,
+    work: {
+      turns: {},
+      sessions: { 'b1-p2': { botId: 'b1', since: 42_000, tool: 'subagent' } },
+      bots: { b1: { since: 11_000, roomId: 'r1' } },
+    },
+  }), 42_000)
+
+  // dmHostWork exempts mid-turn switching entries from `since !== start` in both work.sessions and legacy work.bots.
+  assert.deepEqual(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: {
+      turns: { 'b1-p2': 1_000 },
+      sessions: { 'b1-p2': { botId: 'b1', since: 2_000, switching: true, folder: true } },
+    },
+  }), { botId: 'b1', since: 2_000, switching: true, folder: true })
+  assert.deepEqual(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: {
+      turns: { 'b1-p2': 1_000 },
+      bots: { b1: { since: 2_000, switching: true, folder: true } },
+    },
+  }), { since: 2_000, switching: true, folder: true })
+
+  // Rotated Bot (viewing part 2+) must NOT fall back to archived part 1's `bot.id` key in serverTurnStart / serverSteeredAt;
+  // viewing an archived part must not leak part 2's timestamps either; logical bot.id still resolves currentPart(bot).
+  const rotated = { id: 'b1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'] }
+  assert.equal(serverTurnStart({
+    sessionId: 'b1-p2',
+    bot: rotated,
+    work: { turns: { b1: 1_000 }, sessions: { b1: { botId: 'b1', since: 1_000, tool: 'bash' } } },
+  }), undefined, 'rotated part 2 must not inherit archived part 1 work.turns[bot.id] or work.sessions[bot.id]')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1-p2',
+    bot: rotated,
+    work: { steered: { b1: 1_500 } },
+  }), undefined, 'rotated part 2 must not inherit archived part 1 work.steered[bot.id]')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1-p1',
+    bot: rotated,
+    work: { turns: { 'b1-p2': 2_000, b1: 1_000 }, sessions: { 'b1-p2': { botId: 'b1', since: 2_000 } } },
+  }), undefined, 'archived part must not inherit current part or bot.id timestamps')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1-p1',
+    bot: rotated,
+    work: { steered: { 'b1-p2': 2_500, b1: 1_500 } },
+  }), undefined, 'archived part must not inherit current part or bot.id steeredAt')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: rotated,
+    work: { turns: { 'b1-p2': 2_000 }, sessions: {} },
+  }), 2_000, 'logical bot.id still resolves currentPart(bot) turn start')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: rotated,
+    work: {
+      turns: { b1: 1_000, 'b1-p2': 2_000 },
+      sessions: { b1: { botId: 'b1', since: 1_000 }, 'b1-p2': { botId: 'b1', since: 2_000 } },
+    },
+  }), 2_000, 'logical bot.id prefers currentPart(bot) even when archived initial part b1 is also present')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: rotated,
+    work: {
+      turns: {},
+      sessions: { b1: { botId: 'b1', since: 1_000 }, 'b1-p2': { botId: 'b1', since: 2_000 } },
+    },
+  }), 2_000, 'logical bot.id resolves currentPart(bot) work.sessions entry without inheriting archived b1')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1',
+    bot: rotated,
+    work: { steered: { b1: 1_500, 'b1-p2': 2_500 } },
+  }), 2_500, 'logical bot.id resolves currentPart(bot) steeredAt without inheriting archived b1')
+
+  // selectHostWork reuses the prior object reference when fields match (no JSON.stringify churn)
+  // and allocates a fresh object when any projected field changes.
+  const first = selectHostWork(null, {
+    botId: 'b1',
+    tool: 'bash',
+    said: 'Running checks',
+    note: 'Run unit tests',
+    target: 'turns.js',
+    waiting: false,
+    since: 1_000,
+    toolSince: 1_200,
+    extraIgnored: 'tick-1',
+  })
+  assert.deepEqual({ ...first }, {
+    tool: 'bash',
+    said: 'Running checks',
+    note: 'Run unit tests',
+    target: 'turns.js',
+    waiting: false,
+    since: 1_000,
+    toolSince: 1_200,
+  })
+  const sameTick = selectHostWork(first, {
+    botId: 'b1',
+    tool: 'bash',
+    said: 'Running checks',
+    note: 'Run unit tests',
+    target: 'turns.js',
+    waiting: false,
+    since: 1_000,
+    toolSince: 1_200,
+    extraIgnored: 'tick-2',
+  })
+  assert.strictEqual(sameTick, first, 'identical projected host work fields must reuse the previous reference')
+  const changedToolSince = selectHostWork(first, { ...first, toolSince: 1_300 })
+  assert.notStrictEqual(changedToolSince, first)
+  assert.equal(changedToolSince.toolSince, 1_300)
+  assert.equal(selectHostWork(first, { ...first, switching: true }), null)
+  assert.equal(selectHostWork(first, { ...first, tool: 'ask_user' }), null)
+  assert.equal(selectHostWork(first, { ...first, roomId: 'r1' }), null)
+  assert.equal(selectHostWork(first, undefined), null)
+})
+
+test('ActivityIndicator anchors mid-turn folder switch elapsed time to moveAt and resurfaces waiting local CLI after 3s stream pause (#1274)', async () => {
+  const { outputFiles: compFiles } = await build({
+    stdin: { contents: "export { ActivityIndicator } from './src/client/activity-row.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const makeTimerEnv = () => {
+    const { React: baseReact, render: baseRender, unmount } = makeStatefulReact()
+    const deferredEffects = []
+    const React = {
+      ...baseReact,
+      useEffect: (fn, deps) => baseReact.useEffect(() => {
+        let cleanup
+        deferredEffects.push(() => { cleanup = fn() })
+        return () => { if (typeof cleanup === 'function') cleanup() }
+      }, deps),
+    }
+    const render = (el) => {
+      const tree = baseRender(el)
+      while (deferredEffects.length > 0) deferredEffects.shift()()
+      return tree
+    }
+    let now = 10_000
+    let nextId = 1
+    const timers = new Map()
+    const fakeSetTimeout = (fn, ms = 0) => {
+      const id = nextId++
+      timers.set(id, { fn, due: now + Math.max(0, ms) })
+      return id
+    }
+    const fakeClearTimeout = (id) => { timers.delete(id) }
+    const advance = (ms) => {
+      const target = now + ms
+      while (true) {
+        let earliestId = null
+        let earliest = null
+        for (const [id, item] of timers) {
+          if (item.due <= target && (earliest === null || item.due < earliest.due)) {
+            earliestId = id
+            earliest = item
+          }
+        }
+        if (earliest === null) break
+        timers.delete(earliestId)
+        now = earliest.due
+        earliest.fn()
+      }
+      now = target
+    }
+    const compDom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"><div data-bt-running></div></div></body>')
+    const compMod = { exports: {} }
+    runInNewContext(compFiles[0].text, {
+      module: compMod, exports: compMod.exports,
+      document: compDom.window.document,
+      window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+      Element: compDom.window.Element,
+      MutationObserver: compDom.window.MutationObserver,
+      requestAnimationFrame: fn => fakeSetTimeout(fn, 0),
+      cancelAnimationFrame: fakeClearTimeout,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      Date: Object.assign(function FakeDate(...args) { return args.length ? new Date(...args) : new Date(now) }, { now: () => now }),
+      require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+    })
+    return { React, render, unmount, advance, ActivityIndicator: compMod.exports.ActivityIndicator }
+  }
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null
+    if (pred(node)) return node
+    for (const child of node.children ?? []) {
+      const hit = findNode(child, pred)
+      if (hit) return hit
+    }
+    return null
+  }
+  const textOf = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (!node || typeof node !== 'object') return ''
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  // Part A: Mid-turn folder switch uses moveAt (2_000) for elapsed clock instead of turn start (1_000).
+  const envMove = makeTimerEnv()
+  try {
+    const writer = { id: 'writer', sessionId: 'private-part', name: 'Writer', parts: [] }
+    const moveProps = {
+      sessionId: 'private-part',
+      away: false,
+      useRoster: sel => sel({ byId: { 'private-part': writer, writer }, roomsById: {} }),
+      useSessionStatus: sel => sel(new Map([['private-part', { running: true }]])),
+      useLive: sel => sel({}),
+      useWork: sel => sel({
+        turns: { 'private-part': 1_000 },
+        sessions: { 'private-part': { botId: 'writer', since: 2_000, switching: true, folder: true } },
+        steered: {},
+      }),
+      actions: { clearLive() {}, reportError() {} },
+    }
+    let tree = envMove.render(envMove.React.createElement(envMove.ActivityIndicator, moveProps))
+    tree = envMove.render(envMove.React.createElement(envMove.ActivityIndicator, moveProps))
+    assert.match(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), /Switching working folder/)
+    const elapsed = findNode(tree, n => n.props?.className === 'bt-typing-time')
+    assert.ok(elapsed, 'mid-turn folder switch renders elapsed clock')
+    // now === 10_000, moveAt === 2_000 -> 8s (whereas turn start 1_000 would be 9s)
+    assert.equal(textOf(elapsed), '· 8s', 'mid-turn folder switch elapsed clock anchors to moveAt (2000), not turn start (1000)')
+  } finally {
+    envMove.unmount()
+  }
+
+  // Part B: 3s STREAM_PAUSE_MS reappearance path while waiting on an async local-CLI subagent.
+  const envPause = makeTimerEnv()
+  try {
+    const writer = { id: 'writer', sessionId: 'private-part', name: 'Writer', parts: [] }
+    let liveState = { 'private-part': { reply: { text: true, at: 9_000, len: 20 } } }
+    const makeProps = () => ({
+      sessionId: 'private-part',
+      away: false,
+      useRoster: sel => sel({ byId: { 'private-part': writer, writer }, roomsById: {} }),
+      useSessionStatus: sel => sel(new Map([['private-part', { running: true }]])),
+      useLive: sel => sel(liveState),
+      useWork: sel => sel({
+        turns: { 'private-part': 8_000 },
+        sessions: { 'private-part': { botId: 'writer', since: 8_000, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolSince: 8_500 } },
+        steered: {},
+      }),
+      actions: { clearLive() {}, reportError() {} },
+    })
+
+    // Initially streaming actively: waiting row stays hidden before 3s pause.
+    let tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing-label'), null, 'waiting row stays hidden while reply text actively streams')
+
+    // Advancing 2s and growing text length resets the 3s silence timer.
+    envPause.advance(2_000)
+    liveState = { 'private-part': { reply: { text: true, at: 9_000, len: 48 } } }
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    envPause.advance(2_000)
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing-label'), null, 'text progress resets the 3s STREAM_PAUSE_MS timer')
+
+    // Remaining 1s of silence reaches 3_000ms -> waiting row resurfaces.
+    envPause.advance(1_000)
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.match(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), /Waiting on subagent · Probe Reader/, 'waiting row resurfaces after 3s stream pause')
+
+    // Resuming text streaming hides the waiting row again immediately.
+    liveState = { 'private-part': { reply: { text: true, at: 9_000, len: 80 } } }
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    envPause.advance(200)
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing-label'), null, 'resuming text streaming hides the waiting row again')
+  } finally {
+    envPause.unmount()
   }
 })

@@ -33427,6 +33427,2761 @@ function createTeamPull({
   return { pull, reset, avatarRefs };
 }
 
+// src/client/team-core/sessions.js
+init_text();
+var EMPTY_PENDING = Object.freeze([]);
+var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
+var MAX_CONFIRMED_USERS = 512;
+function createBus() {
+  const listeners6 = /* @__PURE__ */ new Set();
+  return {
+    on(listener) {
+      listeners6.add(listener);
+      return () => {
+        listeners6.delete(listener);
+      };
+    },
+    emit(event, data) {
+      for (const listener of listeners6) listener(event, data);
+    }
+  };
+}
+function appendTurnOutline(row, { kind, text, turn, seq = null }) {
+  const prev = Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline : [];
+  const outline2 = prev.map((entry) => ({ ...entry }));
+  const field = kind === "bot" ? "response" : "prompt";
+  const joinText = (existing, nextText2, sameSeq) => kind === "bot" && sameSeq && typeof existing === "string" && existing !== "" ? `${existing}
+
+${nextText2}` : nextText2;
+  let effectiveTurn;
+  if (Number.isInteger(turn) && turn >= 0) {
+    effectiveTurn = turn;
+    const idx = outline2.findIndex((entry) => entry.turn === turn);
+    if (idx >= 0) {
+      const current2 = outline2[idx];
+      const sameSeq = Number.isInteger(seq) && current2.seq === seq;
+      outline2[idx] = {
+        ...current2,
+        [field]: joinText(current2[field], text, sameSeq),
+        ...Number.isInteger(seq) ? { seq } : {},
+        _synthetic: false
+      };
+    } else {
+      outline2.push({ turn, [field]: text, ...Number.isInteger(seq) ? { seq } : {} });
+      outline2.sort((a, b2) => (a.turn ?? 0) - (b2.turn ?? 0));
+    }
+  } else {
+    const last = outline2.at(-1);
+    const sameSeqBot = kind === "bot" && last && Number.isInteger(seq) && last.seq === seq;
+    if (sameSeqBot) {
+      effectiveTurn = last.turn;
+      outline2[outline2.length - 1] = {
+        ...last,
+        response: joinText(last.response, text, true)
+      };
+    } else if (kind === "bot" && last && Number.isInteger(last.turn) && last.turn >= 0 && !last.response) {
+      effectiveTurn = last.turn;
+      outline2[outline2.length - 1] = {
+        ...last,
+        response: text,
+        ...Number.isInteger(seq) ? { seq } : {}
+      };
+    } else {
+      const maxTurn = outline2.reduce((max, entry) => Number.isInteger(entry.turn) && entry.turn > max ? entry.turn : max, -1);
+      effectiveTurn = maxTurn + 1;
+      outline2.push({
+        turn: effectiveTurn,
+        [field]: text,
+        ...Number.isInteger(seq) ? { seq } : {},
+        _synthetic: true
+      });
+    }
+  }
+  return { outline: outline2, turn: effectiveTurn };
+}
+var confirmedUserKey = (msg) => {
+  if (Number.isInteger(msg?.seq)) return `seq:${msg.seq}`;
+  if (msg?.id !== void 0 && msg.id !== null && msg.id !== "") return `id:${msg.id}`;
+  if (Number.isFinite(msg?.time)) return `time:${msg.time}:${typeof msg.text === "string" ? msg.text : ""}`;
+  return null;
+};
+var textMatchesPending = (pendingText, msgText) => pendingText === msgText || pendingText.trim() === msgText.trim();
+function createSessionStore({
+  store,
+  onNoteLive = null,
+  onShow = null,
+  onPruneExtra = null
+} = {}) {
+  const { roster, work } = store;
+  const sessions2 = createSource({ ids: [], byId: {} });
+  const status = createSource(/* @__PURE__ */ new Map());
+  const sent = createSource({});
+  const shown = createSource(null);
+  const userQuestions = createSource([]);
+  const sessionQueues = createSource({});
+  const connection = createSource({ status: "connected", error: null, code: null });
+  const chat = createBus();
+  const turnFactsBySession = /* @__PURE__ */ new Map();
+  const turnWatchers = /* @__PURE__ */ new Map();
+  const closingRepliesBySession = /* @__PURE__ */ new Map();
+  const outlineReconcileListeners = /* @__PURE__ */ new Set();
+  const lastFeedMessageCursor = /* @__PURE__ */ new Map();
+  const lastFeedReplySeq = /* @__PURE__ */ new Map();
+  const lastGroupNoticeSeq = /* @__PURE__ */ new Map();
+  const streamingReply = /* @__PURE__ */ new Set();
+  const confirmedUsersBySession = /* @__PURE__ */ new Map();
+  const evictedConfirmedSeqBySession = /* @__PURE__ */ new Map();
+  const maxConfirmedUserSeqBySession = /* @__PURE__ */ new Map();
+  const pendingSentMeta = /* @__PURE__ */ new WeakMap();
+  const notifyTurnWatchers = (sessionId) => {
+    const set = turnWatchers.get(sessionId);
+    if (!set) return;
+    for (const listener of Array.from(set)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  };
+  const notifyOutlineReconciled = (sessionId, maxTurn) => {
+    for (const listener of outlineReconcileListeners) {
+      try {
+        listener(sessionId, maxTurn);
+      } catch {
+      }
+    }
+  };
+  const onOutlineReconcile = (listener) => {
+    outlineReconcileListeners.add(listener);
+    return () => {
+      outlineReconcileListeners.delete(listener);
+    };
+  };
+  const editRow = (id, edit) => sessions2.set((list) => {
+    const row = list.byId[id] ?? { id };
+    return {
+      ids: list.ids.includes(id) ? list.ids : [...list.ids, id],
+      byId: { ...list.byId, [id]: edit(row) }
+    };
+  });
+  const setStatus = (id, patch) => status.set((map) => {
+    const entry = map.get(id) ?? {};
+    if (Object.entries(patch).every(([key, value]) => (entry[key] ?? false) === value)) return map;
+    return new Map(map).set(id, { ...entry, ...patch });
+  });
+  const clearMessageJump = () => {
+    const jump = store.ui.getSnapshot().messageJump;
+    if (jump) store.ui.set((state) => state.messageJump === jump ? { ...state, messageJump: null } : state);
+  };
+  const clearShown = () => {
+    const before = shown.getSnapshot();
+    if (before === null) return;
+    shown.set(null);
+    clearMessageJump();
+    editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
+  };
+  const show2 = (id) => {
+    if (!id) return;
+    onShow?.(id, roster.getSnapshot());
+    if (shown.getSnapshot() === id) return;
+    const before = shown.getSnapshot();
+    clearMessageJump();
+    shown.set(id);
+    if (before) editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
+    editRow(id, (row) => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }));
+    setStatus(id, { completionUnread: false });
+  };
+  const mergeSessionQueues = (nextMap) => {
+    if (!nextMap || typeof nextMap !== "object") return;
+    sessionQueues.set((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(nextMap);
+      let changed = prevKeys.length !== nextKeys.length;
+      const merged = {};
+      for (const sid of nextKeys) {
+        const prevRows = prev[sid];
+        const nextRows = nextMap[sid];
+        if (prevRows !== void 0 && JSON.stringify(prevRows) === JSON.stringify(nextRows)) {
+          merged[sid] = prevRows;
+        } else {
+          merged[sid] = nextRows;
+          changed = true;
+        }
+      }
+      return changed ? merged : prev;
+    });
+  };
+  const setUserQuestions = (nextValue) => {
+    if (JSON.stringify(userQuestions.getSnapshot()) !== JSON.stringify(nextValue)) {
+      userQuestions.set(nextValue);
+    }
+  };
+  const openTurnOf = (sessionId) => {
+    const facts2 = turnFactsBySession.get(sessionId);
+    if (!facts2?.turns || facts2.turns.size === 0) return void 0;
+    let active;
+    for (const entry of facts2.turns.values()) {
+      if (Number.isInteger(entry?.turn) && entry.turn >= 0 && entry.status !== "closed") {
+        if (active === void 0 || entry.turn > active) active = entry.turn;
+      }
+    }
+    return active;
+  };
+  const MAX_CLOSING_REPLIES_PER_SESSION = 64;
+  const recordClosingReply = (sessionId, turn, text, seq = null) => {
+    if (!sessionId || !Number.isInteger(turn) || turn < 0 || typeof text !== "string" || text === "") return;
+    let map = closingRepliesBySession.get(sessionId);
+    if (!map) {
+      map = /* @__PURE__ */ new Map();
+      closingRepliesBySession.set(sessionId, map);
+    }
+    const prev = map.get(turn);
+    if (prev && seq !== null && prev.seq === seq) {
+      map.delete(turn);
+      map.set(turn, { text: `${prev.text}
+
+${text}`, seq });
+    } else {
+      if (map.has(turn)) map.delete(turn);
+      map.set(turn, { text, seq });
+    }
+    while (map.size > MAX_CLOSING_REPLIES_PER_SESSION) {
+      const oldest = map.keys().next().value;
+      if (oldest === void 0) break;
+      map.delete(oldest);
+    }
+    notifyTurnWatchers(sessionId);
+  };
+  const advanceFeedMessageCursor = (sessionId, seq, block) => {
+    if (!sessionId || !Number.isInteger(seq)) return false;
+    const ordinal = Number.isInteger(block) && block >= 0 ? block : 0;
+    const prev = lastFeedMessageCursor.get(sessionId);
+    if (prev !== void 0 && (seq < prev.seq || seq === prev.seq && ordinal <= prev.block)) {
+      return true;
+    }
+    lastFeedMessageCursor.set(sessionId, { seq, block: ordinal });
+    return false;
+  };
+  const maxCoveredSeqOf = (sessionId) => {
+    const facts2 = turnFactsBySession.get(sessionId);
+    if (!facts2?.turns || facts2.turns.size === 0) return -1;
+    let maxSeq = -1;
+    for (const entry of facts2.turns.values()) {
+      if (Number.isInteger(entry?.end?.seq) && entry.end.seq > maxSeq) maxSeq = entry.end.seq;
+      if (Number.isInteger(entry?.start?.seq) && entry.start.seq > maxSeq) maxSeq = entry.start.seq;
+    }
+    return maxSeq;
+  };
+  const recordConfirmedUser = (sessionId, msg) => {
+    const key = confirmedUserKey(msg);
+    const hasSeq = Number.isInteger(msg?.seq);
+    if (key !== null) {
+      const evictedMax = evictedConfirmedSeqBySession.get(sessionId) ?? -1;
+      if (hasSeq && msg.seq <= evictedMax) return false;
+      let seen = confirmedUsersBySession.get(sessionId);
+      if (!seen) {
+        seen = /* @__PURE__ */ new Set();
+        confirmedUsersBySession.set(sessionId, seen);
+      }
+      if (seen.has(key)) return false;
+      seen.add(key);
+      while (seen.size > MAX_CONFIRMED_USERS) {
+        const oldest = seen.values().next().value;
+        seen.delete(oldest);
+        if (typeof oldest === "string" && oldest.startsWith("seq:")) {
+          const oldSeq = Number(oldest.slice(4));
+          if (Number.isInteger(oldSeq) && oldSeq > (evictedConfirmedSeqBySession.get(sessionId) ?? -1)) {
+            evictedConfirmedSeqBySession.set(sessionId, oldSeq);
+          }
+        }
+      }
+    }
+    if (hasSeq) {
+      const prevMax = maxConfirmedUserSeqBySession.get(sessionId) ?? -1;
+      if (msg.seq > prevMax) maxConfirmedUserSeqBySession.set(sessionId, msg.seq);
+    }
+    return true;
+  };
+  const findPendingMatchIndex = (queue2, msg, source) => {
+    const hasSeq = Number.isInteger(msg?.seq);
+    const hasMsgText = typeof msg?.text === "string";
+    const hasMsgTime = Number.isFinite(msg?.time);
+    const isEligible = (entry) => {
+      const meta = pendingSentMeta.get(entry);
+      if (hasSeq && Number.isInteger(meta?.afterSeq) && meta.afterSeq >= 0 && msg.seq <= meta.afterSeq) {
+        return false;
+      }
+      if (source === "facts" && meta?.hasExplicitTime && hasMsgTime && msg.time < entry.time - 2e3) {
+        return false;
+      }
+      return true;
+    };
+    if (hasMsgText) {
+      for (let i = 0; i < queue2.length; i += 1) {
+        const entry = queue2[i];
+        if (typeof entry.text === "string" && isEligible(entry) && textMatchesPending(entry.text, msg.text)) {
+          return i;
+        }
+      }
+      for (let i = 0; i < queue2.length; i += 1) {
+        const entry = queue2[i];
+        if (entry.text === void 0 && isEligible(entry)) {
+          return i;
+        }
+      }
+      return -1;
+    }
+    for (let i = 0; i < queue2.length; i += 1) {
+      if (isEligible(queue2[i])) return i;
+    }
+    return -1;
+  };
+  const confirmUserMessage = (sessionId, msg, { source = "feed" } = {}) => {
+    if (!sessionId || !msg) return;
+    if (!recordConfirmedUser(sessionId, msg)) return;
+    sent.set((state) => {
+      const queue2 = state[sessionId];
+      if (!queue2?.length) return state;
+      const index = findPendingMatchIndex(queue2, msg, source);
+      if (index < 0) return state;
+      if (queue2.length === 1) {
+        const next = { ...state };
+        delete next[sessionId];
+        return next;
+      }
+      return { ...state, [sessionId]: [...queue2.slice(0, index), ...queue2.slice(index + 1)] };
+    });
+  };
+  const syncOutlineFromFacts = (sessionId, facts2) => {
+    if (!facts2?.turns || facts2.turns.size === 0) return;
+    const closedReplies = facts2.closingReplies;
+    const ordered = [...facts2.turns.values()].filter((entry) => Number.isInteger(entry.turn) && entry.turn >= 0).sort((a, b2) => a.turn - b2.turn);
+    if (ordered.length === 0) return;
+    let prunedSynthetic = false;
+    let reconciledMaxTurn = ordered[ordered.length - 1].turn;
+    sessions2.set((list) => {
+      const row = list.byId[sessionId] ?? { id: sessionId };
+      const prev = Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline : [];
+      const canonicalTurns = new Set(ordered.map((entry) => entry.turn));
+      const byTurn = /* @__PURE__ */ new Map();
+      let droppedSynthetic = false;
+      for (const item of prev) {
+        if (!Number.isInteger(item?.turn) || item.turn < 0) continue;
+        if (item._synthetic && !canonicalTurns.has(item.turn)) {
+          droppedSynthetic = true;
+          continue;
+        }
+        byTurn.set(item.turn, { ...item });
+      }
+      if (droppedSynthetic) prunedSynthetic = true;
+      let changed = droppedSynthetic;
+      for (const entry of ordered) {
+        const hasReply = Boolean(closedReplies?.has(entry.turn));
+        const reply = hasReply ? closedReplies.get(entry.turn) : void 0;
+        const existing = byTurn.get(entry.turn);
+        if (!existing) {
+          byTurn.set(entry.turn, reply ? { turn: entry.turn, response: reply } : { turn: entry.turn });
+          changed = true;
+        } else {
+          const nextEntry = { ...existing };
+          let updated = false;
+          if (nextEntry._synthetic) {
+            delete nextEntry._synthetic;
+            updated = true;
+          }
+          if (hasReply && nextEntry.response !== reply) {
+            if (reply) nextEntry.response = reply;
+            else delete nextEntry.response;
+            updated = true;
+          }
+          if (updated) {
+            byTurn.set(entry.turn, nextEntry);
+            changed = true;
+          }
+        }
+      }
+      const needReplyCount = typeof row.replyCount !== "number";
+      if (!changed && !needReplyCount) return list;
+      const nextOutline = [...byTurn.values()].sort((a, b2) => a.turn - b2.turn);
+      if (nextOutline.length > 0) reconciledMaxTurn = nextOutline[nextOutline.length - 1].turn;
+      return {
+        ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
+        byId: {
+          ...list.byId,
+          [sessionId]: {
+            ...row,
+            replyCount: row.replyCount ?? 0,
+            projectionValues: { ...row.projectionValues, turnOutline: nextOutline }
+          }
+        }
+      };
+    });
+    if (prunedSynthetic) {
+      notifyOutlineReconciled(sessionId, reconciledMaxTurn);
+    }
+  };
+  const noteTurnFacts = (sessionId, facts2) => {
+    if (!sessionId) return;
+    if (!facts2) {
+      if (!turnFactsBySession.has(sessionId)) return;
+      turnFactsBySession.delete(sessionId);
+    } else {
+      turnFactsBySession.set(sessionId, facts2);
+      syncOutlineFromFacts(sessionId, facts2);
+      if (Array.isArray(facts2.userMessages)) {
+        for (const msg of facts2.userMessages) {
+          confirmUserMessage(sessionId, msg, { source: "facts" });
+        }
+      }
+    }
+    notifyTurnWatchers(sessionId);
+  };
+  const closingReply = (sessionId, turn) => {
+    if (!sessionId || !Number.isInteger(turn) || turn < 0) return null;
+    const facts2 = turnFactsBySession.get(sessionId);
+    const turnFact = facts2?.turns?.get(turn);
+    if (turnFact && turnFact.status !== "closed") return void 0;
+    const fromFacts = facts2?.closingReplies?.get(turn);
+    if (typeof fromFacts === "string" && fromFacts !== "") return fromFacts;
+    if (turnFact?.status === "closed") return "";
+    const fromFeed = closingRepliesBySession.get(sessionId)?.get(turn)?.text;
+    if (typeof fromFeed === "string" && fromFeed !== "") return fromFeed;
+    const row = sessions2.getSnapshot().byId?.[sessionId];
+    const outline2 = row?.projectionValues?.turnOutline;
+    if (Array.isArray(outline2)) {
+      const entry = outline2.find((item) => item?.turn === turn);
+      if (typeof entry?.response === "string" && entry.response !== "") return entry.response;
+    }
+    const snap = roster.getSnapshot();
+    const known = row !== void 0 || snap.byId?.[sessionId] !== void 0 || snap.roomsById?.[sessionId] !== void 0;
+    return known ? void 0 : null;
+  };
+  const turnFacts = (sessionId) => turnFactsBySession.get(sessionId) ?? EMPTY_TURN_FACTS;
+  const watchTurns = (sessionId, listener) => {
+    if (!sessionId || typeof listener !== "function") return () => {
+    };
+    let set = turnWatchers.get(sessionId);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      turnWatchers.set(sessionId, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) turnWatchers.delete(sessionId);
+    };
+  };
+  const noteSent = (sessionId, meta) => {
+    if (!sessionId) return () => {
+    };
+    const hasExplicitTime = Number.isFinite(meta?.time);
+    const entry = {
+      placement: typeof meta?.placement === "string" ? meta.placement : "direct",
+      time: hasExplicitTime ? meta.time : Date.now(),
+      ...typeof meta?.requestId === "string" && meta.requestId !== "" ? { requestId: meta.requestId } : {},
+      ...typeof meta?.text === "string" ? { text: meta.text } : {}
+    };
+    const afterSeq = Math.max(maxCoveredSeqOf(sessionId), maxConfirmedUserSeqBySession.get(sessionId) ?? -1);
+    pendingSentMeta.set(entry, { afterSeq, hasExplicitTime });
+    sent.set((state) => ({ ...state, [sessionId]: [...state[sessionId] ?? EMPTY_PENDING, entry] }));
+    return () => {
+      sent.set((state) => {
+        const queue2 = state[sessionId];
+        if (!queue2?.length) return state;
+        const index = queue2.indexOf(entry);
+        if (index < 0) return state;
+        if (queue2.length === 1) {
+          const next = { ...state };
+          delete next[sessionId];
+          return next;
+        }
+        return { ...state, [sessionId]: [...queue2.slice(0, index), ...queue2.slice(index + 1)] };
+      });
+    };
+  };
+  const noteReplyArrival = (sessionId, delta) => {
+    if (!sessionId || !Number.isFinite(delta) || delta <= 0) return;
+    editRow(sessionId, (row) => {
+      const base = typeof row.replyCount === "number" ? row.replyCount : Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline.reduce((count, entry) => count + (entry?.response ? 1 : 0), 0) : 0;
+      return { ...row, replyCount: base + delta };
+    });
+  };
+  const followWork = () => {
+    const snap = work.getSnapshot();
+    const bots = snap.bots ?? {};
+    const sessionWork = snap.sessions;
+    const rooms = snap.rooms ?? {};
+    const agentsWork = snap.agents ?? {};
+    const r = roster.getSnapshot();
+    for (const bot of r.bots) {
+      const part = currentPart(bot);
+      const doing = sessionWork !== void 0 && sessionWork !== null ? sessionWork[part] : bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
+      setStatus(part, { running: doing !== void 0 });
+    }
+    const activeRooms = new Set(snap.activeRooms ?? []);
+    for (const room2 of r.rooms ?? []) {
+      const part = currentPart(room2);
+      const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
+      setStatus(part, { running: busy });
+    }
+    const turns2 = snap.turns ?? {};
+    for (const agent of r.agents ?? []) {
+      const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
+      for (const sid of agent.sessions ?? []) {
+        const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
+        setStatus(sid, { running });
+      }
+    }
+  };
+  const pruneSessions = (indexed) => {
+    const activeShown = shown.getSnapshot();
+    const keep = (id) => id === activeShown || indexed.byId[id] !== void 0 || indexed.roomsById[id] !== void 0 || indexed.agentOf?.[id] !== void 0;
+    sessions2.set((list) => {
+      if (list.ids.every(keep)) return list;
+      const ids = list.ids.filter(keep);
+      const byId = {};
+      for (const id of ids) byId[id] = list.byId[id];
+      return { ids, byId };
+    });
+    status.set((map) => {
+      let dirty = false;
+      for (const id of map.keys()) {
+        if (!keep(id)) {
+          dirty = true;
+          break;
+        }
+      }
+      if (!dirty) return map;
+      const next = /* @__PURE__ */ new Map();
+      for (const [id, entry] of map) if (keep(id)) next.set(id, entry);
+      return next;
+    });
+    sent.set((state) => {
+      const keys = Object.keys(state);
+      if (keys.every(keep)) return state;
+      const next = {};
+      for (const id of keys) if (keep(id)) next[id] = state[id];
+      return next;
+    });
+    for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
+    for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
+    for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
+    for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
+    for (const id of [...evictedConfirmedSeqBySession.keys()]) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
+    for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
+    for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
+    for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of [...streamingReply]) {
+      if (!keep(id)) {
+        streamingReply.delete(id);
+        onNoteLive?.(id, "reply", null);
+      }
+    }
+    onPruneExtra?.(keep);
+  };
+  return {
+    sessions: sessions2,
+    status,
+    sent,
+    shown,
+    userQuestions,
+    sessionQueues,
+    connection,
+    chat,
+    streamingReply,
+    lastFeedReplySeq,
+    lastGroupNoticeSeq,
+    editRow,
+    setStatus,
+    clearShown,
+    show: show2,
+    mergeSessionQueues,
+    setUserQuestions,
+    openTurnOf,
+    recordClosingReply,
+    advanceFeedMessageCursor,
+    maxCoveredSeqOf,
+    confirmUserMessage,
+    noteTurnFacts,
+    closingReply,
+    turnFacts,
+    watchTurns,
+    noteSent,
+    noteReplyArrival,
+    onOutlineReconcile,
+    followWork,
+    pruneSessions
+  };
+}
+
+// src/shared/conversation-order.js
+function activityTime(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+function mergeActivityTime(previous, incoming) {
+  return Math.max(activityTime(previous), activityTime(incoming)) || previous;
+}
+function comparePinOrder(a, b2) {
+  const aHas = typeof a === "number" && Number.isFinite(a);
+  const bHas = typeof b2 === "number" && Number.isFinite(b2);
+  if (aHas && bHas) return a - b2;
+  if (aHas) return -1;
+  if (bHas) return 1;
+  return 0;
+}
+function orderConversations(entries3, activityOf, options) {
+  const sections = options?.sections;
+  const sectionIndex = Array.isArray(sections) && sections.length > 0 ? new Map(sections.map((section, index) => [section.id, index])) : null;
+  const bucketOf = (item) => {
+    if (!sectionIndex) return 0;
+    const secId = item.sectionId;
+    return typeof secId === "string" && sectionIndex.has(secId) ? sectionIndex.get(secId) : -1;
+  };
+  return entries3.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => {
+    const pinnedDiff = Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
+    if (pinnedDiff !== 0) return pinnedDiff;
+    if (a.entry.item.pinned && b2.entry.item.pinned) {
+      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b2.entry.item);
+      if (bucketDiff !== 0) return bucketDiff;
+      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b2.entry.item.pinOrder);
+      if (orderDiff !== 0) return orderDiff;
+    }
+    return b2.at - a.at;
+  }).map(({ entry }) => entry);
+}
+function reorderIdList(ids, dragId, targetId, pos) {
+  if (!dragId || !targetId || dragId === targetId) return null;
+  if (pos !== "before" && pos !== "after") return null;
+  if (!ids.includes(targetId)) return null;
+  const without = ids.filter((id) => id !== dragId);
+  const insertBase = without.indexOf(targetId);
+  if (insertBase < 0) return null;
+  const insertAt = pos === "after" ? insertBase + 1 : insertBase;
+  const next = [...without.slice(0, insertAt), dragId, ...without.slice(insertAt)];
+  if (next.length === ids.length && next.every((id, index) => id === ids[index])) return null;
+  return next;
+}
+
+// src/client/reload-action.js
+init_i18n();
+var hostListeners = /* @__PURE__ */ new Set();
+var reloadGuards = /* @__PURE__ */ new Set();
+var reloadFlushers = /* @__PURE__ */ new Set();
+function registerReloadConfirmHost(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  hostListeners.add(listener);
+  return () => {
+    hostListeners.delete(listener);
+  };
+}
+function registerReloadGuard(check) {
+  if (typeof check !== "function") return () => {
+  };
+  reloadGuards.add(check);
+  return () => {
+    reloadGuards.delete(check);
+  };
+}
+function registerReloadFlush(flush) {
+  if (typeof flush !== "function") return () => {
+  };
+  reloadFlushers.add(flush);
+  return () => {
+    reloadFlushers.delete(flush);
+  };
+}
+function getUnsentReloadRisk() {
+  let attachments = hasKeptDraftFiles();
+  let unpersistedText = hasUnpersistedDraftTexts();
+  for (const check of Array.from(reloadGuards)) {
+    try {
+      const result = check();
+      if (result === true || result === "attachments") {
+        attachments = true;
+      } else if (result === "text") {
+        unpersistedText = true;
+      } else if (result === "both") {
+        attachments = true;
+        unpersistedText = true;
+      } else if (result && typeof result === "object") {
+        if (result.attachments) attachments = true;
+        if (result.unpersistedText) unpersistedText = true;
+      }
+    } catch {
+      attachments = true;
+      unpersistedText = true;
+    }
+  }
+  return { hasRisk: attachments || unpersistedText, attachments, unpersistedText };
+}
+function hasUnsentReloadRisk() {
+  return getUnsentReloadRisk().hasRisk;
+}
+function reloadRiskWarning(risk = getUnsentReloadRisk()) {
+  if (risk.attachments && risk.unpersistedText) {
+    return t("Unsent messages and attachments could not be saved and will be removed.");
+  }
+  if (risk.unpersistedText) {
+    return t("Unsent messages could not be saved and will be lost if you reload. Cancel to keep or copy them first.");
+  }
+  return t("Unsent attachments will be removed.");
+}
+function flushPendingStores() {
+  try {
+    flushDrafts();
+  } catch {
+  }
+  for (const flush of Array.from(reloadFlushers)) {
+    try {
+      flush();
+    } catch {
+    }
+  }
+}
+function performReload(reloadFn) {
+  flushPendingStores();
+  if (typeof reloadFn === "function") reloadFn();
+  else globalThis.location?.reload?.();
+}
+function requestWindowReload({ reload, onBlocked, onCancel } = {}) {
+  flushPendingStores();
+  const risk = getUnsentReloadRisk();
+  if (!risk.hasRisk) {
+    if (typeof reload === "function") reload();
+    else globalThis.location?.reload?.();
+    return "reloaded";
+  }
+  const warning = reloadRiskWarning(risk);
+  const activeHost = Array.from(hostListeners).at(-1);
+  if (activeHost) {
+    activeHost({
+      confirm: () => performReload(reload),
+      cancel: () => {
+        onCancel?.();
+      },
+      message: warning,
+      risk
+    });
+    return "confirming";
+  }
+  if (typeof globalThis.confirm === "function") {
+    if (globalThis.confirm(warning)) {
+      performReload(reload);
+      return "reloaded";
+    }
+    return "cancelled";
+  }
+  onBlocked?.(warning);
+  return "blocked";
+}
+
+// src/client/team-core/drafts.js
+var pendingFailedByChat = /* @__PURE__ */ new Map();
+var heldFailedUrls = /* @__PURE__ */ new Set();
+var inFlightUrls = /* @__PURE__ */ new Set();
+var retryingFailedIds = /* @__PURE__ */ new Set();
+var retryingRequestIds = /* @__PURE__ */ new Set();
+var inFlightSendsByChat = /* @__PURE__ */ new Map();
+var confirmedSendsByChat = /* @__PURE__ */ new Map();
+var failedSendListeners = /* @__PURE__ */ new Set();
+var draftConfirmReconcilers = /* @__PURE__ */ new Set();
+var unpersistedFailedIds = /* @__PURE__ */ new Set();
+var pendingOpsByChat = /* @__PURE__ */ new Map();
+var knownDiskIdsByChat = /* @__PURE__ */ new Map();
+var storageSnapshotCache = /* @__PURE__ */ new WeakMap();
+var listeningFailedStorage = false;
+var MAX_CONFIRMED_PER_CHAT = 256;
+var FAILED_REC_PREFIX = `${STORAGE.failedSends}:rec:`;
+var FAILED_DEL_PREFIX = `${STORAGE.failedSends}:del:`;
+var FAILED_LAST_KEY = `${STORAGE.failedSends}:__last`;
+var recKey = (id) => `${FAILED_REC_PREFIX}${id}`;
+var delKey2 = (id) => `${FAILED_DEL_PREFIX}${id}`;
+var tryRemoveKey = (storage, key) => {
+  try {
+    storage?.removeItem?.(key);
+  } catch {
+  }
+};
+function createSendRequestId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  const hex = (len2) => {
+    let out = "";
+    for (let i = 0; i < len2; i += 1) out += Math.floor(Math.random() * 16).toString(16);
+    return out;
+  };
+  const variant = ["8", "9", "a", "b"][Math.floor(Math.random() * 4)];
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-${variant}${hex(3)}-${hex(12)}`;
+}
+function nonEmptyId(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : "";
+}
+function extractItemRequestId(item) {
+  return nonEmptyId(item?.requestId ?? item?.rpcId ?? item?.source?.rpcId);
+}
+function normalizeFailedQuotes(quotes) {
+  if (!Array.isArray(quotes) || quotes.length === 0) return [];
+  const out = [];
+  for (const item of quotes) {
+    const quote2 = typeof item?.quote === "string" ? item.quote.trim() : "";
+    if (quote2 === "") continue;
+    const note = typeof item?.note === "string" ? item.note : "";
+    out.push({ quote: quote2, note });
+  }
+  return out;
+}
+function attachmentCountOf(entry) {
+  if (Array.isArray(entry?.items) && entry.items.length > 0) return entry.items.length;
+  if (Number.isInteger(entry?.attachmentCount) && entry.attachmentCount > 0) return entry.attachmentCount;
+  if (Number.isInteger(entry?.missingAttachments) && entry.missingAttachments > 0) return entry.missingAttachments;
+  return 0;
+}
+function serializeFailedEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const id = typeof entry.id === "string" && entry.id !== "" ? entry.id : "";
+  const text = typeof entry.text === "string" ? entry.text : "";
+  const rawText = typeof entry.rawText === "string" ? entry.rawText : text;
+  const quotes = normalizeFailedQuotes(entry.quotes);
+  if (id === "" || text.trim() === "" && rawText.trim() === "" && quotes.length === 0) return null;
+  const requestId = nonEmptyId(entry.requestId ?? entry.request?.requestId);
+  const phase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
+  const attachmentCount = attachmentCountOf(entry);
+  return {
+    id,
+    ...requestId !== "" ? { requestId } : {},
+    text,
+    rawText,
+    ...quotes.length > 0 ? { quotes } : {},
+    ...typeof entry.mode === "string" && entry.mode !== "" ? { mode: entry.mode } : {},
+    ...typeof entry.error === "string" ? { error: entry.error } : {},
+    ...typeof entry.code === "string" && entry.code !== "" ? { code: entry.code } : {},
+    phase,
+    transport: entry.transport === true,
+    ...attachmentCount > 0 ? { attachmentCount } : {},
+    ...Number.isFinite(entry.time) ? { time: entry.time } : {}
+  };
+}
+function hydrateFailedEntry(raw) {
+  const clean = serializeFailedEntry(raw);
+  if (!clean) return null;
+  const requestId = nonEmptyId(clean.requestId);
+  const request2 = requestId !== "" ? {
+    requestId,
+    ...clean.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? { phase: DELIVERY_PHASE.DELIVERED_UNKNOWN } : {}
+  } : void 0;
+  const missingAttachments = Number.isInteger(clean.attachmentCount) && clean.attachmentCount > 0 ? clean.attachmentCount : 0;
+  return {
+    ...clean,
+    ...request2 ? { request: request2 } : {},
+    ...missingAttachments > 0 ? { missingAttachments } : {},
+    quotes: clean.quotes ?? [],
+    items: []
+  };
+}
+function parseFailedMap(raw) {
+  if (typeof raw !== "string" || raw === "") return {};
+  try {
+    const value = JSON.parse(raw);
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+function readRawFailedSends(storage) {
+  if (!storage || typeof storage.getItem !== "function") return { ok: false, raw: null };
+  try {
+    return { ok: true, raw: storage.getItem(STORAGE.failedSends) ?? null };
+  } catch {
+    return { ok: false, raw: null };
+  }
+}
+function readPerRecordEntry(storage, id) {
+  if (!storage || typeof storage.getItem !== "function" || !id) return { ok: false, record: null };
+  try {
+    const raw = storage.getItem(`${FAILED_REC_PREFIX}${id}`);
+    if (raw === null || raw === void 0 || raw === "") return { ok: true, record: null };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || typeof parsed.chatKey !== "string" || parsed.chatKey === "") {
+      return { ok: true, record: null };
+    }
+    const clean = serializeFailedEntry(parsed.entry);
+    if (!clean || clean.id !== id) return { ok: true, record: null };
+    return { ok: true, record: { chatKey: parsed.chatKey, entry: clean } };
+  } catch {
+    return { ok: false, record: null };
+  }
+}
+function isRecordDeleted(storage, id) {
+  if (!storage || typeof storage.getItem !== "function" || !id) return false;
+  try {
+    return storage.getItem(`${FAILED_DEL_PREFIX}${id}`) !== null;
+  } catch {
+    return false;
+  }
+}
+function readAllDiskRecords(storage) {
+  const base = readRawFailedSends(storage);
+  if (!base.ok) return { ok: false, raw: null, disk: {} };
+  const parsed = parseFailedMap(base.raw);
+  const disk = {};
+  const byChatId = /* @__PURE__ */ new Map();
+  const tombstones = /* @__PURE__ */ new Set();
+  const recordKeys = [];
+  if (typeof storage.length === "number" && typeof storage.key === "function") {
+    for (let i = 0; i < storage.length; i += 1) {
+      let k = null;
+      try {
+        k = storage.key(i);
+      } catch {
+        continue;
+      }
+      if (typeof k !== "string") continue;
+      if (k.startsWith(FAILED_DEL_PREFIX)) tombstones.add(k.slice(FAILED_DEL_PREFIX.length));
+      else if (k.startsWith(FAILED_REC_PREFIX)) recordKeys.push(k.slice(FAILED_REC_PREFIX.length));
+    }
+  }
+  const addEntry = (chatKey, rawItem) => {
+    const clean = serializeFailedEntry(rawItem);
+    if (!clean || !chatKey) return;
+    if (tombstones.has(clean.id) || isRecordDeleted(storage, clean.id)) return;
+    let map = byChatId.get(chatKey);
+    if (!map) {
+      map = /* @__PURE__ */ new Map();
+      byChatId.set(chatKey, map);
+    }
+    map.set(clean.id, clean);
+  };
+  for (const [chatKey, list] of Object.entries(parsed)) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) addEntry(chatKey, item);
+  }
+  for (const id of recordKeys) {
+    if (tombstones.has(id)) continue;
+    const rec = readPerRecordEntry(storage, id);
+    if (rec.ok && rec.record) addEntry(rec.record.chatKey, rec.record.entry);
+  }
+  try {
+    const lastId = storage.getItem(FAILED_LAST_KEY);
+    if (typeof lastId === "string" && lastId !== "" && !tombstones.has(lastId)) {
+      const rec = readPerRecordEntry(storage, lastId);
+      if (rec.ok && rec.record) addEntry(rec.record.chatKey, rec.record.entry);
+    }
+  } catch {
+  }
+  for (const [chatKey, map] of byChatId.entries()) {
+    if (map.size > 0) disk[chatKey] = Array.from(map.values());
+  }
+  return { ok: true, raw: base.raw, disk };
+}
+function releaseRemovedEntryUrls(entry) {
+  for (const item of entry?.items ?? []) {
+    if (!item?.previewUrl) continue;
+    heldFailedUrls.delete(item.previewUrl);
+    if (!inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl);
+  }
+}
+function recordPendingOp(chatKey, entryId, op) {
+  if (!chatKey || !entryId) return;
+  let ops = pendingOpsByChat.get(chatKey);
+  if (!ops) {
+    ops = /* @__PURE__ */ new Map();
+    pendingOpsByChat.set(chatKey, ops);
+  }
+  ops.set(entryId, op);
+}
+function watchFailedSendsStorage() {
+  if (listeningFailedStorage || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  listeningFailedStorage = true;
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== STORAGE.failedSends && !event.key.startsWith(FAILED_REC_PREFIX) && !event.key.startsWith(FAILED_DEL_PREFIX)) return;
+    const local = globalThis.localStorage;
+    if (!local) return;
+    hydrateFailedSends(local, { notify: true });
+  });
+}
+function mergeDiskSnapshotIntoMemory(disk, { notify: notify2 = false } = {}) {
+  const allChats = /* @__PURE__ */ new Set([
+    ...pendingFailedByChat.keys(),
+    ...knownDiskIdsByChat.keys(),
+    ...Object.keys(disk)
+  ]);
+  const changedChats = [];
+  for (const chatKey of allChats) {
+    const ops = pendingOpsByChat.get(chatKey);
+    const prevKnown = knownDiskIdsByChat.get(chatKey) ?? /* @__PURE__ */ new Set();
+    const rawDiskList = Array.isArray(disk[chatKey]) ? disk[chatKey] : [];
+    const diskById = /* @__PURE__ */ new Map();
+    const nextKnown = /* @__PURE__ */ new Set();
+    for (const rawItem of rawDiskList) {
+      const clean = serializeFailedEntry(rawItem);
+      if (!clean) continue;
+      diskById.set(clean.id, clean);
+      nextKnown.add(clean.id);
+    }
+    if (nextKnown.size > 0) knownDiskIdsByChat.set(chatKey, nextKnown);
+    else knownDiskIdsByChat.delete(chatKey);
+    const existing = pendingFailedByChat.get(chatKey) ?? [];
+    const next = [];
+    const keptIds = /* @__PURE__ */ new Set();
+    let chatChanged = false;
+    for (const localEntry of existing) {
+      const id = localEntry?.id;
+      if (!id) continue;
+      const op = ops?.get(id);
+      if (op?.kind === "delete") {
+        chatChanged = true;
+        continue;
+      }
+      const diskItem = diskById.get(id);
+      if (diskItem) {
+        keptIds.add(id);
+        if (Array.isArray(localEntry.items) && localEntry.items.length > 0) {
+          const mergedReqId = nonEmptyId(diskItem.requestId ?? localEntry.requestId);
+          const mergedPhase = diskItem.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || localEntry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? DELIVERY_PHASE.DELIVERED_UNKNOWN : diskItem.phase;
+          const mergedRequest = localEntry.request ? {
+            ...localEntry.request,
+            ...mergedReqId ? { requestId: mergedReqId } : {},
+            ...mergedPhase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? { phase: DELIVERY_PHASE.DELIVERED_UNKNOWN } : {}
+          } : mergedReqId ? { requestId: mergedReqId, ...mergedPhase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? { phase: DELIVERY_PHASE.DELIVERED_UNKNOWN } : {} } : void 0;
+          const updated = {
+            ...localEntry,
+            ...mergedReqId ? { requestId: mergedReqId } : {},
+            ...mergedRequest ? { request: mergedRequest } : {},
+            error: diskItem.error ?? localEntry.error,
+            code: diskItem.code,
+            phase: mergedPhase,
+            transport: diskItem.transport
+          };
+          if (updated.error !== localEntry.error || updated.phase !== localEntry.phase || updated.requestId !== localEntry.requestId) {
+            chatChanged = true;
+          }
+          next.push(updated);
+        } else {
+          const hydrated = hydrateFailedEntry(diskItem);
+          if (hydrated) {
+            if (JSON.stringify(serializeFailedEntry(localEntry)) !== JSON.stringify(diskItem)) chatChanged = true;
+            next.push(hydrated);
+          }
+        }
+      } else if (prevKnown.has(id) && op?.kind !== "create") {
+        chatChanged = true;
+        unpersistedFailedIds.delete(id);
+        if (op?.kind === "update") {
+          ops.delete(id);
+          if (ops.size === 0) pendingOpsByChat.delete(chatKey);
+        }
+        releaseRemovedEntryUrls(localEntry);
+      } else {
+        keptIds.add(id);
+        next.push(localEntry);
+      }
+    }
+    for (const [id, diskItem] of diskById.entries()) {
+      if (keptIds.has(id)) continue;
+      if (ops?.get(id)?.kind === "delete") continue;
+      const hydrated = hydrateFailedEntry(diskItem);
+      if (hydrated) {
+        keptIds.add(id);
+        next.push(hydrated);
+        chatChanged = true;
+      }
+    }
+    if (next.length > 0) pendingFailedByChat.set(chatKey, next);
+    else if (pendingFailedByChat.has(chatKey)) pendingFailedByChat.delete(chatKey);
+    if (chatChanged) changedChats.push(chatKey);
+  }
+  if (notify2) {
+    for (const chatKey of changedChats) notifyFailedSends(chatKey);
+  }
+}
+function hydrateFailedSends(storage = globalThis.localStorage, { notify: notify2 = false } = {}) {
+  if (!storage || typeof storage !== "object" || typeof storage.getItem !== "function") return;
+  if (storage === globalThis.localStorage) watchFailedSendsStorage();
+  const { ok, raw, disk } = readAllDiskRecords(storage);
+  if (!ok) return;
+  const fingerprint = JSON.stringify(disk);
+  const cached = storageSnapshotCache.has(storage) ? storageSnapshotCache.get(storage) : void 0;
+  if (cached !== void 0 && cached === `${raw ?? ""}\0${fingerprint}`) return;
+  storageSnapshotCache.set(storage, `${raw ?? ""}\0${fingerprint}`);
+  mergeDiskSnapshotIntoMemory(disk, { notify: notify2 });
+}
+function commitFailedSendOps(chatKeys = null, storage = globalThis.localStorage) {
+  const targetKeys = chatKeys === null ? Array.from(pendingOpsByChat.keys()) : Array.from(new Set(Array.isArray(chatKeys) ? chatKeys : [chatKeys])).filter((key) => pendingOpsByChat.has(key));
+  if (targetKeys.length === 0) return true;
+  const failCommit = (rollback) => {
+    rollback?.();
+    for (const key of targetKeys) {
+      for (const [id, op] of pendingOpsByChat.get(key) ?? []) {
+        if (op.kind === "create") unpersistedFailedIds.add(id);
+      }
+    }
+    return false;
+  };
+  if (!storage || typeof storage !== "object") return failCommit();
+  const writtenIds = /* @__PURE__ */ new Set();
+  const deletedIds = /* @__PURE__ */ new Set();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const snap = readAllDiskRecords(storage);
+    const verify = snap.ok ? readRawFailedSends(storage) : snap;
+    if (!verify.ok) return failCommit();
+    if (verify.raw !== snap.raw) continue;
+    const disk = Object.fromEntries(Object.entries(snap.disk).map(([k, list]) => [k, list.slice()]));
+    let diskChanged = false;
+    const recordDeletes = [];
+    const recordWrites = [];
+    const createdRecIds = [];
+    const droppedStaleUpdates = [];
+    for (const key of targetKeys) {
+      const ops = pendingOpsByChat.get(key);
+      if (!ops || ops.size === 0) continue;
+      const nextList = disk[key] ?? [];
+      for (const [id, op] of ops.entries()) {
+        const at3 = nextList.findIndex((item) => item.id === id);
+        if (op.kind === "delete") {
+          deletedIds.add(id);
+          recordDeletes.push(id);
+          if (at3 >= 0) {
+            nextList.splice(at3, 1);
+            diskChanged = true;
+          }
+        } else if (op.entry && (op.kind === "create" || op.kind === "update")) {
+          if (isRecordDeleted(storage, id)) {
+            droppedStaleUpdates.push({ chatKey: key, id });
+            continue;
+          }
+          if (op.kind === "update") {
+            const perRec = readPerRecordEntry(storage, id);
+            if (at3 < 0 && !(perRec.ok && perRec.record !== null)) {
+              droppedStaleUpdates.push({ chatKey: key, id });
+              continue;
+            }
+          } else if (at3 < 0) {
+            createdRecIds.push(id);
+          }
+          writtenIds.add(id);
+          recordWrites.push({ chatKey: key, id, kind: op.kind, entry: op.entry });
+          if (at3 >= 0) nextList[at3] = op.entry;
+          else nextList.push(op.entry);
+          diskChanged = true;
+        }
+      }
+      if (nextList.length > 0) disk[key] = nextList;
+      else if (Object.prototype.hasOwnProperty.call(disk, key)) {
+        delete disk[key];
+        diskChanged = true;
+      }
+    }
+    const rollbackCreatedRecs = () => {
+      for (const id of createdRecIds) tryRemoveKey(storage, recKey(id));
+    };
+    try {
+      for (const id of recordDeletes) {
+        let tombstoned = false;
+        try {
+          if (typeof storage.setItem === "function") {
+            storage.setItem(delKey2(id), "1");
+            tombstoned = true;
+          }
+        } catch {
+        }
+        storage.removeItem?.(recKey(id));
+        if (!tombstoned && typeof storage.setItem === "function") storage.setItem(delKey2(id), "1");
+      }
+      if (recordWrites.length > 0 && typeof storage.setItem !== "function") return failCommit();
+      for (const rec of recordWrites) {
+        if (isRecordDeleted(storage, rec.id)) {
+          droppedStaleUpdates.push({ chatKey: rec.chatKey, id: rec.id });
+          continue;
+        }
+        storage.setItem(recKey(rec.id), JSON.stringify({ chatKey: rec.chatKey, entry: rec.entry }));
+        if (rec.kind === "update" && isRecordDeleted(storage, rec.id)) {
+          tryRemoveKey(storage, recKey(rec.id));
+          droppedStaleUpdates.push({ chatKey: rec.chatKey, id: rec.id });
+          continue;
+        }
+        try {
+          storage.setItem(FAILED_LAST_KEY, rec.id);
+        } catch {
+        }
+      }
+    } catch {
+      return failCommit(rollbackCreatedRecs);
+    }
+    for (const chatKey of Object.keys(disk)) {
+      const kept = disk[chatKey].filter((item) => !isRecordDeleted(storage, item.id));
+      if (kept.length !== disk[chatKey].length) diskChanged = true;
+      if (kept.length > 0) disk[chatKey] = kept;
+      else delete disk[chatKey];
+    }
+    if (!diskChanged && recordDeletes.length > 0 && snap.raw !== null) {
+      if (Object.keys(disk).length === 0 ? snap.raw !== "{}" : JSON.stringify(disk) !== snap.raw) {
+        diskChanged = true;
+      }
+    }
+    let nextRaw = snap.raw;
+    if (diskChanged) {
+      try {
+        if (Object.keys(disk).length === 0) {
+          if (typeof storage.removeItem === "function") {
+            storage.removeItem(STORAGE.failedSends);
+            nextRaw = null;
+          } else if (typeof storage.setItem === "function") {
+            storage.setItem(STORAGE.failedSends, "{}");
+            nextRaw = "{}";
+          } else return failCommit(rollbackCreatedRecs);
+        } else {
+          if (typeof storage.setItem !== "function") return failCommit(rollbackCreatedRecs);
+          nextRaw = JSON.stringify(disk);
+          storage.setItem(STORAGE.failedSends, nextRaw);
+        }
+      } catch {
+        return failCommit(rollbackCreatedRecs);
+      }
+      try {
+        const lastAfter = storage.getItem(FAILED_LAST_KEY);
+        if (typeof lastAfter === "string" && lastAfter !== "" && !writtenIds.has(lastAfter) && !deletedIds.has(lastAfter) && !isRecordDeleted(storage, lastAfter)) {
+          const rec = readPerRecordEntry(storage, lastAfter);
+          if (rec.ok && rec.record && !(disk[rec.record.chatKey] ?? []).some((item) => item.id === rec.record.entry.id)) {
+            disk[rec.record.chatKey] = [...disk[rec.record.chatKey] ?? [], rec.record.entry];
+            nextRaw = JSON.stringify(disk);
+            storage.setItem?.(STORAGE.failedSends, nextRaw);
+          }
+        }
+      } catch {
+      }
+    }
+    for (const stale of droppedStaleUpdates) {
+      const list = pendingFailedByChat.get(stale.chatKey) ?? [];
+      const kept = list.filter((item) => item?.id !== stale.id);
+      if (kept.length > 0) pendingFailedByChat.set(stale.chatKey, kept);
+      else pendingFailedByChat.delete(stale.chatKey);
+      const removed = list.find((item) => item?.id === stale.id);
+      if (removed) releaseRemovedEntryUrls(removed);
+    }
+    storageSnapshotCache.set(storage, `${nextRaw ?? ""}\0${JSON.stringify(disk)}`);
+    for (const key of targetKeys) {
+      for (const id of pendingOpsByChat.get(key)?.keys() ?? []) unpersistedFailedIds.delete(id);
+      pendingOpsByChat.delete(key);
+    }
+    mergeDiskSnapshotIntoMemory(disk, { notify: false });
+    return true;
+  }
+  return failCommit();
+}
+function persistFailedSends(chatKeys = null, storage = globalThis.localStorage) {
+  return commitFailedSendOps(chatKeys, storage);
+}
+function upsertFailedSend(chatKey, entry, { storage = globalThis.localStorage, create } = {}) {
+  hydrateFailedSends(storage);
+  if (!chatKey || !entry?.id) return true;
+  const current2 = pendingFailedByChat.get(chatKey) ?? [];
+  const at3 = current2.findIndex((item) => item?.id === entry.id);
+  const next = at3 >= 0 ? current2.map((item, idx) => idx === at3 ? entry : item) : [...current2, entry];
+  pendingFailedByChat.set(chatKey, next);
+  const serialized = serializeFailedEntry(entry);
+  if (!serialized) return true;
+  const existingOp = pendingOpsByChat.get(chatKey)?.get(entry.id);
+  const isCreate = existingOp?.kind === "create" ? true : typeof create === "boolean" ? create : !knownDiskIdsByChat.get(chatKey)?.has(entry.id);
+  recordPendingOp(chatKey, entry.id, { kind: isCreate ? "create" : "update", entry: serialized });
+  return commitFailedSendOps([chatKey], storage);
+}
+function deleteFailedSend(chatKey, entryId, { storage = globalThis.localStorage } = {}) {
+  hydrateFailedSends(storage);
+  if (!chatKey || !entryId) return true;
+  const current2 = pendingFailedByChat.get(chatKey) ?? [];
+  const next = current2.filter((item) => item?.id !== entryId);
+  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
+  else pendingFailedByChat.delete(chatKey);
+  unpersistedFailedIds.delete(entryId);
+  recordPendingOp(chatKey, entryId, { kind: "delete" });
+  return commitFailedSendOps([chatKey], storage);
+}
+function retireFailedSendsByRequestId(chatKey, requestId, { storage = globalThis.localStorage } = {}) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return false;
+  hydrateFailedSends(storage);
+  const list = pendingFailedByChat.get(chatKey);
+  if (!Array.isArray(list) || list.length === 0) return false;
+  const removed = [];
+  const next = [];
+  for (const entry of list) {
+    if (nonEmptyId(entry?.requestId ?? entry?.request?.requestId) === reqId) removed.push(entry);
+    else next.push(entry);
+  }
+  if (removed.length === 0) return false;
+  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
+  else pendingFailedByChat.delete(chatKey);
+  for (const entry of removed) {
+    if (entry?.id) {
+      unpersistedFailedIds.delete(entry.id);
+      recordPendingOp(chatKey, entry.id, { kind: "delete" });
+    }
+    releaseRemovedEntryUrls(entry);
+  }
+  commitFailedSendOps([chatKey], storage);
+  notifyFailedSends(chatKey);
+  return true;
+}
+function getFailedSends(chatKey, storage = globalThis.localStorage) {
+  hydrateFailedSends(storage);
+  if (!chatKey) return [];
+  return (pendingFailedByChat.get(chatKey) ?? []).slice();
+}
+function setFailedSendsForChat(chatKey, list, { storage = globalThis.localStorage } = {}) {
+  hydrateFailedSends(storage);
+  if (!chatKey) return true;
+  const prev = pendingFailedByChat.get(chatKey) ?? [];
+  const next = Array.isArray(list) ? list.slice() : [];
+  const prevById = new Map(prev.filter((item) => item?.id).map((item) => [item.id, item]));
+  const nextById = new Map(next.filter((item) => item?.id).map((item) => [item.id, item]));
+  for (const [id] of prevById) {
+    if (!nextById.has(id)) {
+      unpersistedFailedIds.delete(id);
+      recordPendingOp(chatKey, id, { kind: "delete" });
+    }
+  }
+  for (const [id, entry] of nextById) {
+    const serialized = serializeFailedEntry(entry);
+    if (!serialized) continue;
+    const prevEntry = prevById.get(id);
+    const prevSerialized = prevEntry ? serializeFailedEntry(prevEntry) : null;
+    if (!prevEntry || JSON.stringify(prevSerialized) !== JSON.stringify(serialized)) {
+      const existingOp = pendingOpsByChat.get(chatKey)?.get(id);
+      const isCreate = existingOp?.kind === "create" || !prevEntry && !knownDiskIdsByChat.get(chatKey)?.has(id);
+      recordPendingOp(chatKey, id, { kind: isCreate ? "create" : "update", entry: serialized });
+    }
+  }
+  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
+  else pendingFailedByChat.delete(chatKey);
+  return commitFailedSendOps([chatKey], storage);
+}
+function flushFailedSends(storage = globalThis.localStorage) {
+  if (pendingOpsByChat.size === 0) return true;
+  return commitFailedSendOps(null, storage);
+}
+function registerDraftConfirmReconciler(reconciler) {
+  if (typeof reconciler !== "function") return () => {
+  };
+  draftConfirmReconcilers.add(reconciler);
+  return () => {
+    draftConfirmReconcilers.delete(reconciler);
+  };
+}
+function subscribeFailedSends(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  failedSendListeners.add(listener);
+  return () => {
+    failedSendListeners.delete(listener);
+  };
+}
+function notifyFailedSends(chatKey = null) {
+  for (const listener of Array.from(failedSendListeners)) {
+    try {
+      listener(chatKey);
+    } catch {
+    }
+  }
+}
+function isFailedSendRetrying(entryOrId) {
+  if (typeof entryOrId === "string") return retryingFailedIds.has(entryOrId);
+  if (!entryOrId || typeof entryOrId !== "object") return false;
+  if (entryOrId.id && retryingFailedIds.has(entryOrId.id)) return true;
+  const reqId = nonEmptyId(entryOrId.requestId);
+  return reqId !== "" && retryingRequestIds.has(reqId);
+}
+function beginFailedSendRetry(chatKey, entry) {
+  if (!entry?.id || isFailedSendRetrying(entry)) return false;
+  retryingFailedIds.add(entry.id);
+  const reqId = nonEmptyId(entry.requestId);
+  if (reqId !== "") retryingRequestIds.add(reqId);
+  notifyFailedSends(chatKey ?? null);
+  return true;
+}
+function endFailedSendRetry(chatKey, entry) {
+  if (!entry?.id) return;
+  let changed = retryingFailedIds.delete(entry.id);
+  const reqId = nonEmptyId(entry.requestId);
+  if (reqId !== "" && retryingRequestIds.delete(reqId)) changed = true;
+  if (changed) notifyFailedSends(chatKey ?? null);
+}
+function recordConfirmedSend(chatKey, requestId) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return;
+  let confirmed = confirmedSendsByChat.get(chatKey);
+  if (!confirmed) {
+    confirmed = /* @__PURE__ */ new Set();
+    confirmedSendsByChat.set(chatKey, confirmed);
+  }
+  if (confirmed.has(reqId)) confirmed.delete(reqId);
+  confirmed.add(reqId);
+  while (confirmed.size > MAX_CONFIRMED_PER_CHAT) {
+    const oldest = confirmed.values().next().value;
+    if (oldest === void 0) break;
+    confirmed.delete(oldest);
+  }
+  const active = inFlightSendsByChat.get(chatKey)?.get(reqId);
+  if (active) active.confirmed = true;
+}
+function isSendConfirmed(chatKey, requestId) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return false;
+  if (confirmedSendsByChat.get(chatKey)?.has(reqId)) return true;
+  return inFlightSendsByChat.get(chatKey)?.get(reqId)?.confirmed === true;
+}
+function trackInFlightSend(chatKey, { requestId, text = "", items = [], time = Date.now(), failedEntryId = null } = {}) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return;
+  let map = inFlightSendsByChat.get(chatKey);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    inFlightSendsByChat.set(chatKey, map);
+  }
+  map.set(reqId, {
+    requestId: reqId,
+    text: typeof text === "string" ? text : "",
+    items: Array.isArray(items) ? items : [],
+    time: Number.isFinite(time) ? time : Date.now(),
+    failedEntryId: failedEntryId ?? null,
+    confirmed: isSendConfirmed(chatKey, reqId)
+  });
+}
+function finishInFlightSend(chatKey, requestId, { succeeded = false, confirmedRequestId = null, unconfirm = false } = {}) {
+  const reqId = nonEmptyId(requestId);
+  const altId = nonEmptyId(confirmedRequestId);
+  if (!chatKey || reqId === "") return { confirmed: false };
+  const map = inFlightSendsByChat.get(chatKey);
+  const record = map?.get(reqId);
+  if (map) {
+    map.delete(reqId);
+    if (map.size === 0) inFlightSendsByChat.delete(chatKey);
+  }
+  if (unconfirm) {
+    const confirmedSet = confirmedSendsByChat.get(chatKey);
+    if (confirmedSet) {
+      confirmedSet.delete(reqId);
+      if (altId !== "") confirmedSet.delete(altId);
+      if (confirmedSet.size === 0) confirmedSendsByChat.delete(chatKey);
+    }
+    return { confirmed: false };
+  }
+  if (succeeded) {
+    recordConfirmedSend(chatKey, reqId);
+    return { confirmed: true };
+  }
+  const confirmed = Boolean(
+    record?.confirmed === true || isSendConfirmed(chatKey, reqId) || altId !== "" && isSendConfirmed(chatKey, altId)
+  );
+  return { confirmed };
+}
+function hasPendingFailedAttachments() {
+  for (const list of pendingFailedByChat.values()) {
+    for (const entry of list ?? []) {
+      if (Array.isArray(entry?.items) && entry.items.length > 0) return true;
+    }
+  }
+  return false;
+}
+function hasUnpersistedFailedSends() {
+  if (unpersistedFailedIds.size === 0) return false;
+  for (const list of pendingFailedByChat.values()) {
+    for (const entry of list ?? []) {
+      if (entry?.id && unpersistedFailedIds.has(entry.id)) return true;
+    }
+  }
+  return false;
+}
+function hasPendingFailedDeletes() {
+  for (const ops of pendingOpsByChat.values()) {
+    for (const op of ops.values()) {
+      if (op?.kind === "delete") return true;
+    }
+  }
+  return false;
+}
+registerReloadGuard(() => ({
+  attachments: hasPendingFailedAttachments(),
+  unpersistedText: hasUnpersistedFailedSends() || hasPendingFailedDeletes()
+}));
+registerReloadFlush(() => {
+  flushFailedSends();
+});
+function revokeUrl(url) {
+  if (url && typeof URL?.revokeObjectURL === "function") URL.revokeObjectURL(url);
+}
+function trackFailedUrls(items, hold) {
+  for (const item of items ?? []) {
+    if (!item?.previewUrl) continue;
+    if (hold) heldFailedUrls.add(item.previewUrl);
+    else heldFailedUrls.delete(item.previewUrl);
+  }
+}
+function trackInFlightUrls(items, hold) {
+  for (const item of items ?? []) {
+    if (!item?.previewUrl) continue;
+    if (hold) inFlightUrls.add(item.previewUrl);
+    else inFlightUrls.delete(item.previewUrl);
+  }
+}
+function reconcileFailedSends(chatKey, freshUsers) {
+  if (!chatKey || !Array.isArray(freshUsers) || freshUsers.length === 0) return false;
+  hydrateFailedSends();
+  const list = pendingFailedByChat.get(chatKey);
+  const next = Array.isArray(list) ? list.slice() : [];
+  const removed = [];
+  const confirmedIds = /* @__PURE__ */ new Set();
+  const recoveredIds = /* @__PURE__ */ new Set();
+  for (const item of freshUsers) {
+    if (!item || typeof item !== "object") continue;
+    if (item.fromQueue === true || item.durable !== true) continue;
+    const itemRequestId = extractItemRequestId(item);
+    if (itemRequestId === "") continue;
+    const isRecovered = item.recovered === true;
+    confirmedIds.add(itemRequestId);
+    if (isRecovered) recoveredIds.add(itemRequestId);
+    recordConfirmedSend(chatKey, itemRequestId);
+    const at3 = next.findIndex((entry) => (entry?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || isRecovered && entry?.phase === DELIVERY_PHASE.NOT_DELIVERED) && nonEmptyId(entry.requestId) === itemRequestId);
+    if (at3 >= 0) removed.push(...next.splice(at3, 1));
+  }
+  let reconciledDraft = false;
+  if (confirmedIds.size > 0) {
+    for (const reconciler of Array.from(draftConfirmReconcilers)) {
+      try {
+        if (reconciler(chatKey, confirmedIds, { recoveredIds }) === true) reconciledDraft = true;
+      } catch {
+      }
+    }
+  }
+  if (removed.length === 0) return reconciledDraft;
+  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
+  else pendingFailedByChat.delete(chatKey);
+  for (const entry of removed) {
+    if (entry?.id) {
+      unpersistedFailedIds.delete(entry.id);
+      recordPendingOp(chatKey, entry.id, { kind: "delete" });
+    }
+    releaseRemovedEntryUrls(entry);
+  }
+  commitFailedSendOps([chatKey]);
+  notifyFailedSends(chatKey);
+  return true;
+}
+function pruneFailedSends(chatIds) {
+  hydrateFailedSends();
+  const removedKeys = [];
+  for (const chatId of chatIds ?? []) {
+    inFlightSendsByChat.delete(chatId);
+    confirmedSendsByChat.delete(chatId);
+    const list = pendingFailedByChat.get(chatId);
+    const knownIds = knownDiskIdsByChat.get(chatId);
+    if (!list && (!knownIds || knownIds.size === 0)) continue;
+    pendingFailedByChat.delete(chatId);
+    removedKeys.push(chatId);
+    const deletedIds = new Set(knownIds ?? []);
+    for (const entry of list ?? []) {
+      if (entry?.id) {
+        unpersistedFailedIds.delete(entry.id);
+        retryingFailedIds.delete(entry.id);
+        deletedIds.add(entry.id);
+      }
+      const reqId = nonEmptyId(entry?.requestId);
+      if (reqId !== "") retryingRequestIds.delete(reqId);
+      releaseRemovedEntryUrls(entry);
+    }
+    for (const id of deletedIds) recordPendingOp(chatId, id, { kind: "delete" });
+    notifyFailedSends(chatId);
+  }
+  if (removedKeys.length > 0) commitFailedSendOps(removedKeys);
+}
+function clearFailedSends() {
+  const knownIds = /* @__PURE__ */ new Set();
+  for (const list of pendingFailedByChat.values()) {
+    for (const entry of list) {
+      if (entry?.id) knownIds.add(entry.id);
+      for (const item of entry.items ?? []) {
+        if (item?.previewUrl) {
+          heldFailedUrls.delete(item.previewUrl);
+          revokeUrl(item.previewUrl);
+        }
+      }
+    }
+  }
+  for (const set of knownDiskIdsByChat.values()) {
+    for (const id of set) knownIds.add(id);
+  }
+  pendingFailedByChat.clear();
+  pendingOpsByChat.clear();
+  knownDiskIdsByChat.clear();
+  unpersistedFailedIds.clear();
+  heldFailedUrls.clear();
+  inFlightUrls.clear();
+  retryingFailedIds.clear();
+  retryingRequestIds.clear();
+  inFlightSendsByChat.clear();
+  confirmedSendsByChat.clear();
+  const storage = globalThis.localStorage;
+  if (storage && typeof storage === "object") {
+    try {
+      if (typeof storage.removeItem === "function") {
+        storage.removeItem(STORAGE.failedSends);
+        storage.removeItem(FAILED_LAST_KEY);
+        for (const id of knownIds) {
+          storage.removeItem(`${FAILED_REC_PREFIX}${id}`);
+          storage.removeItem(`${FAILED_DEL_PREFIX}${id}`);
+        }
+        if (typeof storage.length === "number" && typeof storage.key === "function") {
+          const toDelete = [];
+          for (let i = 0; i < storage.length; i += 1) {
+            const k = storage.key(i);
+            if (typeof k === "string" && (k.startsWith(FAILED_REC_PREFIX) || k.startsWith(FAILED_DEL_PREFIX))) toDelete.push(k);
+          }
+          for (const k of toDelete) storage.removeItem(k);
+        }
+      }
+    } catch {
+    }
+    storageSnapshotCache.set(storage, `\0{}`);
+  }
+  notifyFailedSends(null);
+}
+function createDraftFiles() {
+  const store = /* @__PURE__ */ new Map();
+  let seq = 0;
+  return {
+    draftFiles: (ids) => {
+      if (!Array.isArray(ids) || ids.length === 0) return [];
+      const out = [];
+      for (const id of ids) {
+        const entry = store.get(id);
+        if (entry) out.push({ kind: entry.kind, file: entry.file });
+      }
+      return out;
+    },
+    restoreDraftFiles: (sessionId, files) => {
+      if (!Array.isArray(files) || files.length === 0) return [];
+      const ids = [];
+      for (const item of files) {
+        if (!item || typeof item !== "object") continue;
+        const isWrapper = item.file && typeof item.file === "object";
+        const file = isWrapper ? item.file : item;
+        if (typeof file.name !== "string" && typeof file.size !== "number" && typeof file.type !== "string") continue;
+        const mime = typeof file.type === "string" ? file.type : "";
+        const kind = isWrapper && typeof item.kind === "string" ? item.kind : mime.startsWith("image/") ? "image" : "file";
+        const id = `draft-file-${++seq}`;
+        store.set(id, { sessionId: sessionId ?? null, kind, file });
+        ids.push(id);
+      }
+      return ids;
+    },
+    releaseDraftFiles: (ids) => {
+      if (!Array.isArray(ids)) return;
+      for (const id of ids) store.delete(id);
+    },
+    pruneBySessions: (keep) => {
+      for (const [fileId, entry] of store.entries()) {
+        if (entry?.sessionId && !keep(entry.sessionId)) store.delete(fileId);
+      }
+    }
+  };
+}
+function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.localStorage } = {}) {
+  if (!Array.isArray(gone) || gone.length === 0) return;
+  questionDrafts?.pruneChats(gone);
+  pruneDrafts(gone, storage);
+  pruneFailedSends(gone);
+}
+
+// src/client/team-core/feed.js
+init_text();
+var DEFAULT_RECONNECT_NOTICE_MS = 2e3;
+function createFeedController({
+  store,
+  sessionStore,
+  openFeed,
+  read,
+  onNoteLive,
+  isCovered = (snap) => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS
+} = {}) {
+  const { roster, ui } = store;
+  const {
+    shown,
+    connection,
+    chat,
+    streamingReply,
+    lastFeedReplySeq,
+    lastGroupNoticeSeq,
+    editRow,
+    setStatus,
+    openTurnOf,
+    recordClosingReply,
+    advanceFeedMessageCursor,
+    maxCoveredSeqOf,
+    confirmUserMessage
+  } = sessionStore;
+  const onFeed = (event, data) => {
+    if (event === "hello" && data?.resumed !== true) {
+      for (const sessionId of streamingReply) onNoteLive?.(sessionId, "reply", null);
+      streamingReply.clear();
+      lastGroupNoticeSeq.clear();
+    }
+    if (event === "message" && data?.sessionId && data.item) {
+      const { sessionId, item } = data;
+      const text = item.kind === "bot" || item.kind === "user" ? item.text : "";
+      const hasSeq = Number.isInteger(item.seq);
+      const isReplay = Boolean(hasSeq && advanceFeedMessageCursor(sessionId, item.seq, item.block));
+      const coveredByFacts = Boolean(
+        text && hasSeq && !(Number.isInteger(item.turn) && item.turn >= 0) && item.seq <= maxCoveredSeqOf(sessionId)
+      );
+      if (item.kind === "user") {
+        confirmUserMessage(sessionId, item, { source: "feed" });
+      }
+      let countReply = false;
+      if (item.kind === "bot") {
+        const hasFiniteSeq = Number.isFinite(item.seq);
+        const prevSeq = hasFiniteSeq ? lastFeedReplySeq.get(sessionId) ?? -1 : -1;
+        const seqReplay = hasFiniteSeq && item.seq <= prevSeq;
+        if (hasFiniteSeq && !seqReplay) lastFeedReplySeq.set(sessionId, item.seq);
+        countReply = !seqReplay && !isReplay && !coveredByFacts && shown.getSnapshot() !== sessionId;
+      }
+      if (!isReplay && !coveredByFacts) {
+        if (item.kind === "bot") {
+          if (streamingReply.delete(sessionId)) onNoteLive?.(sessionId, "reply", null);
+          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())) setStatus(sessionId, { completionUnread: true });
+        }
+        let effectiveTurn = null;
+        editRow(sessionId, (row) => {
+          const updatedAt = mergeActivityTime(row.updatedAt, item.time);
+          const replyPatch = countReply ? { replyCount: (row.replyCount ?? 0) + 1 } : typeof row.replyCount === "number" ? {} : { replyCount: 0 };
+          if (!text) return { ...row, updatedAt, ...replyPatch };
+          const resolvedTurn = Number.isInteger(item.turn) && item.turn >= 0 ? item.turn : openTurnOf(sessionId);
+          const next = appendTurnOutline(row, {
+            kind: item.kind,
+            text,
+            turn: resolvedTurn,
+            seq: hasSeq ? item.seq : null
+          });
+          const entry = next.outline.find((candidate) => candidate.turn === next.turn);
+          if (entry?._synthetic && hasSeq) entry[item.kind === "bot" ? "responseSeq" : "promptSeq"] = item.seq;
+          effectiveTurn = next.turn;
+          return {
+            ...row,
+            updatedAt,
+            ...replyPatch,
+            projectionValues: { ...row.projectionValues, turnOutline: next.outline }
+          };
+        });
+        if (item.kind === "bot" && text && Number.isInteger(effectiveTurn)) {
+          recordClosingReply(sessionId, effectiveTurn, text, hasSeq ? item.seq : null);
+        }
+      } else if (item.kind === "bot" && streamingReply.delete(sessionId)) {
+        onNoteLive?.(sessionId, "reply", null);
+      }
+    }
+    if (event === "notice" && data?.kind === "group" && data.roomId) {
+      const room2 = roster.getSnapshot().roomsById?.[data.roomId];
+      const roomSession = room2 ? currentPart(room2) : data.roomId;
+      const hasSeq = Number.isFinite(data.seq);
+      const prevSeq = hasSeq ? lastGroupNoticeSeq.get(roomSession) ?? -1 : -1;
+      const isReplay = hasSeq && data.seq <= prevSeq;
+      if (hasSeq && !isReplay) lastGroupNoticeSeq.set(roomSession, data.seq);
+      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()))) setStatus(roomSession, { completionUnread: true });
+      if (data.text && !isReplay) {
+        editRow(roomSession, (row) => {
+          const next = appendTurnOutline(row, {
+            kind: "bot",
+            text: data.text,
+            turn: data.turn,
+            seq: Number.isInteger(data.seq) ? data.seq : null
+          });
+          if (typeof data.messageId === "string") next.outline.find((entry) => entry.turn === next.turn).messageId = data.messageId;
+          return {
+            ...row,
+            updatedAt: mergeActivityTime(row.updatedAt, data.time),
+            replyCount: (row.replyCount ?? 0) + 1,
+            projectionValues: { ...row.projectionValues, turnOutline: next.outline }
+          };
+        });
+      }
+    }
+    if (event === "stream" && data?.sessionId) {
+      const streaming = data.phase === void 0 && Boolean(data.text);
+      if (streaming) {
+        if (!streamingReply.has(data.sessionId)) {
+          streamingReply.add(data.sessionId);
+          onNoteLive?.(data.sessionId, "reply", { text: true });
+        }
+      } else if (streamingReply.delete(data.sessionId)) {
+        onNoteLive?.(data.sessionId, "reply", null);
+      }
+    }
+    if (event === "send-confirmed" && typeof data?.requestId === "string" && data.requestId.trim() !== "") {
+      const reqId = data.requestId.trim();
+      const keys = /* @__PURE__ */ new Set();
+      if (typeof data.chatId === "string" && data.chatId !== "") keys.add(data.chatId);
+      if (typeof data.sessionId === "string" && data.sessionId !== "") {
+        keys.add(data.sessionId);
+        const r = roster.getSnapshot();
+        const owner = r?.byId?.[data.sessionId]?.id ?? r?.roomsById?.[data.sessionId]?.id;
+        if (owner) keys.add(owner);
+      }
+      const receipt = [{
+        requestId: reqId,
+        durable: true,
+        ...data.recovered === true ? { recovered: true } : {}
+      }];
+      for (const key of keys) reconcileFailedSends(key, receipt);
+    }
+    chat.emit(event, data);
+  };
+  let activeRun = 0;
+  let activeStop = null;
+  let lostTimer;
+  let lostSince = 0;
+  let closeFeed = () => {
+  };
+  const clearLostTimer = () => {
+    if (lostTimer !== void 0) {
+      clearTimeout(lostTimer);
+      lostTimer = void 0;
+    }
+    lostSince = 0;
+  };
+  const clearLost = () => {
+    clearLostTimer();
+    if (connection.getSnapshot().status !== "connected") {
+      connection.set({ status: "connected", error: null, code: null });
+    }
+  };
+  const noteLost = (run2) => {
+    if (activeRun !== run2 || lostSince > 0 || connection.getSnapshot().status === "error") return;
+    lostSince = Date.now();
+    lostTimer = setTimeout(() => {
+      if (activeRun !== run2) return;
+      lostTimer = void 0;
+      if (lostSince > 0) {
+        connection.set({ status: "reconnecting", error: null, code: null });
+      }
+    }, reconnectNoticeMs);
+  };
+  const makeHandler = (run2) => (event, data) => {
+    if (activeRun !== run2) return;
+    if (event === "lost") {
+      noteLost(run2);
+      onFeed(event, data);
+      return;
+    }
+    if (event === "error" && data?.fatal === true) {
+      clearLostTimer();
+      connection.set({ status: "error", error: data?.message ?? null, code: data?.code ?? null });
+      onFeed(event, data);
+      return;
+    }
+    clearLost();
+    if (event === "revision") read?.();
+    else if (event === "live") {
+      if (typeof document === "undefined" || !document.hidden) read?.();
+    } else if (event === "hello" && data?.resumed !== true) {
+      if (typeof document === "undefined" || !document.hidden) read?.();
+    }
+    onFeed(event, data);
+  };
+  const connect = (run2) => {
+    closeFeed();
+    closeFeed = openFeed(makeHandler(run2));
+  };
+  const start = () => {
+    activeStop?.();
+    const run2 = ++activeRun;
+    clearLostTimer();
+    connect(run2);
+    const stop = () => {
+      if (activeRun !== run2) return;
+      activeRun += 1;
+      activeStop = null;
+      clearLostTimer();
+      closeFeed();
+      closeFeed = () => {
+      };
+    };
+    activeStop = stop;
+    return stop;
+  };
+  const restart = () => {
+    if (activeStop === null) return;
+    const run2 = activeRun;
+    clearLostTimer();
+    lostSince = Date.now();
+    connection.set({ status: "reconnecting", error: null, code: null });
+    connect(run2);
+  };
+  return { onFeed, start, restart };
+}
+
+// src/client/bot-browsers.js
+var readPageScriptPromise;
+var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
+  (mod) => mod.READ_PAGE_SCRIPT,
+  (err) => {
+    readPageScriptPromise = void 0;
+    throw err;
+  }
+);
+var STORE_KEY = STORAGE.browsers;
+var MAX_LIVE = 6;
+var READ_TIMEOUT_MS = 1e4;
+var PREVIEW_TIMEOUT_MS = 3e3;
+var RESIZE_LATER_MS = 200;
+var SEARCH_URL = "https://www.bing.com/search?q=";
+var PREVIEW_SCRIPT = `(() => {
+  const meta = key => document.querySelector('meta[name="' + key + '"],meta[property="' + key + '"]')?.content ?? ''
+  const paragraph = [...document.querySelectorAll('main p, article p, p')].map(node => node.innerText ?? '').find(text => text.trim().length > 40) ?? ''
+  const text = meta('description') || meta('og:description') || paragraph || document.body?.innerText || ''
+  return text.replace(/\\s+/g, ' ').trim().slice(0, 200)
+})()`;
+var EMPTY = {
+  url: "",
+  title: "",
+  favicon: null,
+  loading: false,
+  canGoBack: false,
+  canGoForward: false,
+  error: null,
+  live: false,
+  excerpt: "",
+  consoleErrors: [],
+  previewViewport: "fit",
+  previewAppearance: "system",
+  previewZoom: 100,
+  previewBarOverride: null
+};
+var MAX_CONSOLE_ERRORS = 20;
+var CLASSIC_BROWSER_OWNER = "classic";
+var normalizeGuestUrl = (url) => !url || url === "about:blank" || String(url).startsWith("about:blank#") ? "" : String(url);
+var sanitizeErrorSource = (rawSource) => {
+  if (typeof rawSource !== "string") return "";
+  const trimmed2 = rawSource.trim();
+  if (trimmed2 === "") return "";
+  if (/^https?:\/\//i.test(trimmed2)) {
+    try {
+      const parsed = new URL(trimmed2);
+      return parsed.protocol === "http:" || parsed.protocol === "https:" ? `${parsed.origin}${parsed.pathname}` : "";
+    } catch {
+      return "";
+    }
+  }
+  return trimmed2.split(/[?#]/)[0];
+};
+var normalizeViewChange = (change) => {
+  if (!change || typeof change !== "object") return change;
+  const next = { ...change };
+  if ("url" in next) next.url = normalizeGuestUrl(next.url);
+  if (typeof next.previewZoom === "number" && Number.isFinite(next.previewZoom)) {
+    next.previewZoom = next.previewZoom <= 10 ? Math.round(next.previewZoom * 100) : Math.round(next.previewZoom);
+  }
+  return next;
+};
+function createAppViewProxy(bridge3, botId, tabId) {
+  const listeners6 = /* @__PURE__ */ new Map();
+  const state = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
+  let readyOnce = false;
+  const fire = (name, event = {}) => {
+    for (const listener of listeners6.get(name) ?? []) listener({ type: name, ...event });
+  };
+  return {
+    isAppViewProxy: true,
+    style: {},
+    dataset: {},
+    addEventListener(name, listener, options = {}) {
+      listeners6.set(name, [...listeners6.get(name) ?? [], listener]);
+      options.signal?.addEventListener("abort", () => this.removeEventListener(name, listener), { once: true });
+    },
+    removeEventListener(name, listener) {
+      listeners6.set(name, (listeners6.get(name) ?? []).filter((item) => item !== listener));
+    },
+    setAttribute() {
+    },
+    remove() {
+      void bridge3.views.place(tabId, null, false);
+    },
+    getURL() {
+      return state.url;
+    },
+    getTitle() {
+      return state.title;
+    },
+    isLoading() {
+      return state.loading;
+    },
+    canGoBack() {
+      return state.canGoBack;
+    },
+    canGoForward() {
+      return state.canGoForward;
+    },
+    loadURL(url) {
+      return bridge3.views.navigate(botId, tabId, url);
+    },
+    executeJavaScript(script) {
+      return bridge3.views.read(botId, tabId, script);
+    },
+    setPreview(options) {
+      return bridge3.views.preview?.(botId, tabId, options);
+    },
+    goBack() {
+      return bridge3.views.command(botId, tabId, "back");
+    },
+    goForward() {
+      return bridge3.views.command(botId, tabId, "forward");
+    },
+    reload() {
+      return bridge3.views.command(botId, tabId, "reload");
+    },
+    stop() {
+      return bridge3.views.command(botId, tabId, "stop");
+    },
+    focus() {
+      return bridge3.views.focus(botId, tabId);
+    },
+    update(next, { silent = false } = {}) {
+      const wasLoading = state.loading;
+      const prevUrl = state.url;
+      const prevTitle = state.title;
+      Object.assign(state, next);
+      if (silent) {
+        if (!state.loading && state.live !== false) readyOnce = true;
+        return;
+      }
+      if (!state.loading && !readyOnce) {
+        readyOnce = true;
+        fire("dom-ready");
+        return;
+      }
+      if (wasLoading && !state.loading) {
+        fire("did-stop-loading");
+        return;
+      }
+      if (state.url !== prevUrl) fire("did-navigate");
+      else if (state.title !== prevTitle) fire("page-title-updated");
+    }
+  };
+}
+var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
+var BLOCKED = "Cloud metadata addresses do not open here.";
+var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
+function browserAddress(input) {
+  const text = String(input ?? "").trim();
+  if (text === "") return null;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
+  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
+  const host = text.split(/[/?#]/)[0];
+  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
+  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
+  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
+  return `${SEARCH_URL}${encodeURIComponent(text)}`;
+}
+function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
+  const views = /* @__PURE__ */ new Map();
+  const owner = /* @__PURE__ */ new Map();
+  const previewing = /* @__PURE__ */ new Set();
+  const tabs = createSource2({});
+  const pages = createSource2({});
+  const holds = createSource2({});
+  const store = sharedMap(STORE_KEY, storage);
+  let saved = store.read();
+  const seen = /* @__PURE__ */ new Set();
+  let layer;
+  let shown = null;
+  let rect = null;
+  let visible = false;
+  let resizeLater = 0;
+  let disposed = false;
+  let serial2 = 0;
+  const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
+  const appViewEvents = bridge3.views?.subscribe?.((change) => {
+    const { botId, tabId } = change ?? {};
+    if (!botId || !tabId) return;
+    if (change.type === "closed") {
+      const entry2 = views.get(tabId);
+      entry2?.stop();
+      views.delete(tabId);
+      owner.delete(tabId);
+      const hadLiveStrip = tabs.getSnapshot()[botId] !== void 0;
+      tabs.set((snapshot) => {
+        const current2 = snapshot[botId];
+        if (!current2) return snapshot;
+        const ids = current2.ids.filter((id) => id !== tabId);
+        if (ids.length === 0) {
+          const next = { ...snapshot };
+          delete next[botId];
+          return next;
+        }
+        return { ...snapshot, [botId]: { ids, active: current2.active === tabId ? ids.at(-1) : current2.active } };
+      });
+      pages.set((snapshot) => {
+        const { [tabId]: _, ...rest } = snapshot;
+        return rest;
+      });
+      if (hadLiveStrip) {
+        persist(botId);
+      } else if (saved[botId]?.tabs?.some((item) => item.id === tabId)) {
+        const strip = saved[botId];
+        const at3 = strip.tabs.findIndex((item) => item.id === tabId);
+        const rest = strip.tabs.filter((item) => item.id !== tabId);
+        save(botId, rest.length === 0 ? void 0 : {
+          ...strip,
+          tabs: rest,
+          active: strip.active === tabId ? rest[Math.min(at3, rest.length - 1)]?.id ?? null : strip.active
+        });
+      }
+      return;
+    }
+    if (!owner.has(tabId)) owner.set(tabId, botId);
+    if (change.type === "created") {
+      ensureTabs(botId);
+      tabs.set((snapshot) => {
+        const own = snapshot[botId] ?? { ids: [], active: null };
+        if (own.ids.includes(tabId)) return snapshot;
+        return { ...snapshot, [botId]: { ids: [...own.ids, tabId], active: tabId } };
+      });
+      publish2(tabId, { url: normalizeGuestUrl(change.url), title: change.title ?? "", live: true });
+      persist(botId);
+      void open(tabId);
+    }
+    const cleanChange = normalizeViewChange(change);
+    const entry = views.get(tabId);
+    if (entry?.appView) {
+      const wasLoading = entry.element.isLoading();
+      const prevUrl = entry.element.getURL();
+      entry.botAttached = cleanChange.botAttached === true;
+      entry.ready = cleanChange.live !== false && cleanChange.loading !== true;
+      entry.element.update(cleanChange, { silent: true });
+      if (entry.ready) {
+        observe(entry, cleanChange);
+        const nextUrl = entry.element.getURL();
+        if (wasLoading || nextUrl !== prevUrl) {
+          void preview(tabId);
+        }
+      } else {
+        publish2(tabId, cleanChange);
+      }
+      return;
+    }
+    publish2(tabId, cleanChange);
+  });
+  const savedTab = (botId, tabId) => saved[botId]?.tabs?.find((entry) => entry.id === tabId);
+  const publish2 = (tabId, patch) => pages.set((state) => {
+    const botId = owner.get(tabId);
+    return { ...state, [tabId]: { ...EMPTY, ...savedTab(botId, tabId), ...state[tabId], ...patch } };
+  });
+  const save = (botId, entry) => {
+    saved = store.update((stored) => setEntry(stored, botId, entry), saved);
+  };
+  const persist = (botId) => {
+    const state = tabs.getSnapshot()[botId];
+    const snapshot = pages.getSnapshot();
+    const next = state && {
+      tabs: state.ids.map((id) => ({ id, url: snapshot[id]?.url ?? "", title: snapshot[id]?.title ?? "" })),
+      active: state.active
+    };
+    if (JSON.stringify(saved[botId] ?? null) === JSON.stringify(next ?? null)) return;
+    save(botId, next);
+  };
+  const ensureTabs = (botId) => {
+    if (tabs.getSnapshot()[botId] !== void 0) return;
+    const entries3 = saved[botId]?.tabs ?? [];
+    const ids = entries3.map((entry) => entry.id);
+    const active = ids.includes(saved[botId]?.active) ? saved[botId].active : ids.at(-1) ?? null;
+    for (const entry of entries3) owner.set(entry.id, botId);
+    tabs.set((state) => ({ ...state, [botId]: { ids, active } }));
+    for (const entry of entries3) publish2(entry.id, { url: entry.url ?? "", title: entry.title ?? "", live: false });
+  };
+  const ensureLayer = () => {
+    if (layer?.isConnected) return layer;
+    layer = doc.createElement("div");
+    layer.className = "bt-browser-layer";
+    Object.assign(layer.style, {
+      position: "fixed",
+      top: "0",
+      left: "0",
+      width: "0",
+      height: "0",
+      zIndex: "41",
+      pointerEvents: "none",
+      webkitAppRegion: "initial"
+    });
+    doc.body.append(layer);
+    return layer;
+  };
+  const place = (entry) => {
+    const box = rect ?? { left: 0, top: 0, width: 800, height: 600 };
+    const onScreen = shown === entry.tabId && visible && Boolean(rect);
+    if (entry.appView) {
+      void bridge3.views.place(entry.tabId, box, onScreen);
+      return;
+    }
+    Object.assign(entry.element.style, {
+      left: `${box.left}px`,
+      top: `${box.top}px`,
+      width: `${box.width}px`,
+      height: `${box.height}px`,
+      visibility: onScreen ? "visible" : "hidden",
+      pointerEvents: onScreen ? "auto" : "none"
+    });
+  };
+  async function preview(tabId) {
+    const entry = views.get(tabId);
+    const url = entry?.element.getURL() ?? "";
+    if (entry === void 0 || !entry.ready || !/^https?:/i.test(url) || previewing.has(tabId)) return false;
+    previewing.add(tabId);
+    let timer3;
+    const timeout = new Promise((resolve2) => {
+      timer3 = setTimeout(() => resolve2(""), PREVIEW_TIMEOUT_MS);
+    });
+    try {
+      const excerpt = await Promise.race([entry.element.executeJavaScript(PREVIEW_SCRIPT), timeout]);
+      if (typeof excerpt !== "string" || excerpt === "" || views.get(tabId) !== entry) return false;
+      entry.previewedUrl = url;
+      publish2(tabId, { excerpt });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer3);
+      previewing.delete(tabId);
+    }
+  }
+  const consumePending = (entry) => {
+    if (!entry.ready || !entry.pending) return;
+    if (views.get(entry.tabId) !== entry) {
+      entry.pending = void 0;
+      return;
+    }
+    const url = entry.pending;
+    entry.pending = void 0;
+    void entry.element.loadURL(url).catch(() => {
+    });
+  };
+  const observe = (entry, extra) => {
+    const { element } = entry;
+    if (!entry.ready) return;
+    const rawUrl = element.getURL();
+    if (rawUrl === "about:blank" || rawUrl.startsWith("about:blank#")) return;
+    const url = normalizeGuestUrl(rawUrl);
+    if (entry.fresh) {
+      element.clearHistory();
+      entry.fresh = false;
+    }
+    const title = element.getTitle();
+    const safeExtra = extra && "url" in extra ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra;
+    publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true });
+    persist(entry.botId);
+  };
+  async function create(tabId) {
+    const botId = owner.get(tabId);
+    const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
+    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
+    const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
+    if (disposed) {
+      if (reservation) await bridge3.release(reservation.lease).catch(() => {
+      });
+      else await bridge3.views.close(botId, tabId).catch(() => {
+      });
+      return void 0;
+    }
+    if (guest.appView) await bridge3.views.create(botId, tabId, pending ?? "");
+    const element = guest.element;
+    element.dataset.sidebarBrowserFrame = "webview";
+    Object.assign(element.style, { position: "fixed", display: "flex", border: "0", pointerEvents: "auto", background: "#fff" });
+    element.dataset.btBrowser = tabId;
+    if (!guest.appView) {
+      element.setAttribute("name", reservation.lease);
+      element.setAttribute("partition", reservation.partition);
+      element.setAttribute("allowpopups", "");
+      element.setAttribute("src", `about:blank#${reservation.lease}`);
+    }
+    const entry = { botId, tabId, element, lease: reservation?.lease, appView: guest.appView, botAttached: false, ready: false, fresh: !guest.appView, pending: guest.appView ? void 0 : pending, usedAt: Date.now() };
+    const lifetime = new AbortController();
+    entry.stop = () => lifetime.abort();
+    const { signal } = lifetime;
+    if (!guest.appView) {
+      const unsubscribe = bridge3.onOpenRequested(reservation.lease, (url) => void openTab(botId, url));
+      signal.addEventListener("abort", unsubscribe, { once: true });
+    }
+    element.addEventListener("dom-ready", () => {
+      entry.ready = true;
+      observe(entry);
+      consumePending(entry);
+    }, { signal });
+    for (const name of ["did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading", "page-title-updated"]) {
+      element.addEventListener(name, () => observe(entry), { signal });
+    }
+    element.addEventListener("did-stop-loading", () => {
+      void preview(tabId);
+    }, { signal });
+    element.addEventListener("page-favicon-updated", (event) => {
+      const favicon = event.favicons?.[0];
+      if (typeof favicon === "string" && favicon.startsWith("data:")) publish2(tabId, { favicon });
+    }, { signal });
+    element.addEventListener("did-start-navigation", (event) => {
+      if (!event.isMainFrame) return;
+      if (blockedAddress(event.url)) {
+        element.stop();
+        publish2(tabId, { loading: false, error: BLOCKED });
+        return;
+      }
+      publish2(tabId, event.isSameDocument ? { loading: true, error: null } : { loading: true, error: null, consoleErrors: [] });
+    }, { signal });
+    element.addEventListener("console-message", (event) => {
+      const level = event?.level;
+      if (level !== 3 && level !== "error") return;
+      const message = String(event?.message ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+      if (message === "") return;
+      const source = sanitizeErrorSource(String(event?.sourceId ?? "")).slice(-160);
+      const rawLine = Number(event?.line ?? event?.lineNumber ?? 0);
+      const line = Number.isFinite(rawLine) && rawLine > 0 ? Math.trunc(rawLine) : 0;
+      const prev = Array.isArray(pages.getSnapshot()[tabId]?.consoleErrors) ? pages.getSnapshot()[tabId].consoleErrors : [];
+      const next = [...prev, { message, source, line, at: Date.now() }].slice(-MAX_CONSOLE_ERRORS);
+      publish2(tabId, { consoleErrors: next });
+    }, { signal });
+    element.addEventListener("did-fail-load", (event) => {
+      if (event.isMainFrame && event.errorCode !== -3) publish2(tabId, { loading: false, error: event.errorDescription || `Error ${event.errorCode}` });
+    }, { signal });
+    element.addEventListener("render-process-gone", () => {
+      if (views.get(tabId) === void 0) return;
+      void release2(tabId);
+      publish2(tabId, { loading: false, error: "The page crashed." });
+    }, { signal });
+    views.set(tabId, entry);
+    if (!guest.appView) ensureLayer().append(element);
+    place(entry);
+    publish2(tabId, { live: true, loading: Boolean(entry.pending) });
+    if (guest.appView) {
+      const state = (await bridge3.views.sync(botId)).find((view) => view.tabId === tabId);
+      if (state) {
+        const cleanState = normalizeViewChange(state);
+        entry.botAttached = cleanState.botAttached === true;
+        if (cleanState.live === false) {
+          entry.ready = false;
+          element.update(cleanState, { silent: true });
+          publish2(tabId, cleanState);
+        } else {
+          entry.ready = cleanState.loading !== true;
+          element.update(cleanState, { silent: true });
+          if (entry.ready) {
+            observe(entry, cleanState);
+            void preview(tabId);
+          } else {
+            publish2(tabId, cleanState);
+          }
+        }
+      }
+    }
+    return entry;
+  }
+  const opening = /* @__PURE__ */ new Map();
+  function open(tabId) {
+    const entry = views.get(tabId);
+    if (entry) return Promise.resolve(entry);
+    let job = opening.get(tabId);
+    if (job === void 0) {
+      job = create(tabId).catch((error) => {
+        console.warn("[ds-bot] browser acquire", error);
+        publish2(tabId, { loading: false, error: String(error?.message ?? error) });
+        return void 0;
+      }).finally(() => opening.delete(tabId));
+      opening.set(tabId, job);
+      void job.then(() => trim());
+    }
+    return job;
+  }
+  function trim() {
+    const idle = [...views.values()].filter((entry) => !entry.appView && !entry.botAttached && entry.tabId !== shown).sort((a, b2) => a.usedAt - b2.usedAt);
+    while ([...views.values()].filter((entry) => !entry.appView).length > MAX_LIVE && idle.length > 0) void release2(idle.shift().tabId);
+  }
+  async function release2(tabId) {
+    const entry = views.get(tabId);
+    if (entry === void 0) return;
+    if (entry.appView) {
+      await bridge3.views.place(tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false);
+      return;
+    }
+    views.delete(tabId);
+    entry.stop();
+    entry.element.remove();
+    publish2(tabId, { live: false, loading: false });
+    await bridge3.release(entry.lease).catch((error) => console.warn("[ds-bot] browser release", error));
+  }
+  function openTab(botId, url) {
+    ensureTabs(botId);
+    const tabId = `t${Date.now().toString(36)}-${++serial2}`;
+    owner.set(tabId, botId);
+    tabs.set((state) => {
+      const own = state[botId] ?? { ids: [], active: null };
+      return { ...state, [botId]: { ids: [...own.ids, tabId], active: tabId } };
+    });
+    publish2(tabId, { url: "", title: "", live: false });
+    if (typeof url === "string" && url !== "") void navigate(tabId, url);
+    persist(botId);
+    return tabId;
+  }
+  async function closeTab(botId, tabId) {
+    const state = tabs.getSnapshot()[botId];
+    if (state === void 0 || !state.ids.includes(tabId)) return;
+    await opening.get(tabId)?.catch(() => {
+    });
+    if (shown === tabId) await show2(null);
+    if (views.get(tabId)?.appView) {
+      await bridge3.views.close(botId, tabId);
+      views.get(tabId)?.stop();
+      views.delete(tabId);
+    } else await release2(tabId);
+    tabs.set((snapshot) => {
+      const current2 = snapshot[botId];
+      if (current2 === void 0 || !current2.ids.includes(tabId)) return snapshot;
+      const at3 = current2.ids.indexOf(tabId);
+      const ids = current2.ids.filter((id) => id !== tabId);
+      const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
+      const next = { ...snapshot };
+      if (ids.length === 0) delete next[botId];
+      else next[botId] = { ids, active };
+      return next;
+    });
+    owner.delete(tabId);
+    pages.set((snapshot) => {
+      if (snapshot[tabId] === void 0) return snapshot;
+      const { [tabId]: _, ...rest } = snapshot;
+      return rest;
+    });
+    persist(botId);
+  }
+  function activate(botId, tabId) {
+    ensureTabs(botId);
+    const state = tabs.getSnapshot()[botId];
+    if (state === void 0 || !state.ids.includes(tabId) || state.active === tabId) return;
+    tabs.set((snapshot) => ({ ...snapshot, [botId]: { ...state, active: tabId } }));
+    persist(botId);
+  }
+  const activeTab = (botId) => tabs.getSnapshot()[botId]?.active ?? null;
+  async function show2(tabId, box = null) {
+    if (tabId !== null && tabId === shown && visible && box !== null) {
+      rect = box;
+      const entry2 = views.get(tabId);
+      if (entry2) place(entry2);
+      clearTimeout(resizeLater);
+      resizeLater = setTimeout(() => {
+        for (const other of views.values()) place(other);
+      }, RESIZE_LATER_MS);
+      return;
+    }
+    shown = tabId;
+    if (box) rect = box;
+    visible = tabId !== null && box !== null;
+    for (const entry2 of views.values()) place(entry2);
+    if (tabId === null) return;
+    if (box === null && !views.has(tabId)) {
+      const knownUrl = normalizeGuestUrl(pages.getSnapshot()[tabId]?.url || savedTab(owner.get(tabId), tabId)?.url);
+      if (!knownUrl) return;
+    }
+    const entry = await open(tabId);
+    if (entry === void 0 || shown !== tabId) return;
+    entry.usedAt = Date.now();
+    place(entry);
+  }
+  const NAV_SETTLE_MS = 8e3;
+  const isAbortedNavError = (error) => {
+    if (!error || typeof error !== "object") return false;
+    if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
+    return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
+  };
+  async function navigate(tabId, input) {
+    const url = browserAddress(input);
+    if (url === null || blockedAddress(url)) {
+      publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
+      return false;
+    }
+    const entry = await open(tabId);
+    if (entry === void 0) return false;
+    const seq = entry.navSeq = (entry.navSeq ?? 0) + 1;
+    publish2(tabId, { url, loading: true, error: null });
+    persist(owner.get(tabId));
+    if (entry.appView) {
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+        if (result === false) {
+          if (views.get(tabId) === entry && entry.navSeq === seq) {
+            publish2(tabId, { loading: false, error: "Could not open that page." });
+          }
+          return false;
+        }
+        return true;
+      }, (error) => {
+        if (isAbortedNavError(error)) return true;
+        const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
+        if (views.get(tabId) === entry && entry.navSeq === seq) {
+          publish2(tabId, { loading: false, error: message });
+        }
+        return false;
+      });
+      let timer3;
+      try {
+        return await Promise.race([
+          nav,
+          new Promise((resolve2) => {
+            timer3 = setTimeout(() => resolve2(true), NAV_SETTLE_MS);
+            timer3.unref?.();
+          })
+        ]);
+      } finally {
+        clearTimeout(timer3);
+      }
+    }
+    if (entry.ready) void entry.element.loadURL(url).catch(() => {
+    });
+    else entry.pending = url;
+    return true;
+  }
+  async function forget(botId) {
+    ensureTabs(botId);
+    for (const tabId of tabs.getSnapshot()[botId]?.ids ?? []) {
+      await opening.get(tabId)?.catch(() => {
+      });
+      if (shown === tabId) await show2(null);
+      if (views.get(tabId)?.appView) {
+        await bridge3.views.close(botId, tabId);
+        views.get(tabId)?.stop();
+        views.delete(tabId);
+      } else await release2(tabId);
+      owner.delete(tabId);
+      pages.set((snapshot) => {
+        if (snapshot[tabId] === void 0) return snapshot;
+        const { [tabId]: _, ...rest } = snapshot;
+        return rest;
+      });
+    }
+    tabs.set((snapshot) => {
+      if (snapshot[botId] === void 0) return snapshot;
+      const { [botId]: _, ...rest } = snapshot;
+      return rest;
+    });
+    save(botId, void 0);
+    seen.delete(botId);
+    await bridge3.forget?.(`bot:${botId}`)?.catch((error) => console.warn("[ds-bot] browser forget", error));
+  }
+  return {
+    tabs,
+    pages,
+    holds,
+    setHolds(value) {
+      holds.set(value && typeof value === "object" ? value : {});
+    },
+    /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
+    ensureTabs,
+    openTab,
+    closeTab,
+    activate,
+    preview,
+    show: show2,
+    navigate,
+    command(tabId, name) {
+      const entry = views.get(tabId);
+      if (!entry?.ready) return;
+      if (name === "back" && entry.element.canGoBack()) entry.element.goBack();
+      else if (name === "forward" && entry.element.canGoForward()) entry.element.goForward();
+      else if (name === "reload") entry.element.reload();
+      else if (name === "stop") entry.element.stop();
+    },
+    focus(tabId) {
+      views.get(tabId)?.element.focus();
+    },
+    /** Execute a script in a specific live tab (used by the in-page element picker). */
+    async execute(tabId, script, { allowWhileLoading = false } = {}) {
+      const entry = views.get(tabId);
+      if (!entry || !entry.ready && !allowWhileLoading) return null;
+      return await entry.element.executeJavaScript(String(script));
+    },
+    /** Apply preview settings (viewport, bar override, zoom factor, prefers-color-scheme, or error reset) on a tab. */
+    async setPreview(tabId, options = {}) {
+      if (!tabId || !options || typeof options !== "object") return false;
+      const patch = {};
+      if (options.clearErrors === true) patch.consoleErrors = [];
+      if (typeof options.viewport === "string") patch.previewViewport = options.viewport;
+      if ("barOverride" in options) patch.previewBarOverride = options.barOverride === null ? null : Boolean(options.barOverride);
+      if (typeof options.appearance === "string") patch.previewAppearance = options.appearance;
+      if (typeof options.zoom === "number" && Number.isFinite(options.zoom)) {
+        const factor = Math.max(0.25, Math.min(3, options.zoom));
+        patch.previewZoom = Math.round(factor * 100);
+      }
+      if (Object.keys(patch).length > 0) publish2(tabId, patch);
+      const nativeOptions = {};
+      if (options.clearErrors === true) nativeOptions.clearErrors = true;
+      if (typeof options.appearance === "string") nativeOptions.appearance = options.appearance;
+      if (typeof options.zoom === "number" && Number.isFinite(options.zoom)) nativeOptions.zoom = options.zoom;
+      if (typeof options.picking === "boolean") nativeOptions.picking = options.picking;
+      if (Object.keys(nativeOptions).length === 0) return true;
+      const entry = views.get(tabId);
+      if (!entry) return false;
+      if (entry.appView) {
+        await entry.element.setPreview?.(nativeOptions);
+        return true;
+      }
+      if (entry.ready && typeof nativeOptions.zoom === "number" && typeof entry.element.setZoomFactor === "function") {
+        entry.element.setZoomFactor(Math.max(0.25, Math.min(3, nativeOptions.zoom)));
+      }
+      return true;
+    },
+    clearConsoleErrors(tabId) {
+      publish2(tabId, { consoleErrors: [] });
+      const entry = views.get(tabId);
+      if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {
+      });
+    },
+    /** Pages a read can reach: each Bot's active tab, live and showing a document. */
+    openPages() {
+      const open2 = {};
+      const snapshot = pages.getSnapshot();
+      for (const [botId, state] of Object.entries(tabs.getSnapshot())) {
+        if (botId === CLASSIC_BROWSER_OWNER) continue;
+        const tabId = state.active;
+        const entry = tabId ? views.get(tabId) : void 0;
+        const page = tabId ? snapshot[tabId] : void 0;
+        const url = normalizeGuestUrl(page?.url);
+        if (entry?.ready && page?.live !== false && url) open2[botId] = { url, title: page.title };
+      }
+      return open2;
+    },
+    /** A Bot's read reaches its active tab. */
+    async read(botId) {
+      const tabId = activeTab(botId);
+      const entry = tabId ? views.get(tabId) : void 0;
+      if (!entry?.ready) throw new Error("This Bot has no browser page open.");
+      let timer3;
+      const timeout = new Promise((_, reject) => {
+        timer3 = setTimeout(() => reject(new Error("The page took too long to read.")), READ_TIMEOUT_MS);
+      });
+      try {
+        const script = await Promise.race([loadReadPageScript(), timeout]);
+        return await Promise.race([entry.element.executeJavaScript(script), timeout]);
+      } finally {
+        clearTimeout(timer3);
+      }
+    },
+    noteRead(botId) {
+      const tabId = activeTab(botId);
+      if (tabId) publish2(tabId, { readAt: Date.now() });
+    },
+    release: release2,
+    forget,
+    /** Forget every Bot outside `botIds`, as when Bots were deleted from another window. */
+    retain(botIds) {
+      const keep = new Set(botIds);
+      const known = /* @__PURE__ */ new Set([...Object.keys(tabs.getSnapshot()), ...Object.keys(saved), ...owner.values(), ...seen]);
+      for (const entry of views.values()) known.add(entry.botId);
+      for (const botId of keep) seen.add(botId);
+      return Promise.all([...known].filter((botId) => !keep.has(botId)).map(forget));
+    },
+    dispose() {
+      disposed = true;
+      clearTimeout(resizeLater);
+      for (const entry of views.values()) {
+        if (entry.appView) void bridge3.views.place(entry.tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false);
+        else void release2(entry.tabId);
+      }
+      appViewEvents?.();
+      layer?.remove();
+    }
+  };
+}
+var POLL_TIMEOUT_MS = 8e3;
+function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.randomUUID(), retryMs = 1e3 }) {
+  let stopped = false;
+  let poll;
+  let stopBackoff;
+  let reported = "";
+  const answered = /* @__PURE__ */ new Map();
+  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
+    let job = answered.get(id);
+    if (job === void 0) {
+      job = (async () => {
+        try {
+          if (wantOpen) {
+            const opened = await browsers.openUrl?.(botId, url);
+            if (opened === true || opened?.ok === true) return { id, ok: true, opened: true };
+            const message = typeof opened?.error === "string" && opened.error.trim() !== "" ? opened.error.trim() : "This Bot has no browser panel here.";
+            throw new Error(message);
+          }
+          const result = { id, ok: true, page: await browsers.read(botId) };
+          browsers.noteRead(botId);
+          return result;
+        } catch (error) {
+          return { id, ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      })();
+      answered.set(id, job);
+      if (answered.size > 200) answered.delete(answered.keys().next().value);
+    }
+    await post("browser-result", await job).catch((error) => console.warn("[ds-bot] browser result", error));
+  };
+  const loop2 = async () => {
+    let failures = 0;
+    while (!stopped) {
+      const current2 = poll = new AbortController();
+      const open = browsers.openPages();
+      reported = JSON.stringify(open);
+      let expired2 = false;
+      const timeout = setTimeout(() => {
+        expired2 = true;
+        current2.abort();
+      }, POLL_TIMEOUT_MS);
+      try {
+        const response = await post("browser-wait", { clientId, open }, current2.signal);
+        browsers.setHolds?.(response?.holds);
+        failures = 0;
+        const requests = Array.isArray(response) ? response : response?.requests;
+        for (const request2 of Array.isArray(requests) ? requests : []) void answer(request2);
+        continue;
+      } catch (error) {
+        if (stopped) return;
+        if (current2.signal.aborted && !expired2 && error?.code !== "HTTP_503") continue;
+        failures += 1;
+      } finally {
+        clearTimeout(timeout);
+      }
+      await new Promise((resolve2) => {
+        const timer3 = setTimeout(resolve2, Math.min(3e4, retryMs * 2 ** Math.min(failures, 5)));
+        stopBackoff = () => {
+          clearTimeout(timer3);
+          resolve2();
+        };
+      });
+      stopBackoff = void 0;
+    }
+  };
+  const reReport = () => {
+    if (JSON.stringify(browsers.openPages()) !== reported) poll?.abort();
+  };
+  const offPages = browsers.pages.subscribe(reReport);
+  const offTabs = browsers.tabs?.subscribe?.(reReport) ?? (() => {
+  });
+  void loop2();
+  return () => {
+    stopped = true;
+    offPages();
+    offTabs();
+    poll?.abort();
+    stopBackoff?.();
+  };
+}
+
+// src/client/dsh-offer.js
+var APP_OFFER = /* @__PURE__ */ new Set(["available", "downloading", "verifying", "installing", "ready"]);
+var bare = (value) => String(value ?? "").trim().replace(/^v/i, "").split("+")[0];
+var sameVersion = (a, b2) => bare(a) !== "" && bare(a) === bare(b2);
+function showsDshRow(dsh, app) {
+  if (!dsh?.verified || !dsh.current || sameVersion(dsh.verified, dsh.current)) return false;
+  if (dsh.kind === "npm") return true;
+  return dsh.kind === "app" && APP_OFFER.has(app?.phase) && sameVersion(app.version, dsh.verified);
+}
+
 // src/client/avatar/clips.js
 var TURN = 5;
 function bezier(x1, y1, x2, y2) {
@@ -37027,2762 +39782,6 @@ var RoomAvatar = memo(function RoomAvatar2({ room: room2, roster, size = 36 }) {
     })
   );
 }, sameRoomAvatar, "RoomAvatar");
-
-// src/client/team-core/sessions.js
-init_text();
-var EMPTY_PENDING = Object.freeze([]);
-var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
-var MAX_CONFIRMED_USERS = 512;
-function createBus() {
-  const listeners6 = /* @__PURE__ */ new Set();
-  return {
-    on(listener) {
-      listeners6.add(listener);
-      return () => {
-        listeners6.delete(listener);
-      };
-    },
-    emit(event, data) {
-      for (const listener of listeners6) listener(event, data);
-    }
-  };
-}
-function appendTurnOutline(row, { kind, text, turn, seq = null }) {
-  const prev = Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline : [];
-  const outline2 = prev.map((entry) => ({ ...entry }));
-  const field = kind === "bot" ? "response" : "prompt";
-  const joinText = (existing, nextText2, sameSeq) => kind === "bot" && sameSeq && typeof existing === "string" && existing !== "" ? `${existing}
-
-${nextText2}` : nextText2;
-  let effectiveTurn;
-  if (Number.isInteger(turn) && turn >= 0) {
-    effectiveTurn = turn;
-    const idx = outline2.findIndex((entry) => entry.turn === turn);
-    if (idx >= 0) {
-      const current2 = outline2[idx];
-      const sameSeq = Number.isInteger(seq) && current2.seq === seq;
-      outline2[idx] = {
-        ...current2,
-        [field]: joinText(current2[field], text, sameSeq),
-        ...Number.isInteger(seq) ? { seq } : {},
-        _synthetic: false
-      };
-    } else {
-      outline2.push({ turn, [field]: text, ...Number.isInteger(seq) ? { seq } : {} });
-      outline2.sort((a, b2) => (a.turn ?? 0) - (b2.turn ?? 0));
-    }
-  } else {
-    const last = outline2.at(-1);
-    const sameSeqBot = kind === "bot" && last && Number.isInteger(seq) && last.seq === seq;
-    if (sameSeqBot) {
-      effectiveTurn = last.turn;
-      outline2[outline2.length - 1] = {
-        ...last,
-        response: joinText(last.response, text, true)
-      };
-    } else if (kind === "bot" && last && Number.isInteger(last.turn) && last.turn >= 0 && !last.response) {
-      effectiveTurn = last.turn;
-      outline2[outline2.length - 1] = {
-        ...last,
-        response: text,
-        ...Number.isInteger(seq) ? { seq } : {}
-      };
-    } else {
-      const maxTurn = outline2.reduce((max, entry) => Number.isInteger(entry.turn) && entry.turn > max ? entry.turn : max, -1);
-      effectiveTurn = maxTurn + 1;
-      outline2.push({
-        turn: effectiveTurn,
-        [field]: text,
-        ...Number.isInteger(seq) ? { seq } : {},
-        _synthetic: true
-      });
-    }
-  }
-  return { outline: outline2, turn: effectiveTurn };
-}
-var confirmedUserKey = (msg) => {
-  if (Number.isInteger(msg?.seq)) return `seq:${msg.seq}`;
-  if (msg?.id !== void 0 && msg.id !== null && msg.id !== "") return `id:${msg.id}`;
-  if (Number.isFinite(msg?.time)) return `time:${msg.time}:${typeof msg.text === "string" ? msg.text : ""}`;
-  return null;
-};
-var textMatchesPending = (pendingText, msgText) => pendingText === msgText || pendingText.trim() === msgText.trim();
-function createSessionStore({
-  store,
-  workPhrase: workPhrase2 = () => "",
-  onNoteLive = null,
-  onShow = null,
-  onPruneExtra = null
-} = {}) {
-  const { roster, work } = store;
-  const sessions2 = createSource({ ids: [], byId: {} });
-  const status = createSource(/* @__PURE__ */ new Map());
-  const sent = createSource({});
-  const shown = createSource(null);
-  const userQuestions = createSource([]);
-  const sessionQueues = createSource({});
-  const connection = createSource({ status: "connected", error: null, code: null });
-  const chat = createBus();
-  const turnFactsBySession = /* @__PURE__ */ new Map();
-  const turnWatchers = /* @__PURE__ */ new Map();
-  const closingRepliesBySession = /* @__PURE__ */ new Map();
-  const outlineReconcileListeners = /* @__PURE__ */ new Set();
-  const lastFeedMessageCursor = /* @__PURE__ */ new Map();
-  const lastFeedReplySeq = /* @__PURE__ */ new Map();
-  const lastGroupNoticeSeq = /* @__PURE__ */ new Map();
-  const streamingReply = /* @__PURE__ */ new Set();
-  const confirmedUsersBySession = /* @__PURE__ */ new Map();
-  const evictedConfirmedSeqBySession = /* @__PURE__ */ new Map();
-  const maxConfirmedUserSeqBySession = /* @__PURE__ */ new Map();
-  const pendingSentMeta = /* @__PURE__ */ new WeakMap();
-  const notifyTurnWatchers = (sessionId) => {
-    const set = turnWatchers.get(sessionId);
-    if (!set) return;
-    for (const listener of Array.from(set)) {
-      try {
-        listener();
-      } catch {
-      }
-    }
-  };
-  const notifyOutlineReconciled = (sessionId, maxTurn) => {
-    for (const listener of outlineReconcileListeners) {
-      try {
-        listener(sessionId, maxTurn);
-      } catch {
-      }
-    }
-  };
-  const onOutlineReconcile = (listener) => {
-    outlineReconcileListeners.add(listener);
-    return () => {
-      outlineReconcileListeners.delete(listener);
-    };
-  };
-  const editRow = (id, edit) => sessions2.set((list) => {
-    const row = list.byId[id] ?? { id };
-    return {
-      ids: list.ids.includes(id) ? list.ids : [...list.ids, id],
-      byId: { ...list.byId, [id]: edit(row) }
-    };
-  });
-  const setStatus = (id, patch) => status.set((map) => {
-    const entry = map.get(id) ?? {};
-    if (Object.entries(patch).every(([key, value]) => (entry[key] ?? false) === value)) return map;
-    return new Map(map).set(id, { ...entry, ...patch });
-  });
-  const clearMessageJump = () => {
-    const jump = store.ui.getSnapshot().messageJump;
-    if (jump) store.ui.set((state) => state.messageJump === jump ? { ...state, messageJump: null } : state);
-  };
-  const clearShown = () => {
-    const before = shown.getSnapshot();
-    if (before === null) return;
-    shown.set(null);
-    clearMessageJump();
-    editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
-  };
-  const show2 = (id) => {
-    if (!id) return;
-    onShow?.(id, roster.getSnapshot());
-    if (shown.getSnapshot() === id) return;
-    const before = shown.getSnapshot();
-    clearMessageJump();
-    shown.set(id);
-    if (before) editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
-    editRow(id, (row) => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }));
-    setStatus(id, { completionUnread: false });
-  };
-  const mergeSessionQueues = (nextMap) => {
-    if (!nextMap || typeof nextMap !== "object") return;
-    sessionQueues.set((prev) => {
-      const prevKeys = Object.keys(prev);
-      const nextKeys = Object.keys(nextMap);
-      let changed = prevKeys.length !== nextKeys.length;
-      const merged = {};
-      for (const sid of nextKeys) {
-        const prevRows = prev[sid];
-        const nextRows = nextMap[sid];
-        if (prevRows !== void 0 && JSON.stringify(prevRows) === JSON.stringify(nextRows)) {
-          merged[sid] = prevRows;
-        } else {
-          merged[sid] = nextRows;
-          changed = true;
-        }
-      }
-      return changed ? merged : prev;
-    });
-  };
-  const setUserQuestions = (nextValue) => {
-    if (JSON.stringify(userQuestions.getSnapshot()) !== JSON.stringify(nextValue)) {
-      userQuestions.set(nextValue);
-    }
-  };
-  const openTurnOf = (sessionId) => {
-    const facts2 = turnFactsBySession.get(sessionId);
-    if (!facts2?.turns || facts2.turns.size === 0) return void 0;
-    let active;
-    for (const entry of facts2.turns.values()) {
-      if (Number.isInteger(entry?.turn) && entry.turn >= 0 && entry.status !== "closed") {
-        if (active === void 0 || entry.turn > active) active = entry.turn;
-      }
-    }
-    return active;
-  };
-  const MAX_CLOSING_REPLIES_PER_SESSION = 64;
-  const recordClosingReply = (sessionId, turn, text, seq = null) => {
-    if (!sessionId || !Number.isInteger(turn) || turn < 0 || typeof text !== "string" || text === "") return;
-    let map = closingRepliesBySession.get(sessionId);
-    if (!map) {
-      map = /* @__PURE__ */ new Map();
-      closingRepliesBySession.set(sessionId, map);
-    }
-    const prev = map.get(turn);
-    if (prev && seq !== null && prev.seq === seq) {
-      map.delete(turn);
-      map.set(turn, { text: `${prev.text}
-
-${text}`, seq });
-    } else {
-      if (map.has(turn)) map.delete(turn);
-      map.set(turn, { text, seq });
-    }
-    while (map.size > MAX_CLOSING_REPLIES_PER_SESSION) {
-      const oldest = map.keys().next().value;
-      if (oldest === void 0) break;
-      map.delete(oldest);
-    }
-    notifyTurnWatchers(sessionId);
-  };
-  const advanceFeedMessageCursor = (sessionId, seq, block) => {
-    if (!sessionId || !Number.isInteger(seq)) return false;
-    const ordinal = Number.isInteger(block) && block >= 0 ? block : 0;
-    const prev = lastFeedMessageCursor.get(sessionId);
-    if (prev !== void 0 && (seq < prev.seq || seq === prev.seq && ordinal <= prev.block)) {
-      return true;
-    }
-    lastFeedMessageCursor.set(sessionId, { seq, block: ordinal });
-    return false;
-  };
-  const maxCoveredSeqOf = (sessionId) => {
-    const facts2 = turnFactsBySession.get(sessionId);
-    if (!facts2?.turns || facts2.turns.size === 0) return -1;
-    let maxSeq = -1;
-    for (const entry of facts2.turns.values()) {
-      if (Number.isInteger(entry?.end?.seq) && entry.end.seq > maxSeq) maxSeq = entry.end.seq;
-      if (Number.isInteger(entry?.start?.seq) && entry.start.seq > maxSeq) maxSeq = entry.start.seq;
-    }
-    return maxSeq;
-  };
-  const recordConfirmedUser = (sessionId, msg) => {
-    const key = confirmedUserKey(msg);
-    const hasSeq = Number.isInteger(msg?.seq);
-    if (key !== null) {
-      const evictedMax = evictedConfirmedSeqBySession.get(sessionId) ?? -1;
-      if (hasSeq && msg.seq <= evictedMax) return false;
-      let seen = confirmedUsersBySession.get(sessionId);
-      if (!seen) {
-        seen = /* @__PURE__ */ new Set();
-        confirmedUsersBySession.set(sessionId, seen);
-      }
-      if (seen.has(key)) return false;
-      seen.add(key);
-      while (seen.size > MAX_CONFIRMED_USERS) {
-        const oldest = seen.values().next().value;
-        seen.delete(oldest);
-        if (typeof oldest === "string" && oldest.startsWith("seq:")) {
-          const oldSeq = Number(oldest.slice(4));
-          if (Number.isInteger(oldSeq) && oldSeq > (evictedConfirmedSeqBySession.get(sessionId) ?? -1)) {
-            evictedConfirmedSeqBySession.set(sessionId, oldSeq);
-          }
-        }
-      }
-    }
-    if (hasSeq) {
-      const prevMax = maxConfirmedUserSeqBySession.get(sessionId) ?? -1;
-      if (msg.seq > prevMax) maxConfirmedUserSeqBySession.set(sessionId, msg.seq);
-    }
-    return true;
-  };
-  const findPendingMatchIndex = (queue2, msg, source) => {
-    const hasSeq = Number.isInteger(msg?.seq);
-    const hasMsgText = typeof msg?.text === "string";
-    const hasMsgTime = Number.isFinite(msg?.time);
-    const isEligible = (entry) => {
-      const meta = pendingSentMeta.get(entry);
-      if (hasSeq && Number.isInteger(meta?.afterSeq) && meta.afterSeq >= 0 && msg.seq <= meta.afterSeq) {
-        return false;
-      }
-      if (source === "facts" && meta?.hasExplicitTime && hasMsgTime && msg.time < entry.time - 2e3) {
-        return false;
-      }
-      return true;
-    };
-    if (hasMsgText) {
-      for (let i = 0; i < queue2.length; i += 1) {
-        const entry = queue2[i];
-        if (typeof entry.text === "string" && isEligible(entry) && textMatchesPending(entry.text, msg.text)) {
-          return i;
-        }
-      }
-      for (let i = 0; i < queue2.length; i += 1) {
-        const entry = queue2[i];
-        if (entry.text === void 0 && isEligible(entry)) {
-          return i;
-        }
-      }
-      return -1;
-    }
-    for (let i = 0; i < queue2.length; i += 1) {
-      if (isEligible(queue2[i])) return i;
-    }
-    return -1;
-  };
-  const confirmUserMessage = (sessionId, msg, { source = "feed" } = {}) => {
-    if (!sessionId || !msg) return;
-    if (!recordConfirmedUser(sessionId, msg)) return;
-    sent.set((state) => {
-      const queue2 = state[sessionId];
-      if (!queue2?.length) return state;
-      const index = findPendingMatchIndex(queue2, msg, source);
-      if (index < 0) return state;
-      if (queue2.length === 1) {
-        const next = { ...state };
-        delete next[sessionId];
-        return next;
-      }
-      return { ...state, [sessionId]: [...queue2.slice(0, index), ...queue2.slice(index + 1)] };
-    });
-  };
-  const syncOutlineFromFacts = (sessionId, facts2) => {
-    if (!facts2?.turns || facts2.turns.size === 0) return;
-    const closedReplies = facts2.closingReplies;
-    const ordered = [...facts2.turns.values()].filter((entry) => Number.isInteger(entry.turn) && entry.turn >= 0).sort((a, b2) => a.turn - b2.turn);
-    if (ordered.length === 0) return;
-    let prunedSynthetic = false;
-    let reconciledMaxTurn = ordered[ordered.length - 1].turn;
-    sessions2.set((list) => {
-      const row = list.byId[sessionId] ?? { id: sessionId };
-      const prev = Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline : [];
-      const canonicalTurns = new Set(ordered.map((entry) => entry.turn));
-      const byTurn = /* @__PURE__ */ new Map();
-      let droppedSynthetic = false;
-      for (const item of prev) {
-        if (!Number.isInteger(item?.turn) || item.turn < 0) continue;
-        if (item._synthetic && !canonicalTurns.has(item.turn)) {
-          droppedSynthetic = true;
-          continue;
-        }
-        byTurn.set(item.turn, { ...item });
-      }
-      if (droppedSynthetic) prunedSynthetic = true;
-      let changed = droppedSynthetic;
-      for (const entry of ordered) {
-        const hasReply = Boolean(closedReplies?.has(entry.turn));
-        const reply = hasReply ? closedReplies.get(entry.turn) : void 0;
-        const existing = byTurn.get(entry.turn);
-        if (!existing) {
-          byTurn.set(entry.turn, reply ? { turn: entry.turn, response: reply } : { turn: entry.turn });
-          changed = true;
-        } else {
-          const nextEntry = { ...existing };
-          let updated = false;
-          if (nextEntry._synthetic) {
-            delete nextEntry._synthetic;
-            updated = true;
-          }
-          if (hasReply && nextEntry.response !== reply) {
-            if (reply) nextEntry.response = reply;
-            else delete nextEntry.response;
-            updated = true;
-          }
-          if (updated) {
-            byTurn.set(entry.turn, nextEntry);
-            changed = true;
-          }
-        }
-      }
-      const needReplyCount = typeof row.replyCount !== "number";
-      if (!changed && !needReplyCount) return list;
-      const nextOutline = [...byTurn.values()].sort((a, b2) => a.turn - b2.turn);
-      if (nextOutline.length > 0) reconciledMaxTurn = nextOutline[nextOutline.length - 1].turn;
-      return {
-        ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
-        byId: {
-          ...list.byId,
-          [sessionId]: {
-            ...row,
-            replyCount: row.replyCount ?? 0,
-            projectionValues: { ...row.projectionValues, turnOutline: nextOutline }
-          }
-        }
-      };
-    });
-    if (prunedSynthetic) {
-      notifyOutlineReconciled(sessionId, reconciledMaxTurn);
-    }
-  };
-  const noteTurnFacts = (sessionId, facts2) => {
-    if (!sessionId) return;
-    if (!facts2) {
-      if (!turnFactsBySession.has(sessionId)) return;
-      turnFactsBySession.delete(sessionId);
-    } else {
-      turnFactsBySession.set(sessionId, facts2);
-      syncOutlineFromFacts(sessionId, facts2);
-      if (Array.isArray(facts2.userMessages)) {
-        for (const msg of facts2.userMessages) {
-          confirmUserMessage(sessionId, msg, { source: "facts" });
-        }
-      }
-    }
-    notifyTurnWatchers(sessionId);
-  };
-  const closingReply = (sessionId, turn) => {
-    if (!sessionId || !Number.isInteger(turn) || turn < 0) return null;
-    const facts2 = turnFactsBySession.get(sessionId);
-    const turnFact = facts2?.turns?.get(turn);
-    if (turnFact && turnFact.status !== "closed") return void 0;
-    const fromFacts = facts2?.closingReplies?.get(turn);
-    if (typeof fromFacts === "string" && fromFacts !== "") return fromFacts;
-    if (turnFact?.status === "closed") return "";
-    const fromFeed = closingRepliesBySession.get(sessionId)?.get(turn)?.text;
-    if (typeof fromFeed === "string" && fromFeed !== "") return fromFeed;
-    const row = sessions2.getSnapshot().byId?.[sessionId];
-    const outline2 = row?.projectionValues?.turnOutline;
-    if (Array.isArray(outline2)) {
-      const entry = outline2.find((item) => item?.turn === turn);
-      if (typeof entry?.response === "string" && entry.response !== "") return entry.response;
-    }
-    const snap = roster.getSnapshot();
-    const known = row !== void 0 || snap.byId?.[sessionId] !== void 0 || snap.roomsById?.[sessionId] !== void 0;
-    return known ? void 0 : null;
-  };
-  const turnFacts = (sessionId) => turnFactsBySession.get(sessionId) ?? EMPTY_TURN_FACTS;
-  const watchTurns = (sessionId, listener) => {
-    if (!sessionId || typeof listener !== "function") return () => {
-    };
-    let set = turnWatchers.get(sessionId);
-    if (!set) {
-      set = /* @__PURE__ */ new Set();
-      turnWatchers.set(sessionId, set);
-    }
-    set.add(listener);
-    return () => {
-      set.delete(listener);
-      if (set.size === 0) turnWatchers.delete(sessionId);
-    };
-  };
-  const noteSent = (sessionId, meta) => {
-    if (!sessionId) return () => {
-    };
-    const hasExplicitTime = Number.isFinite(meta?.time);
-    const entry = {
-      placement: typeof meta?.placement === "string" ? meta.placement : "direct",
-      time: hasExplicitTime ? meta.time : Date.now(),
-      ...typeof meta?.requestId === "string" && meta.requestId !== "" ? { requestId: meta.requestId } : {},
-      ...typeof meta?.text === "string" ? { text: meta.text } : {}
-    };
-    const afterSeq = Math.max(maxCoveredSeqOf(sessionId), maxConfirmedUserSeqBySession.get(sessionId) ?? -1);
-    pendingSentMeta.set(entry, { afterSeq, hasExplicitTime });
-    sent.set((state) => ({ ...state, [sessionId]: [...state[sessionId] ?? EMPTY_PENDING, entry] }));
-    return () => {
-      sent.set((state) => {
-        const queue2 = state[sessionId];
-        if (!queue2?.length) return state;
-        const index = queue2.indexOf(entry);
-        if (index < 0) return state;
-        if (queue2.length === 1) {
-          const next = { ...state };
-          delete next[sessionId];
-          return next;
-        }
-        return { ...state, [sessionId]: [...queue2.slice(0, index), ...queue2.slice(index + 1)] };
-      });
-    };
-  };
-  const noteReplyArrival = (sessionId, delta) => {
-    if (!sessionId || !Number.isFinite(delta) || delta <= 0) return;
-    editRow(sessionId, (row) => {
-      const base = typeof row.replyCount === "number" ? row.replyCount : Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline.reduce((count, entry) => count + (entry?.response ? 1 : 0), 0) : 0;
-      return { ...row, replyCount: base + delta };
-    });
-  };
-  const followWork = () => {
-    const snap = work.getSnapshot();
-    const bots = snap.bots ?? {};
-    const rooms = snap.rooms ?? {};
-    const agentsWork = snap.agents ?? {};
-    const r = roster.getSnapshot();
-    for (const bot of r.bots) {
-      const part = currentPart(bot);
-      const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
-      setStatus(part, { running: doing !== void 0 });
-      onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
-    }
-    const activeRooms = new Set(snap.activeRooms ?? []);
-    for (const room2 of r.rooms ?? []) {
-      const part = currentPart(room2);
-      const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
-      setStatus(part, { running: busy });
-    }
-    const turns2 = snap.turns ?? {};
-    for (const agent of r.agents ?? []) {
-      const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
-      for (const sid of agent.sessions ?? []) {
-        const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
-        setStatus(sid, { running });
-      }
-    }
-  };
-  const pruneSessions = (indexed) => {
-    const activeShown = shown.getSnapshot();
-    const keep = (id) => id === activeShown || indexed.byId[id] !== void 0 || indexed.roomsById[id] !== void 0 || indexed.agentOf?.[id] !== void 0;
-    sessions2.set((list) => {
-      if (list.ids.every(keep)) return list;
-      const ids = list.ids.filter(keep);
-      const byId = {};
-      for (const id of ids) byId[id] = list.byId[id];
-      return { ids, byId };
-    });
-    status.set((map) => {
-      let dirty = false;
-      for (const id of map.keys()) {
-        if (!keep(id)) {
-          dirty = true;
-          break;
-        }
-      }
-      if (!dirty) return map;
-      const next = /* @__PURE__ */ new Map();
-      for (const [id, entry] of map) if (keep(id)) next.set(id, entry);
-      return next;
-    });
-    sent.set((state) => {
-      const keys = Object.keys(state);
-      if (keys.every(keep)) return state;
-      const next = {};
-      for (const id of keys) if (keep(id)) next[id] = state[id];
-      return next;
-    });
-    for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
-    for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
-    for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
-    for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
-    for (const id of [...evictedConfirmedSeqBySession.keys()]) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
-    for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
-    for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
-    for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
-    for (const id of [...streamingReply]) {
-      if (!keep(id)) {
-        streamingReply.delete(id);
-        onNoteLive?.(id, "reply", null);
-      }
-    }
-    onPruneExtra?.(keep);
-  };
-  return {
-    sessions: sessions2,
-    status,
-    sent,
-    shown,
-    userQuestions,
-    sessionQueues,
-    connection,
-    chat,
-    streamingReply,
-    lastFeedReplySeq,
-    lastGroupNoticeSeq,
-    editRow,
-    setStatus,
-    clearShown,
-    show: show2,
-    mergeSessionQueues,
-    setUserQuestions,
-    openTurnOf,
-    recordClosingReply,
-    advanceFeedMessageCursor,
-    maxCoveredSeqOf,
-    confirmUserMessage,
-    noteTurnFacts,
-    closingReply,
-    turnFacts,
-    watchTurns,
-    noteSent,
-    noteReplyArrival,
-    onOutlineReconcile,
-    followWork,
-    pruneSessions
-  };
-}
-
-// src/shared/conversation-order.js
-function activityTime(value) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-}
-function mergeActivityTime(previous, incoming) {
-  return Math.max(activityTime(previous), activityTime(incoming)) || previous;
-}
-function comparePinOrder(a, b2) {
-  const aHas = typeof a === "number" && Number.isFinite(a);
-  const bHas = typeof b2 === "number" && Number.isFinite(b2);
-  if (aHas && bHas) return a - b2;
-  if (aHas) return -1;
-  if (bHas) return 1;
-  return 0;
-}
-function orderConversations(entries3, activityOf, options) {
-  const sections = options?.sections;
-  const sectionIndex = Array.isArray(sections) && sections.length > 0 ? new Map(sections.map((section, index) => [section.id, index])) : null;
-  const bucketOf = (item) => {
-    if (!sectionIndex) return 0;
-    const secId = item.sectionId;
-    return typeof secId === "string" && sectionIndex.has(secId) ? sectionIndex.get(secId) : -1;
-  };
-  return entries3.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => {
-    const pinnedDiff = Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
-    if (pinnedDiff !== 0) return pinnedDiff;
-    if (a.entry.item.pinned && b2.entry.item.pinned) {
-      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b2.entry.item);
-      if (bucketDiff !== 0) return bucketDiff;
-      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b2.entry.item.pinOrder);
-      if (orderDiff !== 0) return orderDiff;
-    }
-    return b2.at - a.at;
-  }).map(({ entry }) => entry);
-}
-function reorderIdList(ids, dragId, targetId, pos) {
-  if (!dragId || !targetId || dragId === targetId) return null;
-  if (pos !== "before" && pos !== "after") return null;
-  if (!ids.includes(targetId)) return null;
-  const without = ids.filter((id) => id !== dragId);
-  const insertBase = without.indexOf(targetId);
-  if (insertBase < 0) return null;
-  const insertAt = pos === "after" ? insertBase + 1 : insertBase;
-  const next = [...without.slice(0, insertAt), dragId, ...without.slice(insertAt)];
-  if (next.length === ids.length && next.every((id, index) => id === ids[index])) return null;
-  return next;
-}
-
-// src/client/reload-action.js
-init_i18n();
-var hostListeners = /* @__PURE__ */ new Set();
-var reloadGuards = /* @__PURE__ */ new Set();
-var reloadFlushers = /* @__PURE__ */ new Set();
-function registerReloadConfirmHost(listener) {
-  if (typeof listener !== "function") return () => {
-  };
-  hostListeners.add(listener);
-  return () => {
-    hostListeners.delete(listener);
-  };
-}
-function registerReloadGuard(check) {
-  if (typeof check !== "function") return () => {
-  };
-  reloadGuards.add(check);
-  return () => {
-    reloadGuards.delete(check);
-  };
-}
-function registerReloadFlush(flush) {
-  if (typeof flush !== "function") return () => {
-  };
-  reloadFlushers.add(flush);
-  return () => {
-    reloadFlushers.delete(flush);
-  };
-}
-function getUnsentReloadRisk() {
-  let attachments = hasKeptDraftFiles();
-  let unpersistedText = hasUnpersistedDraftTexts();
-  for (const check of Array.from(reloadGuards)) {
-    try {
-      const result = check();
-      if (result === true || result === "attachments") {
-        attachments = true;
-      } else if (result === "text") {
-        unpersistedText = true;
-      } else if (result === "both") {
-        attachments = true;
-        unpersistedText = true;
-      } else if (result && typeof result === "object") {
-        if (result.attachments) attachments = true;
-        if (result.unpersistedText) unpersistedText = true;
-      }
-    } catch {
-      attachments = true;
-      unpersistedText = true;
-    }
-  }
-  return { hasRisk: attachments || unpersistedText, attachments, unpersistedText };
-}
-function hasUnsentReloadRisk() {
-  return getUnsentReloadRisk().hasRisk;
-}
-function reloadRiskWarning(risk = getUnsentReloadRisk()) {
-  if (risk.attachments && risk.unpersistedText) {
-    return t("Unsent messages and attachments could not be saved and will be removed.");
-  }
-  if (risk.unpersistedText) {
-    return t("Unsent messages could not be saved and will be lost if you reload. Cancel to keep or copy them first.");
-  }
-  return t("Unsent attachments will be removed.");
-}
-function flushPendingStores() {
-  try {
-    flushDrafts();
-  } catch {
-  }
-  for (const flush of Array.from(reloadFlushers)) {
-    try {
-      flush();
-    } catch {
-    }
-  }
-}
-function performReload(reloadFn) {
-  flushPendingStores();
-  if (typeof reloadFn === "function") reloadFn();
-  else globalThis.location?.reload?.();
-}
-function requestWindowReload({ reload, onBlocked, onCancel } = {}) {
-  flushPendingStores();
-  const risk = getUnsentReloadRisk();
-  if (!risk.hasRisk) {
-    if (typeof reload === "function") reload();
-    else globalThis.location?.reload?.();
-    return "reloaded";
-  }
-  const warning = reloadRiskWarning(risk);
-  const activeHost = Array.from(hostListeners).at(-1);
-  if (activeHost) {
-    activeHost({
-      confirm: () => performReload(reload),
-      cancel: () => {
-        onCancel?.();
-      },
-      message: warning,
-      risk
-    });
-    return "confirming";
-  }
-  if (typeof globalThis.confirm === "function") {
-    if (globalThis.confirm(warning)) {
-      performReload(reload);
-      return "reloaded";
-    }
-    return "cancelled";
-  }
-  onBlocked?.(warning);
-  return "blocked";
-}
-
-// src/client/team-core/drafts.js
-var pendingFailedByChat = /* @__PURE__ */ new Map();
-var heldFailedUrls = /* @__PURE__ */ new Set();
-var inFlightUrls = /* @__PURE__ */ new Set();
-var retryingFailedIds = /* @__PURE__ */ new Set();
-var retryingRequestIds = /* @__PURE__ */ new Set();
-var inFlightSendsByChat = /* @__PURE__ */ new Map();
-var confirmedSendsByChat = /* @__PURE__ */ new Map();
-var failedSendListeners = /* @__PURE__ */ new Set();
-var draftConfirmReconcilers = /* @__PURE__ */ new Set();
-var unpersistedFailedIds = /* @__PURE__ */ new Set();
-var pendingOpsByChat = /* @__PURE__ */ new Map();
-var knownDiskIdsByChat = /* @__PURE__ */ new Map();
-var storageSnapshotCache = /* @__PURE__ */ new WeakMap();
-var listeningFailedStorage = false;
-var MAX_CONFIRMED_PER_CHAT = 256;
-var FAILED_REC_PREFIX = `${STORAGE.failedSends}:rec:`;
-var FAILED_DEL_PREFIX = `${STORAGE.failedSends}:del:`;
-var FAILED_LAST_KEY = `${STORAGE.failedSends}:__last`;
-var recKey = (id) => `${FAILED_REC_PREFIX}${id}`;
-var delKey2 = (id) => `${FAILED_DEL_PREFIX}${id}`;
-var tryRemoveKey = (storage, key) => {
-  try {
-    storage?.removeItem?.(key);
-  } catch {
-  }
-};
-function createSendRequestId() {
-  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
-  const hex = (len2) => {
-    let out = "";
-    for (let i = 0; i < len2; i += 1) out += Math.floor(Math.random() * 16).toString(16);
-    return out;
-  };
-  const variant = ["8", "9", "a", "b"][Math.floor(Math.random() * 4)];
-  return `${hex(8)}-${hex(4)}-4${hex(3)}-${variant}${hex(3)}-${hex(12)}`;
-}
-function nonEmptyId(value) {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : "";
-}
-function extractItemRequestId(item) {
-  return nonEmptyId(item?.requestId ?? item?.rpcId ?? item?.source?.rpcId);
-}
-function normalizeFailedQuotes(quotes) {
-  if (!Array.isArray(quotes) || quotes.length === 0) return [];
-  const out = [];
-  for (const item of quotes) {
-    const quote2 = typeof item?.quote === "string" ? item.quote.trim() : "";
-    if (quote2 === "") continue;
-    const note = typeof item?.note === "string" ? item.note : "";
-    out.push({ quote: quote2, note });
-  }
-  return out;
-}
-function attachmentCountOf(entry) {
-  if (Array.isArray(entry?.items) && entry.items.length > 0) return entry.items.length;
-  if (Number.isInteger(entry?.attachmentCount) && entry.attachmentCount > 0) return entry.attachmentCount;
-  if (Number.isInteger(entry?.missingAttachments) && entry.missingAttachments > 0) return entry.missingAttachments;
-  return 0;
-}
-function serializeFailedEntry(entry) {
-  if (!entry || typeof entry !== "object") return null;
-  const id = typeof entry.id === "string" && entry.id !== "" ? entry.id : "";
-  const text = typeof entry.text === "string" ? entry.text : "";
-  const rawText = typeof entry.rawText === "string" ? entry.rawText : text;
-  const quotes = normalizeFailedQuotes(entry.quotes);
-  if (id === "" || text.trim() === "" && rawText.trim() === "" && quotes.length === 0) return null;
-  const requestId = nonEmptyId(entry.requestId ?? entry.request?.requestId);
-  const phase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
-  const attachmentCount = attachmentCountOf(entry);
-  return {
-    id,
-    ...requestId !== "" ? { requestId } : {},
-    text,
-    rawText,
-    ...quotes.length > 0 ? { quotes } : {},
-    ...typeof entry.mode === "string" && entry.mode !== "" ? { mode: entry.mode } : {},
-    ...typeof entry.error === "string" ? { error: entry.error } : {},
-    ...typeof entry.code === "string" && entry.code !== "" ? { code: entry.code } : {},
-    phase,
-    transport: entry.transport === true,
-    ...attachmentCount > 0 ? { attachmentCount } : {},
-    ...Number.isFinite(entry.time) ? { time: entry.time } : {}
-  };
-}
-function hydrateFailedEntry(raw) {
-  const clean = serializeFailedEntry(raw);
-  if (!clean) return null;
-  const requestId = nonEmptyId(clean.requestId);
-  const request2 = requestId !== "" ? {
-    requestId,
-    ...clean.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? { phase: DELIVERY_PHASE.DELIVERED_UNKNOWN } : {}
-  } : void 0;
-  const missingAttachments = Number.isInteger(clean.attachmentCount) && clean.attachmentCount > 0 ? clean.attachmentCount : 0;
-  return {
-    ...clean,
-    ...request2 ? { request: request2 } : {},
-    ...missingAttachments > 0 ? { missingAttachments } : {},
-    quotes: clean.quotes ?? [],
-    items: []
-  };
-}
-function parseFailedMap(raw) {
-  if (typeof raw !== "string" || raw === "") return {};
-  try {
-    const value = JSON.parse(raw);
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-  } catch {
-    return {};
-  }
-}
-function readRawFailedSends(storage) {
-  if (!storage || typeof storage.getItem !== "function") return { ok: false, raw: null };
-  try {
-    return { ok: true, raw: storage.getItem(STORAGE.failedSends) ?? null };
-  } catch {
-    return { ok: false, raw: null };
-  }
-}
-function readPerRecordEntry(storage, id) {
-  if (!storage || typeof storage.getItem !== "function" || !id) return { ok: false, record: null };
-  try {
-    const raw = storage.getItem(`${FAILED_REC_PREFIX}${id}`);
-    if (raw === null || raw === void 0 || raw === "") return { ok: true, record: null };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || typeof parsed.chatKey !== "string" || parsed.chatKey === "") {
-      return { ok: true, record: null };
-    }
-    const clean = serializeFailedEntry(parsed.entry);
-    if (!clean || clean.id !== id) return { ok: true, record: null };
-    return { ok: true, record: { chatKey: parsed.chatKey, entry: clean } };
-  } catch {
-    return { ok: false, record: null };
-  }
-}
-function isRecordDeleted(storage, id) {
-  if (!storage || typeof storage.getItem !== "function" || !id) return false;
-  try {
-    return storage.getItem(`${FAILED_DEL_PREFIX}${id}`) !== null;
-  } catch {
-    return false;
-  }
-}
-function readAllDiskRecords(storage) {
-  const base = readRawFailedSends(storage);
-  if (!base.ok) return { ok: false, raw: null, disk: {} };
-  const parsed = parseFailedMap(base.raw);
-  const disk = {};
-  const byChatId = /* @__PURE__ */ new Map();
-  const tombstones = /* @__PURE__ */ new Set();
-  const recordKeys = [];
-  if (typeof storage.length === "number" && typeof storage.key === "function") {
-    for (let i = 0; i < storage.length; i += 1) {
-      let k = null;
-      try {
-        k = storage.key(i);
-      } catch {
-        continue;
-      }
-      if (typeof k !== "string") continue;
-      if (k.startsWith(FAILED_DEL_PREFIX)) tombstones.add(k.slice(FAILED_DEL_PREFIX.length));
-      else if (k.startsWith(FAILED_REC_PREFIX)) recordKeys.push(k.slice(FAILED_REC_PREFIX.length));
-    }
-  }
-  const addEntry = (chatKey, rawItem) => {
-    const clean = serializeFailedEntry(rawItem);
-    if (!clean || !chatKey) return;
-    if (tombstones.has(clean.id) || isRecordDeleted(storage, clean.id)) return;
-    let map = byChatId.get(chatKey);
-    if (!map) {
-      map = /* @__PURE__ */ new Map();
-      byChatId.set(chatKey, map);
-    }
-    map.set(clean.id, clean);
-  };
-  for (const [chatKey, list] of Object.entries(parsed)) {
-    if (!Array.isArray(list)) continue;
-    for (const item of list) addEntry(chatKey, item);
-  }
-  for (const id of recordKeys) {
-    if (tombstones.has(id)) continue;
-    const rec = readPerRecordEntry(storage, id);
-    if (rec.ok && rec.record) addEntry(rec.record.chatKey, rec.record.entry);
-  }
-  try {
-    const lastId = storage.getItem(FAILED_LAST_KEY);
-    if (typeof lastId === "string" && lastId !== "" && !tombstones.has(lastId)) {
-      const rec = readPerRecordEntry(storage, lastId);
-      if (rec.ok && rec.record) addEntry(rec.record.chatKey, rec.record.entry);
-    }
-  } catch {
-  }
-  for (const [chatKey, map] of byChatId.entries()) {
-    if (map.size > 0) disk[chatKey] = Array.from(map.values());
-  }
-  return { ok: true, raw: base.raw, disk };
-}
-function releaseRemovedEntryUrls(entry) {
-  for (const item of entry?.items ?? []) {
-    if (!item?.previewUrl) continue;
-    heldFailedUrls.delete(item.previewUrl);
-    if (!inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl);
-  }
-}
-function recordPendingOp(chatKey, entryId, op) {
-  if (!chatKey || !entryId) return;
-  let ops = pendingOpsByChat.get(chatKey);
-  if (!ops) {
-    ops = /* @__PURE__ */ new Map();
-    pendingOpsByChat.set(chatKey, ops);
-  }
-  ops.set(entryId, op);
-}
-function watchFailedSendsStorage() {
-  if (listeningFailedStorage || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-  listeningFailedStorage = true;
-  window.addEventListener("storage", (event) => {
-    if (event.key !== null && event.key !== STORAGE.failedSends && !event.key.startsWith(FAILED_REC_PREFIX) && !event.key.startsWith(FAILED_DEL_PREFIX)) return;
-    const local = globalThis.localStorage;
-    if (!local) return;
-    hydrateFailedSends(local, { notify: true });
-  });
-}
-function mergeDiskSnapshotIntoMemory(disk, { notify: notify2 = false } = {}) {
-  const allChats = /* @__PURE__ */ new Set([
-    ...pendingFailedByChat.keys(),
-    ...knownDiskIdsByChat.keys(),
-    ...Object.keys(disk)
-  ]);
-  const changedChats = [];
-  for (const chatKey of allChats) {
-    const ops = pendingOpsByChat.get(chatKey);
-    const prevKnown = knownDiskIdsByChat.get(chatKey) ?? /* @__PURE__ */ new Set();
-    const rawDiskList = Array.isArray(disk[chatKey]) ? disk[chatKey] : [];
-    const diskById = /* @__PURE__ */ new Map();
-    const nextKnown = /* @__PURE__ */ new Set();
-    for (const rawItem of rawDiskList) {
-      const clean = serializeFailedEntry(rawItem);
-      if (!clean) continue;
-      diskById.set(clean.id, clean);
-      nextKnown.add(clean.id);
-    }
-    if (nextKnown.size > 0) knownDiskIdsByChat.set(chatKey, nextKnown);
-    else knownDiskIdsByChat.delete(chatKey);
-    const existing = pendingFailedByChat.get(chatKey) ?? [];
-    const next = [];
-    const keptIds = /* @__PURE__ */ new Set();
-    let chatChanged = false;
-    for (const localEntry of existing) {
-      const id = localEntry?.id;
-      if (!id) continue;
-      const op = ops?.get(id);
-      if (op?.kind === "delete") {
-        chatChanged = true;
-        continue;
-      }
-      const diskItem = diskById.get(id);
-      if (diskItem) {
-        keptIds.add(id);
-        if (Array.isArray(localEntry.items) && localEntry.items.length > 0) {
-          const mergedReqId = nonEmptyId(diskItem.requestId ?? localEntry.requestId);
-          const mergedPhase = diskItem.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || localEntry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? DELIVERY_PHASE.DELIVERED_UNKNOWN : diskItem.phase;
-          const mergedRequest = localEntry.request ? {
-            ...localEntry.request,
-            ...mergedReqId ? { requestId: mergedReqId } : {},
-            ...mergedPhase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? { phase: DELIVERY_PHASE.DELIVERED_UNKNOWN } : {}
-          } : mergedReqId ? { requestId: mergedReqId, ...mergedPhase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? { phase: DELIVERY_PHASE.DELIVERED_UNKNOWN } : {} } : void 0;
-          const updated = {
-            ...localEntry,
-            ...mergedReqId ? { requestId: mergedReqId } : {},
-            ...mergedRequest ? { request: mergedRequest } : {},
-            error: diskItem.error ?? localEntry.error,
-            code: diskItem.code,
-            phase: mergedPhase,
-            transport: diskItem.transport
-          };
-          if (updated.error !== localEntry.error || updated.phase !== localEntry.phase || updated.requestId !== localEntry.requestId) {
-            chatChanged = true;
-          }
-          next.push(updated);
-        } else {
-          const hydrated = hydrateFailedEntry(diskItem);
-          if (hydrated) {
-            if (JSON.stringify(serializeFailedEntry(localEntry)) !== JSON.stringify(diskItem)) chatChanged = true;
-            next.push(hydrated);
-          }
-        }
-      } else if (prevKnown.has(id) && op?.kind !== "create") {
-        chatChanged = true;
-        unpersistedFailedIds.delete(id);
-        if (op?.kind === "update") {
-          ops.delete(id);
-          if (ops.size === 0) pendingOpsByChat.delete(chatKey);
-        }
-        releaseRemovedEntryUrls(localEntry);
-      } else {
-        keptIds.add(id);
-        next.push(localEntry);
-      }
-    }
-    for (const [id, diskItem] of diskById.entries()) {
-      if (keptIds.has(id)) continue;
-      if (ops?.get(id)?.kind === "delete") continue;
-      const hydrated = hydrateFailedEntry(diskItem);
-      if (hydrated) {
-        keptIds.add(id);
-        next.push(hydrated);
-        chatChanged = true;
-      }
-    }
-    if (next.length > 0) pendingFailedByChat.set(chatKey, next);
-    else if (pendingFailedByChat.has(chatKey)) pendingFailedByChat.delete(chatKey);
-    if (chatChanged) changedChats.push(chatKey);
-  }
-  if (notify2) {
-    for (const chatKey of changedChats) notifyFailedSends(chatKey);
-  }
-}
-function hydrateFailedSends(storage = globalThis.localStorage, { notify: notify2 = false } = {}) {
-  if (!storage || typeof storage !== "object" || typeof storage.getItem !== "function") return;
-  if (storage === globalThis.localStorage) watchFailedSendsStorage();
-  const { ok, raw, disk } = readAllDiskRecords(storage);
-  if (!ok) return;
-  const fingerprint = JSON.stringify(disk);
-  const cached = storageSnapshotCache.has(storage) ? storageSnapshotCache.get(storage) : void 0;
-  if (cached !== void 0 && cached === `${raw ?? ""}\0${fingerprint}`) return;
-  storageSnapshotCache.set(storage, `${raw ?? ""}\0${fingerprint}`);
-  mergeDiskSnapshotIntoMemory(disk, { notify: notify2 });
-}
-function commitFailedSendOps(chatKeys = null, storage = globalThis.localStorage) {
-  const targetKeys = chatKeys === null ? Array.from(pendingOpsByChat.keys()) : Array.from(new Set(Array.isArray(chatKeys) ? chatKeys : [chatKeys])).filter((key) => pendingOpsByChat.has(key));
-  if (targetKeys.length === 0) return true;
-  const failCommit = (rollback) => {
-    rollback?.();
-    for (const key of targetKeys) {
-      for (const [id, op] of pendingOpsByChat.get(key) ?? []) {
-        if (op.kind === "create") unpersistedFailedIds.add(id);
-      }
-    }
-    return false;
-  };
-  if (!storage || typeof storage !== "object") return failCommit();
-  const writtenIds = /* @__PURE__ */ new Set();
-  const deletedIds = /* @__PURE__ */ new Set();
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const snap = readAllDiskRecords(storage);
-    const verify = snap.ok ? readRawFailedSends(storage) : snap;
-    if (!verify.ok) return failCommit();
-    if (verify.raw !== snap.raw) continue;
-    const disk = Object.fromEntries(Object.entries(snap.disk).map(([k, list]) => [k, list.slice()]));
-    let diskChanged = false;
-    const recordDeletes = [];
-    const recordWrites = [];
-    const createdRecIds = [];
-    const droppedStaleUpdates = [];
-    for (const key of targetKeys) {
-      const ops = pendingOpsByChat.get(key);
-      if (!ops || ops.size === 0) continue;
-      const nextList = disk[key] ?? [];
-      for (const [id, op] of ops.entries()) {
-        const at3 = nextList.findIndex((item) => item.id === id);
-        if (op.kind === "delete") {
-          deletedIds.add(id);
-          recordDeletes.push(id);
-          if (at3 >= 0) {
-            nextList.splice(at3, 1);
-            diskChanged = true;
-          }
-        } else if (op.entry && (op.kind === "create" || op.kind === "update")) {
-          if (isRecordDeleted(storage, id)) {
-            droppedStaleUpdates.push({ chatKey: key, id });
-            continue;
-          }
-          if (op.kind === "update") {
-            const perRec = readPerRecordEntry(storage, id);
-            if (at3 < 0 && !(perRec.ok && perRec.record !== null)) {
-              droppedStaleUpdates.push({ chatKey: key, id });
-              continue;
-            }
-          } else if (at3 < 0) {
-            createdRecIds.push(id);
-          }
-          writtenIds.add(id);
-          recordWrites.push({ chatKey: key, id, kind: op.kind, entry: op.entry });
-          if (at3 >= 0) nextList[at3] = op.entry;
-          else nextList.push(op.entry);
-          diskChanged = true;
-        }
-      }
-      if (nextList.length > 0) disk[key] = nextList;
-      else if (Object.prototype.hasOwnProperty.call(disk, key)) {
-        delete disk[key];
-        diskChanged = true;
-      }
-    }
-    const rollbackCreatedRecs = () => {
-      for (const id of createdRecIds) tryRemoveKey(storage, recKey(id));
-    };
-    try {
-      for (const id of recordDeletes) {
-        let tombstoned = false;
-        try {
-          if (typeof storage.setItem === "function") {
-            storage.setItem(delKey2(id), "1");
-            tombstoned = true;
-          }
-        } catch {
-        }
-        storage.removeItem?.(recKey(id));
-        if (!tombstoned && typeof storage.setItem === "function") storage.setItem(delKey2(id), "1");
-      }
-      if (recordWrites.length > 0 && typeof storage.setItem !== "function") return failCommit();
-      for (const rec of recordWrites) {
-        if (isRecordDeleted(storage, rec.id)) {
-          droppedStaleUpdates.push({ chatKey: rec.chatKey, id: rec.id });
-          continue;
-        }
-        storage.setItem(recKey(rec.id), JSON.stringify({ chatKey: rec.chatKey, entry: rec.entry }));
-        if (rec.kind === "update" && isRecordDeleted(storage, rec.id)) {
-          tryRemoveKey(storage, recKey(rec.id));
-          droppedStaleUpdates.push({ chatKey: rec.chatKey, id: rec.id });
-          continue;
-        }
-        try {
-          storage.setItem(FAILED_LAST_KEY, rec.id);
-        } catch {
-        }
-      }
-    } catch {
-      return failCommit(rollbackCreatedRecs);
-    }
-    for (const chatKey of Object.keys(disk)) {
-      const kept = disk[chatKey].filter((item) => !isRecordDeleted(storage, item.id));
-      if (kept.length !== disk[chatKey].length) diskChanged = true;
-      if (kept.length > 0) disk[chatKey] = kept;
-      else delete disk[chatKey];
-    }
-    if (!diskChanged && recordDeletes.length > 0 && snap.raw !== null) {
-      if (Object.keys(disk).length === 0 ? snap.raw !== "{}" : JSON.stringify(disk) !== snap.raw) {
-        diskChanged = true;
-      }
-    }
-    let nextRaw = snap.raw;
-    if (diskChanged) {
-      try {
-        if (Object.keys(disk).length === 0) {
-          if (typeof storage.removeItem === "function") {
-            storage.removeItem(STORAGE.failedSends);
-            nextRaw = null;
-          } else if (typeof storage.setItem === "function") {
-            storage.setItem(STORAGE.failedSends, "{}");
-            nextRaw = "{}";
-          } else return failCommit(rollbackCreatedRecs);
-        } else {
-          if (typeof storage.setItem !== "function") return failCommit(rollbackCreatedRecs);
-          nextRaw = JSON.stringify(disk);
-          storage.setItem(STORAGE.failedSends, nextRaw);
-        }
-      } catch {
-        return failCommit(rollbackCreatedRecs);
-      }
-      try {
-        const lastAfter = storage.getItem(FAILED_LAST_KEY);
-        if (typeof lastAfter === "string" && lastAfter !== "" && !writtenIds.has(lastAfter) && !deletedIds.has(lastAfter) && !isRecordDeleted(storage, lastAfter)) {
-          const rec = readPerRecordEntry(storage, lastAfter);
-          if (rec.ok && rec.record && !(disk[rec.record.chatKey] ?? []).some((item) => item.id === rec.record.entry.id)) {
-            disk[rec.record.chatKey] = [...disk[rec.record.chatKey] ?? [], rec.record.entry];
-            nextRaw = JSON.stringify(disk);
-            storage.setItem?.(STORAGE.failedSends, nextRaw);
-          }
-        }
-      } catch {
-      }
-    }
-    for (const stale of droppedStaleUpdates) {
-      const list = pendingFailedByChat.get(stale.chatKey) ?? [];
-      const kept = list.filter((item) => item?.id !== stale.id);
-      if (kept.length > 0) pendingFailedByChat.set(stale.chatKey, kept);
-      else pendingFailedByChat.delete(stale.chatKey);
-      const removed = list.find((item) => item?.id === stale.id);
-      if (removed) releaseRemovedEntryUrls(removed);
-    }
-    storageSnapshotCache.set(storage, `${nextRaw ?? ""}\0${JSON.stringify(disk)}`);
-    for (const key of targetKeys) {
-      for (const id of pendingOpsByChat.get(key)?.keys() ?? []) unpersistedFailedIds.delete(id);
-      pendingOpsByChat.delete(key);
-    }
-    mergeDiskSnapshotIntoMemory(disk, { notify: false });
-    return true;
-  }
-  return failCommit();
-}
-function persistFailedSends(chatKeys = null, storage = globalThis.localStorage) {
-  return commitFailedSendOps(chatKeys, storage);
-}
-function upsertFailedSend(chatKey, entry, { storage = globalThis.localStorage, create } = {}) {
-  hydrateFailedSends(storage);
-  if (!chatKey || !entry?.id) return true;
-  const current2 = pendingFailedByChat.get(chatKey) ?? [];
-  const at3 = current2.findIndex((item) => item?.id === entry.id);
-  const next = at3 >= 0 ? current2.map((item, idx) => idx === at3 ? entry : item) : [...current2, entry];
-  pendingFailedByChat.set(chatKey, next);
-  const serialized = serializeFailedEntry(entry);
-  if (!serialized) return true;
-  const existingOp = pendingOpsByChat.get(chatKey)?.get(entry.id);
-  const isCreate = existingOp?.kind === "create" ? true : typeof create === "boolean" ? create : !knownDiskIdsByChat.get(chatKey)?.has(entry.id);
-  recordPendingOp(chatKey, entry.id, { kind: isCreate ? "create" : "update", entry: serialized });
-  return commitFailedSendOps([chatKey], storage);
-}
-function deleteFailedSend(chatKey, entryId, { storage = globalThis.localStorage } = {}) {
-  hydrateFailedSends(storage);
-  if (!chatKey || !entryId) return true;
-  const current2 = pendingFailedByChat.get(chatKey) ?? [];
-  const next = current2.filter((item) => item?.id !== entryId);
-  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
-  else pendingFailedByChat.delete(chatKey);
-  unpersistedFailedIds.delete(entryId);
-  recordPendingOp(chatKey, entryId, { kind: "delete" });
-  return commitFailedSendOps([chatKey], storage);
-}
-function retireFailedSendsByRequestId(chatKey, requestId, { storage = globalThis.localStorage } = {}) {
-  const reqId = nonEmptyId(requestId);
-  if (!chatKey || reqId === "") return false;
-  hydrateFailedSends(storage);
-  const list = pendingFailedByChat.get(chatKey);
-  if (!Array.isArray(list) || list.length === 0) return false;
-  const removed = [];
-  const next = [];
-  for (const entry of list) {
-    if (nonEmptyId(entry?.requestId ?? entry?.request?.requestId) === reqId) removed.push(entry);
-    else next.push(entry);
-  }
-  if (removed.length === 0) return false;
-  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
-  else pendingFailedByChat.delete(chatKey);
-  for (const entry of removed) {
-    if (entry?.id) {
-      unpersistedFailedIds.delete(entry.id);
-      recordPendingOp(chatKey, entry.id, { kind: "delete" });
-    }
-    releaseRemovedEntryUrls(entry);
-  }
-  commitFailedSendOps([chatKey], storage);
-  notifyFailedSends(chatKey);
-  return true;
-}
-function getFailedSends(chatKey, storage = globalThis.localStorage) {
-  hydrateFailedSends(storage);
-  if (!chatKey) return [];
-  return (pendingFailedByChat.get(chatKey) ?? []).slice();
-}
-function setFailedSendsForChat(chatKey, list, { storage = globalThis.localStorage } = {}) {
-  hydrateFailedSends(storage);
-  if (!chatKey) return true;
-  const prev = pendingFailedByChat.get(chatKey) ?? [];
-  const next = Array.isArray(list) ? list.slice() : [];
-  const prevById = new Map(prev.filter((item) => item?.id).map((item) => [item.id, item]));
-  const nextById = new Map(next.filter((item) => item?.id).map((item) => [item.id, item]));
-  for (const [id] of prevById) {
-    if (!nextById.has(id)) {
-      unpersistedFailedIds.delete(id);
-      recordPendingOp(chatKey, id, { kind: "delete" });
-    }
-  }
-  for (const [id, entry] of nextById) {
-    const serialized = serializeFailedEntry(entry);
-    if (!serialized) continue;
-    const prevEntry = prevById.get(id);
-    const prevSerialized = prevEntry ? serializeFailedEntry(prevEntry) : null;
-    if (!prevEntry || JSON.stringify(prevSerialized) !== JSON.stringify(serialized)) {
-      const existingOp = pendingOpsByChat.get(chatKey)?.get(id);
-      const isCreate = existingOp?.kind === "create" || !prevEntry && !knownDiskIdsByChat.get(chatKey)?.has(id);
-      recordPendingOp(chatKey, id, { kind: isCreate ? "create" : "update", entry: serialized });
-    }
-  }
-  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
-  else pendingFailedByChat.delete(chatKey);
-  return commitFailedSendOps([chatKey], storage);
-}
-function flushFailedSends(storage = globalThis.localStorage) {
-  if (pendingOpsByChat.size === 0) return true;
-  return commitFailedSendOps(null, storage);
-}
-function registerDraftConfirmReconciler(reconciler) {
-  if (typeof reconciler !== "function") return () => {
-  };
-  draftConfirmReconcilers.add(reconciler);
-  return () => {
-    draftConfirmReconcilers.delete(reconciler);
-  };
-}
-function subscribeFailedSends(listener) {
-  if (typeof listener !== "function") return () => {
-  };
-  failedSendListeners.add(listener);
-  return () => {
-    failedSendListeners.delete(listener);
-  };
-}
-function notifyFailedSends(chatKey = null) {
-  for (const listener of Array.from(failedSendListeners)) {
-    try {
-      listener(chatKey);
-    } catch {
-    }
-  }
-}
-function isFailedSendRetrying(entryOrId) {
-  if (typeof entryOrId === "string") return retryingFailedIds.has(entryOrId);
-  if (!entryOrId || typeof entryOrId !== "object") return false;
-  if (entryOrId.id && retryingFailedIds.has(entryOrId.id)) return true;
-  const reqId = nonEmptyId(entryOrId.requestId);
-  return reqId !== "" && retryingRequestIds.has(reqId);
-}
-function beginFailedSendRetry(chatKey, entry) {
-  if (!entry?.id || isFailedSendRetrying(entry)) return false;
-  retryingFailedIds.add(entry.id);
-  const reqId = nonEmptyId(entry.requestId);
-  if (reqId !== "") retryingRequestIds.add(reqId);
-  notifyFailedSends(chatKey ?? null);
-  return true;
-}
-function endFailedSendRetry(chatKey, entry) {
-  if (!entry?.id) return;
-  let changed = retryingFailedIds.delete(entry.id);
-  const reqId = nonEmptyId(entry.requestId);
-  if (reqId !== "" && retryingRequestIds.delete(reqId)) changed = true;
-  if (changed) notifyFailedSends(chatKey ?? null);
-}
-function recordConfirmedSend(chatKey, requestId) {
-  const reqId = nonEmptyId(requestId);
-  if (!chatKey || reqId === "") return;
-  let confirmed = confirmedSendsByChat.get(chatKey);
-  if (!confirmed) {
-    confirmed = /* @__PURE__ */ new Set();
-    confirmedSendsByChat.set(chatKey, confirmed);
-  }
-  if (confirmed.has(reqId)) confirmed.delete(reqId);
-  confirmed.add(reqId);
-  while (confirmed.size > MAX_CONFIRMED_PER_CHAT) {
-    const oldest = confirmed.values().next().value;
-    if (oldest === void 0) break;
-    confirmed.delete(oldest);
-  }
-  const active = inFlightSendsByChat.get(chatKey)?.get(reqId);
-  if (active) active.confirmed = true;
-}
-function isSendConfirmed(chatKey, requestId) {
-  const reqId = nonEmptyId(requestId);
-  if (!chatKey || reqId === "") return false;
-  if (confirmedSendsByChat.get(chatKey)?.has(reqId)) return true;
-  return inFlightSendsByChat.get(chatKey)?.get(reqId)?.confirmed === true;
-}
-function trackInFlightSend(chatKey, { requestId, text = "", items = [], time = Date.now(), failedEntryId = null } = {}) {
-  const reqId = nonEmptyId(requestId);
-  if (!chatKey || reqId === "") return;
-  let map = inFlightSendsByChat.get(chatKey);
-  if (!map) {
-    map = /* @__PURE__ */ new Map();
-    inFlightSendsByChat.set(chatKey, map);
-  }
-  map.set(reqId, {
-    requestId: reqId,
-    text: typeof text === "string" ? text : "",
-    items: Array.isArray(items) ? items : [],
-    time: Number.isFinite(time) ? time : Date.now(),
-    failedEntryId: failedEntryId ?? null,
-    confirmed: isSendConfirmed(chatKey, reqId)
-  });
-}
-function finishInFlightSend(chatKey, requestId, { succeeded = false, confirmedRequestId = null, unconfirm = false } = {}) {
-  const reqId = nonEmptyId(requestId);
-  const altId = nonEmptyId(confirmedRequestId);
-  if (!chatKey || reqId === "") return { confirmed: false };
-  const map = inFlightSendsByChat.get(chatKey);
-  const record = map?.get(reqId);
-  if (map) {
-    map.delete(reqId);
-    if (map.size === 0) inFlightSendsByChat.delete(chatKey);
-  }
-  if (unconfirm) {
-    const confirmedSet = confirmedSendsByChat.get(chatKey);
-    if (confirmedSet) {
-      confirmedSet.delete(reqId);
-      if (altId !== "") confirmedSet.delete(altId);
-      if (confirmedSet.size === 0) confirmedSendsByChat.delete(chatKey);
-    }
-    return { confirmed: false };
-  }
-  if (succeeded) {
-    recordConfirmedSend(chatKey, reqId);
-    return { confirmed: true };
-  }
-  const confirmed = Boolean(
-    record?.confirmed === true || isSendConfirmed(chatKey, reqId) || altId !== "" && isSendConfirmed(chatKey, altId)
-  );
-  return { confirmed };
-}
-function hasPendingFailedAttachments() {
-  for (const list of pendingFailedByChat.values()) {
-    for (const entry of list ?? []) {
-      if (Array.isArray(entry?.items) && entry.items.length > 0) return true;
-    }
-  }
-  return false;
-}
-function hasUnpersistedFailedSends() {
-  if (unpersistedFailedIds.size === 0) return false;
-  for (const list of pendingFailedByChat.values()) {
-    for (const entry of list ?? []) {
-      if (entry?.id && unpersistedFailedIds.has(entry.id)) return true;
-    }
-  }
-  return false;
-}
-function hasPendingFailedDeletes() {
-  for (const ops of pendingOpsByChat.values()) {
-    for (const op of ops.values()) {
-      if (op?.kind === "delete") return true;
-    }
-  }
-  return false;
-}
-registerReloadGuard(() => ({
-  attachments: hasPendingFailedAttachments(),
-  unpersistedText: hasUnpersistedFailedSends() || hasPendingFailedDeletes()
-}));
-registerReloadFlush(() => {
-  flushFailedSends();
-});
-function revokeUrl(url) {
-  if (url && typeof URL?.revokeObjectURL === "function") URL.revokeObjectURL(url);
-}
-function trackFailedUrls(items, hold) {
-  for (const item of items ?? []) {
-    if (!item?.previewUrl) continue;
-    if (hold) heldFailedUrls.add(item.previewUrl);
-    else heldFailedUrls.delete(item.previewUrl);
-  }
-}
-function trackInFlightUrls(items, hold) {
-  for (const item of items ?? []) {
-    if (!item?.previewUrl) continue;
-    if (hold) inFlightUrls.add(item.previewUrl);
-    else inFlightUrls.delete(item.previewUrl);
-  }
-}
-function reconcileFailedSends(chatKey, freshUsers) {
-  if (!chatKey || !Array.isArray(freshUsers) || freshUsers.length === 0) return false;
-  hydrateFailedSends();
-  const list = pendingFailedByChat.get(chatKey);
-  const next = Array.isArray(list) ? list.slice() : [];
-  const removed = [];
-  const confirmedIds = /* @__PURE__ */ new Set();
-  const recoveredIds = /* @__PURE__ */ new Set();
-  for (const item of freshUsers) {
-    if (!item || typeof item !== "object") continue;
-    if (item.fromQueue === true || item.durable !== true) continue;
-    const itemRequestId = extractItemRequestId(item);
-    if (itemRequestId === "") continue;
-    const isRecovered = item.recovered === true;
-    confirmedIds.add(itemRequestId);
-    if (isRecovered) recoveredIds.add(itemRequestId);
-    recordConfirmedSend(chatKey, itemRequestId);
-    const at3 = next.findIndex((entry) => (entry?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || isRecovered && entry?.phase === DELIVERY_PHASE.NOT_DELIVERED) && nonEmptyId(entry.requestId) === itemRequestId);
-    if (at3 >= 0) removed.push(...next.splice(at3, 1));
-  }
-  let reconciledDraft = false;
-  if (confirmedIds.size > 0) {
-    for (const reconciler of Array.from(draftConfirmReconcilers)) {
-      try {
-        if (reconciler(chatKey, confirmedIds, { recoveredIds }) === true) reconciledDraft = true;
-      } catch {
-      }
-    }
-  }
-  if (removed.length === 0) return reconciledDraft;
-  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
-  else pendingFailedByChat.delete(chatKey);
-  for (const entry of removed) {
-    if (entry?.id) {
-      unpersistedFailedIds.delete(entry.id);
-      recordPendingOp(chatKey, entry.id, { kind: "delete" });
-    }
-    releaseRemovedEntryUrls(entry);
-  }
-  commitFailedSendOps([chatKey]);
-  notifyFailedSends(chatKey);
-  return true;
-}
-function pruneFailedSends(chatIds) {
-  hydrateFailedSends();
-  const removedKeys = [];
-  for (const chatId of chatIds ?? []) {
-    inFlightSendsByChat.delete(chatId);
-    confirmedSendsByChat.delete(chatId);
-    const list = pendingFailedByChat.get(chatId);
-    const knownIds = knownDiskIdsByChat.get(chatId);
-    if (!list && (!knownIds || knownIds.size === 0)) continue;
-    pendingFailedByChat.delete(chatId);
-    removedKeys.push(chatId);
-    const deletedIds = new Set(knownIds ?? []);
-    for (const entry of list ?? []) {
-      if (entry?.id) {
-        unpersistedFailedIds.delete(entry.id);
-        retryingFailedIds.delete(entry.id);
-        deletedIds.add(entry.id);
-      }
-      const reqId = nonEmptyId(entry?.requestId);
-      if (reqId !== "") retryingRequestIds.delete(reqId);
-      releaseRemovedEntryUrls(entry);
-    }
-    for (const id of deletedIds) recordPendingOp(chatId, id, { kind: "delete" });
-    notifyFailedSends(chatId);
-  }
-  if (removedKeys.length > 0) commitFailedSendOps(removedKeys);
-}
-function clearFailedSends() {
-  const knownIds = /* @__PURE__ */ new Set();
-  for (const list of pendingFailedByChat.values()) {
-    for (const entry of list) {
-      if (entry?.id) knownIds.add(entry.id);
-      for (const item of entry.items ?? []) {
-        if (item?.previewUrl) {
-          heldFailedUrls.delete(item.previewUrl);
-          revokeUrl(item.previewUrl);
-        }
-      }
-    }
-  }
-  for (const set of knownDiskIdsByChat.values()) {
-    for (const id of set) knownIds.add(id);
-  }
-  pendingFailedByChat.clear();
-  pendingOpsByChat.clear();
-  knownDiskIdsByChat.clear();
-  unpersistedFailedIds.clear();
-  heldFailedUrls.clear();
-  inFlightUrls.clear();
-  retryingFailedIds.clear();
-  retryingRequestIds.clear();
-  inFlightSendsByChat.clear();
-  confirmedSendsByChat.clear();
-  const storage = globalThis.localStorage;
-  if (storage && typeof storage === "object") {
-    try {
-      if (typeof storage.removeItem === "function") {
-        storage.removeItem(STORAGE.failedSends);
-        storage.removeItem(FAILED_LAST_KEY);
-        for (const id of knownIds) {
-          storage.removeItem(`${FAILED_REC_PREFIX}${id}`);
-          storage.removeItem(`${FAILED_DEL_PREFIX}${id}`);
-        }
-        if (typeof storage.length === "number" && typeof storage.key === "function") {
-          const toDelete = [];
-          for (let i = 0; i < storage.length; i += 1) {
-            const k = storage.key(i);
-            if (typeof k === "string" && (k.startsWith(FAILED_REC_PREFIX) || k.startsWith(FAILED_DEL_PREFIX))) toDelete.push(k);
-          }
-          for (const k of toDelete) storage.removeItem(k);
-        }
-      }
-    } catch {
-    }
-    storageSnapshotCache.set(storage, `\0{}`);
-  }
-  notifyFailedSends(null);
-}
-function createDraftFiles() {
-  const store = /* @__PURE__ */ new Map();
-  let seq = 0;
-  return {
-    draftFiles: (ids) => {
-      if (!Array.isArray(ids) || ids.length === 0) return [];
-      const out = [];
-      for (const id of ids) {
-        const entry = store.get(id);
-        if (entry) out.push({ kind: entry.kind, file: entry.file });
-      }
-      return out;
-    },
-    restoreDraftFiles: (sessionId, files) => {
-      if (!Array.isArray(files) || files.length === 0) return [];
-      const ids = [];
-      for (const item of files) {
-        if (!item || typeof item !== "object") continue;
-        const isWrapper = item.file && typeof item.file === "object";
-        const file = isWrapper ? item.file : item;
-        if (typeof file.name !== "string" && typeof file.size !== "number" && typeof file.type !== "string") continue;
-        const mime = typeof file.type === "string" ? file.type : "";
-        const kind = isWrapper && typeof item.kind === "string" ? item.kind : mime.startsWith("image/") ? "image" : "file";
-        const id = `draft-file-${++seq}`;
-        store.set(id, { sessionId: sessionId ?? null, kind, file });
-        ids.push(id);
-      }
-      return ids;
-    },
-    releaseDraftFiles: (ids) => {
-      if (!Array.isArray(ids)) return;
-      for (const id of ids) store.delete(id);
-    },
-    pruneBySessions: (keep) => {
-      for (const [fileId, entry] of store.entries()) {
-        if (entry?.sessionId && !keep(entry.sessionId)) store.delete(fileId);
-      }
-    }
-  };
-}
-function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.localStorage } = {}) {
-  if (!Array.isArray(gone) || gone.length === 0) return;
-  questionDrafts?.pruneChats(gone);
-  pruneDrafts(gone, storage);
-  pruneFailedSends(gone);
-}
-
-// src/client/team-core/feed.js
-init_text();
-var DEFAULT_RECONNECT_NOTICE_MS = 2e3;
-function createFeedController({
-  store,
-  sessionStore,
-  openFeed,
-  read,
-  onNoteLive,
-  isCovered = (snap) => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
-  reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS
-} = {}) {
-  const { roster, ui } = store;
-  const {
-    shown,
-    connection,
-    chat,
-    streamingReply,
-    lastFeedReplySeq,
-    lastGroupNoticeSeq,
-    editRow,
-    setStatus,
-    openTurnOf,
-    recordClosingReply,
-    advanceFeedMessageCursor,
-    maxCoveredSeqOf,
-    confirmUserMessage
-  } = sessionStore;
-  const onFeed = (event, data) => {
-    if (event === "hello" && data?.resumed !== true) {
-      for (const sessionId of streamingReply) onNoteLive?.(sessionId, "reply", null);
-      streamingReply.clear();
-      lastGroupNoticeSeq.clear();
-    }
-    if (event === "message" && data?.sessionId && data.item) {
-      const { sessionId, item } = data;
-      const text = item.kind === "bot" || item.kind === "user" ? item.text : "";
-      const hasSeq = Number.isInteger(item.seq);
-      const isReplay = Boolean(hasSeq && advanceFeedMessageCursor(sessionId, item.seq, item.block));
-      const coveredByFacts = Boolean(
-        text && hasSeq && !(Number.isInteger(item.turn) && item.turn >= 0) && item.seq <= maxCoveredSeqOf(sessionId)
-      );
-      if (item.kind === "user") {
-        confirmUserMessage(sessionId, item, { source: "feed" });
-      }
-      let countReply = false;
-      if (item.kind === "bot") {
-        const hasFiniteSeq = Number.isFinite(item.seq);
-        const prevSeq = hasFiniteSeq ? lastFeedReplySeq.get(sessionId) ?? -1 : -1;
-        const seqReplay = hasFiniteSeq && item.seq <= prevSeq;
-        if (hasFiniteSeq && !seqReplay) lastFeedReplySeq.set(sessionId, item.seq);
-        countReply = !seqReplay && !isReplay && !coveredByFacts && shown.getSnapshot() !== sessionId;
-      }
-      if (!isReplay && !coveredByFacts) {
-        if (item.kind === "bot") {
-          if (streamingReply.delete(sessionId)) onNoteLive?.(sessionId, "reply", null);
-          if (shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())) setStatus(sessionId, { completionUnread: true });
-        }
-        let effectiveTurn = null;
-        editRow(sessionId, (row) => {
-          const updatedAt = mergeActivityTime(row.updatedAt, item.time);
-          const replyPatch = countReply ? { replyCount: (row.replyCount ?? 0) + 1 } : typeof row.replyCount === "number" ? {} : { replyCount: 0 };
-          if (!text) return { ...row, updatedAt, ...replyPatch };
-          const resolvedTurn = Number.isInteger(item.turn) && item.turn >= 0 ? item.turn : openTurnOf(sessionId);
-          const next = appendTurnOutline(row, {
-            kind: item.kind,
-            text,
-            turn: resolvedTurn,
-            seq: hasSeq ? item.seq : null
-          });
-          const entry = next.outline.find((candidate) => candidate.turn === next.turn);
-          if (entry?._synthetic && hasSeq) entry[item.kind === "bot" ? "responseSeq" : "promptSeq"] = item.seq;
-          effectiveTurn = next.turn;
-          return {
-            ...row,
-            updatedAt,
-            ...replyPatch,
-            projectionValues: { ...row.projectionValues, turnOutline: next.outline }
-          };
-        });
-        if (item.kind === "bot" && text && Number.isInteger(effectiveTurn)) {
-          recordClosingReply(sessionId, effectiveTurn, text, hasSeq ? item.seq : null);
-        }
-      } else if (item.kind === "bot" && streamingReply.delete(sessionId)) {
-        onNoteLive?.(sessionId, "reply", null);
-      }
-    }
-    if (event === "notice" && data?.kind === "group" && data.roomId) {
-      const room2 = roster.getSnapshot().roomsById?.[data.roomId];
-      const roomSession = room2 ? currentPart(room2) : data.roomId;
-      const hasSeq = Number.isFinite(data.seq);
-      const prevSeq = hasSeq ? lastGroupNoticeSeq.get(roomSession) ?? -1 : -1;
-      const isReplay = hasSeq && data.seq <= prevSeq;
-      if (hasSeq && !isReplay) lastGroupNoticeSeq.set(roomSession, data.seq);
-      if (!isReplay && (shown.getSnapshot() !== roomSession || isCovered(ui.getSnapshot()))) setStatus(roomSession, { completionUnread: true });
-      if (data.text && !isReplay) {
-        editRow(roomSession, (row) => {
-          const next = appendTurnOutline(row, {
-            kind: "bot",
-            text: data.text,
-            turn: data.turn,
-            seq: Number.isInteger(data.seq) ? data.seq : null
-          });
-          if (typeof data.messageId === "string") next.outline.find((entry) => entry.turn === next.turn).messageId = data.messageId;
-          return {
-            ...row,
-            updatedAt: mergeActivityTime(row.updatedAt, data.time),
-            replyCount: (row.replyCount ?? 0) + 1,
-            projectionValues: { ...row.projectionValues, turnOutline: next.outline }
-          };
-        });
-      }
-    }
-    if (event === "stream" && data?.sessionId) {
-      const streaming = data.phase === void 0 && Boolean(data.text);
-      if (streaming) {
-        if (!streamingReply.has(data.sessionId)) {
-          streamingReply.add(data.sessionId);
-          onNoteLive?.(data.sessionId, "reply", { text: true });
-        }
-      } else if (streamingReply.delete(data.sessionId)) {
-        onNoteLive?.(data.sessionId, "reply", null);
-      }
-    }
-    if (event === "send-confirmed" && typeof data?.requestId === "string" && data.requestId.trim() !== "") {
-      const reqId = data.requestId.trim();
-      const keys = /* @__PURE__ */ new Set();
-      if (typeof data.chatId === "string" && data.chatId !== "") keys.add(data.chatId);
-      if (typeof data.sessionId === "string" && data.sessionId !== "") {
-        keys.add(data.sessionId);
-        const r = roster.getSnapshot();
-        const owner = r?.byId?.[data.sessionId]?.id ?? r?.roomsById?.[data.sessionId]?.id;
-        if (owner) keys.add(owner);
-      }
-      const receipt = [{
-        requestId: reqId,
-        durable: true,
-        ...data.recovered === true ? { recovered: true } : {}
-      }];
-      for (const key of keys) reconcileFailedSends(key, receipt);
-    }
-    chat.emit(event, data);
-  };
-  let activeRun = 0;
-  let activeStop = null;
-  let lostTimer;
-  let lostSince = 0;
-  let closeFeed = () => {
-  };
-  const clearLostTimer = () => {
-    if (lostTimer !== void 0) {
-      clearTimeout(lostTimer);
-      lostTimer = void 0;
-    }
-    lostSince = 0;
-  };
-  const clearLost = () => {
-    clearLostTimer();
-    if (connection.getSnapshot().status !== "connected") {
-      connection.set({ status: "connected", error: null, code: null });
-    }
-  };
-  const noteLost = (run2) => {
-    if (activeRun !== run2 || lostSince > 0 || connection.getSnapshot().status === "error") return;
-    lostSince = Date.now();
-    lostTimer = setTimeout(() => {
-      if (activeRun !== run2) return;
-      lostTimer = void 0;
-      if (lostSince > 0) {
-        connection.set({ status: "reconnecting", error: null, code: null });
-      }
-    }, reconnectNoticeMs);
-  };
-  const makeHandler = (run2) => (event, data) => {
-    if (activeRun !== run2) return;
-    if (event === "lost") {
-      noteLost(run2);
-      onFeed(event, data);
-      return;
-    }
-    if (event === "error" && data?.fatal === true) {
-      clearLostTimer();
-      connection.set({ status: "error", error: data?.message ?? null, code: data?.code ?? null });
-      onFeed(event, data);
-      return;
-    }
-    clearLost();
-    if (event === "revision") read?.();
-    else if (event === "live") {
-      if (typeof document === "undefined" || !document.hidden) read?.();
-    } else if (event === "hello" && data?.resumed !== true) {
-      if (typeof document === "undefined" || !document.hidden) read?.();
-    }
-    onFeed(event, data);
-  };
-  const connect = (run2) => {
-    closeFeed();
-    closeFeed = openFeed(makeHandler(run2));
-  };
-  const start = () => {
-    activeStop?.();
-    const run2 = ++activeRun;
-    clearLostTimer();
-    connect(run2);
-    const stop = () => {
-      if (activeRun !== run2) return;
-      activeRun += 1;
-      activeStop = null;
-      clearLostTimer();
-      closeFeed();
-      closeFeed = () => {
-      };
-    };
-    activeStop = stop;
-    return stop;
-  };
-  const restart = () => {
-    if (activeStop === null) return;
-    const run2 = activeRun;
-    clearLostTimer();
-    lostSince = Date.now();
-    connection.set({ status: "reconnecting", error: null, code: null });
-    connect(run2);
-  };
-  return { onFeed, start, restart };
-}
-
-// src/client/bot-browsers.js
-var readPageScriptPromise;
-var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
-  (mod) => mod.READ_PAGE_SCRIPT,
-  (err) => {
-    readPageScriptPromise = void 0;
-    throw err;
-  }
-);
-var STORE_KEY = STORAGE.browsers;
-var MAX_LIVE = 6;
-var READ_TIMEOUT_MS = 1e4;
-var PREVIEW_TIMEOUT_MS = 3e3;
-var RESIZE_LATER_MS = 200;
-var SEARCH_URL = "https://www.bing.com/search?q=";
-var PREVIEW_SCRIPT = `(() => {
-  const meta = key => document.querySelector('meta[name="' + key + '"],meta[property="' + key + '"]')?.content ?? ''
-  const paragraph = [...document.querySelectorAll('main p, article p, p')].map(node => node.innerText ?? '').find(text => text.trim().length > 40) ?? ''
-  const text = meta('description') || meta('og:description') || paragraph || document.body?.innerText || ''
-  return text.replace(/\\s+/g, ' ').trim().slice(0, 200)
-})()`;
-var EMPTY = {
-  url: "",
-  title: "",
-  favicon: null,
-  loading: false,
-  canGoBack: false,
-  canGoForward: false,
-  error: null,
-  live: false,
-  excerpt: "",
-  consoleErrors: [],
-  previewViewport: "fit",
-  previewAppearance: "system",
-  previewZoom: 100,
-  previewBarOverride: null
-};
-var MAX_CONSOLE_ERRORS = 20;
-var CLASSIC_BROWSER_OWNER = "classic";
-var normalizeGuestUrl = (url) => !url || url === "about:blank" || String(url).startsWith("about:blank#") ? "" : String(url);
-var sanitizeErrorSource = (rawSource) => {
-  if (typeof rawSource !== "string") return "";
-  const trimmed2 = rawSource.trim();
-  if (trimmed2 === "") return "";
-  if (/^https?:\/\//i.test(trimmed2)) {
-    try {
-      const parsed = new URL(trimmed2);
-      return parsed.protocol === "http:" || parsed.protocol === "https:" ? `${parsed.origin}${parsed.pathname}` : "";
-    } catch {
-      return "";
-    }
-  }
-  return trimmed2.split(/[?#]/)[0];
-};
-var normalizeViewChange = (change) => {
-  if (!change || typeof change !== "object") return change;
-  const next = { ...change };
-  if ("url" in next) next.url = normalizeGuestUrl(next.url);
-  if (typeof next.previewZoom === "number" && Number.isFinite(next.previewZoom)) {
-    next.previewZoom = next.previewZoom <= 10 ? Math.round(next.previewZoom * 100) : Math.round(next.previewZoom);
-  }
-  return next;
-};
-function createAppViewProxy(bridge3, botId, tabId) {
-  const listeners6 = /* @__PURE__ */ new Map();
-  const state = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
-  let readyOnce = false;
-  const fire = (name, event = {}) => {
-    for (const listener of listeners6.get(name) ?? []) listener({ type: name, ...event });
-  };
-  return {
-    isAppViewProxy: true,
-    style: {},
-    dataset: {},
-    addEventListener(name, listener, options = {}) {
-      listeners6.set(name, [...listeners6.get(name) ?? [], listener]);
-      options.signal?.addEventListener("abort", () => this.removeEventListener(name, listener), { once: true });
-    },
-    removeEventListener(name, listener) {
-      listeners6.set(name, (listeners6.get(name) ?? []).filter((item) => item !== listener));
-    },
-    setAttribute() {
-    },
-    remove() {
-      void bridge3.views.place(tabId, null, false);
-    },
-    getURL() {
-      return state.url;
-    },
-    getTitle() {
-      return state.title;
-    },
-    isLoading() {
-      return state.loading;
-    },
-    canGoBack() {
-      return state.canGoBack;
-    },
-    canGoForward() {
-      return state.canGoForward;
-    },
-    loadURL(url) {
-      return bridge3.views.navigate(botId, tabId, url);
-    },
-    executeJavaScript(script) {
-      return bridge3.views.read(botId, tabId, script);
-    },
-    setPreview(options) {
-      return bridge3.views.preview?.(botId, tabId, options);
-    },
-    goBack() {
-      return bridge3.views.command(botId, tabId, "back");
-    },
-    goForward() {
-      return bridge3.views.command(botId, tabId, "forward");
-    },
-    reload() {
-      return bridge3.views.command(botId, tabId, "reload");
-    },
-    stop() {
-      return bridge3.views.command(botId, tabId, "stop");
-    },
-    focus() {
-      return bridge3.views.focus(botId, tabId);
-    },
-    update(next, { silent = false } = {}) {
-      const wasLoading = state.loading;
-      const prevUrl = state.url;
-      const prevTitle = state.title;
-      Object.assign(state, next);
-      if (silent) {
-        if (!state.loading && state.live !== false) readyOnce = true;
-        return;
-      }
-      if (!state.loading && !readyOnce) {
-        readyOnce = true;
-        fire("dom-ready");
-        return;
-      }
-      if (wasLoading && !state.loading) {
-        fire("did-stop-loading");
-        return;
-      }
-      if (state.url !== prevUrl) fire("did-navigate");
-      else if (state.title !== prevTitle) fire("page-title-updated");
-    }
-  };
-}
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
-var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
-function browserAddress(input) {
-  const text = String(input ?? "").trim();
-  if (text === "") return null;
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
-  const host = text.split(/[/?#]/)[0];
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
-  return `${SEARCH_URL}${encodeURIComponent(text)}`;
-}
-function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
-  const views = /* @__PURE__ */ new Map();
-  const owner = /* @__PURE__ */ new Map();
-  const previewing = /* @__PURE__ */ new Set();
-  const tabs = createSource2({});
-  const pages = createSource2({});
-  const holds = createSource2({});
-  const store = sharedMap(STORE_KEY, storage);
-  let saved = store.read();
-  const seen = /* @__PURE__ */ new Set();
-  let layer;
-  let shown = null;
-  let rect = null;
-  let visible = false;
-  let resizeLater = 0;
-  let disposed = false;
-  let serial2 = 0;
-  const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
-  const appViewEvents = bridge3.views?.subscribe?.((change) => {
-    const { botId, tabId } = change ?? {};
-    if (!botId || !tabId) return;
-    if (change.type === "closed") {
-      const entry2 = views.get(tabId);
-      entry2?.stop();
-      views.delete(tabId);
-      owner.delete(tabId);
-      const hadLiveStrip = tabs.getSnapshot()[botId] !== void 0;
-      tabs.set((snapshot) => {
-        const current2 = snapshot[botId];
-        if (!current2) return snapshot;
-        const ids = current2.ids.filter((id) => id !== tabId);
-        if (ids.length === 0) {
-          const next = { ...snapshot };
-          delete next[botId];
-          return next;
-        }
-        return { ...snapshot, [botId]: { ids, active: current2.active === tabId ? ids.at(-1) : current2.active } };
-      });
-      pages.set((snapshot) => {
-        const { [tabId]: _, ...rest } = snapshot;
-        return rest;
-      });
-      if (hadLiveStrip) {
-        persist(botId);
-      } else if (saved[botId]?.tabs?.some((item) => item.id === tabId)) {
-        const strip = saved[botId];
-        const at3 = strip.tabs.findIndex((item) => item.id === tabId);
-        const rest = strip.tabs.filter((item) => item.id !== tabId);
-        save(botId, rest.length === 0 ? void 0 : {
-          ...strip,
-          tabs: rest,
-          active: strip.active === tabId ? rest[Math.min(at3, rest.length - 1)]?.id ?? null : strip.active
-        });
-      }
-      return;
-    }
-    if (!owner.has(tabId)) owner.set(tabId, botId);
-    if (change.type === "created") {
-      ensureTabs(botId);
-      tabs.set((snapshot) => {
-        const own = snapshot[botId] ?? { ids: [], active: null };
-        if (own.ids.includes(tabId)) return snapshot;
-        return { ...snapshot, [botId]: { ids: [...own.ids, tabId], active: tabId } };
-      });
-      publish2(tabId, { url: normalizeGuestUrl(change.url), title: change.title ?? "", live: true });
-      persist(botId);
-      void open(tabId);
-    }
-    const cleanChange = normalizeViewChange(change);
-    const entry = views.get(tabId);
-    if (entry?.appView) {
-      const wasLoading = entry.element.isLoading();
-      const prevUrl = entry.element.getURL();
-      entry.botAttached = cleanChange.botAttached === true;
-      entry.ready = cleanChange.live !== false && cleanChange.loading !== true;
-      entry.element.update(cleanChange, { silent: true });
-      if (entry.ready) {
-        observe(entry, cleanChange);
-        const nextUrl = entry.element.getURL();
-        if (wasLoading || nextUrl !== prevUrl) {
-          void preview(tabId);
-        }
-      } else {
-        publish2(tabId, cleanChange);
-      }
-      return;
-    }
-    publish2(tabId, cleanChange);
-  });
-  const savedTab = (botId, tabId) => saved[botId]?.tabs?.find((entry) => entry.id === tabId);
-  const publish2 = (tabId, patch) => pages.set((state) => {
-    const botId = owner.get(tabId);
-    return { ...state, [tabId]: { ...EMPTY, ...savedTab(botId, tabId), ...state[tabId], ...patch } };
-  });
-  const save = (botId, entry) => {
-    saved = store.update((stored) => setEntry(stored, botId, entry), saved);
-  };
-  const persist = (botId) => {
-    const state = tabs.getSnapshot()[botId];
-    const snapshot = pages.getSnapshot();
-    const next = state && {
-      tabs: state.ids.map((id) => ({ id, url: snapshot[id]?.url ?? "", title: snapshot[id]?.title ?? "" })),
-      active: state.active
-    };
-    if (JSON.stringify(saved[botId] ?? null) === JSON.stringify(next ?? null)) return;
-    save(botId, next);
-  };
-  const ensureTabs = (botId) => {
-    if (tabs.getSnapshot()[botId] !== void 0) return;
-    const entries3 = saved[botId]?.tabs ?? [];
-    const ids = entries3.map((entry) => entry.id);
-    const active = ids.includes(saved[botId]?.active) ? saved[botId].active : ids.at(-1) ?? null;
-    for (const entry of entries3) owner.set(entry.id, botId);
-    tabs.set((state) => ({ ...state, [botId]: { ids, active } }));
-    for (const entry of entries3) publish2(entry.id, { url: entry.url ?? "", title: entry.title ?? "", live: false });
-  };
-  const ensureLayer = () => {
-    if (layer?.isConnected) return layer;
-    layer = doc.createElement("div");
-    layer.className = "bt-browser-layer";
-    Object.assign(layer.style, {
-      position: "fixed",
-      top: "0",
-      left: "0",
-      width: "0",
-      height: "0",
-      zIndex: "41",
-      pointerEvents: "none",
-      webkitAppRegion: "initial"
-    });
-    doc.body.append(layer);
-    return layer;
-  };
-  const place = (entry) => {
-    const box = rect ?? { left: 0, top: 0, width: 800, height: 600 };
-    const onScreen = shown === entry.tabId && visible && Boolean(rect);
-    if (entry.appView) {
-      void bridge3.views.place(entry.tabId, box, onScreen);
-      return;
-    }
-    Object.assign(entry.element.style, {
-      left: `${box.left}px`,
-      top: `${box.top}px`,
-      width: `${box.width}px`,
-      height: `${box.height}px`,
-      visibility: onScreen ? "visible" : "hidden",
-      pointerEvents: onScreen ? "auto" : "none"
-    });
-  };
-  async function preview(tabId) {
-    const entry = views.get(tabId);
-    const url = entry?.element.getURL() ?? "";
-    if (entry === void 0 || !entry.ready || !/^https?:/i.test(url) || previewing.has(tabId)) return false;
-    previewing.add(tabId);
-    let timer3;
-    const timeout = new Promise((resolve2) => {
-      timer3 = setTimeout(() => resolve2(""), PREVIEW_TIMEOUT_MS);
-    });
-    try {
-      const excerpt = await Promise.race([entry.element.executeJavaScript(PREVIEW_SCRIPT), timeout]);
-      if (typeof excerpt !== "string" || excerpt === "" || views.get(tabId) !== entry) return false;
-      entry.previewedUrl = url;
-      publish2(tabId, { excerpt });
-      return true;
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer3);
-      previewing.delete(tabId);
-    }
-  }
-  const consumePending = (entry) => {
-    if (!entry.ready || !entry.pending) return;
-    if (views.get(entry.tabId) !== entry) {
-      entry.pending = void 0;
-      return;
-    }
-    const url = entry.pending;
-    entry.pending = void 0;
-    void entry.element.loadURL(url).catch(() => {
-    });
-  };
-  const observe = (entry, extra) => {
-    const { element } = entry;
-    if (!entry.ready) return;
-    const rawUrl = element.getURL();
-    if (rawUrl === "about:blank" || rawUrl.startsWith("about:blank#")) return;
-    const url = normalizeGuestUrl(rawUrl);
-    if (entry.fresh) {
-      element.clearHistory();
-      entry.fresh = false;
-    }
-    const title = element.getTitle();
-    const safeExtra = extra && "url" in extra ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra;
-    publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true });
-    persist(entry.botId);
-  };
-  async function create(tabId) {
-    const botId = owner.get(tabId);
-    const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
-    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
-    const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
-    if (disposed) {
-      if (reservation) await bridge3.release(reservation.lease).catch(() => {
-      });
-      else await bridge3.views.close(botId, tabId).catch(() => {
-      });
-      return void 0;
-    }
-    if (guest.appView) await bridge3.views.create(botId, tabId, pending ?? "");
-    const element = guest.element;
-    element.dataset.sidebarBrowserFrame = "webview";
-    Object.assign(element.style, { position: "fixed", display: "flex", border: "0", pointerEvents: "auto", background: "#fff" });
-    element.dataset.btBrowser = tabId;
-    if (!guest.appView) {
-      element.setAttribute("name", reservation.lease);
-      element.setAttribute("partition", reservation.partition);
-      element.setAttribute("allowpopups", "");
-      element.setAttribute("src", `about:blank#${reservation.lease}`);
-    }
-    const entry = { botId, tabId, element, lease: reservation?.lease, appView: guest.appView, botAttached: false, ready: false, fresh: !guest.appView, pending: guest.appView ? void 0 : pending, usedAt: Date.now() };
-    const lifetime = new AbortController();
-    entry.stop = () => lifetime.abort();
-    const { signal } = lifetime;
-    if (!guest.appView) {
-      const unsubscribe = bridge3.onOpenRequested(reservation.lease, (url) => void openTab(botId, url));
-      signal.addEventListener("abort", unsubscribe, { once: true });
-    }
-    element.addEventListener("dom-ready", () => {
-      entry.ready = true;
-      observe(entry);
-      consumePending(entry);
-    }, { signal });
-    for (const name of ["did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading", "page-title-updated"]) {
-      element.addEventListener(name, () => observe(entry), { signal });
-    }
-    element.addEventListener("did-stop-loading", () => {
-      void preview(tabId);
-    }, { signal });
-    element.addEventListener("page-favicon-updated", (event) => {
-      const favicon = event.favicons?.[0];
-      if (typeof favicon === "string" && favicon.startsWith("data:")) publish2(tabId, { favicon });
-    }, { signal });
-    element.addEventListener("did-start-navigation", (event) => {
-      if (!event.isMainFrame) return;
-      if (blockedAddress(event.url)) {
-        element.stop();
-        publish2(tabId, { loading: false, error: BLOCKED });
-        return;
-      }
-      publish2(tabId, event.isSameDocument ? { loading: true, error: null } : { loading: true, error: null, consoleErrors: [] });
-    }, { signal });
-    element.addEventListener("console-message", (event) => {
-      const level = event?.level;
-      if (level !== 3 && level !== "error") return;
-      const message = String(event?.message ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
-      if (message === "") return;
-      const source = sanitizeErrorSource(String(event?.sourceId ?? "")).slice(-160);
-      const rawLine = Number(event?.line ?? event?.lineNumber ?? 0);
-      const line = Number.isFinite(rawLine) && rawLine > 0 ? Math.trunc(rawLine) : 0;
-      const prev = Array.isArray(pages.getSnapshot()[tabId]?.consoleErrors) ? pages.getSnapshot()[tabId].consoleErrors : [];
-      const next = [...prev, { message, source, line, at: Date.now() }].slice(-MAX_CONSOLE_ERRORS);
-      publish2(tabId, { consoleErrors: next });
-    }, { signal });
-    element.addEventListener("did-fail-load", (event) => {
-      if (event.isMainFrame && event.errorCode !== -3) publish2(tabId, { loading: false, error: event.errorDescription || `Error ${event.errorCode}` });
-    }, { signal });
-    element.addEventListener("render-process-gone", () => {
-      if (views.get(tabId) === void 0) return;
-      void release2(tabId);
-      publish2(tabId, { loading: false, error: "The page crashed." });
-    }, { signal });
-    views.set(tabId, entry);
-    if (!guest.appView) ensureLayer().append(element);
-    place(entry);
-    publish2(tabId, { live: true, loading: Boolean(entry.pending) });
-    if (guest.appView) {
-      const state = (await bridge3.views.sync(botId)).find((view) => view.tabId === tabId);
-      if (state) {
-        const cleanState = normalizeViewChange(state);
-        entry.botAttached = cleanState.botAttached === true;
-        if (cleanState.live === false) {
-          entry.ready = false;
-          element.update(cleanState, { silent: true });
-          publish2(tabId, cleanState);
-        } else {
-          entry.ready = cleanState.loading !== true;
-          element.update(cleanState, { silent: true });
-          if (entry.ready) {
-            observe(entry, cleanState);
-            void preview(tabId);
-          } else {
-            publish2(tabId, cleanState);
-          }
-        }
-      }
-    }
-    return entry;
-  }
-  const opening = /* @__PURE__ */ new Map();
-  function open(tabId) {
-    const entry = views.get(tabId);
-    if (entry) return Promise.resolve(entry);
-    let job = opening.get(tabId);
-    if (job === void 0) {
-      job = create(tabId).catch((error) => {
-        console.warn("[ds-bot] browser acquire", error);
-        publish2(tabId, { loading: false, error: String(error?.message ?? error) });
-        return void 0;
-      }).finally(() => opening.delete(tabId));
-      opening.set(tabId, job);
-      void job.then(() => trim());
-    }
-    return job;
-  }
-  function trim() {
-    const idle = [...views.values()].filter((entry) => !entry.appView && !entry.botAttached && entry.tabId !== shown).sort((a, b2) => a.usedAt - b2.usedAt);
-    while ([...views.values()].filter((entry) => !entry.appView).length > MAX_LIVE && idle.length > 0) void release2(idle.shift().tabId);
-  }
-  async function release2(tabId) {
-    const entry = views.get(tabId);
-    if (entry === void 0) return;
-    if (entry.appView) {
-      await bridge3.views.place(tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false);
-      return;
-    }
-    views.delete(tabId);
-    entry.stop();
-    entry.element.remove();
-    publish2(tabId, { live: false, loading: false });
-    await bridge3.release(entry.lease).catch((error) => console.warn("[ds-bot] browser release", error));
-  }
-  function openTab(botId, url) {
-    ensureTabs(botId);
-    const tabId = `t${Date.now().toString(36)}-${++serial2}`;
-    owner.set(tabId, botId);
-    tabs.set((state) => {
-      const own = state[botId] ?? { ids: [], active: null };
-      return { ...state, [botId]: { ids: [...own.ids, tabId], active: tabId } };
-    });
-    publish2(tabId, { url: "", title: "", live: false });
-    if (typeof url === "string" && url !== "") void navigate(tabId, url);
-    persist(botId);
-    return tabId;
-  }
-  async function closeTab(botId, tabId) {
-    const state = tabs.getSnapshot()[botId];
-    if (state === void 0 || !state.ids.includes(tabId)) return;
-    await opening.get(tabId)?.catch(() => {
-    });
-    if (shown === tabId) await show2(null);
-    if (views.get(tabId)?.appView) {
-      await bridge3.views.close(botId, tabId);
-      views.get(tabId)?.stop();
-      views.delete(tabId);
-    } else await release2(tabId);
-    tabs.set((snapshot) => {
-      const current2 = snapshot[botId];
-      if (current2 === void 0 || !current2.ids.includes(tabId)) return snapshot;
-      const at3 = current2.ids.indexOf(tabId);
-      const ids = current2.ids.filter((id) => id !== tabId);
-      const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
-      const next = { ...snapshot };
-      if (ids.length === 0) delete next[botId];
-      else next[botId] = { ids, active };
-      return next;
-    });
-    owner.delete(tabId);
-    pages.set((snapshot) => {
-      if (snapshot[tabId] === void 0) return snapshot;
-      const { [tabId]: _, ...rest } = snapshot;
-      return rest;
-    });
-    persist(botId);
-  }
-  function activate(botId, tabId) {
-    ensureTabs(botId);
-    const state = tabs.getSnapshot()[botId];
-    if (state === void 0 || !state.ids.includes(tabId) || state.active === tabId) return;
-    tabs.set((snapshot) => ({ ...snapshot, [botId]: { ...state, active: tabId } }));
-    persist(botId);
-  }
-  const activeTab = (botId) => tabs.getSnapshot()[botId]?.active ?? null;
-  async function show2(tabId, box = null) {
-    if (tabId !== null && tabId === shown && visible && box !== null) {
-      rect = box;
-      const entry2 = views.get(tabId);
-      if (entry2) place(entry2);
-      clearTimeout(resizeLater);
-      resizeLater = setTimeout(() => {
-        for (const other of views.values()) place(other);
-      }, RESIZE_LATER_MS);
-      return;
-    }
-    shown = tabId;
-    if (box) rect = box;
-    visible = tabId !== null && box !== null;
-    for (const entry2 of views.values()) place(entry2);
-    if (tabId === null) return;
-    if (box === null && !views.has(tabId)) {
-      const knownUrl = normalizeGuestUrl(pages.getSnapshot()[tabId]?.url || savedTab(owner.get(tabId), tabId)?.url);
-      if (!knownUrl) return;
-    }
-    const entry = await open(tabId);
-    if (entry === void 0 || shown !== tabId) return;
-    entry.usedAt = Date.now();
-    place(entry);
-  }
-  const NAV_SETTLE_MS = 8e3;
-  const isAbortedNavError = (error) => {
-    if (!error || typeof error !== "object") return false;
-    if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
-    return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
-  };
-  async function navigate(tabId, input) {
-    const url = browserAddress(input);
-    if (url === null || blockedAddress(url)) {
-      publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
-      return false;
-    }
-    const entry = await open(tabId);
-    if (entry === void 0) return false;
-    const seq = entry.navSeq = (entry.navSeq ?? 0) + 1;
-    publish2(tabId, { url, loading: true, error: null });
-    persist(owner.get(tabId));
-    if (entry.appView) {
-      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
-        if (result === false) {
-          if (views.get(tabId) === entry && entry.navSeq === seq) {
-            publish2(tabId, { loading: false, error: "Could not open that page." });
-          }
-          return false;
-        }
-        return true;
-      }, (error) => {
-        if (isAbortedNavError(error)) return true;
-        const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
-        if (views.get(tabId) === entry && entry.navSeq === seq) {
-          publish2(tabId, { loading: false, error: message });
-        }
-        return false;
-      });
-      let timer3;
-      try {
-        return await Promise.race([
-          nav,
-          new Promise((resolve2) => {
-            timer3 = setTimeout(() => resolve2(true), NAV_SETTLE_MS);
-            timer3.unref?.();
-          })
-        ]);
-      } finally {
-        clearTimeout(timer3);
-      }
-    }
-    if (entry.ready) void entry.element.loadURL(url).catch(() => {
-    });
-    else entry.pending = url;
-    return true;
-  }
-  async function forget(botId) {
-    ensureTabs(botId);
-    for (const tabId of tabs.getSnapshot()[botId]?.ids ?? []) {
-      await opening.get(tabId)?.catch(() => {
-      });
-      if (shown === tabId) await show2(null);
-      if (views.get(tabId)?.appView) {
-        await bridge3.views.close(botId, tabId);
-        views.get(tabId)?.stop();
-        views.delete(tabId);
-      } else await release2(tabId);
-      owner.delete(tabId);
-      pages.set((snapshot) => {
-        if (snapshot[tabId] === void 0) return snapshot;
-        const { [tabId]: _, ...rest } = snapshot;
-        return rest;
-      });
-    }
-    tabs.set((snapshot) => {
-      if (snapshot[botId] === void 0) return snapshot;
-      const { [botId]: _, ...rest } = snapshot;
-      return rest;
-    });
-    save(botId, void 0);
-    seen.delete(botId);
-    await bridge3.forget?.(`bot:${botId}`)?.catch((error) => console.warn("[ds-bot] browser forget", error));
-  }
-  return {
-    tabs,
-    pages,
-    holds,
-    setHolds(value) {
-      holds.set(value && typeof value === "object" ? value : {});
-    },
-    /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
-    ensureTabs,
-    openTab,
-    closeTab,
-    activate,
-    preview,
-    show: show2,
-    navigate,
-    command(tabId, name) {
-      const entry = views.get(tabId);
-      if (!entry?.ready) return;
-      if (name === "back" && entry.element.canGoBack()) entry.element.goBack();
-      else if (name === "forward" && entry.element.canGoForward()) entry.element.goForward();
-      else if (name === "reload") entry.element.reload();
-      else if (name === "stop") entry.element.stop();
-    },
-    focus(tabId) {
-      views.get(tabId)?.element.focus();
-    },
-    /** Execute a script in a specific live tab (used by the in-page element picker). */
-    async execute(tabId, script, { allowWhileLoading = false } = {}) {
-      const entry = views.get(tabId);
-      if (!entry || !entry.ready && !allowWhileLoading) return null;
-      return await entry.element.executeJavaScript(String(script));
-    },
-    /** Apply preview settings (viewport, bar override, zoom factor, prefers-color-scheme, or error reset) on a tab. */
-    async setPreview(tabId, options = {}) {
-      if (!tabId || !options || typeof options !== "object") return false;
-      const patch = {};
-      if (options.clearErrors === true) patch.consoleErrors = [];
-      if (typeof options.viewport === "string") patch.previewViewport = options.viewport;
-      if ("barOverride" in options) patch.previewBarOverride = options.barOverride === null ? null : Boolean(options.barOverride);
-      if (typeof options.appearance === "string") patch.previewAppearance = options.appearance;
-      if (typeof options.zoom === "number" && Number.isFinite(options.zoom)) {
-        const factor = Math.max(0.25, Math.min(3, options.zoom));
-        patch.previewZoom = Math.round(factor * 100);
-      }
-      if (Object.keys(patch).length > 0) publish2(tabId, patch);
-      const nativeOptions = {};
-      if (options.clearErrors === true) nativeOptions.clearErrors = true;
-      if (typeof options.appearance === "string") nativeOptions.appearance = options.appearance;
-      if (typeof options.zoom === "number" && Number.isFinite(options.zoom)) nativeOptions.zoom = options.zoom;
-      if (typeof options.picking === "boolean") nativeOptions.picking = options.picking;
-      if (Object.keys(nativeOptions).length === 0) return true;
-      const entry = views.get(tabId);
-      if (!entry) return false;
-      if (entry.appView) {
-        await entry.element.setPreview?.(nativeOptions);
-        return true;
-      }
-      if (entry.ready && typeof nativeOptions.zoom === "number" && typeof entry.element.setZoomFactor === "function") {
-        entry.element.setZoomFactor(Math.max(0.25, Math.min(3, nativeOptions.zoom)));
-      }
-      return true;
-    },
-    clearConsoleErrors(tabId) {
-      publish2(tabId, { consoleErrors: [] });
-      const entry = views.get(tabId);
-      if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {
-      });
-    },
-    /** Pages a read can reach: each Bot's active tab, live and showing a document. */
-    openPages() {
-      const open2 = {};
-      const snapshot = pages.getSnapshot();
-      for (const [botId, state] of Object.entries(tabs.getSnapshot())) {
-        if (botId === CLASSIC_BROWSER_OWNER) continue;
-        const tabId = state.active;
-        const entry = tabId ? views.get(tabId) : void 0;
-        const page = tabId ? snapshot[tabId] : void 0;
-        const url = normalizeGuestUrl(page?.url);
-        if (entry?.ready && page?.live !== false && url) open2[botId] = { url, title: page.title };
-      }
-      return open2;
-    },
-    /** A Bot's read reaches its active tab. */
-    async read(botId) {
-      const tabId = activeTab(botId);
-      const entry = tabId ? views.get(tabId) : void 0;
-      if (!entry?.ready) throw new Error("This Bot has no browser page open.");
-      let timer3;
-      const timeout = new Promise((_, reject) => {
-        timer3 = setTimeout(() => reject(new Error("The page took too long to read.")), READ_TIMEOUT_MS);
-      });
-      try {
-        const script = await Promise.race([loadReadPageScript(), timeout]);
-        return await Promise.race([entry.element.executeJavaScript(script), timeout]);
-      } finally {
-        clearTimeout(timer3);
-      }
-    },
-    noteRead(botId) {
-      const tabId = activeTab(botId);
-      if (tabId) publish2(tabId, { readAt: Date.now() });
-    },
-    release: release2,
-    forget,
-    /** Forget every Bot outside `botIds`, as when Bots were deleted from another window. */
-    retain(botIds) {
-      const keep = new Set(botIds);
-      const known = /* @__PURE__ */ new Set([...Object.keys(tabs.getSnapshot()), ...Object.keys(saved), ...owner.values(), ...seen]);
-      for (const entry of views.values()) known.add(entry.botId);
-      for (const botId of keep) seen.add(botId);
-      return Promise.all([...known].filter((botId) => !keep.has(botId)).map(forget));
-    },
-    dispose() {
-      disposed = true;
-      clearTimeout(resizeLater);
-      for (const entry of views.values()) {
-        if (entry.appView) void bridge3.views.place(entry.tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false);
-        else void release2(entry.tabId);
-      }
-      appViewEvents?.();
-      layer?.remove();
-    }
-  };
-}
-var POLL_TIMEOUT_MS = 8e3;
-function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.randomUUID(), retryMs = 1e3 }) {
-  let stopped = false;
-  let poll;
-  let stopBackoff;
-  let reported = "";
-  const answered = /* @__PURE__ */ new Map();
-  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
-    let job = answered.get(id);
-    if (job === void 0) {
-      job = (async () => {
-        try {
-          if (wantOpen) {
-            const opened = await browsers.openUrl?.(botId, url);
-            if (opened === true || opened?.ok === true) return { id, ok: true, opened: true };
-            const message = typeof opened?.error === "string" && opened.error.trim() !== "" ? opened.error.trim() : "This Bot has no browser panel here.";
-            throw new Error(message);
-          }
-          const result = { id, ok: true, page: await browsers.read(botId) };
-          browsers.noteRead(botId);
-          return result;
-        } catch (error) {
-          return { id, ok: false, error: error instanceof Error ? error.message : String(error) };
-        }
-      })();
-      answered.set(id, job);
-      if (answered.size > 200) answered.delete(answered.keys().next().value);
-    }
-    await post("browser-result", await job).catch((error) => console.warn("[ds-bot] browser result", error));
-  };
-  const loop2 = async () => {
-    let failures = 0;
-    while (!stopped) {
-      const current2 = poll = new AbortController();
-      const open = browsers.openPages();
-      reported = JSON.stringify(open);
-      let expired2 = false;
-      const timeout = setTimeout(() => {
-        expired2 = true;
-        current2.abort();
-      }, POLL_TIMEOUT_MS);
-      try {
-        const response = await post("browser-wait", { clientId, open }, current2.signal);
-        browsers.setHolds?.(response?.holds);
-        failures = 0;
-        const requests = Array.isArray(response) ? response : response?.requests;
-        for (const request2 of Array.isArray(requests) ? requests : []) void answer(request2);
-        continue;
-      } catch (error) {
-        if (stopped) return;
-        if (current2.signal.aborted && !expired2 && error?.code !== "HTTP_503") continue;
-        failures += 1;
-      } finally {
-        clearTimeout(timeout);
-      }
-      await new Promise((resolve2) => {
-        const timer3 = setTimeout(resolve2, Math.min(3e4, retryMs * 2 ** Math.min(failures, 5)));
-        stopBackoff = () => {
-          clearTimeout(timer3);
-          resolve2();
-        };
-      });
-      stopBackoff = void 0;
-    }
-  };
-  const reReport = () => {
-    if (JSON.stringify(browsers.openPages()) !== reported) poll?.abort();
-  };
-  const offPages = browsers.pages.subscribe(reReport);
-  const offTabs = browsers.tabs?.subscribe?.(reReport) ?? (() => {
-  });
-  void loop2();
-  return () => {
-    stopped = true;
-    offPages();
-    offTabs();
-    poll?.abort();
-    stopBackoff?.();
-  };
-}
-
-// src/client/dsh-offer.js
-var APP_OFFER = /* @__PURE__ */ new Set(["available", "downloading", "verifying", "installing", "ready"]);
-var bare = (value) => String(value ?? "").trim().replace(/^v/i, "").split("+")[0];
-var sameVersion = (a, b2) => bare(a) !== "" && bare(a) === bare(b2);
-function showsDshRow(dsh, app) {
-  if (!dsh?.verified || !dsh.current || sameVersion(dsh.verified, dsh.current)) return false;
-  if (dsh.kind === "npm") return true;
-  return dsh.kind === "app" && APP_OFFER.has(app?.phase) && sameVersion(app.version, dsh.verified);
-}
 
 // src/client/polling.js
 var POLL_MAX_MS = 5e3;
@@ -78801,7 +78800,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   }
   const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live2.speaking;
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
-    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
+    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id && item.tool !== "task");
     return entry ? [entry.tool, entry.tool ? workPhrase2(entry) : "", entry.since, entry.switching === true] : [];
   }))) ?? "[]");
   if (replies.length === 0 && pending.length === 0) {
@@ -81921,10 +81920,81 @@ var PHRASE_HOLD_MS = 800;
 var STREAM_PAUSE_MS = 3e3;
 var drawPhrase = (pool) => t(pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))]);
 var rowVisible = ({ running, streaming, tools, relaying, bot, room: room2 }) => running && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
+var validTime = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+var HOST_SILENT_TOOLS = /* @__PURE__ */ new Set(["task", "ask_user", "request_secret", "show_view", "group_relay"]);
+function legacyBotWorkFallback({ sessionId, bot, work, start }) {
+  if (currentPart(bot) !== sessionId) return void 0;
+  const entry = work.bots?.[bot.id];
+  if (!entry || entry.roomId !== void 0) return void 0;
+  const since = validTime(entry.since);
+  if (entry.switching !== true && start !== void 0 && since !== void 0 && since !== start) return void 0;
+  const otherParts = new Set([...bot.parts ?? [], bot.id, bot.sessionId].filter((id) => typeof id === "string" && id !== "" && id !== sessionId));
+  for (const id of otherParts) {
+    const otherStart = validTime(work.turns?.[id]);
+    if (start !== void 0 ? otherStart === start : otherStart !== void 0) return void 0;
+  }
+  return entry;
+}
+function dmHostWork({ sessionId, bot, work }) {
+  if (!bot || !work || typeof work !== "object") return void 0;
+  const start = validTime(work.turns?.[sessionId]);
+  if (work.sessions == null) return legacyBotWorkFallback({ sessionId, bot, work, start });
+  const entry = work.sessions[sessionId];
+  if (!entry || entry.roomId !== void 0) return void 0;
+  if (entry.botId !== void 0 && entry.botId !== bot.id) return void 0;
+  const since = validTime(entry.since);
+  if (entry.switching !== true && start !== void 0 && since !== void 0 && since !== start) return void 0;
+  return entry;
+}
+function selectHostWork(prev, entry) {
+  if (!entry || entry.switching === true || entry.roomId !== void 0) return null;
+  const tool = typeof entry.tool === "string" ? entry.tool : "";
+  if (tool === "" || HOST_SILENT_TOOLS.has(tool)) return null;
+  const said = typeof entry.said === "string" ? entry.said : "";
+  const note = typeof entry.note === "string" ? entry.note : "";
+  const target = typeof entry.target === "string" ? entry.target : "";
+  const waiting = entry.waiting === true;
+  const since = validTime(entry.since);
+  const toolSince = validTime(entry.toolSince);
+  if (prev !== null && prev.tool === tool && prev.said === said && prev.note === note && prev.target === target && prev.waiting === waiting && prev.since === since && prev.toolSince === toolSince) {
+    return prev;
+  }
+  return { tool, said, note, target, waiting, since, toolSince };
+}
+function hostWorkNote(entry) {
+  if (!entry || entry.switching === true || entry.roomId !== void 0) return null;
+  const tool = typeof entry.tool === "string" ? entry.tool : "";
+  if (tool === "" || HOST_SILENT_TOOLS.has(tool)) return null;
+  const hasRichOwn = typeof entry.said === "string" && entry.said.trim() !== "" || typeof entry.target === "string" && entry.target.trim() !== "";
+  if (tool === "cli" || entry.waiting === true) {
+    return localActivityNote(entry.note ?? "", tool === "read" ? "read" : "cli");
+  }
+  if (tool === "read" && !hasRichOwn && typeof entry.note === "string" && entry.note.trim() !== "") {
+    const local = localActivityNote(entry.note, "read");
+    if (local && (local.label !== null || local.waiting === true || metaToolTextName(entry.note.trim()) !== void 0)) {
+      return local;
+    }
+  }
+  return { label: workPhrase(entry), state: toolState(tool), fallbackOnly: true };
+}
+function isSteerNewer(inputAt, selected) {
+  if (!(inputAt > 0)) return false;
+  if (!selected) return true;
+  if (selected.source === "local") {
+    const hostToolSince = validTime(selected.hostToolSince);
+    if (hostToolSince !== void 0) return inputAt > hostToolSince;
+    const hostSince = validTime(selected.hostSince);
+    return hostSince === void 0 || inputAt >= hostSince;
+  }
+  return inputAt > (selected.at ?? 0);
+}
 function pickActivity({ tools, localNote, localAt = 0, streaming = false, streamPaused = false }) {
   const chatTool = tools.at(-1);
   const hostTool = localNote && (!streaming || tools.length > 0 || localNote.waiting === true && streamPaused) ? { ...localNote, at: localAt, source: "local" } : void 0;
-  if (hostTool && (!chatTool || hostTool.at > (chatTool.at ?? 0))) return hostTool;
+  if (hostTool) {
+    if (!chatTool || !chatTool.label && Boolean(hostTool.label)) return hostTool;
+    if (hostTool.fallbackOnly !== true && hostTool.at > (chatTool.at ?? 0)) return hostTool;
+  }
   return chatTool ? { ...chatTool, source: "tool" } : void 0;
 }
 function backgroundActivity() {
@@ -82071,8 +82141,8 @@ function useRowEntrances(replacing) {
   }, []);
 }
 function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
-  const validTime = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
-  const direct = validTime(work?.turns?.[sessionId]);
+  const botAlias = bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId;
+  const direct = botAlias ? void 0 : validTime(work?.turns?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) {
     const part = currentPart(room2);
@@ -82085,10 +82155,12 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   }
   if (bot !== void 0) {
     const part = currentPart(bot);
-    const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[bot.id]);
-    if (botTurn !== void 0) return botTurn;
-    const entry = work?.bots?.[bot.id];
-    if (entry && entry.roomId === void 0 && entry.switching !== true) {
+    if (botAlias) {
+      const partTurn = validTime(work?.turns?.[part]);
+      if (partTurn !== void 0) return partTurn;
+    }
+    const entry = work?.sessions !== void 0 && work.sessions !== null ? botAlias ? work.sessions[part] : work.sessions[sessionId] : sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : void 0;
+    if (entry && entry.roomId === void 0 && entry.switching !== true && (entry.botId === void 0 || entry.botId === bot.id)) {
       const since = validTime(entry.since);
       if (since !== void 0) return since;
     }
@@ -82100,11 +82172,11 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   return void 0;
 }
 function serverSteeredAt({ sessionId, bot, room: room2, work }) {
-  const validTime = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
-  const direct = validTime(work?.steered?.[sessionId]);
+  const botAlias = bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId;
+  const direct = botAlias ? void 0 : validTime(work?.steered?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) return validTime(work?.steered?.[currentPart(room2)]) ?? validTime(work?.steered?.[room2.id]);
-  if (bot !== void 0) return validTime(work?.steered?.[currentPart(bot)]) ?? validTime(work?.steered?.[bot.id]);
+  if (botAlias) return validTime(work?.steered?.[currentPart(bot)]);
   return void 0;
 }
 function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useWork, actions }) {
@@ -82120,26 +82192,32 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const steeredAt = useWork?.((work) => serverSteeredAt({ sessionId, bot, room: room2, work }));
   const inputAt = running ? freshInputAt(void 0, steeredAt) : 0;
   const moveAt = useWork?.((work) => {
-    const entry = bot !== void 0 ? work.bots?.[bot.id] : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
-    return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? entry.since : 0;
+    const entry = bot !== void 0 ? dmHostWork({ sessionId, bot, work }) : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
+    return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? validTime(entry.since) ?? 0 : 0;
   }) ?? 0;
-  const localWorkKey = useWork?.((work) => {
-    if (!running || bot === void 0) return "";
-    const entry = work.bots?.[bot.id];
-    if (!entry || entry.switching === true || entry.roomId !== void 0) return "";
-    if (entry.tool !== "read" && entry.tool !== "cli") return "";
-    return JSON.stringify({ tool: entry.tool, note: entry.note ?? "" });
-  }) ?? "";
-  const localSeen = (0, import_react66.useRef)({ key: "", at: 0 });
-  if (localSeen.current.key !== localWorkKey) {
-    localSeen.current = { key: localWorkKey, at: localWorkKey ? Date.now() : 0 };
+  const hostWorkRef = (0, import_react66.useRef)(null);
+  const hostWork = useWork?.((work) => {
+    const entry = running && bot !== void 0 ? dmHostWork({ sessionId, bot, work }) : void 0;
+    const next = selectHostWork(hostWorkRef.current, entry);
+    hostWorkRef.current = next;
+    return next;
+  }) ?? null;
+  const hostSeen = (0, import_react66.useRef)({ sessionId, work: null, at: 0 });
+  if (hostSeen.current.sessionId !== sessionId || hostSeen.current.work !== hostWork) {
+    hostSeen.current = { sessionId, work: hostWork, at: hostWork ? Date.now() : 0 };
   }
-  const localNote = (0, import_react66.useMemo)(() => {
-    if (!localWorkKey) return null;
-    const parsed = JSON.parse(localWorkKey);
-    return localActivityNote(parsed.note, parsed.tool);
-  }, [localWorkKey]);
-  const waitingLocal = localNote?.waiting === true;
+  const hostNote = (0, import_react66.useMemo)(() => {
+    if (!hostWork) return null;
+    const note = hostWorkNote(hostWork);
+    if (!note) return null;
+    return {
+      ...note,
+      ...hostWork.toolSince !== void 0 ? { hostToolSince: hostWork.toolSince } : {},
+      ...hostWork.since !== void 0 ? { hostSince: hostWork.since } : {}
+    };
+  }, [hostWork]);
+  const activeHostNote = hostNote && !isSteerNewer(inputAt, { ...hostNote, source: "local" }) ? hostNote : null;
+  const waitingLocal = activeHostNote?.waiting === true;
   const liveKey = useLive2((state) => {
     const bucket = state[sessionId];
     if (!bucket) return "{}";
@@ -82165,10 +82243,11 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   }, [waitKey]);
   const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
   const relaying = tools.some((entry) => entry.relay);
-  const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
+  const activeTools = tools.filter((tool) => !isSteerNewer(inputAt, { ...tool, source: "tool" }));
+  const selected = pickActivity({ tools: activeTools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused });
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
-  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
+  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : isSteerNewer(inputAt, selected) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
   const [shown, setShown] = (0, import_react66.useState)(null);
   const wantKey = want?.key ?? null;
   const markState = (0, import_react66.useRef)("thinking");

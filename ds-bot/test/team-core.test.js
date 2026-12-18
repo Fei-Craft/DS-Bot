@@ -1188,3 +1188,60 @@ test('team-core send resolves on host confirmation without waiting on a slow bac
   await assert.rejects(() => actions.send('bot-a', 'hello'), /offline/)
   assert.equal(pullCalls, 1)
 })
+
+test('team-core followWork scopes Bot running status by work.sessions without duplicating host tools into live (#1274)', () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  store.roster.set(indexRoster({
+    revision: 1,
+    bots: [{ id: 'b1', sessionId: 'b1-part-2', parts: ['b1-part-1'] }],
+    rooms: [{ id: 'r1', sessionId: 'r1', ownParts: ['r1'] }],
+  }))
+  const liveNotes = []
+  const sessionStore = createSessionStore({
+    store,
+    onNoteLive: (sid, kind, val) => liveNotes.push([sid, kind, val]),
+  })
+
+  // Archived DM part running must not mark current part running when work.sessions is present.
+  store.work.set({
+    sessions: { 'b1-part-1': { botId: 'b1', since: 100, tool: 'bash', note: 'Old part' } },
+    bots: { b1: { since: 100, tool: 'bash', note: 'Old part' } },
+    rooms: { r1: [{ botId: 'b1', since: 110, tool: 'write_file', note: 'Group' }] },
+  })
+  sessionStore.followWork()
+  assert.equal(Boolean(sessionStore.status.getSnapshot().get('b1-part-2')?.running), false)
+  assert.equal(sessionStore.status.getSnapshot().get('r1')?.running, true)
+  assert.deepEqual(liveNotes, [], 'followWork must not mirror host work into live tool notes')
+
+  // Current DM part running marks current part running even when group also runs concurrently.
+  store.work.set({
+    sessions: { 'b1-part-2': { botId: 'b1', since: 200, tool: 'subagent', note: 'Audit logs' } },
+    bots: { b1: { since: 110, roomId: 'r1', tool: 'write_file', note: 'Group' } },
+    rooms: { r1: [{ botId: 'b1', since: 110, tool: 'write_file', note: 'Group' }] },
+  })
+  sessionStore.followWork()
+  assert.equal(sessionStore.status.getSnapshot().get('b1-part-2')?.running, true)
+  assert.deepEqual(liveNotes, [])
+
+  // Clearing current DM part clears running cleanly while group stays running.
+  store.work.set({
+    sessions: {},
+    bots: { b1: { since: 110, roomId: 'r1', tool: 'write_file', note: 'Group' } },
+    rooms: { r1: [{ botId: 'b1', since: 110, tool: 'write_file', note: 'Group' }] },
+  })
+  sessionStore.followWork()
+  assert.equal(sessionStore.status.getSnapshot().get('b1-part-2')?.running, false)
+  assert.equal(sessionStore.status.getSnapshot().get('r1')?.running, true)
+  assert.deepEqual(liveNotes, [])
+
+  // Explicit `sessions: null` must not throw and falls back cleanly to legacy work.bots.
+  store.work.set({
+    sessions: null,
+    bots: { b1: { since: 300, tool: 'bash', note: 'Legacy fallback' } },
+    rooms: {},
+  })
+  assert.doesNotThrow(() => sessionStore.followWork())
+  assert.equal(sessionStore.status.getSnapshot().get('b1-part-2')?.running, true)
+  assert.deepEqual(liveNotes, [])
+})

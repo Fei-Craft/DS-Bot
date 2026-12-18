@@ -5099,7 +5099,7 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, sessionId: agent.id, task: rt.taskOwners?.has(agent.id) === true, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5839,6 +5839,7 @@ export function install(rt) {
         const successor = successorOfMovedPart(bot, freshId)
         if (successor !== undefined) {
           job.next = successor
+          job.task = true
           // A restart pass must find this thread's new part, not the foreground chat.
           if (state.switching[agent.id] !== undefined) state.switching[agent.id].next = successor
         }
@@ -5924,9 +5925,13 @@ export function install(rt) {
       }
       const hadNext = Object.hasOwn(job, 'next')
       const previousNext = job.next
+      const hadTask = Object.hasOwn(job, 'task')
+      const previousTask = job.task
       undo.push(() => {
         if (hadNext) job.next = previousNext
         else delete job.next
+        if (hadTask) job.task = previousTask
+        else delete job.task
       })
       return () => {
         for (const restore of undo) restore()

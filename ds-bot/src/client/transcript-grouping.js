@@ -416,7 +416,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   }
   const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
   const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
-    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id)
+    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id && item.tool !== 'task')
     return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, entry.switching === true] : []
   }))) ?? '[]')
   if (replies.length === 0 && pending.length === 0) {
