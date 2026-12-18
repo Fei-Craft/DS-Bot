@@ -20,7 +20,7 @@ import {
   providerMeta,
   reconcileStarterCompat,
 } from './provider-presets.js'
-import { PROTOCOLS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
+import { PROTOCOLS, geminiLevelsOf, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault, schemaOf } from './provider-schema.js'
 import {
   PROBE_TIMEOUT_MS,
   codeFromStatus,
@@ -339,7 +339,7 @@ const MAX_DELAY_MS = 2_147_483_647
 
 // One model as the page sent it, with the fields this page edits checked and every other
 // field (compatibility switches, descriptions, image limits) kept as stored.
-function cleanModel(raw, family, { withId = true } = {}) {
+function cleanModel(raw, family, { withId = true, preferImageTargetBytes = false } = {}) {
   if (!isRecord(raw)) throw invalid('Every model needs an id')
   const out = {}
   for (const [field, value] of Object.entries(raw)) {
@@ -371,9 +371,17 @@ function cleanModel(raw, family, { withId = true } = {}) {
     else out[inputField] = kinds
   }
   // DeepSeek refuses image limits on a model that takes no images, text-only by default.
-  if (family === 'deepseek' && !(out.inputModalities ?? []).includes('image')) {
-    delete out.imagePixelBudget
-    delete out.imageMaxBytes
+  // DSH 0.3.0 renamed `imageMaxBytes` to `imageTargetBytes`; drop both when images are off,
+  // and migrate legacy `imageMaxBytes` -> `imageTargetBytes` when the active schema uses the new name.
+  if (family === 'deepseek') {
+    if (!(out.inputModalities ?? []).includes('image')) {
+      delete out.imagePixelBudget
+      delete out.imageMaxBytes
+      delete out.imageTargetBytes
+    } else if (preferImageTargetBytes && Object.hasOwn(out, 'imageMaxBytes')) {
+      if (out.imageTargetBytes === undefined) out.imageTargetBytes = out.imageMaxBytes
+      delete out.imageMaxBytes
+    }
   }
   if (family === 'pi-ai' && out.reasoningEfforts !== undefined) {
     const efforts = normalizeReasoningEfforts(out.reasoningEfforts)
@@ -383,10 +391,10 @@ function cleanModel(raw, family, { withId = true } = {}) {
   return out
 }
 
-function cleanModels(raw, family, declared) {
+function cleanModels(raw, family, declared, options = {}) {
   if (!Array.isArray(raw)) throw invalid('The model list must be a list')
   if (raw.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept`)
-  const models = raw.map(model => cleanModel(model, family))
+  const models = raw.map(model => cleanModel(model, family, options))
   if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
   // An empty list on a catalog route serves the whole catalog again.
   if (models.length === 0) {
@@ -436,7 +444,7 @@ function cleanRetry(raw) {
 }
 
 // A field from the provider page, checked; undefined means put it back to what it inherits.
-function cleanField(field, value, { family, declared, protocols }) {
+function cleanField(field, value, { family, declared, protocols, preferImageTargetBytes = false }) {
   switch (field) {
     case 'displayName': {
       const name = typeof value === 'string' ? value.trim().slice(0, 80) : ''
@@ -448,12 +456,12 @@ function cleanField(field, value, { family, declared, protocols }) {
       if (!protocols.includes(value)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
       return value
     case 'models':
-      return cleanModels(value, family, declared)
+      return cleanModels(value, family, declared, { preferImageTargetBytes })
     case 'modelOverrides': {
       if (!isRecord(value)) throw invalid('Model customizations must be an object')
       const out = {}
       for (const [id, override] of Object.entries(value)) {
-        const cleaned = cleanModel(override, family, { withId: false })
+        const cleaned = cleanModel(override, family, { withId: false, preferImageTargetBytes })
         if (Object.keys(cleaned).length > 0) out[id] = cleaned
       }
       return Object.keys(out).length === 0 ? undefined : out
@@ -1341,6 +1349,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // A blank route for an endpoint DSH ships nothing about: what the add page offers.
   function customTemplate(map, settings) {
     const section = map.get(PI_AI)
+    const geminiLevels = geminiLevelsOf(section)
     return {
       id: '', name: '', family: 'pi-ai', declared: true, isNew: true,
       revision: section?.revision,
@@ -1352,7 +1361,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       displayName: { value: '', placeholder: '' },
       baseURL: { value: '', placeholder: '', env: [] },
       api: { value: '', choices: protocolsOf(section) },
-      models: { user: null, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, hasCatalog: false, maxModels: MAX_MODELS },
+      models: {
+        user: null, overrides: null, inherited: [], installed: [], served: [],
+        defaults: PI_AI_DEFAULTS,
+        reasoningLevels: reasoningLevelsOf(section),
+        ...(geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
+        levelsOnly: false, listable: true, hasCatalog: false, maxModels: MAX_MODELS,
+      },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -1383,6 +1398,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           }
         })
       : null
+    const geminiLevels = geminiLevelsOf(section)
     return {
       id: preset.id,
       name: preset.name,
@@ -1401,7 +1417,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       displayName: { value: preset.name, placeholder: preset.name },
       baseURL: { value: preset.baseURL, placeholder: preset.baseURL, env: [], ...(preset.baseURLs ? { byApi: preset.baseURLs } : {}) },
       api: { value: preset.api, choices: preset.baseURLs ? protocolsOf(section).filter(item => Object.hasOwn(preset.baseURLs, item)) : protocolsOf(section) },
-      models: { user: starterModels, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, maxModels: MAX_MODELS },
+      models: {
+        user: starterModels, overrides: null, inherited: [], installed: [], served: [],
+        defaults: PI_AI_DEFAULTS,
+        reasoningLevels: reasoningLevelsOf(section),
+        ...(geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
+        levelsOnly: false, listable: true, maxModels: MAX_MODELS,
+      },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -1552,8 +1574,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const isBuiltInGemini = !declared && entry.provider === 'google'
     const isGemini = api === 'google-generative-ai' || isBuiltInGemini
     const rawLevels = family === 'pi-ai' ? reasoningLevelsOf(section) : []
+    const geminiLevels = family === 'pi-ai' ? geminiLevelsOf(section) : []
     const reasoningLevels = isBuiltInGemini
-      ? rawLevels.filter(level => ['minimal', 'low', 'medium', 'high'].includes(level))
+      ? rawLevels.filter(level => geminiLevels.includes(level))
       : rawLevels
     // Surface each built-in pi-ai model's native supported reasoning level ids (without
     // guessing wire spellings) so the editor can show inherited reasoning state and write
@@ -1654,6 +1677,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         })),
         defaults,
         reasoningLevels,
+        ...(family === 'pi-ai' && geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
         levelsOnly: isGemini,
         listable,
         hasCatalog: family === 'pi-ai' && !declared && installed.length > 0,
@@ -1704,10 +1728,15 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const baseProfile = profileOf(entry, map, 'base')
     const patch = body?.patch && typeof body.patch === 'object' ? body.patch : {}
     const protocols = protocolsOf(map.get(PI_AI))
+    const sectionWalk = family === 'deepseek' ? schemaOf(section) : undefined
+    const modelItemNode = sectionWalk ? sectionWalk.at(sectionWalk.at(sectionWalk.nodeAt(sectionPath(entry, 'models')))?.inner) : undefined
+    const preferImageTargetBytes = family === 'deepseek'
+      && modelItemNode?.dict?.imageTargetBytes !== undefined
+      && modelItemNode?.dict?.imageMaxBytes === undefined
     const cleaned = {}
     for (const [field, raw] of Object.entries(patch)) {
       if (!fields.includes(field)) throw invalid(`${provider} cannot change ${field} here`)
-      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols })
+      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols, preferImageTargetBytes })
     }
     const oldApi = profile?.api ?? 'openai-completions'
     const nextApi = Object.hasOwn(cleaned, 'api') ? (cleaned.api ?? baseProfile?.api ?? 'openai-completions') : oldApi

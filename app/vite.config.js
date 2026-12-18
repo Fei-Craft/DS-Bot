@@ -74,6 +74,30 @@ const markdownParseOnly = {
     return null
   },
 }
+export function resolveDshClientEntry(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return toVitePath(toPath(resolve(`${pkg}/client`)), sep)
+  } catch {
+    return toVitePath(toPath(resolve(pkg)), sep)
+  }
+}
+
+export function tryResolveDshClientSubpath(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return toVitePath(toPath(resolve(`${pkg}/client`)), sep)
+  } catch {
+    return null
+  }
+}
+
+export function tryResolveDshClientEntry(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return resolveDshClientEntry(pkg, resolve, toPath, sep)
+  } catch {
+    return null
+  }
+}
+
 const appResolved = new Map([
   ['@deepseek-ai/dsh-client-store', dshClientStoreCompat],
   ['@deepseek-ai/dsh-llm/assistant-stream', toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream')))],
@@ -320,7 +344,15 @@ const dsBotEagerCss = {
 // and cold-start optional modules also alias to React.lazy wrappers in the desktop build
 // while staying static in the plugin bundle. Bare packages imported by ../ds-bot/src/client/
 // resolve from app/node_modules so CI packaging works without a separate ds-bot install.
-const dshClientPrimitivesReal = toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives')))
+// DSH 0.3.0 moved browser entries of `@deepseek-ai/dsh-client-ui-primitives` and
+// `@deepseek-ai/dsh-client-ui-slots` onto their `/client` subpath (which are runtime
+// `window.__ModuleLoader__.load(...)` scripts with zero ESM exports) while keeping
+// the package root as a Node Host plugin stub. Resolve both via lazy bridge entry
+// specifiers (`./dsh-client-primitives-entry.js` and `./dsh-client-slots-entry.js`)
+// instead of bare package aliases so they execute ONLY after `createDshClientLoader()`
+// installs `__ModuleLoader__`, while preserving direct ESM exports on DSH 0.2.2-rc.5.
+const dshClientPrimitivesReal = resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives')
+const dshClientSlotsReal = tryResolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots')
 const normalizeTargetMap = (entries, sep = nativeSep) => new Map(
   Array.from(entries, ([key, target]) => [key, toVitePath(target, sep)]),
 )
@@ -339,6 +371,8 @@ export function createOwnPrimitivesPlugin(paths = {}) {
   const settingsEntryPath = normPath(paths.lazySettingsEntry ?? lazySettingsEntry)
   const settingsPagesPath = normPath(paths.lazySettingsPages ?? lazySettingsPages)
   const realPrimitivesPath = normPath(paths.dshClientPrimitivesReal ?? dshClientPrimitivesReal)
+  const rawRealSlotsPath = paths.dshClientSlotsReal !== undefined ? paths.dshClientSlotsReal : dshClientSlotsReal
+  const realSlotsPath = rawRealSlotsPath ? normPath(rawRealSlotsPath) : null
   const resolvedBare = normalizeTargetMap(paths.appResolved ?? appResolved, sep)
   const scopedLazy = normalizeTargetMap(paths.scopedLazyAliases ?? SCOPED_LAZY_ALIASES, sep)
   const uiLazy = normalizeTargetMap(paths.uiLazyAliases ?? UI_LAZY_ALIASES, sep)
@@ -361,6 +395,9 @@ export function createOwnPrimitivesPlugin(paths = {}) {
         || norm.endsWith('/ds-bot/src/client/settings-pages.js')) return settingsPagesPath
       if (norm === './dsh-client-primitives-entry.js' || norm === `${appUiSrcDir}/dsh-client-primitives-entry.js`) {
         return realPrimitivesPath
+      }
+      if (realSlotsPath && (norm === './dsh-client-slots-entry.js' || norm === `${appUiSrcDir}/dsh-client-slots-entry.js`)) {
+        return realSlotsPath
       }
       const fromDshPrimitives = imp.includes('/@deepseek-ai/dsh-client-ui-primitives/')
       if (fromDshPrimitives && (DSH_PRIMITIVES_SHIMMED_IMPORTS.has(norm) || norm.startsWith('@shikijs/langs/'))) {

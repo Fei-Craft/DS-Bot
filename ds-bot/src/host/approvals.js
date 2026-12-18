@@ -298,7 +298,7 @@ export function install(rt) {
   // Queued user input is not a user/message until the pending tool yields.
   ctx.on('session/event', (session, event) => {
     const input = event.type === 'agent/inbox/spliced' && event.data?.inserted?.some(message => ['user', REFERENCE_KIND, REPLY_KIND].includes(message.source?.kind))
-    if (!input && event.type !== 'working-directory/change') return
+    if (!input && event.type !== 'working-directory/change' && event.type !== 'workspace-root/change') return
     for (const entry of pending.values()) {
       if (reviewSessionIds(rt, entry).includes(session.id)) entry.cancelReview()
     }

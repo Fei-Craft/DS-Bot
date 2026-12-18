@@ -34,6 +34,7 @@ const UNRECOVERABLE_SESSION_FAILURE_CODES = new Set([
   ...PAUSED_CODES,
   ...HOST_BLOCKING_CODES,
   'CONTEXT_WINDOW_EXCEEDED',
+  'IMAGE_REQUEST_TOO_LARGE',
   REQUEST_TOO_LARGE,
   TOOL_HISTORY_INVALID,
   INPUT_CONTENT_BLOCKED,
@@ -190,7 +191,7 @@ export const stripWrittenCalls = text => text
 
 // Under DSH's PTC presentation the model calls only this tool; the program's sub-calls
 // are the tools it really runs.
-const PROGRAM_TOOL = 'run_code'
+const PROGRAM_TOOLS = new Set(['run_code', 'cua_run_code'])
 // DSH's delegation tools, named by the tool instance: a spawn child and a fork.
 const SUBAGENT_TOOLS = new Set(['subagent', 'subagent_fork'])
 // A settled child's closing text, or why it ended without one. A child that did
@@ -1287,7 +1288,7 @@ export function install(rt) {
             }
           } else if (ev?.type === 'tool/call') {
             const name = String(ev.data?.name ?? '')
-            if (name !== PROGRAM_TOOL) {
+            if (!PROGRAM_TOOLS.has(name)) {
               entry.toolCount = (entry.toolCount ?? 0) + 1
               if (name !== '') (entry.toolNames ??= []).push(name)
               if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -2205,6 +2206,10 @@ export function install(rt) {
     'ABORTED_BEFORE_DISPATCH', // the call never started (cancelled / superseded)
     'CUA_USER_DENIED', // ComputerUseDenied: the user did not allow the app (computer/index.js)
     'CUA_SESSION_RESTARTED', // ComputerUseSessionRestarted: host restarted the driver session (computer/index.js)
+    'USER_ACTIVE', // DSH 0.3.0 CUA: user moved mouse / pressed key during system input
+    'SYSTEM_INPUT_DENIED', // DSH 0.3.0 CUA: user denied explicit system input
+    'SYSTEM_INPUT_APPROVAL_DENIED', // compatibility alias
+    'SYSTEM_INPUT_APPROVAL_CANCELLED', // DSH 0.3.0 CUA: system input approval card dismissed
   ])
   const isNonRunawayToolError = (info) => {
     const code = info?.code
@@ -2642,8 +2647,8 @@ export function install(rt) {
         const rawArgs = String(event.data?.arguments ?? '')
         startCall(id, entry, callId, name, rawArgs, event.seq)
         // A program is as quick as the tools it runs, so its sub-calls decide `worked`;
-        // still track `run_code` in `pendingArgs` so repeated failing programs pause.
-        if (name === PROGRAM_TOOL) {
+        // still track `run_code` / `cua_run_code` in `pendingArgs` so repeated failing programs pause.
+        if (PROGRAM_TOOLS.has(name)) {
           if (callId !== undefined) {
             guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: true })
           }

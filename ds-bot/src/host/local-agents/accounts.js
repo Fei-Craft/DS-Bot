@@ -1142,12 +1142,14 @@ export class AccountManager {
   }
 
   probeSignIn(run) {
-    const check = signedInFor(run.spec, run.executable)
+    const platform = this.deps.platform ?? process.platform
+    const check = signedInFor(run.spec, run.executable, { platform })
     if (check === undefined) return Promise.resolve(null)
     const probe = this.deps.probeSignIn ?? probeSignIn
     return probe(run.executable, check, {
       extraEnv: run.spec.env,
       isolated: run.spec.profile === true,
+      platform,
     })
   }
 
