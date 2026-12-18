@@ -528,6 +528,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),
     computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), outcome })),
     computerShot: attachmentId => call('computer-shot', { attachmentId }),
+    computerTargetIcon: (kind, target) => call('computer-target-icon', { kind, target }),
     computerUserActive: idleSeconds => call('computer-user-active', { idleSeconds }),
     stopMemberWork: (roomId, botId) => after(call('stop-member-work', { roomId, botId })),
     stopRoomWork: roomId => after(call('stop-room-work', { roomId })),

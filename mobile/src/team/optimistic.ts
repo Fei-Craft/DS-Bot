@@ -1,4 +1,5 @@
 import type { Bot, Room, TeamState } from '../connection.ts'
+import { engineOfRef } from './model-picker.ts'
 
 // The write's effect on the team state, guessed before the reply lands, so a
 // remote edit feels instant. Only the writes the screens fire often are
@@ -12,11 +13,21 @@ export function optimistic(team: TeamState | null, endpoint: string, payload: Re
     case 'update-bot': {
       const index = team.bots.findIndex(bot => bot.id === payload.id)
       if (index === -1) return team
-      const { id: _id, ...patch } = payload
-      const bot: Bot = { ...team.bots[index], ...patch }
+      const { id: _id, changeEngine, ...patch } = payload
+      const prev = team.bots[index]
+      const bot: Bot = { ...prev, ...patch }
       // The computer reads `null`/`''` as "clear"; the state omits the key.
       if (patch.effort === null) delete bot.effort
       if (patch.workDir === '') delete bot.workDir
+      if (patch.avatar === null) delete bot.avatar
+      if (patch.model !== undefined && patch.model !== prev.model) {
+        delete bot.blocked
+        if (changeEngine === true && typeof patch.model === 'string') {
+          const nextEngine = engineOfRef(patch.model)
+          if (nextEngine !== undefined) bot.engine = nextEngine
+          else delete bot.engine
+        }
+      }
       const bots = [...team.bots]
       bots[index] = bot
       return { ...team, bots }

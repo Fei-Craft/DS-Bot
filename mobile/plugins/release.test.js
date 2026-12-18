@@ -57,10 +57,12 @@ test('applyArchs preserves debug architectures while enabling uncompressed 16KB 
   ])
 })
 
-test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declares POST_NOTIFICATIONS', () => {
+test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declares notification permissions', () => {
   const { expo } = JSON.parse(readFileSync(join(__dirname, '..', 'app.json'), 'utf8'))
   assert.ok(Array.isArray(expo.android.permissions))
   assert.ok(expo.android.permissions.includes('android.permission.POST_NOTIFICATIONS'))
+  assert.ok(expo.android.permissions.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+  assert.ok(expo.plugins.includes('./plugins/ios-live-activity.js'))
   const buildProps = expo.plugins.find(entry => Array.isArray(entry) && entry[0] === 'expo-build-properties')?.[1]
   assert.equal(buildProps?.android?.targetSdkVersion, 36)
   assert.equal(buildProps?.android?.compileSdkVersion, 36)
@@ -139,6 +141,11 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.equal(again.manifest.application[0].service.length, 2)
   assert.equal(again.manifest.application[0].receiver.length, 2)
   assert.equal(again.manifest.queries[0].intent.length, queryIntents.length)
-  assert.ok(KOTLIN_FILES.length >= 10)
+  assert.ok(KOTLIN_FILES.length >= 16)
   assert.ok(KOTLIN_FILES.includes('DsBotRelaySockets.kt'))
+  assert.ok(KOTLIN_FILES.includes('DsBotLiveActivity.kt'))
+  assert.ok(KOTLIN_FILES.includes('DsBotLiveContent.kt'))
+  assert.ok(KOTLIN_FILES.includes('DsBotVendorInfo.kt'))
+  assert.ok(KOTLIN_FILES.includes('DsBotXiaomiFocus.kt'))
+  assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
 })

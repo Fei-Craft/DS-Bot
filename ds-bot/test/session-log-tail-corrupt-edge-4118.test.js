@@ -13,6 +13,7 @@ import { releasedV4SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v3
 import { decompressZstdFrames, findMalformedToolHistory, inspectSessionLogFile, parseSessionLogBuffer, planSessionLogRepair } from '../src/host/session-log-repair.js'
 import { checkSessionLog, repairSessionDetailed } from '../bin/repair-session.mjs'
 import { install as installRecovery } from '../src/host/session-recovery.js'
+import { buildSessionRecoveryCommands } from '../src/shared/session-corruption.js'
 
 function zstdFrame(text) {
   return zstdCompressSync(Buffer.from(text, 'utf8'), {
@@ -280,7 +281,13 @@ test('session-recovery quarantines tail damage as repairable with the offline re
   assert.equal(record.repairable, true)
   assert.equal(record.logPath, path)
   assert.ok(record.violations.some(v => v.code === 'zstd-tail-corrupt'))
-  assert.ok(record.guidance.includes(`ds-bot repair-session "${path}" "${path}.repaired"`))
+  const expectedCommands = buildSessionRecoveryCommands(path, { platform: process.platform })
+  assert.equal(record.checkCommand, expectedCommands.checkCommand)
+  assert.equal(record.repairCommand, expectedCommands.repairCommand)
+  assert.equal(record.recoveryCommand, expectedCommands.recoveryCommand)
+  assert.ok(record.guidance.includes(expectedCommands.repairCommand))
+  assert.ok(record.guidance.includes(expectedCommands.checkCommand))
+  assert.match(record.guidance, /ds-bot repair-session --in-place/)
   assert.match(record.guidance, /ds-bot repair-session --check/)
   assert.doesNotMatch(record.guidance, /unrepairable/i)
   assert.equal(warnings.length, 1)
@@ -393,8 +400,14 @@ test('non-Zstandard decompress exceptions are never reclassified as a corrupt ta
   const truncated = zstdFrame('{"type":"session"}\n').subarray(0, 6)
   let truncationError
   try { zstdDecompressSync(truncated) } catch (error) { truncationError = error }
-  assert.ok(truncationError)
-  assert.equal(isZstdDecompressError(truncationError), true, 'real zstd truncation errors remain tolerated')
+  // Node 22's zlib.zstdDecompressSync does not reject truncated frames (see
+  // session-log-repair.js); require a real throw on Node 24+ and always verify
+  // Z_BUF_ERROR handling directly.
+  if (Number(process.versions.node.split('.')[0]) >= 24 || truncationError !== undefined) {
+    assert.ok(truncationError)
+    assert.equal(isZstdDecompressError(truncationError), true, 'real zstd truncation errors remain tolerated')
+  }
+  assert.equal(isZstdDecompressError(Object.assign(new Error('unexpected end of file'), { code: 'Z_BUF_ERROR' })), true)
   const corrupt = corruptPayloadByte(zstdFrame(encodeRow({ seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } })))
   let corruptError
   try { zstdDecompressSync(corrupt) } catch (error) { corruptError = error }
