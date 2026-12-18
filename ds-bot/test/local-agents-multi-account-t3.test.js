@@ -5716,3 +5716,218 @@ test('unrelated state adoption during first CLI open() does not restart the open
   assert.equal(openCount, 1, 'unrelated adoption during first open() must not kill and reopen the CLI session')
   assert.equal(chunks.join(''), 'first open ok')
 })
+
+test('read-only window adopting configDir change then reclaiming write lock persists stale session deletion instead of resurrecting thread-a (R33 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r33-ro-reclaim-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'dir-a')
+  const dirB = join(home, 'dir-b')
+  let onAdoptedCb
+  let isReadOnly = true
+  let diskState = {
+    bots: {},
+    rooms: {},
+    agents: {},
+    localAgents: {
+      custom: [],
+      profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirB }],
+      retiredProfiles: [],
+      globals: {},
+      sessions: { 's-a': { route: 'local-codex-cli@work', cliSessionId: 'thread-a' } },
+      windows: {},
+    },
+  }
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  let savedOnReclaim = 0
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-a': { route: 'local-codex-cli@work', cliSessionId: 'thread-a' } },
+        windows: {},
+      },
+    },
+    readOnly: () => (isReadOnly ? 'another window holds the lock' : undefined),
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {
+      if (isReadOnly) throw new Error('read-only')
+      savedOnReclaim += 1
+      diskState = structuredClone(rt.state)
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Step 1: Read-only window adopts dirA -> dirB while disk still holds thread-a.
+  Object.assign(rt.state, structuredClone(diskState))
+  onAdoptedCb()
+  assert.equal(rt.state.localAgents.sessions['s-a'], undefined, 'stale thread-a stripped in memory on read-only adopt')
+  assert.equal(savedOnReclaim, 0, 'read-only window cannot write disk yet')
+
+  // Step 2: Window reclaims write lock and store reloads state.json (dirB -> dirB, disk still had thread-a).
+  isReadOnly = false
+  Object.assign(rt.state, structuredClone(diskState))
+  onAdoptedCb()
+  await new Promise(r => setTimeout(r, 15))
+
+  assert.equal(rt.state.localAgents.sessions['s-a'], undefined, 'reclaiming write lock must not resurrect stale thread-a')
+  assert.equal(diskState.localAgents.sessions['s-a'], undefined, 'stale thread-a deletion must persist to disk once writable')
+  assert.ok(savedOnReclaim >= 1)
+})
+
+test('session created locally during re-login after unrelated adoption is still cleaned up on login completion (R33 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r33-midlogin-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'acct-a')
+  let onAdoptedCb
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => { if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() } },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  const fakeBin = join(home, 'codex-login.mjs')
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setTimeout(() => process.exit(0), 120);\n')
+  chmodSync(fakeBin, 0o755)
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli@work' })
+  // Unrelated adoption bumps adoptionEpoch while login is waiting, AND an external session arrives.
+  rt.state.rooms.r1 = { id: 'r1', name: 'Unrelated' }
+  rt.state.localAgents.sessions['s-ext'] = { route: 'local-codex-cli@work', cliSessionId: 'cli-external' }
+  onAdoptedCb()
+  // Then THIS host writes a new session on the OLD account before login completes.
+  adapter.deps.saveRecord('s-mid-local', { route: 'local-codex-cli@work', cliSessionId: 'cli-old-mid-login' })
+
+  // Wait for login child to exit 0 and complete.
+  for (let i = 0; i < 40; i += 1) {
+    const st = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli@work' })
+    if (st.state === 'complete' || st.state === 'failed') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  assert.equal(rt.state.localAgents.sessions['s-mid-local'], undefined, 'session created locally during re-login must be cleared on login completion')
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-ext'],
+    { route: 'local-codex-cli@work', cliSessionId: 'cli-external' },
+    'externally adopted session must remain preserved',
+  )
+})
+
+test('failover triggered by signed-out primary emits sign-in wording instead of reached quota (R33 P2)', async (t) => {
+  const statusEvents = []
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async (_path, _check, opts) => Boolean(opts?.extraEnv?.CODEX_HOME),
+  })
+  host.rt.noteLocalAgentEvent = (_sid, ev) => statusEvents.push(ev)
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const backup = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        dead: false,
+        threadId: `thr-${route}`,
+        push(ev) { if (waiter) { const w = waiter; waiter = undefined; w(ev) } else queue.push(ev) },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, _blocks, opts = {}) => {
+      opts.beforeSend?.()
+      opts.onDispatch?.()
+      queueMicrotask(() => { sess.push({ type: 'text', text: 'ok' }); sess.push({ type: 'done' }) })
+      return 'turn-1'
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  const seenChunks = []
+  for await (const chunk of adapter.stream({
+    sessionId: 's-r33-signin-msg',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [{ id: 'm-1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+  })) { seenChunks.push(chunk) }
+  assert.ok(seenChunks.length > 0)
+
+  const switched = statusEvents.find(ev => ev?.type === 'status' && ev.text.includes(backup.displayName))
+  assert.ok(switched, 'failover status event emitted')
+  assert.equal(/reached quota/i.test(switched.text), false, `signed-out failover must not claim reached quota: ${switched.text}`)
+  assert.match(switched.text, /not signed in/i)
+})

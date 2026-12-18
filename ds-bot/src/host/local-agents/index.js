@@ -655,7 +655,7 @@ export function install(rt, {
       quotaFailover.markHealthy(route, { generation })
     },
     quotaEpochOf: route => quotaFailover.generationOf(route),
-    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
+    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, error, reason, armedForNextTurn }) => {
       if (disposed) return
       const fromName = adapter.providerInfo(fromRoute)?.name ?? fromRoute
       const toName = adapter.providerInfo(toRoute)?.name ?? toRoute
@@ -671,9 +671,13 @@ export function install(rt, {
         ? Math.max(0, fromCooldown.cooldownUntil - now())
         : 0
       const cooldownNote = cooldownMs > 0 ? `, cooldown ${formatCooldownRemaining(cooldownMs)}` : ''
+      const isQuotaReason = reason === 'quota' || fromCooldown != null || error != null
+      const reasonText = isQuotaReason
+        ? `reached quota${cooldownNote}`
+        : (reason === 'sign-in' ? 'is not signed in' : 'is unavailable')
       const statusText = armedForNextTurn
-        ? `${fromName} reached quota; next turn will automatically switch to ${toName}`
-        : `Switched to ${toName} (${fromName} reached quota${cooldownNote})`
+        ? `${fromName} ${reasonText}; next turn will automatically switch to ${toName}`
+        : `Switched to ${toName} (${fromName} ${reasonText})`
       rt.warn?.('ds-bot: local-agent failover on %s: %s', sessionId, statusText)
       rt.noteLocalAgentEvent?.(sessionId, { type: 'status', text: statusText })
     },
@@ -716,6 +720,12 @@ export function install(rt, {
     saveRecord: (sessionId, record) => {
       store().sessions[sessionId] = record
       noteKnownRouteSession(String(sessionId), record)
+      if (typeof record?.route === 'string' && record.route !== '') {
+        const trackers = routeSessionTrackers.get(record.route)
+        if (trackers !== undefined) {
+          for (const map of trackers) map.set(String(sessionId), record.cliSessionId)
+        }
+      }
       void rt.save().catch(() => {})
     },
     recordUsage: entry => rt.recordUsage?.(entry),
@@ -882,6 +892,26 @@ export function install(rt, {
   }
   let adoptedRouteSignatures = snapshotRouteSignatures()
   let knownRouteSessions = snapshotAllRouteSessions()
+  const pendingStaleAdoptedSessions = new Map() // route -> Map<sessionId, cliSessionId>
+  const routeSessionTrackers = new Map() // route -> Set<Map<sessionId, cliSessionId>>
+  const trackRouteSessions = (route) => {
+    const snapshot = snapshotRouteSessions(route)
+    let set = routeSessionTrackers.get(route)
+    if (set === undefined) {
+      set = new Set()
+      routeSessionTrackers.set(route, set)
+    }
+    set.add(snapshot)
+    return {
+      sessions: snapshot,
+      stop: () => {
+        const cur = routeSessionTrackers.get(route)
+        if (cur === undefined) return
+        cur.delete(snapshot)
+        if (cur.size === 0) routeSessionTrackers.delete(route)
+      },
+    }
+  }
   const noteKnownRouteSession = (sid, record) => {
     for (const map of knownRouteSessions.values()) map.delete(sid)
     if (typeof record?.route === 'string' && record.route !== '') {
@@ -947,9 +977,14 @@ export function install(rt, {
         const prevSessions = prevSessionsByRoute.get(route)
         if (prevSessions !== undefined && prevSessions.size > 0) {
           const sessions = store().sessions
+          let staleMap = pendingStaleAdoptedSessions.get(route)
           for (const [sid, rec] of Object.entries(sessions)) {
             if (rec?.route === route && prevSessions.has(sid) && rec?.cliSessionId === prevSessions.get(sid)) {
-              delete sessions[sid]
+              if (staleMap === undefined) {
+                staleMap = new Map()
+                pendingStaleAdoptedSessions.set(route, staleMap)
+              }
+              staleMap.set(sid, rec.cliSessionId)
             }
           }
         }
@@ -967,9 +1002,37 @@ export function install(rt, {
         quotaProbes.invalidate(route, { dropLastGood: false })
       }
     }
+    const strippedThisAdopt = []
+    if (pendingStaleAdoptedSessions.size > 0) {
+      const sessions = store().sessions
+      for (const [route, staleMap] of [...pendingStaleAdoptedSessions.entries()]) {
+        for (const [sid, staleCliId] of [...staleMap.entries()]) {
+          const rec = sessions[sid]
+          if (rec !== undefined && rec.route === route && rec.cliSessionId === staleCliId) {
+            delete sessions[sid]
+            strippedThisAdopt.push([route, sid, staleCliId])
+          } else {
+            // Already deleted or replaced by a fresher cliSessionId / route on disk.
+            staleMap.delete(sid)
+          }
+        }
+        if (staleMap.size === 0) pendingStaleAdoptedSessions.delete(route)
+      }
+    }
     knownRouteSessions = snapshotAllRouteSessions()
     adapter.invalidateStaleRoutes()
     applyRoutes()
+    if (strippedThisAdopt.length > 0 && rt.readOnly?.() === undefined) {
+      void rt.save?.().then(() => {
+        for (const [route, sid, staleCliId] of strippedThisAdopt) {
+          const staleMap = pendingStaleAdoptedSessions.get(route)
+          if (staleMap?.get(sid) === staleCliId) {
+            staleMap.delete(sid)
+            if (staleMap.size === 0) pendingStaleAdoptedSessions.delete(route)
+          }
+        }
+      }).catch(() => {})
+    }
   })
   // The callback returns the disposer: running adapter.dispose() inside the
   // setup would leave the adapter disposed from the moment it installs.
@@ -2279,6 +2342,7 @@ export function install(rt, {
     onLoginComplete: route => unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true }),
     stateEpoch: () => adoptionEpoch,
     snapshotRouteSessions,
+    trackRouteSessions,
     hasMatchingRouteSessions,
     hasConfigGate,
     waitConfigGate,

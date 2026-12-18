@@ -473,6 +473,11 @@ export class QuotaFailoverPool {
     const stickyRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
       ? warmRoute
       : (typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId)?.activeRoute : undefined)
+    const switchReason = requestedEntry?.cooldown != null
+      ? 'quota'
+      : (requestedEntry?.signedIn === false
+          ? 'sign-in'
+          : (requestedEntry?.parked === true || requestedEntry?.gated === true ? 'unavailable' : 'quota'))
     if (stickyRoute !== undefined && stickyRoute !== requestedRoute) {
       const stickyEntry = healthy.find(entry => entry.route === stickyRoute)
       if (stickyEntry !== undefined) {
@@ -480,6 +485,7 @@ export class QuotaFailoverPool {
           route: stickyEntry.route,
           switched: true,
           sticky: true,
+          reason: switchReason,
           allExhausted: false,
           poolSize: unique.length,
           earliestResetAt: null,
@@ -503,6 +509,7 @@ export class QuotaFailoverPool {
       route: picked.route,
       switched: picked.route !== requestedRoute,
       sticky: false,
+      ...(picked.route !== requestedRoute ? { reason: switchReason } : {}),
       allExhausted: false,
       poolSize: unique.length,
       earliestResetAt: null,

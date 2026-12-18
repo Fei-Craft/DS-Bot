@@ -810,6 +810,7 @@ export class AccountManager {
             spec,
             configFingerprint: this.fingerprintOf(spec),
             stateEpoch: this.deps.stateEpoch?.(),
+            sessionTracker: this.deps.trackRouteSessions?.(clean) ?? null,
             baselineSessions: this.deps.snapshotRouteSessions?.(clean),
             adapter,
             executable,
@@ -1062,6 +1063,11 @@ export class AccountManager {
 
   finishRun(run, { state, error, verified } = {}) {
     if (run.done) return
+    if (run.sessionTracker?.sessions instanceof Map) {
+      run.baselineSessions = run.sessionTracker.sessions
+    }
+    run.sessionTracker?.stop?.()
+    run.sessionTracker = null
     run.done = true
     clearTimeout(run.timer)
     run.state = state
@@ -1184,13 +1190,16 @@ export class AccountManager {
         // FAILED login — never a completed one: the gate stays parked on the
         // route, and the next login or logout is what retries the cleanup.
         let cleanupError = null
+        const trackedSessions = run.sessionTracker?.sessions ?? run.baselineSessions
+        run.sessionTracker?.stop?.()
+        run.sessionTracker = null
         try {
           const postAdoption = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
           await this.invalidateIdentity(run.route, {
             signedIn: !postAdoption && sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
             expectedConfigFingerprint: run.configFingerprint,
             expectedStateEpoch: run.stateEpoch,
-            ...(run.baselineSessions instanceof Map ? { baselineSessions: run.baselineSessions } : {}),
+            ...(trackedSessions instanceof Map ? { baselineSessions: trackedSessions } : {}),
           })
         } catch (error) {
           cleanupError = error
@@ -1201,7 +1210,7 @@ export class AccountManager {
             this.deferRelease(run.route, run.releaseHold, {
               expectedConfigFingerprint: run.configFingerprint,
               expectedStateEpoch: run.stateEpoch,
-              targetSessions: cleanupError?.targetSessions ?? run.baselineSessions,
+              targetSessions: cleanupError?.targetSessions ?? trackedSessions,
             })
             run.releaseHold = undefined
           }

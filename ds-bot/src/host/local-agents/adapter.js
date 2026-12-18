@@ -2267,6 +2267,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             fromRoute: requestedRoute,
             toRoute: effectiveRoute,
             fromCooldown: resolution.fromCooldown,
+            reason: resolution.reason,
             proactive: true,
           })
         }
