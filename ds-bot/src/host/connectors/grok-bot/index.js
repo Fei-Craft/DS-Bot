@@ -75,11 +75,15 @@ export function install(rt, host) {
   let lifecycleEpoch = 0
   let disposeController = new AbortController()
   let activeSends = 0
+  let callbackSecretProvisionFailed = false
   const sendWaiters = []
   const activeRuns = new Set()
   const mountedTools = new Set()
+  // Map<requestId, Set<waiter>> so multiple concurrent/idempotent `wait=true`
+  // callers on the same requestId all wake cleanly.
   const replyWaiters = new Map()
   let mutateQueue = Promise.resolve()
+  let reconcileQueue = Promise.resolve()
 
   const isHostWritable = () => rt.readOnly?.() === undefined
   const saved = () => state.connectors?.['grok-bot']
@@ -147,10 +151,19 @@ export function install(rt, host) {
     await host.secrets?.load?.()
     if (host.secrets?.isUnavailable?.() === true) return ''
     const existing = readCallbackSecret()
-    if (typeof existing === 'string' && existing.trim() !== '') return existing
+    if (typeof existing === 'string' && existing.trim() !== '') {
+      callbackSecretProvisionFailed = false
+      return existing
+    }
     const fresh = generateWebhookSecret()
-    await host.secrets.writeSecret(CALLBACK_SECRET_NAME, fresh, 'Grok Bot connector callback signing secret')
-    return fresh
+    try {
+      await host.secrets.writeSecret(CALLBACK_SECRET_NAME, fresh, 'Grok Bot connector callback signing secret')
+      callbackSecretProvisionFailed = false
+      return fresh
+    } catch (error) {
+      callbackSecretProvisionFailed = true
+      throw error
+    }
   }
 
   async function savePatch(patch) {
@@ -196,6 +209,30 @@ export function install(rt, host) {
     ...(retryDelaysMs ? { retryDelaysMs } : {}),
   })
 
+  function hasWaiters(requestId) {
+    return (replyWaiters.get(requestId)?.size ?? 0) > 0
+  }
+
+  function wakeWaiters(requestId, outcome) {
+    const set = replyWaiters.get(requestId)
+    if (!set || set.size === 0) return 0
+    replyWaiters.delete(requestId)
+    let woken = 0
+    for (const waiter of [...set]) {
+      clearTimeout(waiter.timer)
+      waiter.cleanup?.()
+      waiter.resolve(outcome)
+      woken += 1
+    }
+    return woken
+  }
+
+  function abortAllWaiters() {
+    for (const id of [...replyWaiters.keys()]) {
+      wakeWaiters(id, { settled: false, aborted: true })
+    }
+  }
+
   async function handleInboundCallback({
     requestId,
     status,
@@ -206,7 +243,8 @@ export function install(rt, host) {
     webhookTimestampSec,
     receivedAt,
   }) {
-    return store.serializeForRequest(requestId, async () => {
+    let triggerAsyncRecord = null
+    const response = await store.serializeForRequest(requestId, async () => {
       if (disposed || !isHostWritable()) {
         return { httpStatus: 503, error: 'Host is read-only' }
       }
@@ -222,7 +260,7 @@ export function install(rt, host) {
       }
       if (record.status === 'completed' || record.status === 'failed') {
         if (record.deliveryState === 'pending') {
-          void delivery.attemptAsyncDelivery(record)
+          triggerAsyncRecord = record
         }
         return { status: record.status, duplicate: true }
       }
@@ -272,24 +310,18 @@ export function install(rt, host) {
       delete record.replyTokenHash
       delete record.replyTokenExpiresAt
 
-      const hasSyncWaiter = replyWaiters.has(requestId)
-      if (hasSyncWaiter) {
+      if (hasWaiters(requestId)) {
         record.deliveryState = 'sync'
         const errResp = await persistOrRollback()
         if (errResp) return errResp
-        const waiter = replyWaiters.get(requestId)
-        if (waiter) {
-          replyWaiters.delete(requestId)
-          clearTimeout(waiter.timer)
-          waiter.cleanup?.()
-          waiter.resolve({ settled: true, record })
-        } else if (terminalStatus !== 'canceled') {
-          // Waiter timed out/aborted while persistNow was in flight: hand off to
+        const woken = wakeWaiters(requestId, { settled: true, record })
+        if (woken === 0 && terminalStatus !== 'canceled') {
+          // Waiters timed out/aborted while persistNow was in flight: hand off to
           // durable async delivery so the reply is never lost.
           record.deliveryState = 'pending'
           record.deliveryAttempts = 0
           await store.persistNow()
-          await delivery.attemptAsyncDelivery(record)
+          triggerAsyncRecord = record
         }
         rt.notifyLive?.()
         return { status: terminalStatus }
@@ -300,7 +332,7 @@ export function install(rt, host) {
         record.deliveryAttempts = 0
         const errResp = await persistOrRollback()
         if (errResp) return errResp
-        await delivery.attemptAsyncDelivery(record)
+        triggerAsyncRecord = record
       } else {
         const errResp = await persistOrRollback()
         if (errResp) return errResp
@@ -308,6 +340,13 @@ export function install(rt, host) {
       rt.notifyLive?.()
       return { status: terminalStatus }
     })
+
+    // Fire async delivery AFTER durable persistence & lock release so HTTP 200
+    // is never held open on slow `rt.deliver({ wake: true })` turns.
+    if (triggerAsyncRecord) {
+      void delivery.attemptAsyncDelivery(triggerAsyncRecord)
+    }
+    return response
   }
 
   const callbackServer = createCallbackServer({
@@ -322,45 +361,64 @@ export function install(rt, host) {
     warn: (...args) => rt.warn?.(...args),
   })
 
-  async function reconcileCallbackServer() {
-    if (disposed) return
-    const myEpoch = lifecycleEpoch
-    const cb = callbackConfigOf()
-    const capturedLease = rt.teamWriteLease?.()
-    const leaseValid = () => {
-      if (typeof rt.assertTeamWriteLease !== 'function') return true
-      try {
-        rt.assertTeamWriteLease(capturedLease)
-        return true
-      } catch {
-        return false
+  // Serialize callback server reconciliation and re-read latest config inside
+  // each queued step so stale sync() calls never overwrite a newer port/host.
+  function reconcileCallbackServer() {
+    const next = reconcileQueue.catch(() => {}).then(async () => {
+      if (disposed) return
+      const myEpoch = lifecycleEpoch
+      const capturedLease = rt.teamWriteLease?.()
+      const leaseValid = () => {
+        if (typeof rt.assertTeamWriteLease !== 'function') return true
+        try {
+          rt.assertTeamWriteLease(capturedLease)
+          return true
+        } catch {
+          return false
+        }
       }
-    }
-    const shouldListen = () => !disposed && myEpoch === lifecycleEpoch && isEnabled() && cb.enabled && isHostWritable() && leaseValid()
-    if (!shouldListen()) {
-      await callbackServer.stop()
-      return
-    }
-    await store.loadOnce()
-    if (!shouldListen()) {
-      await callbackServer.stop()
-      return
-    }
-    // Only auto-provision an HMAC secret when signature enforcement is on and
-    // the vault is healthy; never trigger a load loop on a blocked/locked vault.
-    if (cb.requireSignature && !readCallbackSecret() && host.secrets?.isUnavailable?.() !== true) {
-      await ensureCallbackSecret().catch(() => {})
-    }
-    if (!shouldListen()) {
-      await callbackServer.stop()
-      return
-    }
-    await callbackServer.start({ host: cb.listenHost, port: cb.listenPort })
-    if (!shouldListen()) {
-      await callbackServer.stop()
-      return
-    }
-    await delivery.flushPendingDeliveries()
+      const writable = () => !disposed && myEpoch === lifecycleEpoch && isEnabled() && isHostWritable() && leaseValid()
+      if (!writable()) {
+        await callbackServer.stop()
+        return
+      }
+      await store.loadOnce()
+      if (!writable()) {
+        await callbackServer.stop()
+        return
+      }
+      const latestCb = callbackConfigOf()
+      if (!latestCb.enabled) {
+        await callbackServer.stop()
+        // Still flush any already-received replies even when listener is turned off.
+        await delivery.flushPendingDeliveries()
+        return
+      }
+      // Only auto-provision an HMAC secret when signature enforcement is on, the
+      // vault is healthy, and we haven't already hit a write error (prevents
+      // writeSecret -> changed() -> sync() -> writeSecret loop on ENOSPC).
+      if (
+        latestCb.requireSignature
+        && !readCallbackSecret()
+        && !callbackSecretProvisionFailed
+        && host.secrets?.isUnavailable?.() !== true
+      ) {
+        await ensureCallbackSecret().catch(() => {})
+      }
+      if (!writable() || !callbackConfigOf().enabled) {
+        await callbackServer.stop()
+        return
+      }
+      const bindCfg = callbackConfigOf()
+      await callbackServer.start({ host: bindCfg.listenHost, port: bindCfg.listenPort })
+      if (!writable() || !callbackConfigOf().enabled) {
+        await callbackServer.stop()
+        return
+      }
+      await delivery.flushPendingDeliveries()
+    })
+    reconcileQueue = next.catch(() => {})
+    return next
   }
 
   function resolvedCallbackEndpoints(requestId = '') {
@@ -485,8 +543,15 @@ export function install(rt, host) {
       const cleanup = () => {
         if (signal && onAbort) signal.removeEventListener('abort', onAbort)
       }
+      let settled = false
       const finish = (outcome) => {
-        if (replyWaiters.get(requestId) === waiter) replyWaiters.delete(requestId)
+        if (settled) return
+        settled = true
+        const set = replyWaiters.get(requestId)
+        if (set) {
+          set.delete(waiter)
+          if (set.size === 0) replyWaiters.delete(requestId)
+        }
         clearTimeout(timer)
         cleanup()
         resolve(outcome)
@@ -496,7 +561,12 @@ export function install(rt, host) {
       const timer = setTimeout(() => finish({ settled: false, timedOut: true }), timeoutSec * 1000)
       timer.unref?.()
       const waiter = { resolve: finish, timer, cleanup }
-      replyWaiters.set(requestId, waiter)
+      let set = replyWaiters.get(requestId)
+      if (!set) {
+        set = new Set()
+        replyWaiters.set(requestId, set)
+      }
+      set.add(waiter)
       if (signal) {
         if (signal.aborted) finish({ settled: false, aborted: true })
         else signal.addEventListener('abort', onAbort, { once: true })
@@ -513,7 +583,6 @@ export function install(rt, host) {
     host,
     store,
     delivery,
-    replyWaiters,
     callbackServer,
     allowLoopback,
     sendWebhookFn,
@@ -536,6 +605,7 @@ export function install(rt, host) {
     releaseSendSlot,
     trackRun,
     registerWaiter,
+    wakeWaiters,
     getKnownSecrets,
   })
   const toolByName = new Map(tools.map(tool => [tool.name, tool]))
@@ -560,7 +630,7 @@ export function install(rt, host) {
     const { state: s, error } = currentState()
     const targets = targetsOf()
     const cb = callbackConfigOf()
-    const cbMode = resolveCallbackMode({ callbackConfig: cb, targets, allowLoopback })
+    const cbMode = resolveCallbackMode({ callbackConfig: cb, targets })
     const { callbackUrl, localCallbackUrl, healthUrl, effectivePort, live } = resolvedCallbackEndpoints()
     const activeCount = store.activeRequestCount()
     const recentRequests = [...store.requests.values()].slice(-5).reverse().map(r => ({
@@ -621,7 +691,10 @@ export function install(rt, host) {
           pendingCount: activeCount,
           receivedCount: store.getReceivedCount(),
         },
-        routinePrompt: buildGrokRoutinePrompt({ callbackUrl, requireSignature: cb.requireSignature }),
+        // Never offer a routine prompt embedding an unreachable 127.0.0.1 fallback URL.
+        routinePrompt: cbMode.reachable
+          ? buildGrokRoutinePrompt({ callbackUrl, requireSignature: cb.requireSignature })
+          : '',
         recentRequests,
       },
     }
@@ -641,6 +714,7 @@ export function install(rt, host) {
   async function revealCallbackSecret() {
     return serializeMutation(async () => {
       if (!isHostWritable()) throw new Error(rt.readOnly())
+      callbackSecretProvisionFailed = false
       const secret = await ensureCallbackSecret()
       if (!secret) throw new Error('Secrets store is locked or unavailable')
       return { callbackSecret: secret }
@@ -652,6 +726,7 @@ export function install(rt, host) {
       if (!isHostWritable()) throw new Error(rt.readOnly())
       const secret = generateWebhookSecret()
       await host.secrets.writeSecret(CALLBACK_SECRET_NAME, secret, 'Grok Bot connector callback signing secret')
+      callbackSecretProvisionFailed = false
       rt.notifyLive?.()
       return { callbackSecret: secret }
     })
@@ -664,7 +739,7 @@ export function install(rt, host) {
     const secret = readTargetSecret(target.id)
     if (!secret) throw new Error(`Webhook credential is missing for "${target.name}"`)
     const cb = callbackConfigOf()
-    const cbMode = resolveCallbackMode({ callbackConfig: cb, targetUrl: target.webhookUrl, allowLoopback })
+    const cbMode = resolveCallbackMode({ callbackConfig: cb, targetUrl: target.webhookUrl })
     const { callbackUrl } = resolvedCallbackEndpoints()
     const pingPayload = {
       context: 'Connectivity test from DS Bot',
@@ -709,14 +784,13 @@ export function install(rt, host) {
     }
     const description = clampText(body.description ?? '', 200)
     const callbackPatch = body.callback !== undefined ? validateCallbackPatch(body.callback) : {}
-    // If the user supplies a publicBaseUrl during connect without explicitly
-    // setting enabled=false, turn bidirectional callback on automatically.
     if (callbackPatch.publicBaseUrl && callbackPatch.enabled === undefined) {
       callbackPatch.enabled = true
     }
 
     return serializeMutation(async () => {
       if (!isHostWritable()) throw new Error(rt.readOnly())
+      callbackSecretProvisionFailed = false
       const existing = targetsOf()
       const taken = new Set(existing.map(item => item.id))
       const targetId = normalizeTargetId(name, taken, body.targetId)
@@ -778,6 +852,16 @@ export function install(rt, host) {
       if (idx < 0) throw new Error(`No Grok Bot target found with id "${targetId}"`)
 
       const prev = existing[idx]
+      const prevMode = normalizeAuthMode(prev.authMode)
+      const nextMode = authMode !== undefined ? authMode : prevMode
+      if (nextMode !== prevMode && rawSecret === '') {
+        throw new Error(
+          nextMode === 'standard-webhooks'
+            ? 'Paste a webhook signing secret when switching to Standard Webhooks'
+            : 'Paste a webhook API key when switching to Bearer token',
+        )
+      }
+
       const updated = {
         ...prev,
         ...(name !== undefined ? { name: name.slice(0, 64) } : {}),
@@ -860,6 +944,7 @@ export function install(rt, host) {
       if (callbackPatch !== null) {
         patch.callback = { ...callbackConfigOf(), ...callbackPatch }
         callbackChanged = true
+        if (callbackPatch.requireSignature === true) callbackSecretProvisionFailed = false
       }
 
       if (Object.keys(patch).length > 0) {
@@ -879,6 +964,7 @@ export function install(rt, host) {
 
   async function retry() {
     if (disposed) return
+    callbackSecretProvisionFailed = false
     await host.secrets?.load?.()
     await reconcileCallbackServer()
     syncTools()
@@ -905,16 +991,11 @@ export function install(rt, host) {
       }
 
       lifecycleEpoch += 1
+      callbackSecretProvisionFailed = false
       delivery.clearAllTimers()
       disposeController.abort(new Error('Grok Bot connector disconnected'))
       disposeController = new AbortController()
-
-      for (const [id, waiter] of replyWaiters) {
-        replyWaiters.delete(id)
-        clearTimeout(waiter.timer)
-        waiter.cleanup?.()
-        waiter.resolve({ settled: false, aborted: true })
-      }
+      abortAllWaiters()
 
       await callbackServer.stop()
       if (activeRuns.size > 0) {
@@ -953,12 +1034,7 @@ export function install(rt, host) {
     lifecycleEpoch += 1
     delivery.clearAllTimers()
     disposeController.abort(new Error('Grok Bot connector is closed'))
-    for (const [id, waiter] of replyWaiters) {
-      replyWaiters.delete(id)
-      clearTimeout(waiter.timer)
-      waiter.cleanup?.()
-      waiter.resolve({ settled: false, aborted: true })
-    }
+    abortAllWaiters()
     for (const name of [...mountedTools]) {
       mountedTools.delete(name)
       rt.removeTeamTool?.(name)

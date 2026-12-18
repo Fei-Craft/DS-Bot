@@ -1,5 +1,5 @@
-// Pure protocol, SSRF validation, secret redaction, and HTTP dispatch helpers
-// for the built-in Grok Bot connector.
+// Pure protocol, SSRF validation (literal + pinned-DNS), secret redaction,
+// and HTTP dispatch helpers for the built-in Grok Bot connector.
 //
 // Outbound default matches real Grok Bot.app (`runWebhook` ->
 // `POST <backendUrl>/automations/webhook/<automationId>` with
@@ -8,6 +8,8 @@
 // auth mode for custom relays and for inbound callback authentication.
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 
 export const DEFAULT_CALLBACK_HOST = '127.0.0.1'
@@ -24,6 +26,7 @@ export const AUTH_MODES = ['bearer', 'standard-webhooks']
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 const TARGET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const RUN_UUID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const MAX_OUTBOUND_RESPONSE_BYTES = 4096
 
 function stripBrackets(hostname) {
@@ -45,6 +48,12 @@ export function isLoopbackUrl(raw) {
   } catch {
     return false
   }
+}
+
+export function sanitizeRunUuid(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return RUN_UUID_RE.test(trimmed) ? trimmed : null
 }
 
 function isPrivateOrReservedIpv4(ip) {
@@ -98,15 +107,16 @@ function expandIpv6(raw) {
   return [...left, ...new Array(missing).fill(0), ...right]
 }
 
-function groupsToIpv4(g6, g7) {
-  return `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`
+function groupsToIpv4(gHi, gLo) {
+  return `${(gHi >> 8) & 0xff}.${gHi & 0xff}.${(gLo >> 8) & 0xff}.${gLo & 0xff}`
 }
 
+// Fail-closed: invalid / non-IP strings return true (treated as non-public).
 export function isPrivateOrReservedIp(rawIp) {
   const ip = stripBrackets(rawIp)
   const family = isIP(ip)
   if (family === 4) return isPrivateOrReservedIpv4(ip)
-  if (family !== 6) return false
+  if (family !== 6) return true
   const g = expandIpv6(ip)
   if (!g) return true
   const allZero = g.every(v => v === 0)
@@ -125,6 +135,14 @@ export function isPrivateOrReservedIp(rawIp) {
   // NAT64 64:ff9b::/96
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
     return isPrivateOrReservedIpv4(groupsToIpv4(g[6], g[7]))
+  }
+  // 6to4 2002::/16 (embeds IPv4 in groups 1 and 2)
+  if (g[0] === 0x2002) {
+    return isPrivateOrReservedIpv4(groupsToIpv4(g[1], g[2]))
+  }
+  // Teredo 2001:0000::/32 (embeds obfuscated IPv4 in groups 6 and 7)
+  if (g[0] === 0x2001 && g[1] === 0x0000) {
+    return true
   }
   if ((g[0] & 0xfe00) === 0xfc00) return true // fc00::/7 ULA
   if ((g[0] & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
@@ -330,9 +348,7 @@ export function truncateUtf8(value, maxBytes, suffix = '\n…[truncated]') {
   const budget = Math.max(0, maxBytes - suffixBuf.length)
   if (budget === 0) return suffix.slice(0, maxBytes)
   let end = budget
-  // Walk back past any UTF-8 continuation bytes (10xxxxxx).
   while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1
-  // Verify the lead byte at `end - 1` isn't a truncated multi-byte start.
   if (end > 0) {
     let lead = end - 1
     while (lead > 0 && (buf[lead] & 0xc0) === 0x80) lead -= 1
@@ -347,6 +363,7 @@ export function truncateUtf8(value, maxBytes, suffix = '\n…[truncated]') {
 }
 
 // Redact any known secret values and common bearer/webhook token patterns.
+// Uses negative lookahead instead of `\b` so base64 `=` / base64url `-` tails are fully redacted.
 export function redactSensitiveText(text, { secrets = [], hostRedact } = {}) {
   let out = String(text ?? '')
   if (out === '') return ''
@@ -360,9 +377,9 @@ export function redactSensitiveText(text, { secrets = [], hostRedact } = {}) {
     if (out.includes(val)) out = out.split(val).join('[REDACTED]')
   }
   out = out
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1[REDACTED]')
-    .replace(/\bwhsec_[A-Za-z0-9+/=_-]{8,}\b/g, 'whsec_[REDACTED]')
-    .replace(/\bdsbcb_[A-Za-z0-9_-]{8,}\b/g, 'dsbcb_[REDACTED]')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}(?![A-Za-z0-9._~+/=-])/gi, '$1[REDACTED]')
+    .replace(/(?<![A-Za-z0-9_-])whsec_[A-Za-z0-9+/=_-]{8,}(?![A-Za-z0-9+/=_-])/g, 'whsec_[REDACTED]')
+    .replace(/(?<![A-Za-z0-9_-])dsbcb_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g, 'dsbcb_[REDACTED]')
   return out
 }
 
@@ -462,8 +479,9 @@ export function resolveCallbackBaseUrl({ publicBaseUrl, listenHost, listenPort }
 }
 
 // Explicitly distinguish one-way trigger mode from reachable bidirectional callback mode:
-// cloud https:// Grok Bot endpoints can NEVER reach a local 127.0.0.1 receiver.
-export function resolveCallbackMode({ callbackConfig, targetUrl = '', targets = [], allowLoopback = false }) {
+// cloud https:// Grok Bot endpoints can NEVER reach a local 127.0.0.1 receiver,
+// even when allowLoopback is enabled for local dev targets.
+export function resolveCallbackMode({ callbackConfig, targetUrl = '', targets = [] }) {
   if (!callbackConfig?.enabled) {
     return { mode: 'off', reachable: false }
   }
@@ -473,13 +491,13 @@ export function resolveCallbackMode({ callbackConfig, targetUrl = '', targets = 
     : (targets.length > 0 && targets.every(t => isLoopbackUrl(t.webhookUrl)))
   if (pub !== '') {
     if (isLoopbackUrl(pub)) {
-      return (allowLoopback || targetIsLoopback)
+      return targetIsLoopback
         ? { mode: 'local-dev', reachable: true }
         : { mode: 'unreachable', reachable: false }
     }
     return { mode: 'public-https', reachable: true }
   }
-  if (allowLoopback || targetIsLoopback) {
+  if (targetIsLoopback) {
     return { mode: 'local-dev', reachable: true }
   }
   return { mode: 'unreachable', reachable: false }
@@ -506,7 +524,7 @@ export function buildOutboundContext({ message, extraContext, requestId, callbac
   if (callback?.url) {
     const authHint = callback.reply_token
       ? `Header X-DSBot-Callback-Token: ${callback.reply_token}`
-      : 'Sign with Standard Webhooks headers using the DS Bot callback secret'
+      : 'Sign with Standard Webhooks headers using the DS Bot callback secret (request_id must be in the JSON body)'
     parts.push([
       '',
       'DS Bot callback instructions:',
@@ -521,7 +539,7 @@ export function buildOutboundContext({ message, extraContext, requestId, callbac
 
 export function buildGrokRoutinePrompt({ callbackUrl, requireSignature = false }) {
   const authLine = requireSignature
-    ? 'Sign the POST request using Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64_hmac_sha256>`) with your DS Bot callback signing secret.'
+    ? 'Sign the POST request using Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64_hmac_sha256>`) with your DS Bot callback signing secret, and always include `request_id` inside the signed JSON body.'
     : 'Include the header `X-DSBot-Callback-Token: <payload.callback.reply_token>` (or sign with Standard Webhooks headers if you configured the DS Bot callback signing secret).'
   return [
     'When triggered by a DS Bot webhook payload:',
@@ -592,22 +610,28 @@ async function readBoundedResponseText(response, maxBytes = MAX_OUTBOUND_RESPONS
   }
 }
 
+// Resolve and verify every IP returned by DNS, returning the pinned address list
+// so the connection layer binds exclusively to verified IPs (eliminating DNS rebinding TOCTOU).
 export async function checkWebhookDns(urlString, { lookup = dnsLookup, allowLoopback = false } = {}) {
   const parsed = new URL(urlString)
   const host = stripBrackets(parsed.hostname)
-  if (allowLoopback && isLoopbackHostname(host)) return
-  if (isIP(host) !== 0) {
+  if (allowLoopback && isLoopbackHostname(host)) {
+    const addr = host === 'localhost' ? '127.0.0.1' : host
+    return [{ address: addr, family: isIP(addr) === 6 ? 6 : 4 }]
+  }
+  const literalFamily = isIP(host)
+  if (literalFamily !== 0) {
     if (isPrivateOrReservedIp(host)) {
       throw Object.assign(
         new Error('Webhook URL resolved to a private or reserved IP address'),
         { code: 'grok-bot/ssrf', dispatchState: 'not_dispatched' },
       )
     }
-    return
+    return [{ address: host, family: literalFamily }]
   }
   let records
   try {
-    records = await lookup(host, { all: true })
+    records = await lookup(host, { all: true, verbatim: true })
   } catch (error) {
     throw Object.assign(
       new Error(`Could not resolve Grok Bot webhook host: ${error?.message ?? String(error)}`),
@@ -621,14 +645,95 @@ export async function checkWebhookDns(urlString, { lookup = dnsLookup, allowLoop
       { code: 'grok-bot/dns', dispatchState: 'not_dispatched' },
     )
   }
+  const verified = []
   for (const entry of list) {
-    if (isPrivateOrReservedIp(entry?.address)) {
+    const addr = typeof entry?.address === 'string' ? stripBrackets(entry.address) : ''
+    const family = isIP(addr)
+    if (family === 0 || isPrivateOrReservedIp(addr)) {
       throw Object.assign(
         new Error('Webhook URL resolved to a private or reserved IP address'),
         { code: 'grok-bot/ssrf', dispatchState: 'not_dispatched' },
       )
     }
+    verified.push({ address: addr, family })
   }
+  return verified
+}
+
+// Send an HTTP/HTTPS POST pinned directly to verified DNS addresses so a TTL=0
+// domain cannot rebind between checkWebhookDns() and the TCP connect().
+function postPinnedJson({ targetUrl, headers, rawBody, resolvedAddresses, signal }) {
+  const parsed = new URL(targetUrl)
+  const bodyBuf = Buffer.from(rawBody, 'utf8')
+  const transport = parsed.protocol === 'https:' ? httpsRequest : httpRequest
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      return
+    }
+    const req = transport(parsed, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Length': String(bodyBuf.byteLength),
+      },
+      signal,
+      lookup: (_host, opts, cb) => {
+        if (typeof opts === 'function') {
+          opts(null, resolvedAddresses[0].address, resolvedAddresses[0].family)
+          return
+        }
+        if (opts && opts.all) {
+          cb(null, resolvedAddresses.map(entry => ({ ...entry })))
+          return
+        }
+        cb(null, resolvedAddresses[0].address, resolvedAddresses[0].family)
+      },
+    }, (res) => {
+      const status = res.statusCode ?? 0
+      // Never follow redirects (matches fetch redirect: 'error').
+      if (status >= 300 && status < 400) {
+        res.destroy()
+        reject(Object.assign(new Error(`Grok Bot webhook attempted redirect (HTTP ${status})`), { code: 'grok-bot/redirect', status, dispatchState: 'rejected' }))
+        return
+      }
+      const chunks = []
+      let total = 0
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        resolve({
+          status,
+          ok: status >= 200 && status < 300,
+          rawText: Buffer.concat(chunks).toString('utf8').trim(),
+        })
+      }
+      res.on('data', (chunk) => {
+        if (settled) return
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        const remaining = MAX_OUTBOUND_RESPONSE_BYTES - total
+        if (buf.length > remaining) {
+          chunks.push(buf.subarray(0, remaining))
+          total += remaining
+          res.destroy()
+          finish()
+          return
+        }
+        chunks.push(buf)
+        total += buf.length
+      })
+      res.once('end', finish)
+      res.once('close', finish)
+      res.once('error', (err) => {
+        if (settled) return
+        settled = true
+        reject(err)
+      })
+    })
+    req.once('error', reject)
+    req.end(bodyBuf)
+  })
 }
 
 export async function sendGrokWebhook({
@@ -636,7 +741,7 @@ export async function sendGrokWebhook({
   secret,
   authMode = DEFAULT_AUTH_MODE,
   payload,
-  fetchImpl = fetch,
+  fetchImpl,
   lookupImpl = dnsLookup,
   resolveDns,
   allowLoopback = false,
@@ -661,9 +766,11 @@ export async function sendGrokWebhook({
     )
   }
 
-  const shouldCheckDns = resolveDns ?? (fetchImpl === fetch && !allowLoopback)
+  const usePinnedTransport = fetchImpl === undefined || fetchImpl === fetch
+  const shouldCheckDns = resolveDns ?? usePinnedTransport
+  let resolvedAddresses = null
   if (shouldCheckDns) {
-    await checkWebhookDns(targetUrl, { lookup: lookupImpl, allowLoopback })
+    resolvedAddresses = await checkWebhookDns(targetUrl, { lookup: lookupImpl, allowLoopback })
   }
 
   const rawBody = JSON.stringify(payload)
@@ -688,16 +795,30 @@ export async function sendGrokWebhook({
   const timeout = AbortSignal.timeout(timeoutMs)
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
 
-  let response
+  let status
+  let ok
+  let rawResponseText
   try {
-    response = await fetchImpl(targetUrl, {
-      method: 'POST',
-      headers,
-      body: rawBody,
-      redirect: 'error',
-      signal: combined,
-    })
+    if (usePinnedTransport && resolvedAddresses) {
+      const pinned = await postPinnedJson({ targetUrl, headers, rawBody, resolvedAddresses, signal: combined })
+      status = pinned.status
+      ok = pinned.ok
+      rawResponseText = pinned.rawText
+    } else {
+      const fn = fetchImpl ?? fetch
+      const response = await fn(targetUrl, {
+        method: 'POST',
+        headers,
+        body: rawBody,
+        redirect: 'error',
+        signal: combined,
+      })
+      status = response.status
+      ok = response.ok
+      rawResponseText = await readBoundedResponseText(response, MAX_OUTBOUND_RESPONSE_BYTES)
+    }
   } catch (error) {
+    if (error?.code === 'grok-bot/redirect') throw error
     if (signal?.aborted) {
       throw Object.assign(
         new Error('Grok Bot webhook request was canceled in flight; remote execution state is unknown.'),
@@ -716,49 +837,47 @@ export async function sendGrokWebhook({
     )
   }
 
-  const responseText = redact((await readBoundedResponseText(response, MAX_OUTBOUND_RESPONSE_BYTES)).slice(0, 500))
+  // Parse the full 4 KiB bounded JSON BEFORE redacting/truncating error snippets
+  // so large JSON responses never lose `runUuid`.
+  let parsedData = null
+  if (rawResponseText !== '') {
+    try { parsedData = JSON.parse(rawResponseText) } catch { parsedData = null }
+  }
+  const safeSnippet = redact(rawResponseText).slice(0, 500)
 
-  if (response.status === 401 || response.status === 403) {
+  if (status === 401 || status === 403) {
     const hint = mode === 'standard-webhooks'
       ? 'Check the signing secret.'
       : 'Check the webhook API key.'
     throw Object.assign(
-      new Error(`Grok Bot rejected the webhook credentials (HTTP ${response.status}). ${hint}`),
-      { code: 'grok-bot/auth', status: response.status, dispatchState: 'rejected' },
+      new Error(`Grok Bot rejected the webhook credentials (HTTP ${status}). ${hint}`),
+      { code: 'grok-bot/auth', status, dispatchState: 'rejected' },
     )
   }
 
-  if (!response.ok) {
-    const detail = responseText ? `: ${responseText.slice(0, 200)}` : ''
-    // Only 3xx/4xx (excluding 429) confirm the request was rejected without executing.
-    // 429 and 5xx leave remote execution uncertain (`unknown`).
-    const isUncertain = response.status === 429 || response.status >= 500
+  if (!ok) {
+    const detail = safeSnippet ? `: ${safeSnippet.slice(0, 200)}` : ''
+    const isUncertain = status === 429 || status >= 500
     throw Object.assign(
-      new Error(`Grok Bot webhook returned HTTP ${response.status}${detail}`),
+      new Error(`Grok Bot webhook returned HTTP ${status}${detail}`),
       {
         code: isUncertain ? 'grok-bot/uncertain' : 'grok-bot/rejected',
-        status: response.status,
+        status,
         dispatchState: isUncertain ? 'unknown' : 'rejected',
       },
     )
   }
 
-  let data = null
-  if (responseText !== '') {
-    try { data = JSON.parse(responseText) } catch { data = responseText }
-  }
-  const runUuid = data && typeof data === 'object'
-    ? (typeof data.runUuid === 'string' && data.runUuid.trim() !== ''
-      ? data.runUuid.trim()
-      : (typeof data.runId === 'string' && data.runId.trim() !== '' ? data.runId.trim() : null))
+  const runUuid = parsedData && typeof parsedData === 'object'
+    ? (sanitizeRunUuid(parsedData.runUuid) ?? sanitizeRunUuid(parsedData.runId))
     : null
 
   return {
     ok: true,
     outcome: 'accepted',
-    status: response.status,
+    status,
     ...(runUuid ? { runUuid } : {}),
     ...(webhookId ? { webhookId } : {}),
-    data,
+    data: parsedData ?? (safeSnippet || null),
   }
 }

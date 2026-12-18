@@ -29,6 +29,7 @@ export const DE = {
   'Copy callback secret': 'Callback-Secret kopieren',
   'Rotate secret': 'Secret erneuern',
   'Copy routine prompt': 'Routine-Prompt kopieren',
+  'Sends a test webhook request': 'Sendet eine echte Test-Webhook-Anfrage',
   'Recent callbacks': 'Letzte Callbacks',
   'Image too large for {provider}. Send a smaller image or switch models.': 'Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.',
   'Sign in to DeepSeek to use cloud speech recognition': 'Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen',

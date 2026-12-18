@@ -229,6 +229,7 @@ export function install(rt) {
     if (role === 'continue') return '[Retry after a failed turn]'
     if (role === 'update') return '[Your profile was updated — follow the latest version]'
     if (role === 'secret') return '[Secret card]'
+    if (role === 'connector') return `[External connector callback · ${fromName} · untrusted external data]`
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`

@@ -46,7 +46,7 @@ export function createRequestStore({
   const persistedWebhookIds = new Map()
   const callbackQueues = new Map()
   let receivedCount = 0
-  let requestsLoaded = false
+  let loadPromise = null
   let persistQueue = Promise.resolve()
 
   const redact = (text) => redactSensitiveText(text, {
@@ -136,57 +136,59 @@ export function createRequestStore({
     return undefined
   }
 
-  async function loadOnce() {
-    if (requestsLoaded) return
-    requestsLoaded = true
-    if (!requestsFile) return
-    try {
-      const raw = JSON.parse(await readFile(requestsFile, 'utf8'))
-      const list = Array.isArray(raw?.requests) ? raw.requests : []
-      for (const item of list) {
-        if (!isPlainObject(item) || typeof item.id !== 'string' || item.id === '') continue
-        const status = String(item.status ?? 'pending')
-        const keepToken = isActiveStatus(status)
-          && typeof item.replyTokenHash === 'string'
-          && (typeof item.replyTokenExpiresAt !== 'number' || Date.now() <= item.replyTokenExpiresAt)
-        requests.set(item.id, {
-          id: item.id,
-          targetId: String(item.targetId ?? ''),
-          targetName: String(item.targetName ?? ''),
-          botId: String(item.botId ?? ''),
-          sessionId: typeof item.sessionId === 'string' ? item.sessionId : undefined,
-          roomId: typeof item.roomId === 'string' ? item.roomId : undefined,
-          ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey !== '' ? { idempotencyKey: item.idempotencyKey } : {}),
-          ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
-          ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
-          messagePreview: String(item.messagePreview ?? ''),
-          status,
-          createdAt: Number(item.createdAt) || Date.now(),
-          updatedAt: Number(item.updatedAt) || Date.now(),
-          ...(typeof item.completedAt === 'number' ? { completedAt: item.completedAt } : {}),
-          ...(typeof item.reply === 'string' ? { reply: item.reply } : {}),
-          ...(typeof item.error === 'string' ? { error: item.error } : {}),
-          ...(Array.isArray(item.progress) ? { progress: item.progress.slice(-MAX_PROGRESS_ENTRIES) } : { progress: [] }),
-          ...(keepToken ? { replyTokenHash: item.replyTokenHash } : {}),
-          ...(keepToken && typeof item.replyTokenExpiresAt === 'number' ? { replyTokenExpiresAt: item.replyTokenExpiresAt } : {}),
-          ...(typeof item.authenticatedVia === 'string' ? { authenticatedVia: item.authenticatedVia } : {}),
-          ...(typeof item.deliveryState === 'string' ? { deliveryState: item.deliveryState } : {}),
-          ...(typeof item.deliveryAttempts === 'number' ? { deliveryAttempts: item.deliveryAttempts } : {}),
-          ...(typeof item.deliveryError === 'string' ? { deliveryError: item.deliveryError } : {}),
-        })
-      }
-      if (typeof raw?.receivedCount === 'number' && Number.isFinite(raw.receivedCount)) {
-        receivedCount = raw.receivedCount
-      }
-      if (Array.isArray(raw?.seenWebhookIds)) {
-        for (const entry of raw.seenWebhookIds) {
-          if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'number') {
-            persistedWebhookIds.set(entry[0], entry[1])
+  function loadOnce() {
+    if (loadPromise) return loadPromise
+    loadPromise = (async () => {
+      if (!requestsFile) return
+      try {
+        const raw = JSON.parse(await readFile(requestsFile, 'utf8'))
+        const list = Array.isArray(raw?.requests) ? raw.requests : []
+        for (const item of list) {
+          if (!isPlainObject(item) || typeof item.id !== 'string' || item.id === '') continue
+          const status = String(item.status ?? 'pending')
+          const keepToken = isActiveStatus(status)
+            && typeof item.replyTokenHash === 'string'
+            && (typeof item.replyTokenExpiresAt !== 'number' || Date.now() <= item.replyTokenExpiresAt)
+          requests.set(item.id, {
+            id: item.id,
+            targetId: String(item.targetId ?? ''),
+            targetName: String(item.targetName ?? ''),
+            botId: String(item.botId ?? ''),
+            sessionId: typeof item.sessionId === 'string' ? item.sessionId : undefined,
+            roomId: typeof item.roomId === 'string' ? item.roomId : undefined,
+            ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey !== '' ? { idempotencyKey: item.idempotencyKey } : {}),
+            ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
+            ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
+            messagePreview: String(item.messagePreview ?? ''),
+            status,
+            createdAt: Number(item.createdAt) || Date.now(),
+            updatedAt: Number(item.updatedAt) || Date.now(),
+            ...(typeof item.completedAt === 'number' ? { completedAt: item.completedAt } : {}),
+            ...(typeof item.reply === 'string' ? { reply: item.reply } : {}),
+            ...(typeof item.error === 'string' ? { error: item.error } : {}),
+            ...(Array.isArray(item.progress) ? { progress: item.progress.slice(-MAX_PROGRESS_ENTRIES) } : { progress: [] }),
+            ...(keepToken ? { replyTokenHash: item.replyTokenHash } : {}),
+            ...(keepToken && typeof item.replyTokenExpiresAt === 'number' ? { replyTokenExpiresAt: item.replyTokenExpiresAt } : {}),
+            ...(typeof item.authenticatedVia === 'string' ? { authenticatedVia: item.authenticatedVia } : {}),
+            ...(typeof item.deliveryState === 'string' ? { deliveryState: item.deliveryState } : {}),
+            ...(typeof item.deliveryAttempts === 'number' ? { deliveryAttempts: item.deliveryAttempts } : {}),
+            ...(typeof item.deliveryError === 'string' ? { deliveryError: item.deliveryError } : {}),
+          })
+        }
+        if (typeof raw?.receivedCount === 'number' && Number.isFinite(raw.receivedCount)) {
+          receivedCount = raw.receivedCount
+        }
+        if (Array.isArray(raw?.seenWebhookIds)) {
+          for (const entry of raw.seenWebhookIds) {
+            if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'number') {
+              persistedWebhookIds.set(entry[0], entry[1])
+            }
           }
         }
-      }
-      pruneRequests()
-    } catch { /* absent or unreadable */ }
+        pruneRequests()
+      } catch { /* absent or unreadable */ }
+    })()
+    return loadPromise
   }
 
   function serializeRecordForDisk(rec) {
@@ -235,7 +237,6 @@ export function createRequestStore({
       }
     }
     const run = persistQueue.catch(() => {}).then(async () => {
-      if (isDisposed() || myEpoch !== getLifecycleEpoch()) return
       try {
         assertWriteOk()
       } catch (err) {

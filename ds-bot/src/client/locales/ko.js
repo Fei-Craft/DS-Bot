@@ -29,6 +29,7 @@ export const KO = {
   'Copy callback secret': '콜백 시크릿 복사',
   'Rotate secret': '시크릿 교체',
   'Copy routine prompt': '루틴 프롬프트 복사',
+  'Sends a test webhook request': '테스트 Webhook 요청을 전송합니다',
   'Recent callbacks': '최근 콜백',
   'Image too large for {provider}. Send a smaller image or switch models.': '이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.',
   'Sign in to DeepSeek to use cloud speech recognition': '클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요',

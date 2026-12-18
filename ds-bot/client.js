@@ -77,6 +77,7 @@ var init_zh = __esm({
       "Copy callback secret": "复制回调密钥",
       "Rotate secret": "轮换密钥",
       "Copy routine prompt": "复制例程指令模板",
+      "Sends a test webhook request": "发送一次真实测试 Webhook 请求",
       "Recent callbacks": "最近回调",
       "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
       "Sign in to DeepSeek to use cloud speech recognition": "请登录 DeepSeek 账号以使用云端语音识别",
@@ -4253,6 +4254,7 @@ var init_ja = __esm({
       "Copy callback secret": "コールバックシークレットをコピー",
       "Rotate secret": "シークレットを更新",
       "Copy routine prompt": "ルーチン用プロンプトをコピー",
+      "Sends a test webhook request": "テスト用 Webhook リクエストを送信します",
       "Recent callbacks": "最近のコールバック",
       "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
       "Sign in to DeepSeek to use cloud speech recognition": "クラウド音声認識を使うには DeepSeek にサインインしてください",
@@ -8866,6 +8868,7 @@ var init_ko = __esm({
       "Copy callback secret": "콜백 시크릿 복사",
       "Rotate secret": "시크릿 교체",
       "Copy routine prompt": "루틴 프롬프트 복사",
+      "Sends a test webhook request": "테스트 Webhook 요청을 전송합니다",
       "Recent callbacks": "최근 콜백",
       "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
       "Sign in to DeepSeek to use cloud speech recognition": "클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요",
@@ -13524,6 +13527,7 @@ var init_es = __esm({
       "Copy callback secret": "Copiar secreto de callback",
       "Rotate secret": "Rotar secreto",
       "Copy routine prompt": "Copiar prompt de rutina",
+      "Sends a test webhook request": "Envía una solicitud webhook de prueba real",
       "Recent callbacks": "Callbacks recientes",
       "Image too large for {provider}. Send a smaller image or switch models.": "La imagen es demasiado grande para {provider}. Envía una más pequeña o cambia de modelo.",
       "Sign in to DeepSeek to use cloud speech recognition": "Inicia sesión en DeepSeek para usar el reconocimiento de voz en la nube",
@@ -18182,6 +18186,7 @@ var init_fr = __esm({
       "Copy callback secret": "Copier le secret de callback",
       "Rotate secret": "Renouveler le secret",
       "Copy routine prompt": "Copier le prompt de routine",
+      "Sends a test webhook request": "Envoie une requête webhook de test réelle",
       "Recent callbacks": "Callbacks récents",
       "Image too large for {provider}. Send a smaller image or switch models.": "Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.",
       "Sign in to DeepSeek to use cloud speech recognition": "Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud",
@@ -22795,6 +22800,7 @@ var init_de = __esm({
       "Copy callback secret": "Callback-Secret kopieren",
       "Rotate secret": "Secret erneuern",
       "Copy routine prompt": "Routine-Prompt kopieren",
+      "Sends a test webhook request": "Sendet eine echte Test-Webhook-Anfrage",
       "Recent callbacks": "Letzte Callbacks",
       "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
       "Sign in to DeepSeek to use cloud speech recognition": "Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen",
@@ -75012,8 +75018,18 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const [secretFeedback, setSecretFeedback] = (0, import_react56.useState)(null);
   const [urlCopyFailed, setUrlCopyFailed] = (0, import_react56.useState)(false);
   (0, import_react56.useEffect)(() => {
-    if (targets.length === 0 && editingId === null) setAdding(true);
-  }, [targets.length, editingId]);
+    if (editingId !== null && !targets.some((t2) => t2.id === editingId)) {
+      setEditingId(null);
+      setName("");
+      setWebhookUrl("");
+      setAuthMode("bearer");
+      setSecret("");
+      setDescription("");
+      setAdding(targets.length === 0);
+    } else if (targets.length === 0 && editingId === null) {
+      setAdding(true);
+    }
+  }, [targets, editingId]);
   (0, import_react56.useEffect)(() => {
     setPublicBaseUrl(cb.publicBaseUrl ?? "");
   }, [cb.publicBaseUrl]);
@@ -75027,8 +75043,11 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const urlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(displayedUrl) ?? 0);
   const promptCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(routinePrompt) ?? 0);
   const isEditing = editingId !== null;
+  const editingTarget = isEditing ? targets.find((t2) => t2.id === editingId) : null;
+  const editingPrevMode = editingTarget?.authMode === "standard-webhooks" ? "standard-webhooks" : "bearer";
+  const needsNewSecret = !isEditing || editingPrevMode !== authMode;
   const formOpen = !readOnly && (adding || isEditing);
-  const canSubmit = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && (isEditing || secret.trim() !== "");
+  const canSubmit = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && (!needsNewSecret || secret.trim() !== "");
   const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? "") || listenPort.trim() !== String(cb.listenPort ?? 17842);
   const resetForm = () => {
     setEditingId(null);
@@ -75129,7 +75148,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
       }
     );
   };
-  const credentialLabel = authMode === "standard-webhooks" ? isEditing ? t("New signing secret (leave blank to keep)") : t("Signing secret (whsec_…)") : isEditing ? t("New webhook API key (leave blank to keep)") : t("Webhook API key");
+  const credentialLabel = authMode === "standard-webhooks" ? needsNewSecret ? t("Signing secret (whsec_…)") : t("New signing secret (leave blank to keep)") : needsNewSecret ? t("Webhook API key") : t("New webhook API key (leave blank to keep)");
   return (0, import_react56.createElement)(
     "div",
     { className: "bt-connector-form bt-grokbot-form" },
@@ -75153,8 +75172,16 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           "span",
           { className: "bt-connector-actions" },
           (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => startEdit(target) }, t("Edit")),
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => void run2(actions.connectorSet(connector.id, { removeTargetId: target.id })) }, t("Remove"))
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", title: t("Sends a test webhook request"), disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
+          (0, import_react56.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: busy || readOnly,
+            onClick: () => {
+              if (editingId === target.id) resetForm();
+              void run2(actions.connectorSet(connector.id, { removeTargetId: target.id }));
+            }
+          }, t("Remove"))
         )
       ))
     ) : null,
@@ -75296,7 +75323,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
             { className: "bt-x-links" },
             cb.requireSignature === true ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")) : null,
             cb.requireSignature === true ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret")) : null,
-            routinePrompt ? (0, import_react56.createElement)("button", {
+            !cbUnreachable && routinePrompt ? (0, import_react56.createElement)("button", {
               type: "button",
               className: "bt-connector-link",
               onClick: () => {

@@ -1591,6 +1591,14 @@ export function install(rt) {
         case 'mail-rule-set':
         case 'mail-send-answer':
         case 'mail-sign-in-code':
+          if (
+            remote
+            && endpoint === 'connector-connect'
+            && body?.id === 'grok-bot'
+            && (body?.action === 'reveal-callback-secret' || body?.action === 'rotate-callback-secret')
+          ) {
+            return fail('Callback signing secret is only available on this computer', 'bot/refused')
+          }
           await rt.load()
           return ok(await rt.connectorEndpoint(endpoint, body))
         case 'api-set':

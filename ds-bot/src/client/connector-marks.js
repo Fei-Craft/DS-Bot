@@ -1,6 +1,7 @@
 // Connector and mailbox marks. The SI paths are each service's logo from
 // Simple Icons 16.36.0 (CC0-1.0, https://simpleicons.org); Context7's mark is
-// the icon from upstash/context7 (MIT, public/context7-icon.svg). The remaining
+// the icon from upstash/context7 (MIT, public/context7-icon.svg); Grok Bot's
+// mark follows the official Grok Bot application icon (SpaceXAI). The remaining
 // marks are drawn here (the IM page reuses the Telegram, WeChat, Discord, QQ and
 // Slack ones): Slack, Canva, monday.com, Attio, Exa, DeepWiki,
 // Microsoft Learn, Amap and the envelope. See NOTICE.
@@ -142,11 +143,13 @@ const AmapMark = mark(
   path('M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z', '#1565C0'),
   path('M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z', '#1E88E5'))
 
-// Grok Bot: minimal original open-ring + diagonal slash emblem.
+// Grok Bot: official application icon (rounded square with white dome peeking
+// from bottom-left against black backdrop and two tilted eyes). See NOTICE.
 const GrokBotMark = () => svg(
-  h('circle', { cx: 12, cy: 12, r: 8.2, stroke: 'var(--bt-mark-ink)', strokeWidth: 2.1, strokeDasharray: '38 14', strokeLinecap: 'round' }),
-  h('path', { d: 'M8.4 15.6L15.6 8.4', stroke: 'var(--bt-mark-ink)', strokeWidth: 2.1, strokeLinecap: 'round' }),
-  h('circle', { cx: 16.4, cy: 16.4, r: 1.9, fill: 'var(--bt-mark-ink)' }))
+  h('rect', { x: 0.4, y: 0.4, width: 23.2, height: 23.2, rx: 5.8, fill: '#FFFFFF', stroke: 'var(--bt-line-2)', strokeWidth: 0.8 }),
+  path('M0 8.5V6A6 6 0 0 1 6 0H18A6 6 0 0 1 24 6V16.6A13.6 13.6 0 0 0 0 8.5Z', '#0A0A0A'),
+  path('M9.15 12.67L11.35 15.79A1.66 1.66 0 0 0 14.06 13.88L11.86 10.76A1.66 1.66 0 0 0 9.15 12.67Z', '#0A0A0A'),
+  path('M15.16 8.84Q17.02 10.84 18.35 13.16A1.06 1.06 0 0 0 20.06 11.9Q18.84 9.48 16.88 7.58A1.06 1.06 0 0 0 15.16 8.84Z', '#0A0A0A'))
 
 // The mailbox and the mail providers with no separate symbol.
 const envelope = fill => mark(

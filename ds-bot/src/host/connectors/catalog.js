@@ -79,7 +79,7 @@ export const CATALOG = [
   },
   {
     id: 'grok-bot', name: 'Grok Bot', category: 'work',
-    about: 'Trigger Grok Bot webhook routines and receive callback replies',
+    about: 'Run Grok Bot webhook routines',
     auth: { kind: 'webhook' },
   },
   { id: 'mail', name: 'Mailbox', category: 'mail', about: 'Read and send email over IMAP and SMTP', auth: { kind: 'none' } },

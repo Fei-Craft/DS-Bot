@@ -269,6 +269,14 @@ export function createCallbackServer({
       return
     }
 
+    // Standard Webhooks HMAC covers the body, not the URL path: require
+    // `request_id` inside the signed JSON body so a signed payload cannot be
+    // replayed against another request_id path.
+    if (authenticatedVia === 'hmac' && bodyRequestId === '') {
+      sendJson(res, 400, { ok: false, error: 'Signed callbacks must include request_id in the JSON body' })
+      return
+    }
+
     const webhookId = authenticatedVia === 'hmac' && sigResult?.webhookId ? sigResult.webhookId : ''
     if (webhookId !== '') {
       if (inFlightWebhookIds.has(webhookId) || hasSeenWebhookId(webhookId, nowSec)) {

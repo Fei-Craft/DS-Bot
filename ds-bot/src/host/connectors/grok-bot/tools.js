@@ -1,6 +1,6 @@
 // Team tools for the built-in Grok Bot connector with strict argument
-// validation, caller idempotency keys, callback reachability checks,
-// three-state dispatch tracking, and serialized cancellation.
+// validation, concurrency-safe caller idempotency keys, callback reachability
+// checks, three-state dispatch tracking, and serialized cancellation.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { output } from '../../tools.js'
@@ -16,6 +16,7 @@ import {
   normalizeAuthMode,
   redactSensitiveText,
   resolveCallbackMode,
+  sanitizeRunUuid,
 } from './protocol.js'
 import {
   MAX_PENDING_REQUESTS,
@@ -115,7 +116,6 @@ export function createGrokBotTools({
   host,
   store,
   delivery,
-  replyWaiters,
   callbackServer,
   allowLoopback,
   sendWebhookFn,
@@ -138,8 +138,13 @@ export function createGrokBotTools({
   releaseSendSlot,
   trackRun,
   registerWaiter,
+  wakeWaiters,
   getKnownSecrets,
 }) {
+  // Synchronous in-flight reservation map keyed by `${botId}\0${idempotencyKey}`
+  // so concurrent `Promise.all` calls with the same key never slip past awaits.
+  const inFlightIdempotency = new Map()
+
   const redact = (text) => redactSensitiveText(text, {
     secrets: getKnownSecrets?.() ?? [],
     hostRedact: host.secrets?.redact,
@@ -174,6 +179,23 @@ export function createGrokBotTools({
     return `Timed out after ${waitSec}s waiting for Grok Bot "${record.targetName}" (request_id: ${record.id}). The request is still ${record.status}; its callback reply will be delivered to this chat when it arrives, or you can check grok_bot_status.`
   }
 
+  async function formatDedupedResult({ existing, idempotencyKey, target, wait, waitSec, exec }) {
+    const combined = exec?.signal
+      ? AbortSignal.any([getDisposeSignal(), exec.signal])
+      : getDisposeSignal()
+    if (wait && isActiveStatus(existing.status)) {
+      const cbMode = resolveCallbackMode({ callbackConfig: callbackConfigOf(), targetUrl: target.webhookUrl })
+      if (cbMode.reachable && callbackServer.status().running) {
+        return waitForRecord(existing, waitSec, combined)
+      }
+    }
+    if (!isActiveStatus(existing.status)) {
+      return `Deduplicated by idempotency_key "${idempotencyKey}".\n${formatStatus(existing)}`
+    }
+    const safeRun = sanitizeRunUuid(existing.runUuid)
+    return `Deduplicated by idempotency_key "${idempotencyKey}" (request_id: ${existing.id}, status: ${existing.status}${safeRun ? `, runUuid: ${safeRun}` : ''}). No duplicate webhook was sent.`
+  }
+
   const tools = [
     defineTool({
       name: 'grok_bot_list',
@@ -189,7 +211,7 @@ export function createGrokBotTools({
         const list = targetsOf()
         const cb = callbackConfigOf()
         const { callbackUrl, live } = resolvedCallbackEndpoints()
-        const cbMode = resolveCallbackMode({ callbackConfig: cb, targets: list, allowLoopback })
+        const cbMode = resolveCallbackMode({ callbackConfig: cb, targets: list })
         let cbState
         if (cbMode.mode === 'off') {
           cbState = 'disabled (one-way trigger mode)'
@@ -240,232 +262,270 @@ export function createGrokBotTools({
         store.pruneRequests()
         const target = resolveTarget(targetSelector)
         const fingerprint = fingerprintRequest({ targetId: target.id, message, extraContext })
+        const idemSlotKey = idempotencyKey !== '' ? `${bot.id}\0${idempotencyKey}` : ''
 
-        if (idempotencyKey !== '') {
+        // Synchronous check + reservation BEFORE any further `await` so concurrent
+        // sends with the same idempotency_key can never race past deduplication.
+        if (idemSlotKey !== '') {
           const existing = store.findByIdempotencyKey(bot.id, idempotencyKey)
           if (existing) {
             if (existing.requestFingerprint && existing.requestFingerprint !== fingerprint) {
               throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
             }
-            const combined = exec?.signal
-              ? AbortSignal.any([getDisposeSignal(), exec.signal])
-              : getDisposeSignal()
-            if (wait && isActiveStatus(existing.status)) {
-              const cbMode = resolveCallbackMode({ callbackConfig: callbackConfigOf(), targetUrl: target.webhookUrl, allowLoopback })
-              if (cbMode.reachable) {
-                return waitForRecord(existing, waitSec, combined)
-              }
+            return formatDedupedResult({ existing, idempotencyKey, target, wait, waitSec, exec })
+          }
+          const inFlight = inFlightIdempotency.get(idemSlotKey)
+          if (inFlight) {
+            if (inFlight.fingerprint !== fingerprint) {
+              throw new Error(`Idempotency key "${idempotencyKey}" is already in progress with different request parameters.`)
             }
-            if (!isActiveStatus(existing.status)) {
-              return `Deduplicated by idempotency_key "${idempotencyKey}".\n${formatStatus(existing)}`
+            const leaderRecord = await inFlight.recordReady
+            if (leaderRecord) {
+              return formatDedupedResult({ existing: leaderRecord, idempotencyKey, target, wait, waitSec, exec })
             }
-            return `Deduplicated by idempotency_key "${idempotencyKey}" (request_id: ${existing.id}, status: ${existing.status}${existing.runUuid ? `, runUuid: ${existing.runUuid}` : ''}). No duplicate webhook was sent.`
+            // Leader failed before persisting a record; re-check store or fall through to error.
+            const retryRec = store.findByIdempotencyKey(bot.id, idempotencyKey)
+            if (retryRec) {
+              return formatDedupedResult({ existing: retryRec, idempotencyKey, target, wait, waitSec, exec })
+            }
+            throw new Error(`Concurrent request with idempotency_key "${idempotencyKey}" failed before dispatch.`)
           }
         }
 
-        if (store.activeRequestCount() >= MAX_PENDING_REQUESTS) {
-          return `Too many active Grok Bot requests (${MAX_PENDING_REQUESTS}). Wait for callbacks or cancel stale requests with grok_bot_cancel.`
+        let resolveLeaderRecord = null
+        if (idemSlotKey !== '') {
+          const recordReady = new Promise((resolve) => { resolveLeaderRecord = resolve })
+          inFlightIdempotency.set(idemSlotKey, { fingerprint, recordReady })
         }
 
-        await host.secrets?.load?.()
-        const secret = readTargetSecret(target.id)
-        if (!secret) {
-          return `Webhook credential is missing for Grok Bot "${target.name}". Ask the user to re-save it in Settings → Connectors → Grok Bot.`
+        let leaderSettled = false
+        const settleLeader = (rec) => {
+          if (leaderSettled) return
+          leaderSettled = true
+          resolveLeaderRecord?.(rec)
+          if (idemSlotKey !== '') inFlightIdempotency.delete(idemSlotKey)
         }
 
-        const cb = callbackConfigOf()
-        const cbMode = resolveCallbackMode({ callbackConfig: cb, targetUrl: target.webhookUrl, allowLoopback })
-        const canCallback = cbMode.reachable === true
-
-        if (wait && !canCallback) {
-          if (cbMode.mode === 'off') {
-            return 'Cannot wait for a callback reply because Bidirectional callback is turned off. Enable it and set a public https:// callback URL in Settings → Connectors → Grok Bot, or resend with wait=false.'
-          }
-          return 'Cannot wait for a callback reply from a cloud Grok Bot because no public https:// callback URL is configured (127.0.0.1 is unreachable from cloud Grok Bot). Set Public callback URL in Settings → Connectors → Grok Bot, or resend with wait=false.'
-        }
-
-        if (canCallback && isHostWritable() && !callbackServer.status().running) {
-          await reconcileCallbackServer()
-        }
-
-        const requestId = randomUUID()
-        const now = Date.now()
-        const replyToken = canCallback ? generateReplyToken() : ''
-        const replyTokenExpiresAt = canCallback ? now + REPLY_TOKEN_TTL_MS : undefined
-        const { callbackUrl } = resolvedCallbackEndpoints(requestId)
-        const roomId = rt.groupOwners?.get?.(agentId)
-
-        const shouldWait = wait && canCallback
-        const sendLease = rt.teamWriteLease?.()
-        const sendLifecycle = getLifecycleEpoch()
-        const record = {
-          id: requestId,
-          targetId: target.id,
-          targetName: target.name,
-          botId: bot.id,
-          sessionId: typeof agentId === 'string' && agentId !== '' ? agentId : bot.sessionId,
-          ...(typeof roomId === 'string' && roomId !== '' ? { roomId } : {}),
-          ...(idempotencyKey !== '' ? { idempotencyKey, requestFingerprint: fingerprint } : {}),
-          messagePreview: message.slice(0, 140),
-          status: 'pending',
-          createdAt: now,
-          updatedAt: now,
-          progress: [],
-          ...(replyToken ? { replyTokenHash: hashReplyToken(replyToken), replyTokenExpiresAt } : {}),
-        }
-        store.requests.set(requestId, record)
-
-        // Persist the pending request & replyTokenHash BEFORE issuing the outbound
-        // POST so an immediate restart can still authenticate and route callbacks.
         try {
-          await store.persistNow({ throwOnError: true, lease: sendLease })
-        } catch (persistError) {
-          store.requests.delete(requestId)
-          throw new Error(redact(host.reason(persistError)))
-        }
-
-        const combined = exec?.signal
-          ? AbortSignal.any([getDisposeSignal(), exec.signal])
-          : getDisposeSignal()
-
-        // Register the synchronous waiter BEFORE sending so an ultra-fast callback
-        // that arrives before the HTTP POST response returns never double-delivers.
-        const waiterHandle = shouldWait ? registerWaiter(requestId, waitSec, combined) : null
-
-        const callbackPayload = canCallback
-          ? {
-            url: callbackUrl,
-            method: 'POST',
-            auth_scheme: cb.requireSignature ? 'standard-webhooks' : 'reply-token-or-standard-webhooks',
-            ...(cb.requireSignature ? {} : { reply_token: replyToken }),
-            expires_at: new Date(replyTokenExpiresAt).toISOString(),
+          if (store.activeRequestCount() >= MAX_PENDING_REQUESTS) {
+            settleLeader(null)
+            return `Too many active Grok Bot requests (${MAX_PENDING_REQUESTS}). Wait for callbacks or cancel stale requests with grok_bot_cancel.`
           }
-          : undefined
 
-        const payload = {
-          context: buildOutboundContext({
+          await host.secrets?.load?.()
+          const secret = readTargetSecret(target.id)
+          if (!secret) {
+            settleLeader(null)
+            return `Webhook credential is missing for Grok Bot "${target.name}". Ask the user to re-save it in Settings → Connectors → Grok Bot.`
+          }
+
+          const cb = callbackConfigOf()
+          const cbMode = resolveCallbackMode({ callbackConfig: cb, targetUrl: target.webhookUrl })
+          const canCallback = cbMode.reachable === true
+
+          if (wait && !canCallback) {
+            settleLeader(null)
+            if (cbMode.mode === 'off') {
+              return 'Cannot wait for a callback reply because Bidirectional callback is turned off. Enable it and set a public https:// callback URL in Settings → Connectors → Grok Bot, or resend with wait=false.'
+            }
+            return 'Cannot wait for a callback reply from a cloud Grok Bot because no public https:// callback URL is configured (127.0.0.1 is unreachable from cloud Grok Bot). Set Public callback URL in Settings → Connectors → Grok Bot, or resend with wait=false.'
+          }
+
+          if (canCallback && isHostWritable() && !callbackServer.status().running) {
+            await reconcileCallbackServer()
+          }
+          const cbStatusAfterStart = callbackServer.status()
+          if (wait && canCallback && !cbStatusAfterStart.running) {
+            settleLeader(null)
+            return `Cannot wait for a callback reply because the local callback receiver is not listening (${cbStatusAfterStart.error || 'stopped'}). Fix the callback port in Settings → Connectors → Grok Bot, or resend with wait=false.`
+          }
+
+          const requestId = randomUUID()
+          const now = Date.now()
+          const replyToken = canCallback ? generateReplyToken() : ''
+          const replyTokenExpiresAt = canCallback ? now + REPLY_TOKEN_TTL_MS : undefined
+          const { callbackUrl } = resolvedCallbackEndpoints(requestId)
+          const roomId = rt.groupOwners?.get?.(agentId)
+
+          const shouldWait = wait && canCallback
+          const sendLease = rt.teamWriteLease?.()
+          const sendLifecycle = getLifecycleEpoch()
+          const record = {
+            id: requestId,
+            targetId: target.id,
+            targetName: target.name,
+            botId: bot.id,
+            sessionId: typeof agentId === 'string' && agentId !== '' ? agentId : bot.sessionId,
+            ...(typeof roomId === 'string' && roomId !== '' ? { roomId } : {}),
+            ...(idempotencyKey !== '' ? { idempotencyKey, requestFingerprint: fingerprint } : {}),
+            messagePreview: message.slice(0, 140),
+            status: 'pending',
+            createdAt: now,
+            updatedAt: now,
+            progress: [],
+            ...(replyToken ? { replyTokenHash: hashReplyToken(replyToken), replyTokenExpiresAt } : {}),
+          }
+          store.requests.set(requestId, record)
+
+          // Persist the pending request & replyTokenHash BEFORE issuing the outbound
+          // POST so an immediate restart can still authenticate and route callbacks.
+          try {
+            await store.persistNow({ throwOnError: true, lease: sendLease })
+          } catch (persistError) {
+            store.requests.delete(requestId)
+            settleLeader(null)
+            throw new Error(redact(host.reason(persistError)))
+          }
+
+          // Now the record is durably indexed in `store.requests`; release any
+          // concurrent idempotent callers so they attach to this exact record.
+          settleLeader(record)
+
+          const combined = exec?.signal
+            ? AbortSignal.any([getDisposeSignal(), exec.signal])
+            : getDisposeSignal()
+
+          // Register the synchronous waiter BEFORE sending so an ultra-fast callback
+          // that arrives before the HTTP POST response returns never double-delivers.
+          const waiterHandle = shouldWait ? registerWaiter(requestId, waitSec, combined) : null
+
+          const callbackPayload = canCallback
+            ? {
+              url: callbackUrl,
+              method: 'POST',
+              auth_scheme: cb.requireSignature ? 'standard-webhooks' : 'reply-token-or-standard-webhooks',
+              ...(cb.requireSignature ? {} : { reply_token: replyToken }),
+              expires_at: new Date(replyTokenExpiresAt).toISOString(),
+            }
+            : undefined
+
+          const payload = {
+            context: buildOutboundContext({
+              message,
+              extraContext,
+              requestId,
+              callback: callbackPayload,
+            }),
+            event: 'dsbot.message',
+            request_id: requestId,
+            target: target.id,
+            sender: {
+              bot_id: bot.id,
+              bot_name: bot.name ?? bot.id,
+              session_id: record.sessionId ?? bot.id,
+            },
             message,
-            extraContext,
-            requestId,
-            callback: callbackPayload,
-          }),
-          event: 'dsbot.message',
-          request_id: requestId,
-          target: target.id,
-          sender: {
-            bot_id: bot.id,
-            bot_name: bot.name ?? bot.id,
-            session_id: record.sessionId ?? bot.id,
-          },
-          message,
-          ...(extraContext !== undefined ? { extra_context: extraContext } : {}),
-          ...(callbackPayload ? { callback: callbackPayload } : {}),
-        }
+            ...(extraContext !== undefined ? { extra_context: extraContext } : {}),
+            ...(callbackPayload ? { callback: callbackPayload } : {}),
+          }
 
-        let slotAcquired = false
-        let dispatchResult
-        try {
-          await acquireSendSlot(combined)
-          slotAcquired = true
-          if (isDisposed() || sendLifecycle !== getLifecycleEpoch() || !isHostWritable()) {
-            throw Object.assign(
-              new Error('Host lost write lease before sending Grok Bot webhook.'),
-              { code: 'ELOCKLOST', dispatchState: 'not_dispatched' },
-            )
-          }
-          if (typeof rt.assertTeamWriteLease === 'function') {
-            rt.assertTeamWriteLease(sendLease)
-          }
-          dispatchResult = await trackRun(sendWebhookFn({
-            webhookUrl: target.webhookUrl,
-            secret,
-            authMode: normalizeAuthMode(target.authMode),
-            payload,
-            fetchImpl,
-            lookupImpl,
-            resolveDns,
-            allowLoopback,
-            hostRedact: host.secrets?.redact,
-            timeoutMs: sendTimeoutMs,
-            signal: combined,
-          }))
-        } catch (error) {
-          const safeErr = redact(host.reason(error))
-          const dispatchState = error?.dispatchState ?? 'unknown'
-          const postFailOutcome = await store.serializeForRequest(requestId, async () => {
-            waiterHandle?.cancel()
-            // If a callback ALREADY durably settled the request before the POST
-            // timed out or dropped, return that settled reply instead of dropping it.
-            if (record.status === 'completed' || record.status === 'failed') {
-              return { settled: true, text: formatStatus(record) }
+          let slotAcquired = false
+          let dispatchResult
+          try {
+            await acquireSendSlot(combined)
+            slotAcquired = true
+            if (isDisposed() || sendLifecycle !== getLifecycleEpoch() || !isHostWritable()) {
+              throw Object.assign(
+                new Error('Host lost write lease before sending Grok Bot webhook.'),
+                { code: 'ELOCKLOST', dispatchState: 'not_dispatched' },
+              )
             }
-            if (dispatchState === 'rejected' || dispatchState === 'not_dispatched') {
+            if (typeof rt.assertTeamWriteLease === 'function') {
+              rt.assertTeamWriteLease(sendLease)
+            }
+            dispatchResult = await trackRun(sendWebhookFn({
+              webhookUrl: target.webhookUrl,
+              secret,
+              authMode: normalizeAuthMode(target.authMode),
+              payload,
+              fetchImpl,
+              lookupImpl,
+              resolveDns,
+              allowLoopback,
+              hostRedact: host.secrets?.redact,
+              timeoutMs: sendTimeoutMs,
+              signal: combined,
+            }))
+          } catch (error) {
+            const safeErr = redact(host.reason(error))
+            const dispatchState = error?.dispatchState ?? 'unknown'
+            const postFailOutcome = await store.serializeForRequest(requestId, async () => {
+              waiterHandle?.cancel()
+              if (record.status === 'completed' || record.status === 'failed') {
+                return { settled: true, text: formatStatus(record) }
+              }
+              if (dispatchState === 'rejected' || dispatchState === 'not_dispatched') {
+                if (record.status === 'pending') {
+                  record.status = 'failed'
+                  record.completedAt = Date.now()
+                  record.updatedAt = record.completedAt
+                  record.error = safeErr
+                  delete record.replyTokenHash
+                  delete record.replyTokenExpiresAt
+                }
+                await store.persistNow()
+                wakeWaiters(requestId, { settled: true, record })
+                rt.notifyLive?.()
+                return { rejected: true, error: safeErr }
+              }
+              // Uncertain after dispatch (5xx / 429 / timeout / network drop / in-flight abort):
+              // keep status = 'unknown' and RETAIN replyTokenHash so a valid callback
+              // can still converge this request to completed/failed without 401.
               if (record.status === 'pending') {
-                record.status = 'failed'
-                record.completedAt = Date.now()
-                record.updatedAt = record.completedAt
+                record.status = 'unknown'
+                record.updatedAt = Date.now()
                 record.error = safeErr
-                delete record.replyTokenHash
-                delete record.replyTokenExpiresAt
               }
               await store.persistNow()
               rt.notifyLive?.()
-              return { rejected: true, error: safeErr }
-            }
-            // Uncertain after dispatch (5xx / 429 / timeout / network drop / in-flight abort):
-            // keep status = 'unknown' and RETAIN replyTokenHash so a valid callback
-            // can still converge this request to completed/failed without 401.
-            if (record.status === 'pending') {
-              record.status = 'unknown'
+              return {
+                uncertain: true,
+                text: `Dispatch outcome unknown for Grok Bot "${target.name}" (request_id: ${requestId}): ${safeErr}. The remote routine may still be running; do not blindly resend without checking grok_bot_status${idempotencyKey ? ` (or reusing idempotency_key "${idempotencyKey}")` : ''}. Any valid callback will still be accepted and delivered.`,
+              }
+            })
+            if (postFailOutcome.settled) return postFailOutcome.text
+            if (postFailOutcome.uncertain) return postFailOutcome.text
+            throw new Error(postFailOutcome.error)
+          } finally {
+            if (slotAcquired) releaseSendSlot()
+          }
+
+          const safeRunUuid = sanitizeRunUuid(dispatchResult?.runUuid)
+          if (safeRunUuid) {
+            await store.serializeForRequest(requestId, async () => {
+              record.runUuid = safeRunUuid
               record.updatedAt = Date.now()
-              record.error = safeErr
+              await store.persistNow()
+            })
+          }
+          rt.notifyLive?.()
+
+          const runSuffix = safeRunUuid ? `, runUuid: ${safeRunUuid}` : ''
+          const liveCb = callbackServer.status()
+          if (!shouldWait) {
+            if (cbMode.mode === 'off') {
+              return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). One-way trigger mode (bidirectional callback is turned off).`
             }
-            await store.persistNow()
-            rt.notifyLive?.()
-            return {
-              uncertain: true,
-              text: `Dispatch outcome unknown for Grok Bot "${target.name}" (request_id: ${requestId}): ${safeErr}. The remote routine may still be running; do not blindly resend without checking grok_bot_status${idempotencyKey ? ` (or reusing idempotency_key "${idempotencyKey}")` : ''}. Any valid callback will still be accepted and delivered.`,
+            if (cbMode.mode === 'unreachable') {
+              return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}) in one-way mode. Configure a public https:// callback URL in Settings → Connectors → Grok Bot to receive replies back from cloud Grok Bot.`
             }
-          })
-          if (postFailOutcome.settled) return postFailOutcome.text
-          if (postFailOutcome.uncertain) return postFailOutcome.text
-          throw new Error(postFailOutcome.error)
+            if (!liveCb.running && liveCb.error) {
+              return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}), but the local callback receiver is not listening (${liveCb.error}). Fix the callback port in Settings → Connectors → Grok Bot to receive replies.`
+            }
+            return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). When Grok Bot posts its callback reply, it will be delivered automatically to this chat. You can also inspect it with grok_bot_status.`
+          }
+
+          const outcome = await waiterHandle.promise
+          if (outcome.settled && outcome.record) {
+            return formatStatus(outcome.record)
+          }
+          if (outcome.aborted) {
+            return `Stopped waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status} and any later callback will be delivered asynchronously.`
+          }
+          return `Timed out after ${waitSec}s waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status}; its callback reply will be delivered to this chat when it arrives, or you can check grok_bot_status.`
         } finally {
-          if (slotAcquired) releaseSendSlot()
+          settleLeader(null)
         }
-
-        if (dispatchResult?.runUuid) {
-          await store.serializeForRequest(requestId, async () => {
-            record.runUuid = dispatchResult.runUuid
-            record.updatedAt = Date.now()
-            await store.persistNow()
-          })
-        }
-        rt.notifyLive?.()
-
-        const runSuffix = dispatchResult?.runUuid ? `, runUuid: ${dispatchResult.runUuid}` : ''
-        const liveCb = callbackServer.status()
-        if (!shouldWait) {
-          if (cbMode.mode === 'off') {
-            return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). One-way trigger mode (bidirectional callback is turned off).`
-          }
-          if (cbMode.mode === 'unreachable') {
-            return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}) in one-way mode. Configure a public https:// callback URL in Settings → Connectors → Grok Bot to receive replies back from cloud Grok Bot.`
-          }
-          if (!liveCb.running && liveCb.error) {
-            return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}), but the local callback receiver is not listening (${liveCb.error}). Fix the callback port in Settings → Connectors → Grok Bot to receive replies.`
-          }
-          return `Sent to Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). When Grok Bot posts its callback reply, it will be delivered automatically to this chat. You can also inspect it with grok_bot_status.`
-        }
-
-        const outcome = await waiterHandle.promise
-        if (outcome.settled && outcome.record) {
-          return formatStatus(outcome.record)
-        }
-        if (outcome.aborted) {
-          return `Stopped waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status} and any later callback will be delivered asynchronously.`
-        }
-        return `Timed out after ${waitSec}s waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status}; its callback reply will be delivered to this chat when it arrives, or you can check grok_bot_status.`
       },
     }),
 
@@ -493,9 +553,19 @@ export function createGrokBotTools({
         }
         const recent = [...store.requests.values()].filter(r => r.botId === bot.id).slice(-10).reverse()
         if (recent.length === 0) return 'No Grok Bot requests have been sent yet.'
+        // List mode exposes only trusted metadata (never raw unisolated remote reply/error text);
+        // call grok_bot_status(request_id) to inspect isolated external content.
         return [
-          `Recent Grok Bot requests (${recent.length}):`,
-          ...recent.map(r => `- ${r.id} · ${r.targetName} · ${r.status}${r.runUuid ? ` (run: ${r.runUuid})` : ''}${r.reply ? ` — ${redact(r.reply).replace(/\s+/g, ' ').slice(0, 120)}` : r.error ? ` — ${redact(r.error)}` : ''}`),
+          `Recent Grok Bot requests (${recent.length}) — call grok_bot_status(request_id) to read reply or error content:`,
+          ...recent.map(r => {
+            const safeRun = sanitizeRunUuid(r.runUuid)
+            const flags = [
+              safeRun ? `run: ${safeRun}` : '',
+              r.reply ? 'has_reply' : '',
+              r.error ? 'has_error' : '',
+            ].filter(Boolean).join(', ')
+            return `- ${r.id} · ${r.targetName} · ${r.status}${flags ? ` (${flags})` : ''}`
+          }),
         ].join('\n')
       },
     }),
@@ -539,13 +609,7 @@ export function createGrokBotTools({
           }
 
           delivery.clearTimer(reqId)
-          const waiter = replyWaiters.get(reqId)
-          if (waiter) {
-            replyWaiters.delete(reqId)
-            clearTimeout(waiter.timer)
-            waiter.cleanup?.()
-            waiter.resolve({ settled: true, record: rec })
-          }
+          wakeWaiters(reqId, { settled: true, record: rec })
           rt.notifyLive?.()
           return `Canceled Grok Bot request ${reqId}.`
         })

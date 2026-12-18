@@ -29,6 +29,7 @@ export const JA = {
   'Copy callback secret': 'コールバックシークレットをコピー',
   'Rotate secret': 'シークレットを更新',
   'Copy routine prompt': 'ルーチン用プロンプトをコピー',
+  'Sends a test webhook request': 'テスト用 Webhook リクエストを送信します',
   'Recent callbacks': '最近のコールバック',
   'Image too large for {provider}. Send a smaller image or switch models.': '画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。',
   'Sign in to DeepSeek to use cloud speech recognition': 'クラウド音声認識を使うには DeepSeek にサインインしてください',

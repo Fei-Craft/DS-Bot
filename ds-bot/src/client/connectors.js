@@ -448,8 +448,18 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const [urlCopyFailed, setUrlCopyFailed] = useState(false)
 
   useEffect(() => {
-    if (targets.length === 0 && editingId === null) setAdding(true)
-  }, [targets.length, editingId])
+    if (editingId !== null && !targets.some(t => t.id === editingId)) {
+      setEditingId(null)
+      setName('')
+      setWebhookUrl('')
+      setAuthMode('bearer')
+      setSecret('')
+      setDescription('')
+      setAdding(targets.length === 0)
+    } else if (targets.length === 0 && editingId === null) {
+      setAdding(true)
+    }
+  }, [targets, editingId])
   useEffect(() => {
     setPublicBaseUrl(cb.publicBaseUrl ?? '')
   }, [cb.publicBaseUrl])
@@ -465,8 +475,11 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const promptCopies = useSyncExternalStore(watchCopies, () => codeCopies.get(routinePrompt) ?? 0)
 
   const isEditing = editingId !== null
+  const editingTarget = isEditing ? targets.find(t => t.id === editingId) : null
+  const editingPrevMode = editingTarget?.authMode === 'standard-webhooks' ? 'standard-webhooks' : 'bearer'
+  const needsNewSecret = !isEditing || editingPrevMode !== authMode
   const formOpen = !readOnly && (adding || isEditing)
-  const canSubmit = !busy && !readOnly && name.trim() !== '' && webhookUrl.trim() !== '' && (isEditing || secret.trim() !== '')
+  const canSubmit = !busy && !readOnly && name.trim() !== '' && webhookUrl.trim() !== '' && (!needsNewSecret || secret.trim() !== '')
   const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? '') || listenPort.trim() !== String(cb.listenPort ?? 17842)
 
   const resetForm = () => {
@@ -583,8 +596,8 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   }
 
   const credentialLabel = authMode === 'standard-webhooks'
-    ? (isEditing ? t('New signing secret (leave blank to keep)') : t('Signing secret (whsec_…)'))
-    : (isEditing ? t('New webhook API key (leave blank to keep)') : t('Webhook API key'))
+    ? (needsNewSecret ? t('Signing secret (whsec_…)') : t('New signing secret (leave blank to keep)'))
+    : (needsNewSecret ? t('Webhook API key') : t('New webhook API key (leave blank to keep)'))
 
   return h('div', { className: 'bt-connector-form bt-grokbot-form' },
     targets.length > 0 ? h('div', { className: 'bt-grokbot-list' },
@@ -598,8 +611,16 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
           ].filter(Boolean).join(' · '))),
         h('span', { className: 'bt-connector-actions' },
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => startEdit(target) }, t('Edit')),
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => testTarget(target) }, t('Test')),
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => void run(actions.connectorSet(connector.id, { removeTargetId: target.id })) }, t('Remove')))))) : null,
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Sends a test webhook request'), disabled: busy || readOnly, onClick: () => testTarget(target) }, t('Test')),
+          h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            disabled: busy || readOnly,
+            onClick: () => {
+              if (editingId === target.id) resetForm()
+              void run(actions.connectorSet(connector.id, { removeTargetId: target.id }))
+            },
+          }, t('Remove')))))) : null,
 
     formOpen
       ? h('div', { className: 'bt-grokbot-add' },
@@ -709,7 +730,7 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
           h('span', { className: 'bt-x-links' },
             cb.requireSignature === true ? h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t('Copy callback secret')) : null,
             cb.requireSignature === true ? h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t('Rotate secret')) : null,
-            routinePrompt ? h('button', {
+            !cbUnreachable && routinePrompt ? h('button', {
               type: 'button',
               className: 'bt-connector-link',
               onClick: () => {

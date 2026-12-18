@@ -29,6 +29,7 @@ export const ZH = {
   'Copy callback secret': '复制回调密钥',
   'Rotate secret': '轮换密钥',
   'Copy routine prompt': '复制例程指令模板',
+  'Sends a test webhook request': '发送一次真实测试 Webhook 请求',
   'Recent callbacks': '最近回调',
   'Image too large for {provider}. Send a smaller image or switch models.': '图片超出 {provider} 限制。请发送更小的图片或切换模型。',
   'Sign in to DeepSeek to use cloud speech recognition': '请登录 DeepSeek 账号以使用云端语音识别',
