@@ -344,6 +344,7 @@ test('retire skill deletes orphan exclusive skills, detaches shared skills witho
   assert.equal(env2.teamState().bots.m1.capabilities.includes('packed-skill'), false)
   assert.ok(env2.teamState().capabilities.items['packed-skill'] !== undefined, 'pack-referenced skill must not be deleted')
   assert.deepEqual(env2.teamState().capabilities.items['team-pack'].items, ['packed-skill'])
+  assert.ok(env2.learningState().learnedCatalog.includes('packed-skill'), 'retained pack-referenced learned skill stays counted in learnedCatalog')
 
   // Editing stale-skill before approval rejects retirement with staleness error.
   await env2.rt.capabilitySave({ name: 'stale-skill', kind: 'skill', description: 'Updated.', content: 'Fresh body.' }, { botId: 'm1', ui: false })
@@ -393,7 +394,18 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
   )
   assert.match(
     agentsProblem({ action: 'edit', edits: [{ op: 'replace', old: '- Obsolete line to remove.', text: '- An even longer replacement rule line that bloats the file.', why: 'Clarified.' }] }, largeAgents),
-    /must reduce total length/,
+    /each replacement must shorten/,
+  )
+  // Even when paired with a larger removal, trim-only rejects expanding an individual replacement.
+  assert.match(
+    agentsProblem({
+      action: 'edit',
+      edits: [
+        { op: 'replace', old: '# Rules', text: '# Expanded Rules Heading With New Guidance', why: 'Expand.' },
+        { op: 'remove', old: '- Obsolete line to remove.\n- Standing rule line.\n- Standing rule line.', why: 'Offset.' },
+      ],
+    }, largeAgents),
+    /each replacement must shorten/,
   )
   assert.equal(
     agentsProblem({ action: 'edit', edits: [{ op: 'remove', old: '- Obsolete line to remove.', why: 'Stale.' }] }, largeAgents),

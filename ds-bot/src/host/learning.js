@@ -355,6 +355,7 @@ export function agentsProblem(proposal, current, { trimOnly = false, trimThresho
     if (enforceTrim && edit.op === 'add') return 'AGENTS.md is above its target size: only remove or compact existing lines'
     const text = textOf(edit.text)
     const old = textOf(edit.old)
+    if (enforceTrim && edit.op === 'replace' && text.length >= old.length) return 'AGENTS.md is above its target size: each replacement must shorten the replaced block'
     const after = textOf(edit.after)
     const why = textOf(edit.why)
     if (why.trim() === '') return 'each edit needs a reason'
@@ -459,9 +460,11 @@ export async function scanAgentsHygiene(folder, content, { nowMs = Date.now(), t
     if (!full.startsWith(rootPrefix)) continue
     try {
       await access(full)
-    } catch {
-      missingPaths.push(candidate)
-      if (missingPaths.length >= 12) break
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        missingPaths.push(candidate)
+        if (missingPaths.length >= 12) break
+      }
     }
   }
   const oldDates = []
@@ -538,6 +541,7 @@ export function install(rt) {
     saved.settled ??= {}
     saved.declined ??= []
     saved.learned ??= {}
+    saved.learnedCatalog ??= [...new Set(Object.values(saved.learned).flat())]
     saved.agentsPending ??= {}
     return saved
   }
@@ -684,15 +688,18 @@ export function install(rt) {
   const skillsOf = () => Object.fromEntries(Object.entries(state.capabilities?.items ?? {}).filter(([, item]) => item.kind === 'skill'))
   const learnedOf = bot => (data().learned[bot.id] ?? []).filter(name => skillsOf()[name] !== undefined && (bot.capabilities ?? []).includes(name))
   const teamLearnedCountOf = (skills) => {
-    const unique = new Set()
-    for (const [botId, names] of Object.entries(data().learned ?? {})) {
-      const bot = rt.botOf(botId)
-      if (bot === undefined || bot.hidden === true) continue
-      for (const name of names ?? []) {
-        if (skills[name] !== undefined && (bot.capabilities ?? []).includes(name)) unique.add(name)
-      }
+    const store = data()
+    const names = new Set([...(store.learnedCatalog ?? []), ...Object.values(store.learned ?? {}).flat()])
+    const activeBots = Object.values(state.bots).filter(bot => bot.hidden !== true)
+    const packs = Object.values(state.capabilities?.items ?? {}).filter(item => item?.kind === 'pack')
+    let count = 0
+    for (const name of names) {
+      if (skills[name] === undefined) continue
+      const used = activeBots.some(bot => (bot.capabilities ?? []).includes(name) || (bot.packs ?? []).includes(name))
+        || packs.some(pack => (pack.items ?? []).includes(name))
+      if (used) count += 1
     }
-    return unique.size
+    return count
   }
   const waitingFor = botId => Object.values(data().proposals).filter(entry => entry.botId === botId)
 
@@ -1190,6 +1197,10 @@ export function install(rt) {
           } catch (error) {
             if (!active()) break
             failed += 1
+            // Apply an interval-length cooldown for this folder so a failing hygiene LLM
+            // review does not retry every retryMs (15m) forever via `hygieneDue`.
+            const cooldown = Math.max(settings.retryMs, settings.intervalMs)
+            markHygieneChecked(store, bot.workDir, folder, now - settings.agentsHygieneIntervalMs + cooldown)
             rt.warn('ds-bot: the AGENTS.md hygiene audit of %s failed: %s', folder, error?.message ?? error)
             break
           }
@@ -1258,14 +1269,20 @@ export function install(rt) {
     started.delete(id)
     if (rt.isIdleUnloading?.(id) !== true) noted.delete(id)
   })
+  const forgetSessionCursors = (sessionId) => {
+    if (saved === undefined || stuck !== undefined || typeof sessionId !== 'string') return
+    delete saved.agentsCursors[sessionId]
+  }
   ctx.on?.('workspace/session-archived', ({ sessionId }) => {
     if (typeof sessionId !== 'string') return
     started.delete(sessionId)
     noted.delete(sessionId)
+    forgetSessionCursors(sessionId)
   })
   rt.onSessionReleased?.((id) => {
     started.delete(id)
     noted.delete(id)
+    forgetSessionCursors(id)
   })
 
   // The user's answer to a card. Serialized per proposal id so double-clicks or
@@ -1370,18 +1387,21 @@ export function install(rt) {
             throw new Error(`${proposal.name} changed since this was proposed`)
           }
           store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), current.name])]
+          store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), current.name])]
           await persist()
         } else {
           if (current !== undefined) throw new Error(`A skill named ${proposal.name} exists now`)
           const item = await rt.capabilitySave({ name: proposal.name, kind: 'skill', description: proposal.description, content: proposal.content }, { botId: bot.id, ui: false })
           proposal.saved = true
           store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), item.name])]
+          store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), item.name])]
           await persist()
         }
       } else if (proposal.action === 'update') {
         if (current === undefined || hashOf(`${current.description}\n${current.content}`) !== proposal.base) throw new Error(`${proposal.name} changed since this was proposed`)
         const item = await rt.capabilitySave({ name: proposal.name, kind: 'skill', description: proposal.description, content: proposal.content }, { botId: bot.id, ui: false })
         store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), item.name])]
+        store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), item.name])]
         await persist()
       } else if (proposal.action === 'retire') {
         if (current === undefined || hashOf(`${current.description}\n${current.content}`) !== proposal.base) throw new Error(`${proposal.name} changed since this was proposed`)
@@ -1408,11 +1428,13 @@ export function install(rt) {
   }
 
   async function removeLearned(name) {
-    const learned = data().learned
+    const store = data()
+    const learned = store.learned
     const deleted = String(name ?? '')
     for (const [botId, names] of Object.entries(learned)) {
       learned[botId] = (Array.isArray(names) ? names : []).filter(entry => entry !== deleted)
     }
+    store.learnedCatalog = (store.learnedCatalog ?? []).filter(entry => entry !== deleted)
     await persist()
   }
 
