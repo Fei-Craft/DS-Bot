@@ -49,7 +49,6 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
-      "Trigger Grok Bot webhook routines and receive callback replies": "触发 Grok Bot Webhook 例程并接收双向回调回复",
       "Run Grok Bot webhook routines": "运行 Grok Bot Webhook 例程",
       "Delivered (HTTP {status} · {run})": "已送达（HTTP {status} · {run}）",
       "Delivered (HTTP {status})": "已送达（HTTP {status}）",
@@ -64,22 +63,23 @@ var init_zh = __esm({
       "Bearer token": "Bearer 令牌",
       "Standard Webhooks": "Standard Webhooks",
       "Webhook API key": "Webhook API Key",
-      "New webhook API key (leave blank to keep)": "新 Webhook API Key（留空保持不变）",
+      "New webhook API key (optional)": "新 Webhook API Key（可选）",
       "Signing secret (whsec_…)": "签名密钥（whsec_…）",
-      "New signing secret (leave blank to keep)": "新签名密钥（留空保持不变）",
+      "New signing secret (optional)": "新签名密钥（可选）",
+      "More options": "更多选项",
+      "Hide options": "收起选项",
       "Add Grok Bot": "添加 Grok Bot",
-      "Bidirectional callback": "双向回调接收",
+      "Bidirectional callback": "双向回调",
       "Local receiver": "本地接收地址",
-      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "请填写公网 https:// 回调地址，云端 Grok Bot 才能回传回复",
+      "Requires a public https:// URL": "需要公网 https:// 回调地址",
       "Public callback URL": "公网回调地址",
       "Public callback URL (https://…)": "公网回调地址（https://…）",
       "Callback port": "回调端口",
-      "Require HMAC signature": "强制要求 HMAC 签名",
+      "Require HMAC signature": "要求 HMAC 签名",
       "Copy callback secret": "复制回调密钥",
       "Rotate secret": "轮换密钥",
       "Copy routine prompt": "复制例程指令模板",
-      "Sends a test webhook request": "发送一次真实测试 Webhook 请求",
-      "Recent callbacks": "最近回调",
+      "Sends a test webhook request": "发送测试 Webhook 请求",
       "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
       "Sign in to DeepSeek to use cloud speech recognition": "请登录 DeepSeek 账号以使用云端语音识别",
       "Session is busy. Try again shortly.": "当前会话正在运行中，请稍后再试。",
@@ -4227,7 +4227,6 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
-      "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot の Webhook ルーチンを実行し、双方向コールバック返信を受信",
       "Run Grok Bot webhook routines": "Grok Bot の Webhook ルーチンを実行",
       "Delivered (HTTP {status} · {run})": "送信完了（HTTP {status} · {run}）",
       "Delivered (HTTP {status})": "送信完了（HTTP {status}）",
@@ -4242,13 +4241,15 @@ var init_ja = __esm({
       "Bearer token": "Bearer トークン",
       "Standard Webhooks": "Standard Webhooks",
       "Webhook API key": "Webhook API キー",
-      "New webhook API key (leave blank to keep)": "新しい Webhook API キー（空欄で維持）",
+      "New webhook API key (optional)": "新しい Webhook API キー（任意）",
       "Signing secret (whsec_…)": "署名シークレット（whsec_…）",
-      "New signing secret (leave blank to keep)": "新しい署名シークレット（空欄で維持）",
+      "New signing secret (optional)": "新しい署名シークレット（任意）",
+      "More options": "その他のオプション",
+      "Hide options": "オプションを隠す",
       "Add Grok Bot": "Grok Bot を追加",
-      "Bidirectional callback": "双方向コールバック受信",
+      "Bidirectional callback": "双方向コールバック",
       "Local receiver": "ローカル受信先",
-      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "クラウド Grok Bot から返信を受け取るには公開 https:// コールバック URL を設定してください",
+      "Requires a public https:// URL": "公開 https:// URL が必要です",
       "Public callback URL": "公開コールバック URL",
       "Public callback URL (https://…)": "公開コールバック URL（https://…）",
       "Callback port": "コールバックポート",
@@ -4257,7 +4258,6 @@ var init_ja = __esm({
       "Rotate secret": "シークレットを更新",
       "Copy routine prompt": "ルーチン用プロンプトをコピー",
       "Sends a test webhook request": "テスト用 Webhook リクエストを送信します",
-      "Recent callbacks": "最近のコールバック",
       "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
       "Sign in to DeepSeek to use cloud speech recognition": "クラウド音声認識を使うには DeepSeek にサインインしてください",
       "Session is busy. Try again shortly.": "セッションが処理中です。しばらくしてから再試行してください。",
@@ -8842,7 +8842,6 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
-      "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot Webhook 루틴을 실행하고 양방향 콜백 응답을 수신",
       "Run Grok Bot webhook routines": "Grok Bot Webhook 루틴 실행",
       "Delivered (HTTP {status} · {run})": "전송됨 (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "전송됨 (HTTP {status})",
@@ -8857,13 +8856,15 @@ var init_ko = __esm({
       "Bearer token": "Bearer 토큰",
       "Standard Webhooks": "Standard Webhooks",
       "Webhook API key": "Webhook API 키",
-      "New webhook API key (leave blank to keep)": "새 Webhook API 키 (비워 두면 유지)",
+      "New webhook API key (optional)": "새 Webhook API 키 (선택 사항)",
       "Signing secret (whsec_…)": "서명 시크릿 (whsec_…)",
-      "New signing secret (leave blank to keep)": "새 서명 시크릿 (비워 두면 유지)",
+      "New signing secret (optional)": "새 서명 시크릿 (선택 사항)",
+      "More options": "추가 옵션",
+      "Hide options": "옵션 숨기기",
       "Add Grok Bot": "Grok Bot 추가",
-      "Bidirectional callback": "양방향 콜백 수신",
+      "Bidirectional callback": "양방향 콜백",
       "Local receiver": "로컬 수신 주소",
-      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "클라우드 Grok Bot이 응답을 보낼 수 있도록 공개 https:// 콜백 URL을 설정하세요",
+      "Requires a public https:// URL": "공개 https:// URL이 필요합니다",
       "Public callback URL": "공개 콜백 URL",
       "Public callback URL (https://…)": "공개 콜백 URL (https://…)",
       "Callback port": "콜백 포트",
@@ -8872,7 +8873,6 @@ var init_ko = __esm({
       "Rotate secret": "시크릿 교체",
       "Copy routine prompt": "루틴 프롬프트 복사",
       "Sends a test webhook request": "테스트 Webhook 요청을 전송합니다",
-      "Recent callbacks": "최근 콜백",
       "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
       "Sign in to DeepSeek to use cloud speech recognition": "클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요",
       "Session is busy. Try again shortly.": "세션이 사용 중입니다. 잠시 후 다시 시도하세요.",
@@ -13502,7 +13502,6 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
-      "Trigger Grok Bot webhook routines and receive callback replies": "Activar rutinas webhook de Grok Bot y recibir respuestas por callback",
       "Run Grok Bot webhook routines": "Ejecutar rutinas webhook de Grok Bot",
       "Delivered (HTTP {status} · {run})": "Entregado (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Entregado (HTTP {status})",
@@ -13517,13 +13516,15 @@ var init_es = __esm({
       "Bearer token": "Token Bearer",
       "Standard Webhooks": "Standard Webhooks",
       "Webhook API key": "Clave API del webhook",
-      "New webhook API key (leave blank to keep)": "Nueva clave API del webhook (dejar vacío para conservar)",
+      "New webhook API key (optional)": "Nueva clave API del webhook (opcional)",
       "Signing secret (whsec_…)": "Secreto de firma (whsec_…)",
-      "New signing secret (leave blank to keep)": "Nuevo secreto de firma (dejar vacío para conservar)",
+      "New signing secret (optional)": "Nuevo secreto de firma (opcional)",
+      "More options": "Más opciones",
+      "Hide options": "Ocultar opciones",
       "Add Grok Bot": "Añadir Grok Bot",
       "Bidirectional callback": "Callback bidireccional",
       "Local receiver": "Receptor local",
-      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "Configura una URL pública https:// para que Grok Bot en la nube pueda devolver respuestas",
+      "Requires a public https:// URL": "Requiere una URL pública https://",
       "Public callback URL": "URL pública de callback",
       "Public callback URL (https://…)": "URL pública de callback (https://…)",
       "Callback port": "Puerto de callback",
@@ -13531,8 +13532,7 @@ var init_es = __esm({
       "Copy callback secret": "Copiar secreto de callback",
       "Rotate secret": "Rotar secreto",
       "Copy routine prompt": "Copiar prompt de rutina",
-      "Sends a test webhook request": "Envía una solicitud webhook de prueba real",
-      "Recent callbacks": "Callbacks recientes",
+      "Sends a test webhook request": "Envía una solicitud webhook de prueba",
       "Image too large for {provider}. Send a smaller image or switch models.": "La imagen es demasiado grande para {provider}. Envía una más pequeña o cambia de modelo.",
       "Sign in to DeepSeek to use cloud speech recognition": "Inicia sesión en DeepSeek para usar el reconocimiento de voz en la nube",
       "Session is busy. Try again shortly.": "La sesión está ocupada. Inténtalo de nuevo en un momento.",
@@ -18162,7 +18162,6 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
-      "Trigger Grok Bot webhook routines and receive callback replies": "Déclencher des routines webhook Grok Bot et recevoir les réponses par callback",
       "Run Grok Bot webhook routines": "Exécuter des routines webhook Grok Bot",
       "Delivered (HTTP {status} · {run})": "Livré (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Livré (HTTP {status})",
@@ -18177,13 +18176,15 @@ var init_fr = __esm({
       "Bearer token": "Jeton Bearer",
       "Standard Webhooks": "Standard Webhooks",
       "Webhook API key": "Clé API du webhook",
-      "New webhook API key (leave blank to keep)": "Nouvelle clé API (laisser vide pour conserver)",
+      "New webhook API key (optional)": "Nouvelle clé API (optionnel)",
       "Signing secret (whsec_…)": "Secret de signature (whsec_…)",
-      "New signing secret (leave blank to keep)": "Nouveau secret de signature (laisser vide pour conserver)",
+      "New signing secret (optional)": "Nouveau secret de signature (optionnel)",
+      "More options": "Plus d’options",
+      "Hide options": "Masquer les options",
       "Add Grok Bot": "Ajouter un Grok Bot",
       "Bidirectional callback": "Callback bidirectionnel",
       "Local receiver": "Récepteur local",
-      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "Définissez une URL publique https:// pour recevoir les réponses de Grok Bot cloud",
+      "Requires a public https:// URL": "Nécessite une URL publique https://",
       "Public callback URL": "URL publique de callback",
       "Public callback URL (https://…)": "URL publique de callback (https://…)",
       "Callback port": "Port de callback",
@@ -18191,8 +18192,7 @@ var init_fr = __esm({
       "Copy callback secret": "Copier le secret de callback",
       "Rotate secret": "Renouveler le secret",
       "Copy routine prompt": "Copier le prompt de routine",
-      "Sends a test webhook request": "Envoie une requête webhook de test réelle",
-      "Recent callbacks": "Callbacks récents",
+      "Sends a test webhook request": "Envoie une requête webhook de test",
       "Image too large for {provider}. Send a smaller image or switch models.": "Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.",
       "Sign in to DeepSeek to use cloud speech recognition": "Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud",
       "Session is busy. Try again shortly.": "La session est occupée. Réessayez dans un instant.",
@@ -22777,7 +22777,6 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
-      "Trigger Grok Bot webhook routines and receive callback replies": "Grok-Bot-Webhook-Routinen auslösen und Rückrufantworten empfangen",
       "Run Grok Bot webhook routines": "Grok-Bot-Webhook-Routinen ausführen",
       "Delivered (HTTP {status} · {run})": "Zugestellt (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Zugestellt (HTTP {status})",
@@ -22792,13 +22791,15 @@ var init_de = __esm({
       "Bearer token": "Bearer-Token",
       "Standard Webhooks": "Standard Webhooks",
       "Webhook API key": "Webhook-API-Schlüssel",
-      "New webhook API key (leave blank to keep)": "Neuer Webhook-API-Schlüssel (leer lassen zum Behalten)",
+      "New webhook API key (optional)": "Neuer Webhook-API-Schlüssel (optional)",
       "Signing secret (whsec_…)": "Signatur-Secret (whsec_…)",
-      "New signing secret (leave blank to keep)": "Neues Signatur-Secret (leer lassen zum Behalten)",
+      "New signing secret (optional)": "Neues Signatur-Secret (optional)",
+      "More options": "Weitere Optionen",
+      "Hide options": "Optionen ausblenden",
       "Add Grok Bot": "Grok Bot hinzufügen",
       "Bidirectional callback": "Bidirektionaler Callback",
       "Local receiver": "Lokaler Empfänger",
-      "Set a public https:// callback URL so cloud Grok Bot can post replies back": "Gib eine öffentliche https://-Callback-URL an, damit Cloud Grok Bot Antworten senden kann",
+      "Requires a public https:// URL": "Öffentliche https://-URL erforderlich",
       "Public callback URL": "Öffentliche Callback-URL",
       "Public callback URL (https://…)": "Öffentliche Callback-URL (https://…)",
       "Callback port": "Callback-Port",
@@ -22806,8 +22807,7 @@ var init_de = __esm({
       "Copy callback secret": "Callback-Secret kopieren",
       "Rotate secret": "Secret erneuern",
       "Copy routine prompt": "Routine-Prompt kopieren",
-      "Sends a test webhook request": "Sendet eine echte Test-Webhook-Anfrage",
-      "Recent callbacks": "Letzte Callbacks",
+      "Sends a test webhook request": "Sendet eine Test-Webhook-Anfrage",
       "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
       "Sign in to DeepSeek to use cloud speech recognition": "Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen",
       "Session is busy. Try again shortly.": "Die Sitzung ist beschäftigt. Versuche es gleich noch einmal.",
@@ -75011,9 +75011,9 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const grok = connector.grokBot ?? {};
   const targets = grok.targets ?? [];
   const cb = grok.callback ?? {};
-  const recent = grok.recentRequests ?? [];
   const [adding, setAdding] = (0, import_react56.useState)(targets.length === 0);
   const [editingId, setEditingId] = (0, import_react56.useState)(null);
+  const [showMore, setShowMore] = (0, import_react56.useState)(false);
   const [name, setName] = (0, import_react56.useState)("");
   const [webhookUrl, setWebhookUrl] = (0, import_react56.useState)("");
   const [authMode, setAuthMode] = (0, import_react56.useState)("bearer");
@@ -75021,17 +75021,19 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const [description, setDescription] = (0, import_react56.useState)("");
   const [publicBaseUrl, setPublicBaseUrl] = (0, import_react56.useState)(cb.publicBaseUrl ?? "");
   const [listenPort, setListenPort] = (0, import_react56.useState)(String(cb.listenPort ?? 17842));
+  const [showCbAdv, setShowCbAdv] = (0, import_react56.useState)(cb.requireSignature === true);
   const [testNote, setTestNote] = (0, import_react56.useState)(null);
   const [secretFeedback, setSecretFeedback] = (0, import_react56.useState)(null);
   const [urlCopyFailed, setUrlCopyFailed] = (0, import_react56.useState)(false);
   (0, import_react56.useEffect)(() => {
-    if (editingId !== null && !targets.some((t2) => t2.id === editingId)) {
+    if (editingId !== null && !targets.some((item) => item.id === editingId)) {
       setEditingId(null);
       setName("");
       setWebhookUrl("");
       setAuthMode("bearer");
       setSecret("");
       setDescription("");
+      setShowMore(false);
       setAdding(targets.length === 0);
     } else if (targets.length === 0 && editingId === null) {
       setAdding(true);
@@ -75043,19 +75045,25 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   (0, import_react56.useEffect)(() => {
     if (cb.listenPort !== void 0) setListenPort(String(cb.listenPort));
   }, [cb.listenPort]);
+  (0, import_react56.useEffect)(() => {
+    if (cb.requireSignature === true) setShowCbAdv(true);
+  }, [cb.requireSignature]);
   const cbEnabled = cb.enabled === true;
   const cbUnreachable = cbEnabled && cb.mode === "unreachable";
-  const displayedUrl = cbUnreachable ? cb.localCallbackUrl ?? cb.callbackUrl ?? "" : cb.callbackUrl ?? "";
+  const publicUrl = !cbUnreachable ? cb.callbackUrl ?? "" : "";
+  const localUrl = cb.localCallbackUrl ?? cb.callbackUrl ?? "";
   const routinePrompt = grok.routinePrompt ?? "";
-  const urlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(displayedUrl) ?? 0);
+  const publicUrlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(publicUrl) ?? 0);
+  const localUrlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(localUrl) ?? 0);
   const promptCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(routinePrompt) ?? 0);
   const isEditing = editingId !== null;
-  const editingTarget = isEditing ? targets.find((t2) => t2.id === editingId) : null;
+  const editingTarget = isEditing ? targets.find((item) => item.id === editingId) : null;
   const editingPrevMode = editingTarget?.authMode === "standard-webhooks" ? "standard-webhooks" : "bearer";
   const needsNewSecret = !isEditing || editingPrevMode !== authMode;
   const formOpen = !readOnly && (adding || isEditing);
   const canSubmit = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && (!needsNewSecret || secret.trim() !== "");
-  const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? "") || listenPort.trim() !== String(cb.listenPort ?? 17842);
+  const urlDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? "");
+  const portDirty = listenPort.trim() !== String(cb.listenPort ?? 17842);
   const resetForm = () => {
     setEditingId(null);
     setName("");
@@ -75063,6 +75071,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
     setAuthMode("bearer");
     setSecret("");
     setDescription("");
+    setShowMore(false);
     setAdding(false);
   };
   const startAdd = () => {
@@ -75072,16 +75081,20 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
     setAuthMode("bearer");
     setSecret("");
     setDescription("");
+    setShowMore(false);
     setAdding(true);
   };
   const startEdit = (target) => {
+    const nextAuth = target.authMode === "standard-webhooks" ? "standard-webhooks" : "bearer";
+    const nextDesc = target.description ?? "";
     setAdding(false);
     setEditingId(target.id);
     setName(target.name ?? "");
     setWebhookUrl(target.webhookUrl ?? "");
-    setAuthMode(target.authMode === "standard-webhooks" ? "standard-webhooks" : "bearer");
+    setAuthMode(nextAuth);
     setSecret("");
-    setDescription(target.description ?? "");
+    setDescription(nextDesc);
+    setShowMore(nextDesc !== "" || nextAuth !== "bearer");
   };
   const submitTarget = () => {
     if (!canSubmit) return;
@@ -75155,7 +75168,13 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
       }
     );
   };
-  const credentialLabel = authMode === "standard-webhooks" ? needsNewSecret ? t("Signing secret (whsec_…)") : t("New signing secret (leave blank to keep)") : needsNewSecret ? t("Webhook API key") : t("New webhook API key (leave blank to keep)");
+  const copyUri = (uri) => {
+    setUrlCopyFailed(false);
+    void copyCode(uri).then((copied) => {
+      if (!copied) setUrlCopyFailed(true);
+    });
+  };
+  const credentialLabel = authMode === "standard-webhooks" ? needsNewSecret ? t("Signing secret (whsec_…)") : t("New signing secret (optional)") : needsNewSecret ? t("Webhook API key") : t("New webhook API key (optional)");
   return (0, import_react56.createElement)(
     "div",
     { className: "bt-connector-form bt-grokbot-form" },
@@ -75168,18 +75187,14 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         (0, import_react56.createElement)(
           "span",
           { className: "bt-connector-text" },
-          (0, import_react56.createElement)("span", { className: "bt-mail-rule-name" }, target.name, (0, import_react56.createElement)("span", { className: "bt-tag" }, target.id)),
-          (0, import_react56.createElement)("span", { className: "bt-connector-status" }, [
-            target.host,
-            target.description,
-            testNote?.id === target.id ? testNote.text : ""
-          ].filter(Boolean).join(" · "))
+          (0, import_react56.createElement)("span", { className: "bt-mail-rule-name" }, target.name),
+          (0, import_react56.createElement)("span", { className: "bt-connector-status" }, testNote?.id === target.id ? testNote.text : target.description || target.host || "")
         ),
         (0, import_react56.createElement)(
           "span",
-          { className: "bt-connector-actions" },
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => startEdit(target) }, t("Edit")),
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", title: t("Sends a test webhook request"), disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
+          { className: "bt-grokbot-row-actions" },
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", title: t("Sends a test webhook request"), disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => startEdit(target) }, t("Edit")),
           (0, import_react56.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
@@ -75195,28 +75210,15 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
     formOpen ? (0, import_react56.createElement)(
       "div",
       { className: "bt-grokbot-add" },
-      (0, import_react56.createElement)(
-        "div",
-        { className: "bt-provider-pair" },
-        (0, import_react56.createElement)("input", {
-          className: "bt-input",
-          "aria-label": t("Grok Bot name"),
-          placeholder: t("Grok Bot name"),
-          value: name,
-          autoComplete: "off",
-          disabled: busy,
-          onChange: (e) => setName(e.target.value)
-        }),
-        (0, import_react56.createElement)("input", {
-          className: "bt-input",
-          "aria-label": t("Description (optional)"),
-          placeholder: t("Description (optional)"),
-          value: description,
-          autoComplete: "off",
-          disabled: busy,
-          onChange: (e) => setDescription(e.target.value)
-        })
-      ),
+      (0, import_react56.createElement)("input", {
+        className: "bt-input",
+        "aria-label": t("Grok Bot name"),
+        placeholder: t("Grok Bot name"),
+        value: name,
+        autoComplete: "off",
+        disabled: busy,
+        onChange: (e) => setName(e.target.value)
+      }),
       (0, import_react56.createElement)("input", {
         className: "bt-input",
         "aria-label": t("Webhook URL"),
@@ -75227,10 +75229,6 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         disabled: busy,
         onChange: (e) => setWebhookUrl(e.target.value)
       }),
-      (0, import_react56.createElement)(Segmented, { label: t("Auth mode"), value: authMode, className: "bt-look-seg" }, [
-        (0, import_react56.createElement)("button", { key: "bearer", type: "button", "aria-pressed": authMode === "bearer", disabled: busy, onClick: () => setAuthMode("bearer") }, t("Bearer token")),
-        (0, import_react56.createElement)("button", { key: "standard-webhooks", type: "button", "aria-pressed": authMode === "standard-webhooks", disabled: busy, onClick: () => setAuthMode("standard-webhooks") }, t("Standard Webhooks"))
-      ]),
       (0, import_react56.createElement)(
         "label",
         { className: "bt-q-field bt-secret-field bt-x-field" },
@@ -75242,10 +75240,32 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           disabled: busy
         })
       ),
+      showMore ? [
+        (0, import_react56.createElement)("input", {
+          key: "desc",
+          className: "bt-input",
+          "aria-label": t("Description (optional)"),
+          placeholder: t("Description (optional)"),
+          value: description,
+          autoComplete: "off",
+          disabled: busy,
+          onChange: (e) => setDescription(e.target.value)
+        }),
+        (0, import_react56.createElement)(Segmented, { key: "auth", label: t("Auth mode"), value: authMode, className: "bt-x-seg" }, [
+          (0, import_react56.createElement)("button", { key: "bearer", type: "button", "aria-pressed": authMode === "bearer", disabled: busy, onClick: () => setAuthMode("bearer") }, t("Bearer token")),
+          (0, import_react56.createElement)("button", { key: "standard-webhooks", type: "button", "aria-pressed": authMode === "standard-webhooks", disabled: busy, onClick: () => setAuthMode("standard-webhooks") }, t("Standard Webhooks"))
+        ])
+      ] : null,
       (0, import_react56.createElement)(
         "div",
-        { className: "bt-connector-form-row" },
-        (0, import_react56.createElement)("span", { className: "bt-connector-wait" }),
+        { className: "bt-connector-form-row bt-grokbot-foot" },
+        (0, import_react56.createElement)("button", {
+          type: "button",
+          className: "bt-connector-link",
+          "aria-expanded": showMore,
+          disabled: busy,
+          onClick: () => setShowMore((v) => !v)
+        }, showMore ? t("Hide options") : t("More options")),
         targets.length > 0 || isEditing ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: resetForm }, t("Cancel")) : null,
         (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canSubmit, onClick: submitTarget }, busy ? t("Saving…") : isEditing ? t("Save") : targets.length > 0 ? t("Add") : t("Connect"))
       )
@@ -75264,32 +75284,6 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { enabled: checked } }))
       }),
       cbEnabled ? [
-        cbUnreachable ? (0, import_react56.createElement)(
-          "div",
-          { key: "warn", className: "bt-grokbot-copy-err", role: "status" },
-          t("Set a public https:// callback URL so cloud Grok Bot can post replies back")
-        ) : null,
-        displayedUrl ? (0, import_react56.createElement)(
-          "div",
-          { key: "uri", className: "bt-x-uri-row" },
-          (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, cbUnreachable ? t("Local receiver") : t("Callback URL")),
-          (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, displayedUrl),
-          (0, import_react56.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
-            onClick: () => {
-              setUrlCopyFailed(false);
-              void copyCode(displayedUrl).then((copied) => {
-                if (!copied) setUrlCopyFailed(true);
-              });
-            }
-          }, t("Copy")),
-          (0, import_react56.createElement)(
-            "span",
-            { className: "bt-connector-copied", role: urlCopyFailed ? "alert" : "status" },
-            urlCopyFailed ? (0, import_react56.createElement)("span", { className: "bt-grokbot-copy-err" }, t("Could not copy to clipboard")) : urlCopies > 0 ? (0, import_react56.createElement)("span", { key: urlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
-          )
-        ) : null,
         (0, import_react56.createElement)(
           "div",
           { key: "net", className: "bt-grokbot-net" },
@@ -75303,33 +75297,27 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
             disabled: busy || readOnly,
             onChange: (e) => setPublicBaseUrl(e.target.value)
           }),
-          (0, import_react56.createElement)("input", {
-            className: "bt-input bt-grokbot-port",
-            "aria-label": t("Callback port"),
-            placeholder: "17842",
-            value: listenPort,
-            spellCheck: false,
-            autoComplete: "off",
-            disabled: busy || readOnly,
-            onChange: (e) => setListenPort(e.target.value)
-          }),
-          cbDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
+          urlDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
         ),
-        (0, import_react56.createElement)(SwitchRow, {
-          key: "sig",
-          label: t("Require HMAC signature"),
-          on: cb.requireSignature === true,
-          disabled: busy || readOnly,
-          onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { requireSignature: checked } }))
-        }),
+        cbUnreachable ? (0, import_react56.createElement)("div", { key: "warn", className: "bt-grokbot-warn", role: "status" }, t("Requires a public https:// URL")) : null,
+        publicUrl ? (0, import_react56.createElement)(
+          "div",
+          { key: "uri", className: "bt-x-uri-row" },
+          (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Callback URL")),
+          (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, publicUrl),
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUri(publicUrl) }, t("Copy")),
+          (0, import_react56.createElement)(
+            "span",
+            { className: "bt-connector-copied", role: urlCopyFailed ? "alert" : "status" },
+            urlCopyFailed ? (0, import_react56.createElement)("span", { className: "bt-grokbot-copy-err" }, t("Could not copy to clipboard")) : publicUrlCopies > 0 ? (0, import_react56.createElement)("span", { key: publicUrlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
+          )
+        ) : null,
         (0, import_react56.createElement)(
           "div",
-          { key: "tools", className: "bt-connector-form-row bt-grokbot-actions" },
+          { key: "tools", className: "bt-connector-form-row bt-grokbot-foot" },
           (0, import_react56.createElement)(
             "span",
             { className: "bt-x-links" },
-            cb.requireSignature === true ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")) : null,
-            cb.requireSignature === true ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret")) : null,
             !cbUnreachable && routinePrompt ? (0, import_react56.createElement)("button", {
               type: "button",
               className: "bt-connector-link",
@@ -75339,27 +75327,65 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
                   if (!copied) setSecretFeedback({ ok: false, text: t("Could not copy to clipboard") });
                 });
               }
-            }, t("Copy routine prompt")) : null
+            }, t("Copy routine prompt")) : null,
+            (0, import_react56.createElement)("button", {
+              type: "button",
+              className: "bt-connector-link",
+              "aria-expanded": showCbAdv,
+              onClick: () => setShowCbAdv((v) => !v)
+            }, t("Advanced"))
           ),
           (0, import_react56.createElement)(
             "span",
             { className: "bt-connector-copied", role: secretFeedback?.ok === false ? "alert" : "status" },
             secretFeedback ? secretFeedback.ok ? (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), secretFeedback.text) : (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-grokbot-copy-err" }, secretFeedback.text) : promptCopies > 0 ? (0, import_react56.createElement)("span", { key: promptCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
           )
-        )
+        ),
+        showCbAdv ? (0, import_react56.createElement)(
+          "div",
+          { key: "adv", className: "bt-grokbot-adv" },
+          localUrl ? (0, import_react56.createElement)(
+            "div",
+            { className: "bt-x-uri-row" },
+            (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Local receiver")),
+            (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, localUrl),
+            (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUri(localUrl) }, t("Copy")),
+            (0, import_react56.createElement)(
+              "span",
+              { className: "bt-connector-copied", role: urlCopyFailed && !publicUrl ? "alert" : "status" },
+              urlCopyFailed && !publicUrl ? (0, import_react56.createElement)("span", { className: "bt-grokbot-copy-err" }, t("Could not copy to clipboard")) : localUrlCopies > 0 ? (0, import_react56.createElement)("span", { key: localUrlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
+            )
+          ) : null,
+          (0, import_react56.createElement)(
+            "div",
+            { className: "bt-grokbot-port-row" },
+            (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Port")),
+            (0, import_react56.createElement)("input", {
+              className: "bt-input bt-grokbot-port",
+              "aria-label": t("Callback port"),
+              placeholder: "17842",
+              value: listenPort,
+              spellCheck: false,
+              autoComplete: "off",
+              disabled: busy || readOnly,
+              onChange: (e) => setListenPort(e.target.value)
+            }),
+            portDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
+          ),
+          (0, import_react56.createElement)(SwitchRow, {
+            label: t("Require HMAC signature"),
+            on: cb.requireSignature === true,
+            disabled: busy || readOnly,
+            onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { requireSignature: checked } }))
+          }),
+          cb.requireSignature === true ? (0, import_react56.createElement)(
+            "div",
+            { className: "bt-x-links" },
+            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")),
+            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret"))
+          ) : null
+        ) : null
       ] : null
-    ) : null,
-    recent.length > 0 ? (0, import_react56.createElement)(
-      "div",
-      { className: "bt-grokbot-recent" },
-      (0, import_react56.createElement)("div", { className: "bt-mail-rules-title" }, t("Recent callbacks")),
-      recent.map((item) => (0, import_react56.createElement)(
-        "div",
-        { key: item.id, className: "bt-grokbot-req" },
-        (0, import_react56.createElement)("span", { className: "bt-grokbot-req-name" }, item.targetName),
-        (0, import_react56.createElement)("span", { className: "bt-tag" }, item.status),
-        (0, import_react56.createElement)("span", { className: "bt-connector-status" }, item.replyPreview || item.error || item.runUuid?.slice(0, 8) || item.id.slice(0, 8))
-      ))
     ) : null
   );
 }
@@ -76106,17 +76132,18 @@ var CONNECTOR_CSS = `
 .bt-x-links{display:inline-flex;align-items:center;gap:12px;min-width:0}
 .bt-x-foot{min-height:28px}
 .bt-grokbot-form{gap:10px}
-.bt-grokbot-list,.bt-grokbot-add,.bt-grokbot-cb,.bt-grokbot-recent{display:flex;flex-direction:column;gap:8px}
-.bt-grokbot-target .bt-mail-rule-name{display:inline-flex;align-items:center;gap:6px}
-.bt-grokbot-cb,.bt-grokbot-recent{padding-top:8px;border-top:1px solid var(--bt-line)}
+.bt-grokbot-form .bt-connector-link{display:inline-flex;align-items:center;min-height:28px}
+.bt-grokbot-list,.bt-grokbot-add,.bt-grokbot-cb,.bt-grokbot-adv{display:flex;flex-direction:column;gap:8px}
+.bt-grokbot-row-actions{flex:none;display:inline-flex;align-items:center;gap:10px}
+.bt-grokbot-cb{margin-top:2px;padding-top:10px;border-top:1px solid var(--bt-line)}
 .bt-grokbot-net{display:flex;align-items:center;gap:8px;min-width:0}
 .bt-grokbot-net .bt-input{flex:1;min-width:0}
-.bt-grokbot-net .bt-grokbot-port{flex:0 0 88px}
-.bt-grokbot-actions{justify-content:space-between;flex-wrap:wrap}
+.bt-grokbot-port-row{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-grokbot-port{width:96px;flex:none}
+.bt-grokbot-adv{padding:10px 12px;border-radius:10px;background:var(--bt-hover)}
+.bt-grokbot-foot{min-height:28px;flex-wrap:wrap}
+.bt-grokbot-warn{font-size:12px;line-height:16px;color:var(--bt-warn)}
 .bt-grokbot-copy-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
-.bt-grokbot-req{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;line-height:16px}
-.bt-grokbot-req-name{flex:none;font-weight:500;color:var(--bt-ink)}
-.bt-grokbot-req .bt-connector-status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-mail-rule-wrap{position:relative;display:inline-flex;align-items:center}
 .bt-mail-rule-btn{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-mail-rule-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}

@@ -873,7 +873,7 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
     id: 'grok-bot',
     name: 'Grok Bot',
     category: 'work',
-    about: 'Trigger Grok Bot webhook routines and receive callback replies',
+    about: 'Run Grok Bot webhook routines',
     auth: { kind: 'webhook' },
     bridged: true,
     state: 'off',
@@ -930,6 +930,9 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
   assert.ok(tileConnectBtn, 'Grok Bot tile Connect button')
   tileConnectBtn.props.onClick()
   await flush()
+  // Secondary options (Description, Auth mode) stay folded until expanded.
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Description (optional)').length, 0)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Standard Webhooks').length, 0)
   const demoKey = ['demo', 'key', '1'].join('-')
   fill('Grok Bot name', 'Researcher')
   fill('Webhook URL', 'https://api.example.com/automations/webhook/demo')
@@ -947,7 +950,7 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
   })
 
   // Render ready state with unreachable local callback (no publicBaseUrl yet) and requireSignature=false:
-  // HMAC secret buttons stay hidden when requireSignature is off, and unreachable warning is shown.
+  // No slug badge, no recent debug feed, Advanced folded by default, and short unreachable hint shown.
   const grokBotUnreachable = {
     ...grokBotOff,
     state: 'ready',
@@ -981,13 +984,23 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
   render(ConnectorRow)
   const unreachableText = flatten(concrete).join(' ')
   assert.ok(unreachableText.includes('Researcher'))
-  assert.ok(unreachableText.includes('Set a public https:// callback URL'))
-  assert.ok(unreachableText.includes('Local receiver'))
+  assert.equal(collect(n => n.props?.className === 'bt-tag').length, 0, 'no redundant slug or status badges')
+  assert.ok(unreachableText.includes('Requires a public https:// URL'))
+  assert.ok(!unreachableText.includes('Copy routine prompt'), 'routine prompt hidden while callback is unreachable')
+  assert.ok(!unreachableText.includes('Local receiver'), 'advanced local receiver folded by default')
   assert.ok(!unreachableText.includes('Copy callback secret'), 'HMAC secret buttons must stay hidden when requireSignature is false')
+  assert.ok(!unreachableText.includes('Recent callbacks'), 'debug callback feed omitted from settings panel')
 
-  // Edit existing target flow
+  // Expanding Advanced reveals Local receiver and Callback port.
+  click('Advanced')
+  await flush()
+  assert.ok(flatten(concrete).join(' ').includes('Local receiver'))
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Callback port').length, 1)
+
+  // Edit existing target flow (target with description opens More options automatically)
   click('Edit')
   await flush()
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Description (optional)').length, 1)
   fill('Grok Bot name', 'Researcher Pro')
   click('Save')
   await flush()
