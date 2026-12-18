@@ -1316,6 +1316,152 @@ export function install(rt) {
     return srcEx !== undefined && noteEx !== undefined && srcEx === noteEx
   }
 
+  // Incremental per-session cursor cache for `collectAlreadyPresentNoteIdentities`:
+  // avoids O(N) synchronous event-log scans on every `agent/pre-step`, `dispatchNote`,
+  // and `appendStoredNotesToAgent` call on long sessions. Automatically resets on new
+  // session objects (part rollover/reload), event truncation/reset, `snapshotEvents`
+  // replacement, or explicit session release/archive.
+  const sessionNoteEventCache = new WeakMap()
+  const sessionNoteCacheById = new Map()
+  const invalidateSessionNoteEventCache = (sessionOrId) => {
+    if (typeof sessionOrId === 'string' && sessionOrId !== '') {
+      const ref = sessionNoteCacheById.get(sessionOrId)
+      sessionNoteCacheById.delete(sessionOrId)
+      const cachedSession = ref?.deref()
+      if (cachedSession !== undefined) sessionNoteEventCache.delete(cachedSession)
+    } else if (sessionOrId !== null && typeof sessionOrId === 'object') {
+      sessionNoteEventCache.delete(sessionOrId)
+    }
+  }
+  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+  const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+
+  const scanSessionNoteEvents = (session) => {
+    if (!session || typeof session !== 'object') return undefined
+    const canUseSeqCursor = Number.isInteger(session.seq) && session.seq >= 0
+      && typeof session.eventAt === 'function'
+      && (typeof session.snapshotEvents !== 'function' || !Object.hasOwn(session, 'snapshotEvents'))
+    let length
+    let getAt
+    let snapshotFn
+    if (canUseSeqCursor) {
+      length = session.seq
+      getAt = index => session.eventAt(index)
+      snapshotFn = null
+    } else if (typeof session.snapshotEvents === 'function') {
+      snapshotFn = session.snapshotEvents
+      const events = snapshotFn.call(session)
+      if (!Array.isArray(events)) return undefined
+      length = events.length
+      getAt = index => events[index]
+    } else {
+      return undefined
+    }
+    let cache = sessionNoteEventCache.get(session)
+    let valid = cache !== undefined
+      && cache.snapshotFn === snapshotFn
+      && length >= cache.cursor
+    if (valid && cache.cursor > 0) {
+      const prevLast = getAt(cache.cursor - 1)
+      valid = getAt(0) === cache.firstEvent
+        && prevLast === cache.lastEvent
+        && prevLast?.seq === cache.lastSeq
+    }
+    if (!valid) {
+      cache = {
+        snapshotFn,
+        cursor: 0,
+        firstEvent: undefined,
+        lastEvent: undefined,
+        lastSeq: undefined,
+        queues: { 'next-step': [], 'next-turn': [], note: [] },
+        currentTurn: undefined,
+        claimedInCurrentTurn: [],
+        committed: { keys: new Set(), weakExchangeIds: new Set(), seqKeys: new Set() },
+        legacyCommittedByKey: new Map(),
+      }
+      sessionNoteEventCache.set(session, cache)
+      if (typeof session.id === 'string' && session.id !== '') {
+        if (sessionNoteCacheById.size >= 512) {
+          for (const [sid, ref] of sessionNoteCacheById) {
+            if (ref.deref() === undefined) sessionNoteCacheById.delete(sid)
+          }
+        }
+        sessionNoteCacheById.set(session.id, new WeakRef(session))
+      }
+    }
+    for (let i = cache.cursor; i < length; i += 1) {
+      const ev = getAt(i)
+      if (!ev || typeof ev !== 'object') continue
+      if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
+        cache.queues.note.length = 0
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/start') {
+        cache.currentTurn = ev.data?.turn
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/end') {
+        cache.currentTurn = undefined
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'user/message') {
+        const src = ev.data?.source
+        if (!isNoteMessageSource(src)) continue
+        const sk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+        if (sk !== undefined) cache.committed.seqKeys.add(sk)
+        if (src.coordSyntheticKey !== true && typeof src.idempotencyKey === 'string' && src.idempotencyKey !== '') {
+          if (src.coordExplicitKey !== true && isLegacySyntheticSourceKey(src)) {
+            let list = cache.legacyCommittedByKey.get(src.idempotencyKey)
+            if (list === undefined) cache.legacyCommittedByKey.set(src.idempotencyKey, list = [])
+            list.push(src)
+          } else {
+            cache.committed.keys.add(src.idempotencyKey)
+          }
+        } else if (sk === undefined && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+          cache.committed.weakExchangeIds.add(src.exchangeId)
+        }
+        continue
+      }
+      if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
+        const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
+        const queue = cache.queues[targetName]
+        const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
+        let removed = []
+        if (queue !== undefined) {
+          const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
+          const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
+          removed = queue.splice(start, removedCount, ...inserted)
+        }
+        if (cache.currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
+          for (const msg of removed) {
+            if (targetName === 'note' || isNoteMessageSource(msg?.source)) cache.claimedInCurrentTurn.push(msg)
+          }
+        }
+      }
+    }
+    if (length !== cache.cursor) {
+      cache.cursor = length
+      if (length > 0) {
+        if (cache.firstEvent === undefined) cache.firstEvent = getAt(0)
+        cache.lastEvent = getAt(length - 1)
+        cache.lastSeq = cache.lastEvent?.seq
+      } else {
+        cache.firstEvent = undefined
+        cache.lastEvent = undefined
+        cache.lastSeq = undefined
+      }
+    }
+    return cache
+  }
+
   const collectAlreadyPresentNoteIdentities = (agent, extraMessages = [], { sessionId, includePendingPreStep = false, neededKeys } = {}) => {
     const keys = new Set()
     const weakExchangeIds = new Set()
@@ -1375,57 +1521,29 @@ export function install(rt) {
       }
     }
 
-    const events = typeof agent?.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined
-    if (Array.isArray(events) && events.length > 0) {
-      const queues = { 'next-step': [], 'next-turn': [], note: [] }
-      let currentTurn
-      const claimedInCurrentTurn = []
-      for (const ev of events) {
-        if (!ev || typeof ev !== 'object') continue
-        if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
-          queues.note.length = 0
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'turn/start') {
-          currentTurn = ev.data?.turn
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'turn/end') {
-          currentTurn = undefined
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'user/message') {
-          if (isNoteMessageSource(ev.data?.source)) addSource(ev.data.source, { committed: true })
-          continue
-        }
-        if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
-          const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
-          const queue = queues[targetName]
-          const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
-          let removed = []
-          if (queue !== undefined) {
-            const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
-            const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
-            removed = queue.splice(start, removedCount, ...inserted)
+    const scanned = scanSessionNoteEvents(agent?.session)
+    if (scanned !== undefined) {
+      if (scanned.legacyCommittedByKey.size > 0) {
+        if (neededKeys !== undefined) {
+          for (const key of neededKeys) {
+            const sources = scanned.legacyCommittedByKey.get(key)
+            if (sources === undefined) continue
+            for (const src of sources) addSource(src, { committed: true })
           }
-          if (currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
-            for (const msg of removed) {
-              if (targetName === 'note' || isNoteMessageSource(msg?.source)) claimedInCurrentTurn.push(msg)
-            }
+        } else {
+          for (const sources of scanned.legacyCommittedByKey.values()) {
+            for (const src of sources) addSource(src, { committed: true })
           }
         }
       }
-      for (const msg of queues.note) addSource(msg?.source)
-      for (const queue of [queues['next-step'], queues['next-turn']]) {
+      for (const msg of scanned.queues.note) addSource(msg?.source)
+      for (const queue of [scanned.queues['next-step'], scanned.queues['next-turn']]) {
         for (const msg of queue) {
           if (isNoteMessageSource(msg?.source)) addSource(msg.source)
         }
       }
       if (agent?.status === 'running') {
-        for (const msg of claimedInCurrentTurn) addSource(msg?.source)
+        for (const msg of scanned.claimedInCurrentTurn) addSource(msg?.source)
       }
     }
 
@@ -1436,6 +1554,7 @@ export function install(rt) {
       committedKeys,
       committedWeakExchangeIds,
       committedSeqKeys,
+      cachedCommitted: scanned?.committed,
     }
   }
 
@@ -1451,20 +1570,21 @@ export function install(rt) {
     return false
   }
 
+  const matchesCachedCommitted = (already, workId, note, key, exchangeId) => (
+    already.cachedCommitted !== undefined && matchesNoteIdentitySets(
+      already.cachedCommitted.keys, already.cachedCommitted.weakExchangeIds, already.cachedCommitted.seqKeys,
+      workId, note, key, exchangeId,
+    )
+  )
+
   const isNoteAlreadyPresent = (already, workId, note, key, exchangeId) => (
     matchesNoteIdentitySets(already.keys, already.weakExchangeIds, already.seqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
   )
 
   const isNoteCommitted = (already, workId, note, key, exchangeId) => (
-    matchesNoteIdentitySets(
-      already.committedKeys,
-      already.committedWeakExchangeIds,
-      already.committedSeqKeys,
-      workId,
-      note,
-      key,
-      exchangeId,
-    )
+    matchesNoteIdentitySets(already.committedKeys, already.committedWeakExchangeIds, already.committedSeqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
   )
 
   const buildCommittedNoteIndex = (events, { legacyKeyCache, neededKeys } = {}) => {
@@ -6876,6 +6996,9 @@ export function install(rt) {
   ctx.effect?.(() => () => {
     disposed = true
     offAdopted?.()
+    offNoteCacheReleased?.()
+    offNoteCacheArchived?.()
+    sessionNoteCacheById.clear()
     clearRetryTimer()
     clearReconcileTimer()
     idleWatchers.clear()
@@ -7048,6 +7171,8 @@ export function install(rt) {
   // zero-wake notes survive part switches and missing-session recovery (#2004).
   const moveSilentNotes = async (fromSessionId, toSessionId) => {
     if (typeof fromSessionId !== 'string' || fromSessionId === '' || typeof toSessionId !== 'string' || toSessionId === '' || fromSessionId === toSessionId) return
+    invalidateSessionNoteEventCache(fromSessionId)
+    invalidateSessionNoteEventCache(toSessionId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     try {
@@ -7061,6 +7186,7 @@ export function install(rt) {
   }
 
   function retireForegroundNotes(botId, freshId) {
+    invalidateSessionNoteEventCache(freshId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     const work = coordDb.getForegroundWork(botId)

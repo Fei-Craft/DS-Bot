@@ -1528,6 +1528,7 @@ var init_zh = __esm({
       "Making headway": "有进展了",
       "Moving to a fresh conversation": "整理记忆，换到新对话",
       "Switching working folder": "正在切换工作文件夹",
+      "Preparing tools": "正在准备工具",
       "Searching online": "上网搜索",
       "Reading a page": "阅读网页",
       "Running shell commands": "运行命令",
@@ -5648,6 +5649,7 @@ var init_ja = __esm({
       "Making headway": "順調に進行中",
       "Moving to a fresh conversation": "メモリを整理して新しいパートへ移行中",
       "Switching working folder": "作業フォルダを切り替え中",
+      "Preparing tools": "ツールを準備中",
       "Searching online": "Web を検索中",
       "Reading a page": "ページを読み取り中",
       "Running shell commands": "コマンドを実行中",
@@ -10288,6 +10290,7 @@ var init_ko = __esm({
       "Making headway": "진척 중",
       "Moving to a fresh conversation": "메모리를 정리하고 새 대화로 이동 중",
       "Switching working folder": "작업 폴더 전환 중",
+      "Preparing tools": "도구 준비 중",
       "Searching online": "웹 검색 중",
       "Reading a page": "웹페이지 읽는 중",
       "Running shell commands": "셸 명령어 실행 중",
@@ -14944,6 +14947,7 @@ var init_es = __esm({
       "Making headway": "Progresando",
       "Moving to a fresh conversation": "Pasando a una nueva conversación",
       "Switching working folder": "Cambiando de carpeta de trabajo",
+      "Preparing tools": "Preparando herramientas",
       "Searching online": "Buscando en línea",
       "Reading a page": "Leyendo una página",
       "Running shell commands": "Ejecutando comandos de terminal",
@@ -19571,6 +19575,7 @@ var init_fr = __esm({
       "Making headway": "Progression en cours",
       "Moving to a fresh conversation": "Passage à une nouvelle discussion",
       "Switching working folder": "Changement de dossier de travail",
+      "Preparing tools": "Préparation des outils",
       "Searching online": "Recherche en ligne",
       "Reading a page": "Lecture d’une page",
       "Running shell commands": "Exécution de commandes shell",
@@ -24211,6 +24216,7 @@ var init_de = __esm({
       "Making headway": "Macht Fortschritte",
       "Moving to a fresh conversation": "Wechselt zu einem neuen Chatabschnitt",
       "Switching working folder": "Wechselt den Arbeitsordner",
+      "Preparing tools": "Bereitet Werkzeuge vor",
       "Searching online": "Sucht im Web",
       "Reading a page": "Liest eine Webseite",
       "Running shell commands": "Führt Befehle aus",
@@ -40833,6 +40839,15 @@ function useBotHandoff(botId, useBrowserHolds, useComputer) {
   const browserHandoff = useReadBrowserHolds((map) => botId !== void 0 && isBrowserHandoff(map?.[botId]));
   const computerHandoff = useReadComputer((comp) => botId !== void 0 && isComputerHandoff(comp?.holds?.[botId]));
   return browserHandoff || computerHandoff;
+}
+var dmPreparingOf = (work, botId) => {
+  if (botId === void 0) return void 0;
+  const entry = work?.bots?.[botId];
+  return entry != null && entry.roomId === void 0 && entry.switching !== true && entry.tool === "capabilities" ? entry : void 0;
+};
+function useBotPreparing(botId, useWork) {
+  const useReadWork = useWork ?? useFalse;
+  return useReadWork((work) => dmPreparingOf(work, botId) !== void 0);
 }
 function dmMarkState({ running = false, doing, failed = false, background = false, waitingApproval = false, replied = false, fgApproval = false, bgApproval = false, handoff = false, pending = {} }) {
   const blockingAlert = Boolean(fgApproval || pending.cardApproval || pending.question || handoff);
@@ -83565,6 +83580,8 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "request_secret":
       return null;
+    case "capabilities":
+      return { label: t("Preparing tools"), state: "working" };
     case "list_secrets":
       return { label: t("Checking the keys"), state: "searching" };
     case "ask_user_question":
@@ -83899,7 +83916,7 @@ init_i18n();
 var PHRASE_HOLD_MS = 800;
 var STREAM_PAUSE_MS = 3e3;
 var drawPhrase = (pool) => t(pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))]);
-var rowVisible = ({ running, streaming, tools, relaying, bot, room: room2 }) => running && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
+var rowVisible = ({ running, preparing = false, streaming, tools, relaying, bot, room: room2 }) => (running || preparing) && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
 function pickActivity({ tools, localNote, localAt = 0, streaming = false, streamPaused = false }) {
   const chatTool = tools.at(-1);
   const hostTool = localNote && (!streaming || tools.length > 0 || localNote.waiting === true && streamPaused) ? { ...localNote, at: localAt, source: "local" } : void 0;
@@ -84102,6 +84119,15 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const entry = bot !== void 0 ? work.bots?.[bot.id] : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
     return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? entry.since : 0;
   }) ?? 0;
+  const dmPrepKey = useWork?.((work) => {
+    const entry = bot !== void 0 ? dmPreparingOf(work, bot.id) : void 0;
+    if (!entry) return "";
+    const since = typeof entry.since === "number" && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : 0;
+    const note = typeof entry.note === "string" ? entry.note : "";
+    return JSON.stringify({ since, note });
+  }) ?? "";
+  const dmPrep = (0, import_react70.useMemo)(() => dmPrepKey ? JSON.parse(dmPrepKey) : null, [dmPrepKey]);
+  const preparing = dmPrep !== null;
   const localWorkKey = useWork?.((work) => {
     if (!running || bot === void 0) return "";
     const entry = work.bots?.[bot.id];
@@ -84145,9 +84171,10 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
   const relaying = tools.some((entry) => entry.relay);
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
+  const fgVisible = rowVisible({ running, preparing, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
-  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
+  const prepLabel = preparing ? workPhrase({ tool: "capabilities", ...dmPrep.note ? { note: dmPrep.note } : {} }) : "";
+  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : preparing ? { mode: "prepare", key: `prepare:${prepLabel}`, label: prepLabel, state: "working" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
   const [shown, setShown] = (0, import_react70.useState)(null);
   const wantKey = want?.key ?? null;
   const markState = (0, import_react70.useRef)("thinking");
@@ -84155,7 +84182,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   (0, import_react70.useEffect)(() => {
     if (wantKey === null || shown?.key === wantKey) return void 0;
     const make = () => setShown({ key: wantKey, mode: want.mode, text: want.label ?? drawPhrase(want.pool), bg: want.bg ?? null, at: Date.now() });
-    const immediate = !shown || shown.mode !== want.mode || want.mode === "bg";
+    const immediate = !shown || shown.mode !== want.mode || want.mode === "bg" || want.mode === "prepare";
     const wait = immediate ? 0 : shown.at + PHRASE_HOLD_MS - Date.now();
     if (wait <= 0) {
       make();
@@ -84200,10 +84227,10 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     if (!running) actions.clearLive(sessionId);
   }, [running, sessionId]);
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300);
-  const host = useRunningHost(!away && (running || moveAt !== 0 || phase !== null));
+  const host = useRunningHost(!away && (running || moveAt !== 0 || preparing || phase !== null));
   if (!host || phase === null || !shown) return null;
   const exiting = phase === "out";
-  const elapsedAt = moveAt !== 0 ? moveAt : Math.max(turnAt ?? runAt.current, inputAt);
+  const elapsedAt = moveAt !== 0 ? moveAt : preparing ? dmPrep.since || turnAt || runAt.current : Math.max(turnAt ?? runAt.current, inputAt);
   const textContent = [
     (0, import_react70.createElement)("span", { key: `${shown.key}:${shown.at}`, className: "bt-typing-label" }, (0, import_react70.createElement)(Shimmer, null, `${shown.text}…`)),
     elapsedAt > 0 ? (0, import_react70.createElement)(Elapsed, { key: "time", at: elapsedAt, className: "bt-typing-time" }) : null
@@ -84372,6 +84399,7 @@ ${status}` : name.textContent;
   else row.removeAttribute("title");
 };
 var useFalse2 = () => false;
+var useEmptyString = () => "";
 var useEmptyArrayJson = () => "[]";
 var useNullJson = () => "null";
 var useGroupWork = (useWork, pick2) => {
@@ -84459,24 +84487,33 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const asks = waitsOf(roster, { botId: id });
   const alert = asks.any;
   const doing = useActivity((map) => map[id]);
+  const useReadPrep = useWork ?? useEmptyString;
+  const dmPrepRaw = useReadPrep((work) => {
+    const entry = dmPreparingOf(work, id);
+    if (!entry) return "";
+    return typeof entry.note === "string" && entry.note !== "" ? `note:${entry.note}` : "1";
+  });
+  const preparing = dmPrepRaw !== "";
+  const activeRun = running || preparing;
   const groups = useGroupWork(useWork, (rooms) => Object.entries(rooms).flatMap(([roomId, entries3]) => entries3.filter((entry) => entry.botId === id).map((entry) => ({ roomId, ...doingOf(entry) }))));
-  const away = !running && groups.length > 0;
+  const away = !activeRun && groups.length > 0;
   const failed = lastTurnFailed(bot, useSessions((list) => latestTurnOf(list, part)));
   const dmDoing = asks.blocking ? "alert" : doing === "alert" ? void 0 : doing;
   const markAlert = Boolean(asks.blocking) || asks.deferred !== void 0 && asks.deferred.kind !== "blocked";
-  const state = botState(running || away, dmDoing, markAlert, {
+  const state = botState(activeRun || away, dmDoing, markAlert, {
     failed,
     background: false,
     replied: finished
   });
   const waitLine = waitLineOf(asks.blocking);
   const deferredWaitLine = waitLineOf(asks.deferred);
-  const runningLine = running && !asks.blocking ? doingLine(dmDoing ?? "working") : null;
+  const runningDoing = preparing ? { tool: "capabilities", ...dmPrepRaw.startsWith("note:") ? { note: dmPrepRaw.slice(5) } : {} } : dmDoing ?? "working";
+  const runningLine = activeRun && !asks.blocking ? doingLine(runningDoing) : null;
   const awayLine = away ? awayText(roster, groups[0], groups.length - 1) : "";
   const useReadWaits = useWork ?? useNullJson;
   const waitsRaw = useReadWaits((work) => JSON.stringify(work.waiting?.[id] ?? null));
   const waits = (0, import_react73.useMemo)(() => JSON.parse(waitsRaw), [waitsRaw]);
-  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running }).filter((fact) => fact.kind === "wait");
+  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running: activeRun }).filter((fact) => fact.kind === "wait");
   const waitsFor = waitText(waitFacts.map((fact) => fact.name));
   const waitsAt = Math.min(...waitFacts.map((fact) => fact.at ?? Infinity));
   const now3 = useMinuteNow();
@@ -84485,7 +84522,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const waitsTime = minutesLabel(waitsAt, now3);
   const statusLines = [
     waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : "",
-    runningLine ? `${workPhrase(dmDoing ?? "working")}…` : "",
+    runningLine ? `${workPhrase(runningDoing)}…` : "",
     awayLine ? withTime(awayLine, awayTime) : "",
     waitsFor ? withTime(waitsFor, waitsTime) : ""
   ].filter(Boolean);
@@ -84497,7 +84534,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : "", quotaAria].filter(Boolean).join(", ");
+  const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : "", quotaAria].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react73.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react73.createElement)(
       "button",
@@ -112737,13 +112774,14 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [opening, suppressOpeningSep]);
   const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
+  const preparing = useBotPreparing(bot?.id, useWork);
   const owner = roster.byId[sessionId]?.id ?? sessionId;
   const doing = useActivity((map) => map[owner]);
   const failed = lastTurnFailed(bot, useSessions((list) => bot ? latestTurnOf(list, currentPart(bot)) : void 0));
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer);
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer);
   const botMarkState = bot ? dmMarkState({
-    running,
+    running: running || preparing,
     doing,
     failed,
     background: false,
@@ -119882,12 +119920,13 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   const side2 = move === "tab" ? void 0 : move;
   const close = () => actions.closeOverlay();
   const running = useSessionStatus((map) => map.get(part)?.running === true);
+  const preparing = useBotPreparing(bot?.id, useWork);
   const failed = lastTurnFailed(bot, useSessions((list) => latestTurnOf(list, part)));
   const doing = useActivity((map) => map[bot?.id ?? sessionId]);
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer);
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer);
   const botMarkState = bot ? dmMarkState({
-    running,
+    running: running || preparing,
     doing,
     failed,
     background: false,

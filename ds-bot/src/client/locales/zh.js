@@ -1464,6 +1464,7 @@ export const ZH = {
   'Making headway': '有进展了',
   'Moving to a fresh conversation': '整理记忆，换到新对话',
   'Switching working folder': '正在切换工作文件夹',
+  'Preparing tools': '正在准备工具',
   'Searching online': '上网搜索',
   'Reading a page': '阅读网页',
   'Running shell commands': '运行命令',

@@ -1388,6 +1388,7 @@ export const FR = {
   "Making headway": "Progression en cours",
   "Moving to a fresh conversation": "Passage à une nouvelle discussion",
   "Switching working folder": "Changement de dossier de travail",
+  "Preparing tools": "Préparation des outils",
   "Searching online": "Recherche en ligne",
   "Reading a page": "Lecture d’une page",
   "Running shell commands": "Exécution de commandes shell",

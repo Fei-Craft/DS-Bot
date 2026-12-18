@@ -1936,7 +1936,7 @@ export function install(rt) {
             // part the user was not reading must not be answered in the foreground chat.
             const sessionId = threadCurrentOfPart(rt.botOf(botId), hold.sessionId) ?? rt.chatOf(botId)
             const reply = handoffReply(hold, body.outcome)
-            await rt.ensureCapabilities(sessionId)
+            await rt.ensureCapabilities(sessionId, { visible: true })
             const agent = await rt.resolveAgent(sessionId)
             agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: reply.source }))
             await ctx.sessions.flush(agent.session)
@@ -3117,7 +3117,7 @@ export function install(rt) {
         blocks.splice(file.contentIndex ?? blocks.length, 0, { type: 'file', receiptId: receipt.receiptId })
       }
     }
-    await rt.ensureCapabilities(sessionId)
+    await rt.ensureCapabilities(sessionId, { visible: true })
     // DSH's SessionCommandController.hasPromptRequest permanently deduplicates historical
     // inbox insertions even after a pre-user/message failure kills the claim; mint a fresh
     // internal rpcId once `findAdmittedForSend` proved the prior attempt is dead.
@@ -3239,7 +3239,7 @@ export function install(rt) {
           source,
         })
       } else {
-        await rt.ensureCapabilities(sessionId)
+        await rt.ensureCapabilities(sessionId, { visible: true })
         const agent = await rt.resolveAgent(sessionId)
         await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
@@ -3275,7 +3275,7 @@ export function install(rt) {
     let consumed = false
     let issueReportResult
     try {
-      await rt.ensureCapabilities(sessionId)
+      await rt.ensureCapabilities(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
       if (pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true) {
         // Persist the claim before sending a write that cannot be safely retried.

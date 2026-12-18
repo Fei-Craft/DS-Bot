@@ -1399,6 +1399,7 @@ export const KO = {
   'Making headway': '진척 중',
   'Moving to a fresh conversation': '메모리를 정리하고 새 대화로 이동 중',
   'Switching working folder': '작업 폴더 전환 중',
+  'Preparing tools': '도구 준비 중',
   'Searching online': '웹 검색 중',
   'Reading a page': '웹페이지 읽는 중',
   'Running shell commands': '셸 명령어 실행 중',

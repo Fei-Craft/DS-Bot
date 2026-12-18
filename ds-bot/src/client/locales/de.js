@@ -1399,6 +1399,7 @@ export const DE = {
   'Making headway': 'Macht Fortschritte',
   'Moving to a fresh conversation': 'Wechselt zu einem neuen Chatabschnitt',
   'Switching working folder': 'Wechselt den Arbeitsordner',
+  'Preparing tools': 'Bereitet Werkzeuge vor',
   'Searching online': 'Sucht im Web',
   'Reading a page': 'Liest eine Webseite',
   'Running shell commands': 'Führt Befehle aus',

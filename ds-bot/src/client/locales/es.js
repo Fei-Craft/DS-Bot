@@ -1399,6 +1399,7 @@ export const ES = {
   'Making headway': 'Progresando',
   'Moving to a fresh conversation': 'Pasando a una nueva conversación',
   'Switching working folder': 'Cambiando de carpeta de trabajo',
+  'Preparing tools': 'Preparando herramientas',
   'Searching online': 'Buscando en línea',
   'Reading a page': 'Leyendo una página',
   'Running shell commands': 'Ejecutando comandos de terminal',

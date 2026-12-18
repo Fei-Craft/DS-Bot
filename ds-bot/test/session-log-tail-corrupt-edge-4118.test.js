@@ -400,8 +400,14 @@ test('non-Zstandard decompress exceptions are never reclassified as a corrupt ta
   const truncated = zstdFrame('{"type":"session"}\n').subarray(0, 6)
   let truncationError
   try { zstdDecompressSync(truncated) } catch (error) { truncationError = error }
-  assert.ok(truncationError)
-  assert.equal(isZstdDecompressError(truncationError), true, 'real zstd truncation errors remain tolerated')
+  // Node 22's zlib.zstdDecompressSync does not reject truncated frames (see
+  // session-log-repair.js); require a real throw on Node 24+ and always verify
+  // Z_BUF_ERROR handling directly.
+  if (Number(process.versions.node.split('.')[0]) >= 24 || truncationError !== undefined) {
+    assert.ok(truncationError)
+    assert.equal(isZstdDecompressError(truncationError), true, 'real zstd truncation errors remain tolerated')
+  }
+  assert.equal(isZstdDecompressError(Object.assign(new Error('unexpected end of file'), { code: 'Z_BUF_ERROR' })), true)
   const corrupt = corruptPayloadByte(zstdFrame(encodeRow({ seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } })))
   let corruptError
   try { zstdDecompressSync(corrupt) } catch (error) { corruptError = error }

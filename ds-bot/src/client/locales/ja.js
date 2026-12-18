@@ -1388,6 +1388,7 @@ export const JA = {
   "Making headway": "順調に進行中",
   "Moving to a fresh conversation": "メモリを整理して新しいパートへ移行中",
   "Switching working folder": "作業フォルダを切り替え中",
+  "Preparing tools": "ツールを準備中",
   "Searching online": "Web を検索中",
   "Reading a page": "ページを読み取り中",
   "Running shell commands": "コマンドを実行中",

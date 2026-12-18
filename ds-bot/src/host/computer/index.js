@@ -3365,7 +3365,7 @@ export function install(rt) {
     const settled = outcome === 'done' ? 'done' : 'skipped'
     try {
       const sessionId = rt.chatOf(botId)
-      await rt.ensureCapabilities?.(sessionId)
+      await rt.ensureCapabilities?.(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
       agent.followup(createUserMessage({
         content: [{ type: 'text', text: handoffReplyText(hold, settled) }],
@@ -3411,7 +3411,7 @@ export function install(rt) {
     ctl.waitingFor = undefined
     rt.inboxChanged?.()
     const sessionId = rt.chatOf(botId)
-    await rt.ensureCapabilities?.(sessionId)
+    await rt.ensureCapabilities?.(sessionId, { visible: true })
     const agent = await rt.resolveAgent(sessionId)
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: HANDBACK_TEXT }],
