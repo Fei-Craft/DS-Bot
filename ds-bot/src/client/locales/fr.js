@@ -675,6 +675,8 @@ export const FR = {
   "Open the page, sign in, then paste the code here.": "Ouvrez la page, connectez-vous, puis collez le code ici.",
   "Classic sessions": "Sessions classiques",
   "Still used by {uses}. They will need another account.": "Encore utilisé par {uses}. Ils auront besoin d’un autre compte.",
+  "Checking account usage…": "Vérification de l’utilisation du compte…",
+  "Account usage could not be checked. Bots using it will need another account.": "Impossible de vérifier l’utilisation. Les bots utilisant ce compte auront besoin d’un autre compte.",
   "This also signs {agent} out in your terminal.": "Cela déconnecte aussi {agent} dans votre terminal.",
   "Click \"Refresh\" to scan local CLIs, or \"Sign in\" to log in through the official page.": "Cliquez sur « Actualiser » pour analyser les CLI locales, ou sur « Se connecter » pour vous connecter via la page officielle.",
   // Add-provider form

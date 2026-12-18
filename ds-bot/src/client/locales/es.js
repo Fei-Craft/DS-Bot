@@ -681,6 +681,8 @@ export const ES = {
   'Open the page, sign in, then paste the code here.': 'Abre la página, inicia sesión y pega aquí el código.',
   'Classic sessions': 'Sesiones clásicas',
   'Still used by {uses}. They will need another account.': 'Todavía lo usan {uses}. Necesitarán otra cuenta.',
+  'Checking account usage…': 'Comprobando uso de la cuenta…',
+  'Account usage could not be checked. Bots using it will need another account.': 'No se pudo comprobar el uso. Los bots que usen esta cuenta necesitarán otra.',
   'This also signs {agent} out in your terminal.': 'Esto también cierra la sesión de {agent} en tu terminal.',
   'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': 'Pulsa «Actualizar» para buscar CLI locales o «Iniciar sesión» para acceder desde la página oficial.',
   // Add-provider form

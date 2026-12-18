@@ -542,6 +542,8 @@ export const ZH = {
   'Open the page, sign in, then paste the code here.': '打开页面登录，然后把授权码粘贴到这里。',
   'Classic sessions': '经典会话',
   'Still used by {uses}. They will need another account.': '仍被 {uses} 使用，它们需要改用其他账号。',
+  'Checking account usage…': '正在检查账号使用情况…',
+  'Account usage could not be checked. Bots using it will need another account.': '无法检查使用情况，正在使用此账号的 Bot 将需要改用其他账号。',
   'This also signs {agent} out in your terminal.': '这也会让 {agent} 在终端里退出登录。',
   'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': '点「刷新」扫描本机 CLI，或点「登录」通过官方页面登录。',
   // Add-provider form

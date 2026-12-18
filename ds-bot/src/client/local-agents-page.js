@@ -472,6 +472,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   const [query, setQuery] = useState('')
   const [accounts, setAccounts] = useState(null)
   const [accountsError, setAccountsError] = useState(false)
+  const [accountsLoading, setAccountsLoading] = useState(false)
   const editTokenRef = useRef(0)
   const editing = editSession?.key ?? null
   const activeEditToken = editSession?.token ?? 0
@@ -492,14 +493,17 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   // other failure is shown, so a CLI with guided sign-in is never quietly downgraded.
   const loadAccounts = () => {
     const mine = ++accountsSeq.current
+    setAccountsLoading(true)
     return call('local-agent-accounts').then((next) => {
       if (mine !== accountsSeq.current) return
       setAccounts(next)
       setAccountsError(false)
+      setAccountsLoading(false)
     }, (failure) => {
       if (mine !== accountsSeq.current) return
       setAccounts(null)
       setAccountsError(failure?.code !== 'bot/not-found' && failure?.code !== 'HTTP_404')
+      setAccountsLoading(false)
     })
   }
   const load = (endpoint) => {
@@ -732,6 +736,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     const effectiveAccount = effectiveCooldown === account.cooldown
       ? account
       : { ...account, cooldown: effectiveCooldown }
+    const refsLoading = accountsLoading && account.references === undefined
+    const refsUnknown = !accountsLoading && account.references === undefined
     const row = h(AccountRow, {
       key: account.route,
       account: effectiveAccount,
@@ -742,9 +748,23 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       autoOpenLogin: autoLoginRoute === account.route,
       onAutoLoginConsumed: () => setAutoLoginRoute(prev => (prev === account.route ? null : prev)),
       armedRemove: key !== null && armedRemove === key,
+      referencesLoading: refsLoading,
+      referencesUnknown: refsUnknown,
       armedLogout: armedRemove === logoutKey,
       onEdit: !readOnly ? () => { setArmedRemove(null); openEdit(key ?? globalEditKey) } : undefined,
-      onRemove: key !== null ? () => { if (confirmed(key)) void run(call('local-agent-profile-remove', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) } : undefined,
+      onRemove: key !== null ? () => {
+        if (armedRemove === key) {
+          if (refsLoading) return
+          if (confirmed(key)) {
+            void run(call('local-agent-profile-remove', { route: account.route })).then((ok) => {
+              if (ok) void reloadAfterAccountChange(account.route, { refetch: false })
+            })
+          }
+          return
+        }
+        setArmedRemove(key)
+        if (account.references === undefined && !accountsLoading && accountsError) void loadAccounts()
+      } : undefined,
       onLogout: () => { if (confirmed(logoutKey)) void run(call('local-agent-logout', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) },
       onToggleEnabled: !readOnly ? (next => toggleAccountEnabled(account, next)) : undefined,
       onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : undefined,

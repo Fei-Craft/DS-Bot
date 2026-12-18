@@ -5080,3 +5080,181 @@ test('concurrent relative profile reorders (id + delta) compose sequentially wit
   const finalOrder = host.rt.state.localAgents.profiles.map(p => p.id)
   assert.deepEqual(finalOrder, [b.id, a.id, d.id, c.id], 'rapid relative moves must compose to [B, A, D, C]')
 })
+
+test('parked logout cleanup only deletes pre-adoption matching sessions and preserves Host B sessions created in the same configDir (R29 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r29-heal-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  let failSave = true
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const dirA = join(home, 'shared-codex')
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-old': { route: 'local-codex-cli@work', cliSessionId: 'cli-host-a' } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => {
+      if (failSave) throw new Error('disk full')
+      if (opts?.stage) {
+        const rev = opts.stage()
+        rev?.()
+        opts.commit?.()
+      }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => false,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Host A logout cleanup fails to save -> parks gate with targetSessions { 's-old' -> 'cli-host-a' }.
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli@work' }),
+    /session cleanup could not be saved/,
+  )
+
+  // Host B re-logs in at the same configDir and creates a brand new session while s-old still lingers;
+  // Host A adopts B's state.
+  rt.state.localAgents.sessions = {
+    's-old': { route: 'local-codex-cli@work', cliSessionId: 'cli-host-a' },
+    's-new-b': { route: 'local-codex-cli@work', cliSessionId: 'cli-host-b' },
+  }
+  onAdoptedCb()
+
+  // Host A now saves a simple rename -> healRoute runs, removes stale s-old, and preserves Host B's new session.
+  failSave = false
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Work Renamed' })
+  assert.equal(rt.state.localAgents.sessions['s-old'], undefined, 'matching pre-adoption stale session must be cleaned up')
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-new-b'],
+    { route: 'local-codex-cli@work', cliSessionId: 'cli-host-b' },
+    'parked logout cleanup from before adoption must never delete Host B new sessions in the same configDir',
+  )
+})
+
+test('adopting a changed profile configDir strips stale pre-adoption resume pointers while keeping adopted new sessions (R29 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r29-dir-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'dir-a')
+  const dirB = join(home, 'dir-b')
+  let onAdoptedCb
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {
+          's-stale': { route: 'local-codex-cli@work', cliSessionId: 'cli-from-dirA' },
+          's-replaced': { route: 'local-codex-cli@work', cliSessionId: 'cli-old-replaced' },
+        },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // External adoption switches configDir dirA -> dirB, keeps s-stale pointing at cli-from-dirA,
+  // and updates s-replaced to a new dirB thread cli-from-dirB.
+  rt.state.localAgents.profiles = [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirB }]
+  rt.state.localAgents.sessions = {
+    's-stale': { route: 'local-codex-cli@work', cliSessionId: 'cli-from-dirA' },
+    's-replaced': { route: 'local-codex-cli@work', cliSessionId: 'cli-from-dirB' },
+  }
+  onAdoptedCb()
+
+  assert.equal(rt.state.localAgents.sessions['s-stale'], undefined, 'stale dirA resume pointer must be stripped when configDir changes externally')
+  assert.equal(rt.state.localAgents.sessions['s-replaced']?.cliSessionId, 'cli-from-dirB', 'newly created dirB session pointer must be preserved')
+})
+
+test('updating a profile configDir to a signed-in directory lifts LOCAL_AGENT_SIGNIN block (R29 P2-1)', async (t) => {
+  const signedInDir = mkdtempSync(join(tmpdir(), 'dsb-r29-signedin-'))
+  t.after(() => rmSync(signedInDir, { recursive: true, force: true }))
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async (_path, _check, opts) => opts?.extraEnv?.CODEX_HOME === signedInDir,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const p = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  host.rt.state.bots.b1 = {
+    id: 'b1',
+    name: 'Bot',
+    model: `${p.route}/default`,
+    blocked: { code: 'LOCAL_AGENT_SIGNIN', provider: p.route },
+  }
+
+  const updated = await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: p.route, configDir: signedInDir })
+  assert.equal(updated.signedIn, true)
+  assert.equal(host.rt.state.bots.b1.blocked, undefined, 'switching profile configDir to a signed-in dir must clear LOCAL_AGENT_SIGNIN')
+})

@@ -1198,6 +1198,7 @@ export class AccountManager {
             this.deferRelease(run.route, run.releaseHold, {
               expectedConfigFingerprint: run.configFingerprint,
               expectedStateEpoch: run.stateEpoch,
+              targetSessions: cleanupError?.targetSessions,
             })
             run.releaseHold = undefined
           }
@@ -1312,6 +1313,7 @@ export class AccountManager {
       release,
       expectedConfigFingerprint: meta.expectedConfigFingerprint,
       expectedStateEpoch: meta.expectedStateEpoch,
+      targetSessions: meta.targetSessions instanceof Map ? new Map(meta.targetSessions) : undefined,
     })
     this.deps.onRouteParked?.(route)
   }
@@ -1334,11 +1336,18 @@ export class AccountManager {
     const currentSpec = await this.specForRoute(route).catch(() => undefined)
     const currentFp = currentSpec !== undefined ? this.fingerprintOf(currentSpec) : undefined
     const currentEpoch = this.deps.stateEpoch?.()
-    const isSuperseded = entry => entry?.expectedStateEpoch !== undefined
-      && currentEpoch !== undefined
-      && entry.expectedStateEpoch !== currentEpoch
-      && entry.expectedConfigFingerprint !== undefined
-      && currentFp !== entry.expectedConfigFingerprint
+    const isSuperseded = (entry) => {
+      if (entry?.expectedStateEpoch === undefined || currentEpoch === undefined || entry.expectedStateEpoch === currentEpoch) {
+        return false
+      }
+      if (entry.expectedConfigFingerprint !== undefined && currentFp !== entry.expectedConfigFingerprint) {
+        return true
+      }
+      if (entry.targetSessions instanceof Map && typeof this.deps.hasMatchingRouteSessions === 'function') {
+        return !this.deps.hasMatchingRouteSessions(route, entry.targetSessions)
+      }
+      return false
+    }
     if (pending.every(isSuperseded)) {
       this.pendingReleases.delete(route)
       for (const entry of pending) {
@@ -1347,10 +1356,19 @@ export class AccountManager {
       }
       return 'healed'
     }
-    const active = pending.find(entry => !isSuperseded(entry))
+    const activeEntries = pending.filter(entry => !isSuperseded(entry))
+    const active = activeEntries[0]
+    let targetSessions
+    if (activeEntries.length > 0 && activeEntries.every(entry => entry?.targetSessions instanceof Map)) {
+      targetSessions = new Map()
+      for (const entry of activeEntries) {
+        for (const [sid, cliId] of entry.targetSessions) targetSessions.set(sid, cliId)
+      }
+    }
     await this.invalidateIdentity(route, {
       ...(active?.expectedConfigFingerprint !== undefined ? { expectedConfigFingerprint: active.expectedConfigFingerprint } : {}),
       ...(active?.expectedStateEpoch !== undefined ? { expectedStateEpoch: active.expectedStateEpoch } : {}),
+      ...(targetSessions !== undefined ? { targetSessions } : {}),
     })
     return 'healed'
   }
@@ -1567,6 +1585,7 @@ export class AccountManager {
               this.deferRelease(clean, release, {
                 expectedConfigFingerprint: startFingerprint,
                 expectedStateEpoch: startStateEpoch,
+                targetSessions: error?.targetSessions,
               })
               release = undefined
             }

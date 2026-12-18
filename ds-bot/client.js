@@ -589,6 +589,8 @@ var init_zh = __esm({
       "Open the page, sign in, then paste the code here.": "打开页面登录，然后把授权码粘贴到这里。",
       "Classic sessions": "经典会话",
       "Still used by {uses}. They will need another account.": "仍被 {uses} 使用，它们需要改用其他账号。",
+      "Checking account usage…": "正在检查账号使用情况…",
+      "Account usage could not be checked. Bots using it will need another account.": "无法检查使用情况，正在使用此账号的 Bot 将需要改用其他账号。",
       "This also signs {agent} out in your terminal.": "这也会让 {agent} 在终端里退出登录。",
       'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "点「刷新」扫描本机 CLI，或点「登录」通过官方页面登录。",
       // Add-provider form
@@ -4897,6 +4899,8 @@ var init_ja = __esm({
       "Open the page, sign in, then paste the code here.": "ページを開いてサインインし、コードをここに貼り付けてください。",
       "Classic sessions": "クラシックセッション",
       "Still used by {uses}. They will need another account.": "{uses} が使用中です。別のアカウントが必要になります。",
+      "Checking account usage…": "アカウントの使用状況を確認中…",
+      "Account usage could not be checked. Bots using it will need another account.": "使用状況を確認できませんでした。このアカウントを使っている Bot は別のアカウントが必要になります。",
       "This also signs {agent} out in your terminal.": "ターミナルの {agent} もサインアウトされます。",
       'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "「更新」でローカル CLI をスキャンするか、「サインイン」で公式ページからサインインします。",
       // Add-provider form
@@ -9513,6 +9517,8 @@ var init_ko = __esm({
       "Open the page, sign in, then paste the code here.": "페이지를 열어 로그인한 뒤 코드를 여기에 붙여넣으세요.",
       "Classic sessions": "클래식 세션",
       "Still used by {uses}. They will need another account.": "{uses}에서 사용 중입니다. 다른 계정이 필요합니다.",
+      "Checking account usage…": "계정 사용 현황 확인 중…",
+      "Account usage could not be checked. Bots using it will need another account.": "사용 현황을 확인할 수 없습니다. 이 계정을 쓰는 Bot은 다른 계정이 필요합니다.",
       "This also signs {agent} out in your terminal.": "터미널의 {agent}도 로그아웃됩니다.",
       'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "'새로고침'을 눌러 로컬 CLI를 검색하거나 '로그인'을 눌러 공식 페이지에서 로그인하세요.",
       // Add-provider form
@@ -14169,6 +14175,8 @@ var init_es = __esm({
       "Open the page, sign in, then paste the code here.": "Abre la página, inicia sesión y pega aquí el código.",
       "Classic sessions": "Sesiones clásicas",
       "Still used by {uses}. They will need another account.": "Todavía lo usan {uses}. Necesitarán otra cuenta.",
+      "Checking account usage…": "Comprobando uso de la cuenta…",
+      "Account usage could not be checked. Bots using it will need another account.": "No se pudo comprobar el uso. Los bots que usen esta cuenta necesitarán otra.",
       "This also signs {agent} out in your terminal.": "Esto también cierra la sesión de {agent} en tu terminal.",
       'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "Pulsa «Actualizar» para buscar CLI locales o «Iniciar sesión» para acceder desde la página oficial.",
       // Add-provider form
@@ -18820,6 +18828,8 @@ var init_fr = __esm({
       "Open the page, sign in, then paste the code here.": "Ouvrez la page, connectez-vous, puis collez le code ici.",
       "Classic sessions": "Sessions classiques",
       "Still used by {uses}. They will need another account.": "Encore utilisé par {uses}. Ils auront besoin d’un autre compte.",
+      "Checking account usage…": "Vérification de l’utilisation du compte…",
+      "Account usage could not be checked. Bots using it will need another account.": "Impossible de vérifier l’utilisation. Les bots utilisant ce compte auront besoin d’un autre compte.",
       "This also signs {agent} out in your terminal.": "Cela déconnecte aussi {agent} dans votre terminal.",
       'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "Cliquez sur « Actualiser » pour analyser les CLI locales, ou sur « Se connecter » pour vous connecter via la page officielle.",
       // Add-provider form
@@ -23436,6 +23446,8 @@ var init_de = __esm({
       "Open the page, sign in, then paste the code here.": "Öffne die Seite, melde dich an und füge den Code hier ein.",
       "Classic sessions": "Klassische Sitzungen",
       "Still used by {uses}. They will need another account.": "Wird noch von {uses} verwendet. Sie brauchen ein anderes Konto.",
+      "Checking account usage…": "Kontonutzung wird geprüft…",
+      "Account usage could not be checked. Bots using it will need another account.": "Die Nutzung konnte nicht geprüft werden. Bots mit diesem Konto brauchen ein anderes.",
       "This also signs {agent} out in your terminal.": "Dadurch wird {agent} auch in deinem Terminal abgemeldet.",
       'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': "Klicke auf „Aktualisieren“, um lokale CLIs zu suchen, oder auf „Anmelden“, um dich über die offizielle Seite anzumelden.",
       // Add-provider form
@@ -93095,6 +93107,8 @@ function AccountRow({
   quotaAction = null,
   addAction = null,
   armedRemove = false,
+  referencesLoading = false,
+  referencesUnknown = false,
   armedLogout = false,
   onEdit,
   onRemove,
@@ -93198,6 +93212,8 @@ function AccountRow({
       person !== "" ? (0, import_react86.createElement)("span", { className: "bt-la-sub" }, person) : null,
       copiedPath ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note", role: "status" }, t("Config folder copied")) : null,
       armedRemove && uses !== "" ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("Still used by {uses}. They will need another account.", { uses })) : null,
+      armedRemove && uses === "" && referencesLoading ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note", role: "status" }, t("Checking account usage…")) : null,
+      armedRemove && uses === "" && !referencesLoading && referencesUnknown ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("Account usage could not be checked. Bots using it will need another account.")) : null,
       armedLogout && account.profile === void 0 ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("This also signs {agent} out in your terminal.", { agent: account.name })) : null,
       message
     ),
@@ -93238,7 +93254,7 @@ function AccountRow({
       named && onEdit ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onEdit }, t("Edit")) : null,
       named ? (0, import_react86.createElement)("button", {
         type: "button",
-        disabled: busy,
+        disabled: busy || armedRemove && referencesLoading,
         className: armedRemove ? "bt-soft bt-soft-sm bt-danger bt-la-armed" : "bt-soft bt-soft-sm bt-danger",
         "aria-label": armedRemove ? t("Click again to remove") : t("Remove"),
         onClick: onRemove,
@@ -93763,6 +93779,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [query, setQuery] = (0, import_react87.useState)("");
   const [accounts, setAccounts] = (0, import_react87.useState)(null);
   const [accountsError, setAccountsError] = (0, import_react87.useState)(false);
+  const [accountsLoading, setAccountsLoading] = (0, import_react87.useState)(false);
   const editTokenRef = (0, import_react87.useRef)(0);
   const editing = editSession?.key ?? null;
   const activeEditToken = editSession?.token ?? 0;
@@ -93780,14 +93797,17 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const droppedRoutesRef = (0, import_react87.useRef)(/* @__PURE__ */ new Set());
   const loadAccounts = () => {
     const mine = ++accountsSeq.current;
+    setAccountsLoading(true);
     return call("local-agent-accounts").then((next) => {
       if (mine !== accountsSeq.current) return;
       setAccounts(next);
       setAccountsError(false);
+      setAccountsLoading(false);
     }, (failure) => {
       if (mine !== accountsSeq.current) return;
       setAccounts(null);
       setAccountsError(failure?.code !== "bot/not-found" && failure?.code !== "HTTP_404");
+      setAccountsLoading(false);
     });
   };
   const load = (endpoint) => {
@@ -94011,6 +94031,8 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     const liveQuota = supportsQuota ? quotas[account.route] ?? null : null;
     const effectiveCooldown = reconcileCooldownWithQuota(account.cooldown, liveQuota, currentNow);
     const effectiveAccount = effectiveCooldown === account.cooldown ? account : { ...account, cooldown: effectiveCooldown };
+    const refsLoading = accountsLoading && account.references === void 0;
+    const refsUnknown = !accountsLoading && account.references === void 0;
     const row = (0, import_react87.createElement)(AccountRow, {
       key: account.route,
       account: effectiveAccount,
@@ -94021,15 +94043,25 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       autoOpenLogin: autoLoginRoute === account.route,
       onAutoLoginConsumed: () => setAutoLoginRoute((prev) => prev === account.route ? null : prev),
       armedRemove: key !== null && armedRemove === key,
+      referencesLoading: refsLoading,
+      referencesUnknown: refsUnknown,
       armedLogout: armedRemove === logoutKey,
       onEdit: !readOnly ? () => {
         setArmedRemove(null);
         openEdit(key ?? globalEditKey);
       } : void 0,
       onRemove: key !== null ? () => {
-        if (confirmed(key)) void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
-          if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
-        });
+        if (armedRemove === key) {
+          if (refsLoading) return;
+          if (confirmed(key)) {
+            void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
+              if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
+            });
+          }
+          return;
+        }
+        setArmedRemove(key);
+        if (account.references === void 0 && !accountsLoading && accountsError) void loadAccounts();
       } : void 0,
       onLogout: () => {
         if (confirmed(logoutKey)) void run2(call("local-agent-logout", { route: account.route })).then((ok) => {

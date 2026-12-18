@@ -715,6 +715,7 @@ export function install(rt, {
     record: sessionId => store().sessions[sessionId],
     saveRecord: (sessionId, record) => {
       store().sessions[sessionId] = record
+      noteKnownRouteSession(String(sessionId), record)
       void rt.save().catch(() => {})
     },
     recordUsage: entry => rt.recordUsage?.(entry),
@@ -846,6 +847,7 @@ export function install(rt, {
       signatures.set(route, {
         identitySig: JSON.stringify({ kind: 'global' }),
         enabled: globals[route]?.enabled !== false,
+        profileDir: null,
       })
     }
     for (const profile of visibleProfiles()) {
@@ -860,13 +862,40 @@ export function install(rt, {
           env: envEntries,
         }),
         enabled: profile.enabled !== false,
+        profileDir: spec?.profileDir ?? null,
       })
     }
     return signatures
   }
+  const snapshotAllRouteSessions = () => {
+    const byRoute = new Map()
+    for (const [sid, rec] of Object.entries(store().sessions ?? {})) {
+      if (typeof rec?.route !== 'string' || rec.route === '') continue
+      let map = byRoute.get(rec.route)
+      if (map === undefined) {
+        map = new Map()
+        byRoute.set(rec.route, map)
+      }
+      map.set(sid, rec.cliSessionId)
+    }
+    return byRoute
+  }
   let adoptedRouteSignatures = snapshotRouteSignatures()
+  let knownRouteSessions = snapshotAllRouteSessions()
+  const noteKnownRouteSession = (sid, record) => {
+    for (const map of knownRouteSessions.values()) map.delete(sid)
+    if (typeof record?.route === 'string' && record.route !== '') {
+      let map = knownRouteSessions.get(record.route)
+      if (map === undefined) {
+        map = new Map()
+        knownRouteSessions.set(record.route, map)
+      }
+      map.set(sid, record.cliSessionId)
+    }
+  }
   const syncAdoptedRouteSignatures = () => {
     adoptedRouteSignatures = snapshotRouteSignatures()
+    knownRouteSessions = snapshotAllRouteSessions()
   }
   // Custom agents hold a route whether or not their command resolves yet; a
   // missing one fails at prompt time with a typed error.
@@ -889,6 +918,7 @@ export function install(rt, {
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
     const prevSignatures = adoptedRouteSignatures
+    const prevSessionsByRoute = knownRouteSessions
     const nextSignatures = snapshotRouteSignatures()
     adoptedRouteSignatures = nextSignatures
     const clearSignInProbeOnly = (route) => {
@@ -912,6 +942,18 @@ export function install(rt, {
       const next = nextSignatures.get(route)
       const identityChanged = (prev?.identitySig !== next?.identitySig) || (profileProbes.has(route) && next === undefined)
       const enabledChanged = !identityChanged && prev !== undefined && next !== undefined && prev.enabled !== next.enabled
+      const profileDirChanged = prev !== undefined && next !== undefined && prev.profileDir !== next.profileDir
+      if (profileDirChanged) {
+        const prevSessions = prevSessionsByRoute.get(route)
+        if (prevSessions !== undefined && prevSessions.size > 0) {
+          const sessions = store().sessions
+          for (const [sid, rec] of Object.entries(sessions)) {
+            if (rec?.route === route && prevSessions.has(sid) && rec?.cliSessionId === prevSessions.get(sid)) {
+              delete sessions[sid]
+            }
+          }
+        }
+      }
       if (identityChanged) {
         bumpRouteConfigGen(route)
         if (profileProbes.has(route)) clearProfileProbe(route)
@@ -925,6 +967,7 @@ export function install(rt, {
         quotaProbes.invalidate(route, { dropLastGood: false })
       }
     }
+    knownRouteSessions = snapshotAllRouteSessions()
     adapter.invalidateStaleRoutes()
     applyRoutes()
   })
@@ -1181,10 +1224,33 @@ export function install(rt, {
     return { index, entry: index === -1 ? undefined : store().profiles[index] }
   }
 
-  const clearRouteSessions = (route) => {
+  const snapshotRouteSessions = (route) => {
+    const out = new Map()
+    for (const [sessionId, record] of Object.entries(store().sessions ?? {})) {
+      if (record?.route === route) out.set(sessionId, record.cliSessionId)
+    }
+    return out
+  }
+
+  const hasMatchingRouteSessions = (route, targetSessions) => {
+    if (!(targetSessions instanceof Map) || targetSessions.size === 0) return false
+    for (const [sessionId, record] of Object.entries(store().sessions ?? {})) {
+      if (record?.route === route && targetSessions.has(sessionId) && record.cliSessionId === targetSessions.get(sessionId)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const clearRouteSessions = (route, targetSessions = null) => {
     const sessions = store().sessions
     for (const [sessionId, record] of Object.entries(sessions)) {
-      if (record?.route === route) delete sessions[sessionId]
+      if (record?.route !== route) continue
+      if (targetSessions instanceof Map) {
+        if (!targetSessions.has(sessionId) || record.cliSessionId !== targetSessions.get(sessionId)) continue
+      }
+      delete sessions[sessionId]
+      knownRouteSessions.get(route)?.delete(sessionId)
     }
   }
 
@@ -1681,7 +1747,9 @@ export function install(rt, {
             syncAdoptedRouteSignatures()
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
-            if ((enabledChanged && enabledNow) || (autoFailoverEnabled && enabledNow)) unblockAfterRelease = true
+            if ((enabledChanged && enabledNow) || (autoFailoverEnabled && enabledNow) || (configChanged && enabledNow && candidateSignedIn === true)) {
+              unblockAfterRelease = true
+            }
           } catch (error) {
             if (store().profiles.includes(entry)) restoreEntry(entry)
             if (enabledChanged) applyRoutes()
@@ -2061,17 +2129,24 @@ export function install(rt, {
   // already established, so the view flips immediately instead of waiting on a
   // probe TTL or re-asking a probe that cannot tell.
   async function invalidateRouteIdentity(route, outcome) {
+    const scopedTargets = outcome?.targetSessions instanceof Map ? outcome.targetSessions : null
     const isOutdatedAfterAdoption = () => {
       if (outcome?.expectedStateEpoch === undefined || outcome.expectedStateEpoch === adoptionEpoch) return false
-      if (outcome.expectedConfigFingerprint === undefined) return false
-      const specNow = adapter.specOf(route)
-      return specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint
+      if (outcome.expectedConfigFingerprint !== undefined) {
+        const specNow = adapter.specOf(route)
+        if (specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint) return true
+      }
+      if (scopedTargets !== null && !hasMatchingRouteSessions(route, scopedTargets)) return true
+      return false
     }
     if (isOutdatedAfterAdoption()) return
     const leaseState = captureWriteLease()
     const readOnlyReason = rt.readOnly?.()
     if (readOnlyReason !== undefined) {
-      throw new Error(`This host cannot save account cleanup: ${readOnlyReason}`)
+      throw Object.assign(
+        new Error(`This host cannot save account cleanup: ${readOnlyReason}`),
+        { targetSessions: scopedTargets ?? snapshotRouteSessions(route) },
+      )
     }
     // Order matters: closing first lets an in-flight turn's rollback rewrite
     // its persisted record, and the transactional session clear afterwards
@@ -2080,6 +2155,7 @@ export function install(rt, {
     // behind (Hiro P1-3).
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
     if (isOutdatedAfterAdoption()) return
+    const capturedTargets = scopedTargets ?? snapshotRouteSessions(route)
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
@@ -2109,39 +2185,46 @@ export function install(rt, {
         }
       }
     }
-    assertWriteLease(leaseState)
-    // The invalidation is not done until the dropped sessions are durably on
-    // disk under the captured write lease. Read-only / lock-lost / adopted
-    // hosts must reject so the route gate stays parked until cleanup persists.
-    let committed = false
-    await rt.save({
-      required: true,
-      ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
-      stage: () => {
-        assertWriteLease(leaseState)
-        const sessions = store().sessions
-        const removed = []
-        for (const [sid, rec] of Object.entries(sessions)) {
-          if (rec?.route === route) {
+    try {
+      assertWriteLease(leaseState)
+      // The invalidation is not done until the dropped sessions are durably on
+      // disk under the captured write lease. Read-only / lock-lost / adopted
+      // hosts must reject so the route gate stays parked until cleanup persists.
+      let committed = false
+      await rt.save({
+        required: true,
+        ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
+        stage: () => {
+          assertWriteLease(leaseState)
+          const sessions = store().sessions
+          const removed = []
+          for (const [sid, rec] of Object.entries(sessions)) {
+            if (rec?.route !== route) continue
+            if (scopedTargets !== null && (!scopedTargets.has(sid) || rec.cliSessionId !== scopedTargets.get(sid))) continue
             removed.push([sid, rec])
             delete sessions[sid]
           }
-        }
-        return () => {
-          for (const [sid, rec] of removed) {
-            if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
+          return () => {
+            for (const [sid, rec] of removed) {
+              if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
+            }
           }
-        }
-      },
-      commit: () => {
+        },
+        commit: () => {
+          assertWriteLease(leaseState)
+          clearRouteSessions(route, scopedTargets)
+          committed = true
+        },
+      })
+      if (!committed) {
         assertWriteLease(leaseState)
-        clearRouteSessions(route)
-        committed = true
-      },
-    })
-    if (!committed) {
-      assertWriteLease(leaseState)
-      clearRouteSessions(route)
+        clearRouteSessions(route, scopedTargets)
+      }
+    } catch (error) {
+      if (error && typeof error === 'object' && !(error.targetSessions instanceof Map)) {
+        error.targetSessions = capturedTargets
+      }
+      throw error
     }
     await rt.catalog?.({ fresh: true }).catch(() => {})
     if (outcome?.signedIn === true) {
@@ -2162,6 +2245,7 @@ export function install(rt, {
     onRouteParked: route => adapter.notifyRouteParked(route),
     onLoginComplete: route => unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true }),
     stateEpoch: () => adoptionEpoch,
+    hasMatchingRouteSessions,
     hasConfigGate,
     waitConfigGate,
     versionForBase: baseRoute => found.get(baseRoute)?.version,

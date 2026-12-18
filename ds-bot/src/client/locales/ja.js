@@ -675,6 +675,8 @@ export const JA = {
   "Open the page, sign in, then paste the code here.": "ページを開いてサインインし、コードをここに貼り付けてください。",
   "Classic sessions": "クラシックセッション",
   "Still used by {uses}. They will need another account.": "{uses} が使用中です。別のアカウントが必要になります。",
+  "Checking account usage…": "アカウントの使用状況を確認中…",
+  "Account usage could not be checked. Bots using it will need another account.": "使用状況を確認できませんでした。このアカウントを使っている Bot は別のアカウントが必要になります。",
   "This also signs {agent} out in your terminal.": "ターミナルの {agent} もサインアウトされます。",
   "Click \"Refresh\" to scan local CLIs, or \"Sign in\" to log in through the official page.": "「更新」でローカル CLI をスキャンするか、「サインイン」で公式ページからサインインします。",
   // Add-provider form

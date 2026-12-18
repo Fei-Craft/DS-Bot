@@ -2159,3 +2159,59 @@ test('LocalAgentsPage submits relative { baseRoute, id, delta } reorder requests
   ], 'rapid moves submit atomic relative { baseRoute, id, delta } payloads')
   harness.unmount()
 })
+
+test('Remove blocks confirmation while account references are loading and shows explicit warning when usage check fails (R29 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let resolveAccounts
+  let rejectAccounts
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return await new Promise((res, rej) => { resolveAccounts = res; rejectAccounts = rej })
+    }
+    if (endpoint === 'local-agent-profile-remove') return []
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(4)
+  tree = render()
+
+  // First click arms remove while local-agent-accounts is still pending.
+  const removeBtn1 = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove')
+  removeBtn1.props.onClick()
+  tree = render()
+  assert.match(textOf(tree), /Checking account usage/)
+  const armedBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(armedBtn.props.disabled, true, 'confirm remove button is disabled while usage check is in flight')
+  armedBtn.props.onClick()
+  await flush(4)
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 0, 'cannot delete before references finish loading')
+
+  // When accounts request fails, user sees an explicit unknown-usage warning rather than silent zero-usage.
+  rejectAccounts(new Error('network down'))
+  await flush(6)
+  tree = render()
+  assert.match(textOf(tree), /Account usage could not be checked/)
+  const armedAfterErr = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(armedAfterErr.props.disabled, false, 'user can confirm explicitly after seeing unknown-usage warning')
+  void resolveAccounts
+  harness.unmount()
+})

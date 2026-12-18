@@ -681,6 +681,8 @@ export const KO = {
   'Open the page, sign in, then paste the code here.': '페이지를 열어 로그인한 뒤 코드를 여기에 붙여넣으세요.',
   'Classic sessions': '클래식 세션',
   'Still used by {uses}. They will need another account.': '{uses}에서 사용 중입니다. 다른 계정이 필요합니다.',
+  'Checking account usage…': '계정 사용 현황 확인 중…',
+  'Account usage could not be checked. Bots using it will need another account.': '사용 현황을 확인할 수 없습니다. 이 계정을 쓰는 Bot은 다른 계정이 필요합니다.',
   'This also signs {agent} out in your terminal.': '터미널의 {agent}도 로그아웃됩니다.',
   'Click "Refresh" to scan local CLIs, or "Sign in" to log in through the official page.': '\'새로고침\'을 눌러 로컬 CLI를 검색하거나 \'로그인\'을 눌러 공식 페이지에서 로그인하세요.',
   // Add-provider form
