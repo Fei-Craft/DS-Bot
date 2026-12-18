@@ -9,6 +9,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs'
 import { access, mkdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
+import { within } from './folders.js'
 import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
 import { splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
@@ -647,7 +648,7 @@ export function install(rt) {
     const since = started.get(id)
     started.delete(id)
     const botId = rt.chatOwners.get(id)
-    if (since === undefined || botId === undefined || rt.botOf(botId)?.hidden === true || Date.now() - since < settings.minTurnMs) return
+    if (since === undefined || botId === undefined || Date.now() - since < settings.minTurnMs) return
     const pending = data().pending
     pending[botId] = [...new Set([...(pending[botId] ?? []), id])]
     noted.set(id, (noted.get(id) ?? 0) + 1)
@@ -717,7 +718,7 @@ export function install(rt) {
   const teamLearnedCountOf = (skills) => {
     const store = data()
     const names = new Set([...(store.learnedCatalog ?? []), ...Object.values(store.learned ?? {}).flat()])
-    const activeBots = Object.values(state.bots).filter(bot => bot.hidden !== true)
+    const activeBots = Object.values(state.bots)
     const packs = Object.values(state.capabilities?.items ?? {}).filter(item => item?.kind === 'pack')
     let count = 0
     for (const name of names) {
@@ -746,10 +747,7 @@ export function install(rt) {
     }
     return pruned
   }
-  const botStillActive = (botId) => {
-    const cur = rt.botOf(botId)
-    return cur !== undefined && cur.hidden !== true
-  }
+  const botStillActive = (botId) => rt.botOf(botId) !== undefined
 
   async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
@@ -894,10 +892,41 @@ export function install(rt) {
     return res
   }
 
-  async function agentsPreview(folder, botId) {
+  async function agentsChainPreview(startFolder, botId) {
     await rt.loadSecrets?.()
     if (rt.groupVaultUnavailable?.() === true) return undefined
-    return readAgentsContext(folder, { maxChars: settings.skillAgentsContextMax, scrub: scrubReference, rt, botId })
+    const realStart = await rt.real(startFolder).catch(() => undefined)
+    if (typeof realStart !== 'string' || realStart === '') return undefined
+    const chain = [realStart]
+    let current = realStart
+    let foundGitRoot = await exists(join(realStart, '.git'))
+    for (let depth = 0; !foundGitRoot && depth < 32; depth += 1) {
+      const parent = dirname(current)
+      if (parent === current) break
+      if (!await canAccessProjectFolder(parent, botId)) break
+      chain.push(parent)
+      if (await exists(join(parent, '.git'))) {
+        foundGitRoot = true
+        break
+      }
+      current = parent
+    }
+    const ordered = foundGitRoot ? chain.reverse() : [realStart]
+    const parts = []
+    const folders = []
+    const seen = new Set()
+    for (const dir of ordered) {
+      const realDir = await rt.real(dir).catch(() => dir)
+      if (seen.has(realDir) || !await canAccessProjectFolder(realDir, botId)) continue
+      seen.add(realDir)
+      const text = await readAgentsContext(realDir, { maxChars: settings.skillAgentsContextMax, scrub: scrubReference, rt, botId })
+      if (text !== undefined && text.trim() !== '') {
+        parts.push(text.trim())
+        folders.push(realDir)
+      }
+    }
+    if (parts.length === 0) return undefined
+    return { text: clipAgentsMarkdown(parts.join('\n\n'), settings.skillAgentsContextMax), folders }
   }
 
   async function ownAgentsInstructions(bot) {
@@ -908,6 +937,13 @@ export function install(rt) {
 
   function queueAgentsWork(folder, bot, records) {
     if (records.length === 0) return
+    const botIsPrivate = rt.isPrivate?.(bot.id) === true
+    const existing = data().agentsPending[folder]
+    if (existing !== undefined) {
+      const ownerIsPrivate = rt.isPrivate?.(existing.botId) === true
+      // Never mix a private Bot's transcript into another Bot's shared AGENTS.md queue.
+      if ((botIsPrivate || ownerIsPrivate) && existing.botId !== bot.id) return
+    }
     const queue = data().agentsPending[folder] ??= { botId: bot.id, records: [] }
     if (rt.botOf(queue.botId) === undefined) queue.botId = bot.id
     queue.records ??= []
@@ -933,6 +969,13 @@ export function install(rt) {
     if (queue.records.length === 0) delete data().agentsPending[folder]
   }
 
+  async function privateWorkRoot(botId) {
+    if (rt.isPrivate?.(botId) !== true) return undefined
+    const raw = rt.botOf(botId)?.workDir
+    if (typeof raw !== 'string' || raw === '') return null
+    try { return await rt.real(raw) } catch { return null }
+  }
+
   async function canAccessProjectFolder(folder, botId) {
     if (typeof folder !== 'string' || folder === '') return false
     try {
@@ -955,6 +998,11 @@ export function install(rt) {
     if (!reported) return undefined
     const startFolder = await rt.real(reported)
     if (!await canAccessProjectFolder(startFolder, botId)) return undefined
+    const privRoot = await privateWorkRoot(botId)
+    // Private Bots may only queue AGENTS.md work inside their own private workDir;
+    // never walk upward into an enclosing shared Git root owned by other Bots.
+    if (privRoot === null) return undefined
+    if (privRoot !== undefined && !within(startFolder, privRoot)) return undefined
     if (await exists(join(startFolder, '.git')) || await exists(join(startFolder, 'AGENTS.md'))) {
       return startFolder
     }
@@ -964,6 +1012,7 @@ export function install(rt) {
     const ancestors = []
     let gitRoot
     for (let depth = 0; depth < 32 && current !== startFolder; depth += 1) {
+      if (privRoot !== undefined && !within(current, privRoot)) break
       if (!await canAccessProjectFolder(current, botId)) return undefined
       ancestors.push(current)
       if (await exists(join(current, '.git'))) {
@@ -1002,7 +1051,6 @@ export function install(rt) {
     const lastByFolder = store.hygieneLastRun ?? {}
     const checked = new Set()
     for (const bot of Object.values(state.bots)) {
-      if (bot.hidden === true) continue
       const raw = hygieneWorkDirOf(bot)
       if (raw === undefined) continue
       if (waitingFor(bot.id).length > 0) continue
@@ -1054,7 +1102,7 @@ export function install(rt) {
       for (const [botId, pendingSessions] of Object.entries(store.pending)) {
         if (!active()) break
         const bot = rt.botOf(botId)
-        if (bot === undefined || bot.hidden === true) {
+        if (bot === undefined) {
           delete store.pending[botId]
           continue
         }
@@ -1137,11 +1185,11 @@ export function install(rt) {
         for (const [folder, group] of Object.entries(store.agentsPending)) {
           if (!active()) break
           let bot = rt.botOf(group.botId)
-          if (bot === undefined || bot.hidden === true) {
+          if (bot === undefined) {
             const contributor = group.records.find(item => {
               const b = rt.botOf(item.botId)
-              return b !== undefined && b.hidden !== true
-            })
+              return b !== undefined && rt.isPrivate?.(b.id) !== true
+            }) ?? group.records.find(item => rt.botOf(item.botId) !== undefined)
             if (contributor === undefined) {
               delete store.agentsPending[folder]
               continue
@@ -1156,6 +1204,8 @@ export function install(rt) {
           try {
             const reviewRecords = [...group.records]
             const reviewedOrders = reviewRecords.map(item => item.order)
+            // Never dispatch a private Bot's transcript under another Bot's model route.
+            const scopedRecords = reviewRecords.filter(item => item.botId === bot.id || rt.isPrivate?.(item.botId) !== true)
             const fileState = await agentsFileStatus(folder, bot.id)
             if (stopped) return made
             if (!active()) break
@@ -1172,7 +1222,7 @@ export function install(rt) {
             let used = 0
             let userUsed = 0
             let overBudget = false
-            for (const item of reviewRecords.sort((a, b) => (a.time ?? 0) - (b.time ?? 0) || a.order - b.order)) {
+            for (const item of scopedRecords.sort((a, b) => (a.time ?? 0) - (b.time ?? 0) || a.order - b.order)) {
               if (!overBudget && used + item.text.length <= settings.textMax) {
                 selected.push(item)
                 used += item.text.length
@@ -1223,7 +1273,7 @@ export function install(rt) {
         if (!active()) break
         const { botId, read, records, resolvedFolders, notedAtStart } = candidate
         const bot = rt.botOf(botId)
-        if (bot === undefined || bot.hidden === true) {
+        if (bot === undefined) {
           delete store.pending[botId]
           continue
         }
@@ -1242,20 +1292,20 @@ export function install(rt) {
           const instructions = await ownRedactedInstructions(bot)
           if (stopped) return made
           if (!active()) break
-          // Gather project context LAST (after async memory/instruction reads) and re-verify
-          // folder privacy authorization right before dispatching to the model so tightening
-          // a folder to private during async reads can never leak its AGENTS.md or pending edits.
+          // Gather project context LAST (after async memory/instruction reads) — walking the
+          // full authorized root-to-leaf AGENTS.md chain like DSH — and re-verify folder privacy
+          // right before dispatching to the model so tightening privacy mid-flight cannot leak.
           let agentsMd
-          let agentsMdFolder
+          let agentsMdFolders = []
           const candidateFolders = []
           for (const folder of new Set(resolvedFolders.values())) {
             if (!await canAccessProjectFolder(folder, bot.id)) continue
             candidateFolders.push(folder)
             if (agentsMd === undefined) {
-              const preview = await agentsPreview(folder, bot.id)
-              if (preview !== undefined) {
-                agentsMd = preview
-                agentsMdFolder = folder
+              const chain = await agentsChainPreview(folder, bot.id)
+              if (chain !== undefined) {
+                agentsMd = chain.text
+                agentsMdFolders = chain.folders
               }
             }
           }
@@ -1265,9 +1315,16 @@ export function install(rt) {
           for (const folder of candidateFolders) {
             if (await canAccessProjectFolder(folder, bot.id)) authorizedFolders.add(folder)
           }
+          if (agentsMdFolders.length > 0) {
+            for (const folder of agentsMdFolders) {
+              if (!await canAccessProjectFolder(folder, bot.id)) {
+                agentsMd = undefined
+                break
+              }
+            }
+          }
           if (stopped) return made
           if (!active()) break
-          if (agentsMdFolder !== undefined && !authorizedFolders.has(agentsMdFolder)) agentsMd = undefined
           const pendingAgentsEdits = rt.groupVaultUnavailable?.() === true
             ? []
             : Object.values(store.proposals)
@@ -1302,7 +1359,6 @@ export function install(rt) {
         const checkedFolders = new Set()
         for (const bot of Object.values(state.bots)) {
           if (!active()) break
-          if (bot.hidden === true) continue
           const rawDir = hygieneWorkDirOf(bot)
           if (rawDir === undefined) continue
           if (waitingFor(bot.id).length > 0) continue

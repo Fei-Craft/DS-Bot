@@ -171,7 +171,7 @@ test('hasLearningSignal filters routine execution turns and passes rules, correc
   ]), true)
 })
 
-test('live requireSignal=true skips routine turns with 0 LLM calls without starving 12h cooldown and skips hidden Bots', async (t) => {
+test('live requireSignal=true skips routine turns with 0 LLM calls without starving 12h cooldown and still learns for sidebar-hidden Bots', async (t) => {
   const folder = projectFolder(t)
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
@@ -181,12 +181,12 @@ test('live requireSignal=true skips routine turns with 0 LLM calls without starv
       { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'All tests passed.' }] } } } },
     ],
     h4: [
-      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Never skip lint checks.' }] } } },
-      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the build once.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Built.' }] } } } },
     ],
   }
   // Use real 12h intervalMs so a zero-token skip would starve learningDue() if it stamped lastRun.
-  const env = start({ seed, history, replies: [noneReply, noneReply], config: { learningTimes: { requireSignal: true, intervalMs: LEARNING.intervalMs } } })
+  const env = start({ seed, history, replies: [noneReply, noneReply, noneReply], config: { learningTimes: { requireSignal: true, intervalMs: LEARNING.intervalMs } } })
   t.after(() => env.stop())
   await env.call('state')
 
@@ -195,23 +195,29 @@ test('live requireSignal=true skips routine turns with 0 LLM calls without starv
   assert.equal(env.rt.learningDue(), true)
   await env.rt.learningRun()
 
-  // Routine turn on b2 and hidden h4 produce 0 LLM calls; cursor advances and lastRun stays unset.
+  // Routine turns on b2 and sidebar-hidden h4 produce 0 LLM calls; cursors advance and lastRun stays unset.
   assert.equal(env.requests.length, 0)
   assert.equal(env.learningState().cursors?.b2, 11)
+  assert.equal(env.learningState().cursors?.h4, 11)
   assert.equal(env.learningState().pending?.b2, undefined)
   assert.equal(env.learningState().pending?.h4, undefined)
   assert.equal(env.learningState().lastRun, undefined)
   assert.equal(env.rt.learningDue(), false)
 
-  // Adding an explicit user rule immediately makes learningDue() true despite 12h intervalMs!
+  // Adding an explicit user rule on b2 and sidebar-hidden h4 immediately makes learningDue() true despite 12h intervalMs!
   history.b2.push(
     { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '以后严禁在提交前跳过 lint 检查。' }] } } },
     { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '收到。' }] } } } },
   )
+  history.h4.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Never skip lint checks in sidebar-hidden Bot workflows.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
+  )
   await finishTurn(env.ctx, 'b2')
+  await finishTurn(env.ctx, 'h4')
   assert.equal(env.rt.learningDue(), true, 'real signal after zero-token skip must not be starved by 12h intervalMs')
   await env.rt.learningRun()
-  assert.equal(env.requests.length, 2) // Phase 2 AGENTS.md + Phase 3 skill
+  assert.equal(env.requests.length, 3, 'b2 (AGENTS.md + skill) and sidebar-hidden h4 (skill) must both be reviewed')
   assert.ok(typeof env.learningState().lastRun === 'number', 'real LLM review should stamp lastRun')
 })
 
@@ -900,13 +906,14 @@ test('pending AGENTS.md edits respect private folder authorization, default team
   const teamWs = projectFolder(t, {
     agents: '# Team Workspace\n- Keep things clean.\n- Dead helper `scripts/gone-team-ws.mjs` from 2024-01-01.\n',
   })
+  const emptyDir = projectFolder(t, { git: false, agents: null })
   const privOnlySeed = {
     version: 1,
     workspaceId: 'ws-team',
     mainBotIds: ['m1'],
     revision: 1,
     bots: {
-      m1: { id: 'm1', name: 'Chief', role: 'Lead', hidden: true, model: 'deepseek/v4' },
+      m1: { id: 'm1', name: 'Chief', role: 'Lead', workDir: emptyDir, model: 'deepseek/v4' },
       p1: { id: 'p1', name: 'PrivateOnly', role: 'Secret', private: true, model: 'deepseek/v4' },
     },
     groups: {},
@@ -1101,4 +1108,84 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
   await envRace.rt.learningRun()
   assert.equal(envRace.requests.length, 2, 'retry after transient failure must still pass signal gate via preserved signalCarry')
   assert.equal(envRace.learningState().signalCarry?.b2, undefined, 'successful retry clears signalCarry')
+
+  // 6. Private Bot in a non-overlapping subdirectory of a shared Git repo NEVER merges its
+  // private transcript into the regular Bot's shared Git root AGENTS.md queue!
+  const sharedRepo = projectFolder(t, { agents: '# Shared Repo Root\n- SHARED_ROOT_RULE\n' })
+  const regSub = join(sharedRepo, 'app-a')
+  const privSub = join(sharedRepo, 'app-b')
+  mkdirSync(regSub, { recursive: true })
+  mkdirSync(privSub, { recursive: true })
+  const seedIso = JSON.parse(JSON.stringify(TEAM))
+  seedIso.bots.b2.workDir = regSub
+  seedIso.bots.p4 = { id: 'p4', sessionId: 'p4', name: 'VaultWorker', role: 'Private', private: true, workDir: privSub, model: 'deepseek/v4' }
+  const envIso = start({
+    seed: seedIso,
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always check shared repo lint in app-a.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+      p4: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always keep PRIVATE_SUBDIR_SECRET_LINE confidential.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: [noneReply, noneReply, noneReply],
+  })
+  t.after(() => envIso.stop())
+  envIso.rt.readSessionFolder = async sid => (sid === 'b2' ? regSub : sid === 'p4' ? privSub : undefined)
+  await envIso.call('state')
+  await finishTurn(envIso.ctx, 'b2')
+  await finishTurn(envIso.ctx, 'p4')
+  await envIso.rt.learningRun()
+  // Phase 2 AGENTS.md review for sharedRepo runs ONLY for b2 (must NOT include p4's PRIVATE_SUBDIR_SECRET_LINE!).
+  const agentsReq = envIso.requests.find(r => /SHARED_ROOT_RULE/.test(r.messages?.[0]?.content?.[0]?.text ?? '') && /AGENTS\.md/.test(r.system ?? ''))
+  assert.ok(agentsReq !== undefined, 'regular Bot b2 must still review shared Git root AGENTS.md')
+  assert.doesNotMatch(agentsReq.messages[0].content[0].text, /PRIVATE_SUBDIR_SECRET_LINE/, 'private Bot transcript must never cross into shared Git root AGENTS.md queue')
+
+  // 7. Nested Git subdir with BOTH root AGENTS.md and subdir AGENTS.md passes BOTH in root-to-leaf order to Phase 3 skill review!
+  const nestedRepo = projectFolder(t, { agents: '# Root\n- NESTED_ROOT_RULE_FIRST\n' })
+  const nestedSub = join(nestedRepo, 'packages', 'sub')
+  mkdirSync(nestedSub, { recursive: true })
+  writeFileSync(join(nestedSub, 'AGENTS.md'), '# Sub\n- NESTED_SUB_RULE_SECOND\n')
+  const envNested = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always run both root and package checks.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: [noneReply, noneReply],
+  })
+  t.after(() => envNested.stop())
+  envNested.rt.readSessionFolder = async sid => (sid === 'b2' ? nestedSub : undefined)
+  await envNested.call('state')
+  await finishTurn(envNested.ctx, 'b2')
+  await envNested.rt.learningRun()
+  assert.equal(envNested.requests.length, 2)
+  const skillPromptNested = envNested.requests[1].messages[0].content[0].text
+  assert.match(skillPromptNested, /NESTED_ROOT_RULE_FIRST[\s\S]*NESTED_SUB_RULE_SECOND/, 'Phase 3 skill review must see root and subdir AGENTS.md in root-to-leaf order')
+
+  // 8. Skills attached only to a sidebar-hidden Bot (h4) MUST still count toward teamLearnedMax!
+  const seedHiddenCap = JSON.parse(JSON.stringify(TEAM))
+  seedHiddenCap.bots.h4.capabilities = ['hidden-learned-1']
+  seedHiddenCap.capabilities.items['hidden-learned-1'] = { name: 'hidden-learned-1', kind: 'skill', description: 'Hidden bot skill.', content: 'Steps.', createdBy: 'h4', createdAt: 1, updatedAt: 1 }
+  const envHiddenCap = start({
+    seed: seedHiddenCap,
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this checklist as a skill.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+      ],
+    },
+    replies: [JSON.stringify({ action: 'create', name: 'over-cap-skill', description: 'New.', content: 'Body.', why: 'Repeated.' })],
+    learningSeed: { learned: { h4: ['hidden-learned-1'] }, learnedCatalog: ['hidden-learned-1'] },
+    config: { learningTimes: { teamLearnedMax: 1 } },
+  })
+  t.after(() => envHiddenCap.stop())
+  await envHiddenCap.call('state')
+  await finishTurn(envHiddenCap.ctx, 'b2')
+  assert.equal(await envHiddenCap.rt.learningRun(), 0, 'learned skill on sidebar-hidden Bot must count toward teamLearnedMax=1')
 })
