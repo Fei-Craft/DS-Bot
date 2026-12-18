@@ -37,11 +37,15 @@ export function install(rt) {
   const workerOf = id => owners.get(id)
   let disposed = false
 
+  function remember(w) {
+    if (w.sessionId) owners.set(w.sessionId, w)
+    for (const sid of w.previousSessions ?? []) {
+      owners.set(sid, { id: w.id, botId: w.botId, sessionId: sid, model: w.model, status: 'retired' })
+    }
+  }
   function index() {
     owners.clear()
-    for (const w of rt.existingCoordDb?.()?.workers?.list() ?? []) {
-      if (w.sessionId) owners.set(w.sessionId, w)
-    }
+    for (const w of rt.existingCoordDb?.()?.workers?.list() ?? []) remember(w)
   }
   const off = rt.onAdopted(index)
   ctx.effect(() => () => {
@@ -57,7 +61,7 @@ export function install(rt) {
     return journal()?.get(w.id)?.runId === w.runId
   }
   function changed(w) {
-    if (w?.sessionId) owners.set(w.sessionId, w)
+    remember(w)
     // The journal is authoritative. A team revision invalidates subscribed roster views.
     void rt.save().catch(error => rt.warn('ds-bot: worker revision: %s', error.message))
   }
@@ -239,20 +243,25 @@ export function install(rt) {
   }
   async function inspectWorker(botId, id) {
     const w = access(botId, id)
-    if (!w.sessionId) return []
-    const evidence = await rt.readSessionEvidence(w.sessionId)
-    if (access(botId, id).sessionId !== w.sessionId) throw new Error('Worker changed; check its status first')
-    if (evidence?.status !== 'ok') throw new Error('Worker history is unavailable')
-    return workerHistory(evidence.events, text => rt.redactSecrets(text))
+    const lines = []
+    for (const sid of [...w.previousSessions ?? [], w.sessionId].filter(Boolean)) {
+      const evidence = await rt.readSessionEvidence(sid)
+      if (access(botId, id).runId !== w.runId) throw new Error('Worker changed; check its status first')
+      if (evidence?.status !== 'ok') throw new Error('Worker history is unavailable')
+      lines.push(...workerHistory(evidence.events, text => rt.redactSecrets(text)))
+    }
+    for (const edit of w.unapplied ?? []) lines.push({ role: 'unapplied', text: `Not executed: ${rt.redactSecrets(edit)}` })
+    return lines
   }
   async function retireWorkers(botId) {
     const all = rt.existingCoordDb?.()?.workers?.list(botId) ?? []
+    const sessions = all.flatMap(w => [...w.previousSessions ?? [], w.sessionId]).filter(Boolean)
     for (const w of all) {
       if (activeWorker(w)) await stopWorker(botId, w.id)
       journal().forget(w.id)
-      owners.delete(w.sessionId)
     }
-    return all.map(w => w.sessionId).filter(Boolean)
+    for (const sid of sessions) owners.delete(sid)
+    return sessions
   }
   async function stopWorker(botId, id) {
     const work = access(botId, id)

@@ -50,7 +50,19 @@ export function workerJournal(db, transaction) {
   }
   function advance(w) {
     const { edits, report, finishedAt, ...current } = w
-    return put({ ...current, status: 'queued', runId: randomUUID(), runCount: w.runCount + 1, input: edits })
+    let input = edits
+    if (w.status === 'needs_verification') {
+      // DSH can put a previously interrupted request next to a new follow-up.
+      // Keep the old log inspectable, but never resume it as executable context.
+      if (w.sessionId) current.previousSessions = [...w.previousSessions ?? [], w.sessionId]
+      delete current.sessionId
+      input = [
+        'The prior execution ended with an unknown outcome. Check existing effects first. Do not repeat earlier actions without explicit authorization.',
+        edits.at(-1),
+      ]
+      if (edits.length > 1) current.unapplied = [...w.unapplied ?? [], ...edits.slice(0, -1)]
+    }
+    return put({ ...current, status: 'queued', runId: randomUUID(), runCount: w.runCount + 1, input })
   }
   function amend(worker, message, key, imOrigin) {
     return once(key, () => {

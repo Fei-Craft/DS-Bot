@@ -80,6 +80,12 @@ test('cold restart pauses uncertain effects; never replays a command or posts a 
     assert.deepEqual(reopened.peekReady(), [])
     assert.throws(() => rt.sendWorker('other', run.id, 'try again'), /Unknown Worker/)
     await assert.rejects(() => rt.stopWorker('other', run.id), /Unknown Worker/)
+    const uncertain = reopened.workers.get(run.id)
+    const { worker } = reopened.workers.amend(uncertain, 'Check the receipt only', 'check')
+    assert.equal(worker.sessionId, undefined, 'never rehydrate the interrupted command to verify it')
+    assert.deepEqual(worker.previousSessions, ['worker'])
+    assert.equal(worker.input.at(-1), 'Check the receipt only')
+    assert.ok(!worker.input.join(' ').includes('Draft only'))
   } finally {
     await ctx.fiber.dispose()
     reopened.close()
