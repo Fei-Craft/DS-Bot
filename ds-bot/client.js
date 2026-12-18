@@ -67633,7 +67633,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const save = () => {
     if (!ready || busy) return;
     if (usingExternal) {
-      void run2(() => actions.secretSet({ requestId: request2.id, reference: reference.trim(), scope }));
+      void run2(() => actions.secretSet({ requestId: request2.id, reference: reference.trim(), providerId: activeProvider?.kind, scope }));
     } else if (isVault) {
       void run2(() => actions.secretSet({ requestId: request2.id, value, scope }));
     } else {
@@ -68006,7 +68006,7 @@ function SecretRow({ secret, roster, actions, run: run2, open, onToggle, readOnl
       unavailable ? (0, import_react42.createElement)("div", { className: "bt-secret-error", role: "alert" }, t("This provider is unavailable. The saved reference is kept.")) : null,
       (0, import_react42.createElement)(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, disabled: readOnly, onSave: (scope) => run2(actions.secretUpdate(secret.name, { scope })) }),
       (0, import_react42.createElement)(PurposeEditor, { key: secret.purpose ?? "", secret, disabled: readOnly, onSave: (purpose) => run2(actions.secretUpdate(secret.name, { purpose })) }),
-      external ? (0, import_react42.createElement)(ReferenceEditor, { key: secret.reference ?? "", secret, roster, disabled: readOnly, onSave: (reference) => run2(actions.secretSet({ name: secret.name, reference })) }) : (0, import_react42.createElement)(ValueEditor, { secret, disabled: readOnly, onSave: (value) => run2(actions.secretSet({ name: secret.name, value })) }),
+      external ? (0, import_react42.createElement)(ReferenceEditor, { key: secret.reference ?? "", secret, roster, disabled: readOnly, onSave: (reference) => run2(actions.secretSet({ name: secret.name, reference, providerId: provider?.kind })) }) : (0, import_react42.createElement)(ValueEditor, { secret, disabled: readOnly, onSave: (value) => run2(actions.secretSet({ name: secret.name, value })) }),
       (0, import_react42.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
@@ -68040,7 +68040,7 @@ function AddSecret({ roster, actions, run: run2, onDone }) {
   const ready = nameReady && (source === "value" ? value.trim().length >= MIN_VALUE : validProviderReference(activeProvider, reference));
   const save = () => {
     if (!ready) return;
-    const payload = source === "value" ? { name, purpose, value, scope: "all" } : { name, purpose, reference: reference.trim(), scope: "all" };
+    const payload = source === "value" ? { name, purpose, value, scope: "all" } : { name, purpose, reference: reference.trim(), providerId: activeProvider?.kind, scope: "all" };
     void run2(actions.secretSet(payload)).then((ok) => {
       if (ok) {
         setValue("");

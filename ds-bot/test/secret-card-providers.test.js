@@ -223,7 +223,7 @@ test('SecretsPage renders every provider from secretStore.providers and validate
   assert.equal(saveButton().props.disabled, false)
   saveButton().props.onClick()
   await tick()
-  assert.deepEqual(plain(calls.set), [{ name: 'TEAM_KEY', purpose: '', reference: 'fakevault://item/field', scope: 'all' }])
+  assert.deepEqual(plain(calls.set), [{ name: 'TEAM_KEY', purpose: '', reference: 'fakevault://item/field', providerId: 'fakevault', scope: 'all' }])
 })
 
 test('provider configFields render text, https-url and enum controls and save through setPrefs', async () => {
@@ -404,7 +404,7 @@ test('SecretCard request cards switch between every registered provider and pref
   tree = render(SecretCard, props)
   findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0].props.onClick()
   await tick()
-  assert.deepEqual(plain(calls.set), [{ requestId: 'r-fill', reference: 'labvault://item', scope: 'all' }])
+  assert.deepEqual(plain(calls.set), [{ requestId: 'r-fill', reference: 'labvault://item', providerId: 'labvault', scope: 'all' }])
 
   const allow = await loadSecretCard()
   const allowTree = allow.render(allow.SecretCard, { ...props, actions: { ...actions }, request: { id: 'r-allow', kind: 'allow', name: 'OLD' } })
@@ -501,7 +501,7 @@ test('a provider without referencePrefix validates non-empty references without 
   assert.equal(saveKey().props.disabled, false)
   saveKey().props.onClick()
   await tick()
-  assert.deepEqual(plain(calls.set), [{ name: 'NP_KEY', purpose: '', reference: 'item/field', scope: 'all' }])
+  assert.deepEqual(plain(calls.set), [{ name: 'NP_KEY', purpose: '', reference: 'item/field', providerId: 'noprefix', scope: 'all' }])
 
   const edit = await loadSecretCard()
   const editCalls = {}
@@ -523,7 +523,7 @@ test('a provider without referencePrefix validates non-empty references without 
   assert.equal(editSave.props.disabled, false)
   editSave.props.onClick()
   await tick()
-  assert.deepEqual(plain(editCalls.set), [{ name: 'NP', reference: 'item/new' }])
+  assert.deepEqual(plain(editCalls.set), [{ name: 'NP', reference: 'item/new', providerId: 'noprefix' }])
 
   const card = await loadSecretCard()
   const cardCalls = {}
@@ -538,7 +538,7 @@ test('a provider without referencePrefix validates non-empty references without 
   tree = card.render(card.SecretCard, cardProps)
   card.findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0].props.onClick()
   await tick()
-  assert.deepEqual(plain(cardCalls.set), { requestId: 'r1', reference: 'item/field', scope: 'all' })
+  assert.deepEqual(plain(cardCalls.set), { requestId: 'r1', reference: 'item/field', providerId: 'noprefix', scope: 'all' })
 })
 
 test('supportsUnlock without a status method shows the unlock field directly', async () => {

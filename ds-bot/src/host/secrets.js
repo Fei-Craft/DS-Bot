@@ -14,6 +14,7 @@ import { TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
+import { withDriverTimeout } from './secret-providers/driver-timeout.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
 import { own } from './store.js'
@@ -1596,12 +1597,25 @@ export function install(rt) {
     return found
   }
 
-  const cleanReference = (raw) => {
+  const referenceHintOf = kind => providerRegistry.list().find(entry => entry.kind === kind)?.referenceHint ?? ''
+  const invalidReferenceError = hint => new Error(hint ? `Enter a valid secret reference like ${hint}` : 'Enter a valid secret reference')
+  // The card sends the provider the user picked, so a provider without a prefix cannot be
+  // captured by another driver that happens to be registered first. Without a providerId
+  // the reference alone still decides, as it did before providers could be chosen.
+  const cleanReference = (raw, providerId) => {
     const reference = String(raw ?? '').trim()
+    if (typeof providerId === 'string' && providerId !== '') {
+      const driver = providerRegistry.get(providerId)
+      let matches = false
+      if (driver !== undefined) {
+        try { matches = driver.isReference(reference) === true } catch { matches = false }
+      }
+      if (!matches) throw invalidReferenceError(referenceHintOf(providerId))
+      return { providerId, reference }
+    }
     const driver = providerRegistry.findForReference(reference)
     if (driver === undefined) {
-      const hint = providerRegistry.list().find(entry => entry.referenceHint !== '')?.referenceHint
-      throw new Error(hint ? `Enter a valid secret reference like ${hint}` : 'Enter a valid secret reference')
+      throw invalidReferenceError(providerRegistry.list().find(entry => entry.referenceHint !== '')?.referenceHint)
     }
     return { providerId: driver.kind, reference }
   }
@@ -1883,7 +1897,10 @@ export function install(rt) {
       throw refusedProviderError('Secret provider status is only available in the window on the computer.')
     }
     const { providerId, driver } = requireProviderDriver(body, 'status')
-    return await driver.status(providerConfigOf(providerId), { signal: options.signal })
+    return await withDriverTimeout(
+      () => driver.status(providerConfigOf(providerId), { signal: options.signal }),
+      { providerId, signal: options.signal },
+    )
   }
   async function secretProviderUnlock(body = {}, options = {}) {
     if (options.trusted !== true) {
@@ -1894,7 +1911,10 @@ export function install(rt) {
       ? body.secret
       : typeof body.masterPassword === 'string' ? body.masterPassword : ''
     const epoch = sessionEpochOf(providerId)
-    const view = await driver.unlock(providerConfigOf(providerId), secret, { signal: options.signal })
+    const view = await withDriverTimeout(
+      () => driver.unlock(providerConfigOf(providerId), secret, { signal: options.signal }),
+      { providerId, signal: options.signal },
+    )
     // A lock, config switch or uninstall while the CLI call was in flight wins: the late
     // session must not survive or be reported as ready.
     if (providerRegistry.get(providerId) !== driver || sessionEpochOf(providerId) !== epoch) {
@@ -1916,7 +1936,10 @@ export function install(rt) {
     bumpSessionEpoch(providerId)
     invalidateExternal(providerId)
     try {
-      return await driver.lock(config)
+      return await withDriverTimeout(
+        () => driver.lock(config, { signal: options.signal }),
+        { providerId, signal: options.signal },
+      )
     } finally {
       invalidateExternal(providerId)
     }
@@ -2082,7 +2105,7 @@ export function install(rt) {
         if (existing === undefined || request.kind === 'fill') scope = body.scope === 'bot' ? [botId] : 'all'
         else scope = existing.scope === 'all' ? 'all' : [...new Set([...existing.scope, botId])]
         if (hasRefInput) {
-          const { providerId, reference } = cleanReference(body.reference)
+          const { providerId, reference } = cleanReference(body.reference, body.providerId)
           retireSecretValue(existing)
           secrets.set(request.name, {
             name: request.name,
@@ -2130,7 +2153,7 @@ export function install(rt) {
       if (!SECRET_NAME.test(name)) throw new Error('A name uses capitals, digits, and underscores, and starts with a letter')
       const existing = secrets.get(name)
       if (hasRefInput) {
-        const { providerId, reference } = cleanReference(body.reference)
+        const { providerId, reference } = cleanReference(body.reference, body.providerId)
         retireSecretValue(existing)
         secrets.set(name, {
           name,

@@ -3,7 +3,7 @@
 //   { kind, label?, referencePrefix?, referenceHint?, configFields?,
 //     isReference(value), validateConfig?(config), readBatch(config, refs, signal),
 //     isTransientReference?(reference), status?(config, options),
-//     unlock?(config, secret, options), lock?(config),
+//     unlock?(config, secret, options), lock?(config, options),
 //     clearSession?(), reset?(), dispose?() }
 // `host.registerSecretProvider(driver)` accepts a driver that passes validation here.
 
@@ -17,6 +17,9 @@ const MAX_SHORT_TEXT = 200
 const MAX_HINT_TEXT = 300
 const MAX_PREFIX_LENGTH = 64
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+// The settings and request cards use 'value' as the sentinel for a directly typed key, so
+// no driver kind may claim it. Config field keys keep RESERVED_KEYS, where 'value' is legal.
+const RESERVED_KINDS = new Set(['value'])
 
 function fail(message) {
   throw new TypeError(message)
@@ -109,7 +112,7 @@ export function validateSecretProviderDriver(driver) {
   if (typeof driver.kind !== 'string') {
     fail('Secret provider driver kind must start with a lowercase letter and use lowercase letters, digits, ".", "_" or "-".')
   }
-  if (RESERVED_KEYS.has(driver.kind)) {
+  if (RESERVED_KEYS.has(driver.kind) || RESERVED_KINDS.has(driver.kind)) {
     fail(`Secret provider driver kind "${driver.kind}" is reserved.`)
   }
   if (!SECRET_PROVIDER_KIND_RE.test(driver.kind)) {

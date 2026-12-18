@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineSecretProvider } from '../index.js'
 import { createDefaultProviderRegistry, createProviderRegistry } from '../src/host/secret-providers/registry.js'
 import { createSecretResolver } from '../src/host/secret-providers/resolver.js'
+import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS } from '../src/host/secret-providers/driver-timeout.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -722,4 +723,100 @@ test('re-registering a disposed driver calls dispose again on the next unregiste
   const second = rt.secrets.registerProvider(state.driver)
   second()
   assert.equal(state.calls.dispose, 2)
+})
+
+test('a driver kind cannot claim the value sentinel the cards use for a typed key', () => {
+  const registry = createProviderRegistry()
+  assert.throws(() => registry.register(makeDriver('value').driver), /reserved/)
+  const withValueField = { ...makeDriver('alpha').driver, configFields: [{ key: 'value', label: 'Value', type: 'text' }] }
+  registry.register(withValueField)
+  assert.deepEqual(registry.list()[0].configFields.map(field => field.key), ['value'], 'a config field key may still be named value')
+})
+
+test('secret-set binds a reference to the provider the user picked, not to the first match', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  const prefixless = (kind, hint) => ({
+    kind,
+    label: kind,
+    referenceHint: hint,
+    isReference: value => typeof value === 'string' && value.startsWith('vault/'),
+    validateConfig: () => ({}),
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `${kind}:${ref}`])),
+  })
+  const disposeAlpha = rt.secrets.registerProvider(prefixless('alpha', 'alpha-item/field'))
+  const disposeBeta = rt.secrets.registerProvider(prefixless('beta', 'beta-item/field'))
+  t.after(() => { disposeAlpha(); disposeBeta() })
+
+  const chosen = await call('secret-set', { name: 'BETA_TOKEN', reference: 'vault/item/field', providerId: 'beta', scope: 'all' })
+  assert.equal(chosen.ok, true, JSON.stringify(chosen.error))
+  assert.equal(chosen.value.providerId, 'beta')
+
+  const fallback = await call('secret-set', { name: 'PLAIN_TOKEN', reference: 'vault/item/other', scope: 'all' })
+  assert.equal(fallback.ok, true, JSON.stringify(fallback.error))
+  assert.equal(fallback.value.providerId, 'alpha', 'without a providerId the reference alone still decides')
+
+  const wrong = await call('secret-set', { name: 'BAD_TOKEN', reference: 'op://Vault/Item/field', providerId: 'beta', scope: 'all' })
+  assert.equal(wrong.ok, false)
+  assert.match(JSON.stringify(wrong.error), /beta-item\/field/, 'the hint must come from the provider the user picked')
+})
+
+test('a hanging driver cannot pin its waiters: the host timeout and invalidate both settle them', async () => {
+  let reads = 0
+  const driver = {
+    kind: 'hang',
+    label: 'Hang',
+    isReference: ref => ref.startsWith('hang://'),
+    validateConfig: () => ({}),
+    // Never settles and ignores AbortSignal, like a CLI that stopped answering.
+    readBatch: () => { reads += 1; return new Promise(() => {}) },
+  }
+  const resolver = createSecretResolver({ registry: createProviderRegistry([driver]), driverTimeoutMs: 50 })
+
+  const slow = { providerId: 'hang', config: {}, reference: 'hang://item/token' }
+  const timedOut = await resolver.resolve([slow])
+  assert.equal(timedOut.get(slow.reference).ok, false)
+  assert.equal(timedOut.get(slow.reference).error.code, 'SECRET_PROVIDER_TIMEOUT')
+  assert.equal(resolver.getCached('hang', {}, slow.reference), undefined, 'a host timeout is not the provider answer and must not be cached')
+
+  const other = { providerId: 'hang', config: {}, reference: 'hang://item/other' }
+  const pending = resolver.resolve([other])
+  await new Promise(resolve => setImmediate(resolve))
+  resolver.invalidate('hang')
+  const after = await pending
+  assert.equal(after.get(other.reference).ok, false, 'invalidate settles waiters even when the driver ignores AbortSignal')
+  assert.equal(reads, 2)
+})
+
+test('a hanging driver cannot pin status, unlock or lock', async (t) => {
+  const { rt } = makeRuntime(t)
+  await rt.load()
+  const driver = {
+    kind: 'fakevault',
+    label: 'Fake Vault',
+    referencePrefix: 'fv://',
+    isReference: value => typeof value === 'string' && value.startsWith('fv://'),
+    validateConfig: () => ({}),
+    readBatch: async () => new Map(),
+    status: () => new Promise(() => {}),
+    unlock: () => new Promise(() => {}),
+    lock: () => new Promise(() => {}),
+    clearSession: () => {},
+    dispose: () => {},
+  }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const status = rt.secrets.secretProviderStatus({ providerId: 'fakevault' }, { trusted: true })
+    const unlocking = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
+    const locking = rt.secrets.secretProviderLock({ providerId: 'fakevault' }, { trusted: true })
+    t.mock.timers.tick(SECRET_PROVIDER_DRIVER_TIMEOUT_MS)
+    await assert.rejects(() => status, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+    await assert.rejects(() => unlocking, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+    await assert.rejects(() => locking, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+  } finally {
+    t.mock.timers.reset()
+  }
 })

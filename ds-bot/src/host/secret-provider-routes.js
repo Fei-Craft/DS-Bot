@@ -62,9 +62,9 @@ export function secretProviderRoutes(rt) {
     },
     'secret-provider-lock': {
       readOnly: false,
-      handler: async ({ body, remote, meta }) => {
+      handler: async ({ body, signal, remote, meta }) => {
         assertWindow(remote, meta)
-        return rt.secrets.secretProviderLock(body, { trusted: true })
+        return rt.secrets.secretProviderLock(body, { signal, trusted: true })
       },
     },
   }

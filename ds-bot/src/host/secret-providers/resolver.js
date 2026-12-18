@@ -5,6 +5,10 @@
 // - Per-caller AbortSignal isolation so aborting one caller never cancels shared batches
 //   while another caller is still waiting; aborts underlying driver only when all callers abort.
 // - Manual `invalidate(providerId?)` and targeted `invalidateRef(providerId, config, ref)`.
+// - A driver call is raced against a host timeout and the batch abort signal, so a driver
+//   that hangs or ignores AbortSignal never pins its waiters or the group lock.
+
+import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS, secretResolutionAbortError as abortError, withDriverTimeout } from './driver-timeout.js'
 
 function configKeyOf(config) {
   if (!config || typeof config !== 'object') return ''
@@ -12,11 +16,7 @@ function configKeyOf(config) {
   return JSON.stringify(keys.map(key => [key, config[key]]))
 }
 
-function abortError() {
-  return Object.assign(new Error('Secret resolution was aborted.'), { code: 'ABORT_ERR', name: 'AbortError' })
-}
-
-export function createSecretResolver({ registry }) {
+export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS }) {
   /** @type {Map<string, { ok: true, value: string } | { ok: false, error: Error }>} */
   const cache = new Map()
   /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean } }>} */
@@ -232,7 +232,10 @@ export function createSecretResolver({ registry }) {
         }
 
         try {
-          const resolvedMap = await driver.readBatch(group.config, pending.map(item => item.reference), batch.controller.signal)
+          const resolvedMap = await withDriverTimeout(
+            () => driver.readBatch(group.config, pending.map(item => item.reference), batch.controller.signal),
+            { providerId: group.providerId, signal: batch.controller.signal, timeoutMs: driverTimeoutMs },
+          )
           batch.settled = true
           for (const item of pending) {
             const raw = resolvedMap.get(item.reference)
@@ -261,11 +264,13 @@ export function createSecretResolver({ registry }) {
           batch.settled = true
           const err = error instanceof Error ? error : new Error(String(error))
           const batchAborted = err.code === 'ABORT_ERR' && batch.controller.signal.aborted
+          // A host timeout is not the provider's answer: retrying must be able to try again.
+          const timedOut = err.code === 'SECRET_PROVIDER_TIMEOUT'
           for (const item of pending) {
             const outcome = { ok: false, error: err }
             // Cache provider errors so subsequent tool calls don't repeatedly pop OS prompts;
             // skip caching only when all callers explicitly aborted before completion.
-            if (!batchAborted && !item.volatile && isFreshForCache(group, item)) {
+            if (!batchAborted && !timedOut && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)

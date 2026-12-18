@@ -145,7 +145,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const save = () => {
     if (!ready || busy) return
     if (usingExternal) {
-      void run(() => actions.secretSet({ requestId: request.id, reference: reference.trim(), scope }))
+      void run(() => actions.secretSet({ requestId: request.id, reference: reference.trim(), providerId: activeProvider?.kind, scope }))
     } else if (isVault) {
       void run(() => actions.secretSet({ requestId: request.id, value, scope }))
     } else {
@@ -462,7 +462,7 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
       h(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, disabled: readOnly, onSave: scope => run(actions.secretUpdate(secret.name, { scope })) }),
       h(PurposeEditor, { key: secret.purpose ?? '', secret, disabled: readOnly, onSave: purpose => run(actions.secretUpdate(secret.name, { purpose })) }),
       external
-        ? h(ReferenceEditor, { key: secret.reference ?? '', secret, roster, disabled: readOnly, onSave: reference => run(actions.secretSet({ name: secret.name, reference })) })
+        ? h(ReferenceEditor, { key: secret.reference ?? '', secret, roster, disabled: readOnly, onSave: reference => run(actions.secretSet({ name: secret.name, reference, providerId: provider?.kind })) })
         : h(ValueEditor, { secret, disabled: readOnly, onSave: value => run(actions.secretSet({ name: secret.name, value })) }),
       h('div', { className: 'bt-secret-row-actions' },
         confirm
@@ -491,7 +491,7 @@ function AddSecret({ roster, actions, run, onDone }) {
     if (!ready) return
     const payload = source === 'value'
       ? { name, purpose, value, scope: 'all' }
-      : { name, purpose, reference: reference.trim(), scope: 'all' }
+      : { name, purpose, reference: reference.trim(), providerId: activeProvider?.kind, scope: 'all' }
     void run(actions.secretSet(payload)).then(ok => { if (ok) { setValue(''); setReference(''); onDone() } })
   }
   return h('div', { ref: root, className: 'bt-set-row bt-set-paste bt-secret-add' },
