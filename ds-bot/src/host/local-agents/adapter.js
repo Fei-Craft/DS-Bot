@@ -642,9 +642,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       const current = this.specOf(live.route)
       const routeStale = current === undefined || current.enabled === false || specConfigChanged(live.spec, current)
       const rec = this.deps.record(live.sessionId)
-      const recordDiverged = rec === undefined
-        || rec.route !== live.route
-        || (live.cliSessionId !== undefined && rec.cliSessionId !== live.cliSessionId)
+      const hadPersistedRecord = live.cliSessionId !== undefined || live.started === true || live.handed !== undefined
+      const recordDiverged = rec !== undefined
+        ? (rec.route !== live.route || (live.cliSessionId !== undefined && rec.cliSessionId !== live.cliSessionId))
+        : hadPersistedRecord
       if (routeStale || recordDiverged) {
         live.configInvalidated = true
         live.adoptedInvalidated = true
@@ -661,9 +662,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     for (const request of this.sideRequests) {
       if (request?.route === undefined) continue
       const current = this.specOf(request.route)
-      if (current === undefined || current.enabled === false || (request.spec !== undefined && specConfigChanged(request.spec, current))) {
-        stale.add(request.route)
-        request.controller?.abort(new LlmError('the local agent configuration changed after state reload', 'LOCAL_AGENT_EXIT'))
+      const routeStale = current === undefined || current.enabled === false || (request.spec !== undefined && specConfigChanged(request.spec, current))
+      let sessionDiverged = false
+      if (!routeStale && request.sessionId !== undefined && request.expectedCliSessionId !== undefined) {
+        const rec = this.deps.record(request.sessionId)
+        sessionDiverged = rec === undefined || rec.route !== request.route || rec.cliSessionId !== request.expectedCliSessionId
+      }
+      if (routeStale || sessionDiverged) {
+        if (routeStale) stale.add(request.route)
+        request.controller?.abort(new LlmError(
+          routeStale
+            ? 'the local agent configuration changed after state reload'
+            : 'the local agent session changed after state reload',
+          'LOCAL_AGENT_EXIT',
+        ))
       }
     }
     for (const live of recordDivergedLives) {
@@ -4326,8 +4338,20 @@ export class LocalAgentAdapter extends LlmAdapter {
         // What a finished turn left behind is not this request's answer.
         live.events.length = 0
         let retry = false
-        try {
+        const prevBeforeSend = live.beforeSend
+        const expectedMaintainCliId = effectiveCliSessionId
+        const assertMaintainDispatch = () => {
           assertMaintainCanDispatchSync()
+          if (expectedMaintainCliId !== undefined) {
+            const recNow = this.deps.record(key)
+            if (recNow === undefined || recNow.route !== route || recNow.cliSessionId !== expectedMaintainCliId) {
+              throw new LlmError('the local agent session changed after state reload', 'LOCAL_AGENT_EXIT')
+            }
+          }
+        }
+        try {
+          assertMaintainDispatch()
+          live.beforeSend = assertMaintainDispatch
           const result = await work(live, effectiveSignal)
           throwIfCancelled()
           return result
@@ -4339,6 +4363,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             throw error
           }
         } finally {
+          live.beforeSend = prevBeforeSend
           if (live.state !== 'idle') await this.stopTurn(live, 'the request was stopped')
           live.events.length = 0
           live.mute = true
@@ -4375,7 +4400,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     signal?.throwIfAborted()
     const isolatedWorker = sharedEngine.spawnIsolatedWorker(cwd)
     const controller = new AbortController()
-    const request = { controller, done: Promise.withResolvers(), engine: isolatedWorker, route, isolated: true }
+    const expectedCliSessionId = record?.cliSessionId
+    const request = {
+      controller,
+      done: Promise.withResolvers(),
+      engine: isolatedWorker,
+      route,
+      spec,
+      sessionId: String(sessionId),
+      expectedCliSessionId,
+      isolated: true,
+    }
     this.sideRequests.add(request)
     entry.isolated = true
     if (entry.cancelError !== undefined) controller.abort(entry.cancelError)
@@ -4394,6 +4429,15 @@ export class LocalAgentAdapter extends LlmAdapter {
       model,
     })
     live.cwd = cwd
+    const assertIsolatedDispatch = () => {
+      verifyBeforeWork?.()
+      if (expectedCliSessionId !== undefined) {
+        const recNow = this.deps.record(sessionId)
+        if (recNow === undefined || recNow.route !== route || recNow.cliSessionId !== expectedCliSessionId) {
+          throw new LlmError('the local agent session changed after state reload', 'LOCAL_AGENT_EXIT')
+        }
+      }
+    }
     const onAbort = () => {
       if (!live.dead) {
         live.dead = true
@@ -4407,7 +4451,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       effectiveSignal.throwIfAborted()
       await this.openFor(live, sessionId, { signal: effectiveSignal })
       effectiveSignal.throwIfAborted()
-      verifyBeforeWork?.()
+      assertIsolatedDispatch()
+      live.beforeSend = assertIsolatedDispatch
       live.events.length = 0
       const result = await work(live, effectiveSignal)
       if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')

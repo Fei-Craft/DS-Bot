@@ -5456,3 +5456,263 @@ test('local-agent-profile-remove rejects with bot/conflict when expectedRefs no 
   })
   assert.equal(host.rt.state.localAgents.profiles.some(x => x.id === p.id), false)
 })
+
+test('isolated ACP note() aborts without sending prompt when adopted state replaces cliSessionId during open() (R32 P1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r32-iso-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-iso': { route: 'local-gemini-cli', cliSessionId: 'old-thread', cwd: home } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'gemini' ? '/fake/bin/gemini' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.0.0' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  adapter.deps.presetFor = () => 'standard'
+
+  let openEntered
+  let releaseOpen
+  const openReady = new Promise(r => { openEntered = r })
+  let promptCalls = 0
+  adapter.deps.spawnEngine = () => ({
+    spawnIsolatedWorker: () => ({
+      open: async () => {
+        openEntered()
+        await new Promise(r => { releaseOpen = r })
+        return { dead: false, acpSessionId: 'old-thread', next: () => new Promise(() => {}) }
+      },
+      prompt: async (_sess, _blocks, opts = {}) => {
+        opts.beforeSend?.()
+        promptCalls += 1
+      },
+      closeSession: async () => {},
+      forget: () => {},
+      close: async () => {},
+    }),
+    retainedMcpEntry: () => undefined,
+    close: async () => {},
+  })
+
+  const noteP = adapter.note('s-iso', 'handoff note')
+  await openReady
+  // External adoption replaces old-thread -> adopted-thread while isolated worker open() is paused.
+  rt.state.localAgents.sessions['s-iso'] = { route: 'local-gemini-cli', cliSessionId: 'adopted-thread', cwd: home }
+  onAdoptedCb()
+  releaseOpen()
+
+  await assert.rejects(noteP, err => err?.code === 'LOCAL_AGENT_EXIT')
+  assert.equal(promptCalls, 0, 'isolated ACP note() must not send prompt to old-thread after adoption')
+})
+
+test('local-agent-profile-remove re-checks expectedRefs in beforeCommit and rejects concurrent mid-save Bot bind (R32 P2-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r32-beforecommit-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  let bindMidSave = false
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    save: async (opts) => {
+      const revert = opts?.stage?.()
+      revert?.()
+      if (bindMidSave) {
+        rt.state.bots.b1 = { id: 'b1', name: 'NewBot', model: 'local-codex-cli@work/default' }
+      }
+      opts?.beforeCommit?.()
+      opts?.commit?.()
+    },
+    catalog: async () => {},
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  bindMidSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-remove', {
+      route: 'local-codex-cli@work',
+      expectedRefs: { bots: 0, rooms: 0, classic: 0, archived: 0 },
+    }),
+    err => err?.code === 'bot/conflict' && err?.refs?.bots === 1,
+  )
+  assert.equal(rt.state.localAgents.profiles.some(p => p.id === 'work'), true, 'profile must stay intact when beforeCommit detects mid-save Bot bind')
+})
+
+test('unrelated state adoption during first CLI open() does not restart the opening session (R32 P2-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r32-first-open-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  adapter.deps.presetFor = () => 'standard'
+
+  let openCount = 0
+  let openEntered
+  let releaseOpen
+  const openReady = new Promise(r => { openEntered = r })
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      openCount += 1
+      if (openCount === 1) {
+        openEntered()
+        await new Promise(r => { releaseOpen = r })
+      }
+      const queue = []
+      let waiter
+      return {
+        dead: false,
+        threadId: `thr-${openCount}`,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, _blocks, opts = {}) => {
+      opts.beforeSend?.()
+      opts.onDispatch?.()
+      queueMicrotask(() => {
+        sess.push({ type: 'text', text: 'first open ok' })
+        sess.push({ type: 'done' })
+      })
+      return 'turn-1'
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  const chunks = []
+  const streamP = (async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-first-open',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [{ id: 'm-1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    })) {
+      if (chunk.type === 'text-delta') chunks.push(chunk.text)
+    }
+  })()
+
+  await openReady
+  // Unrelated adoption while first open() is in flight (no persisted record before or after).
+  rt.state.rooms.r9 = { id: 'r9', name: 'Other' }
+  onAdoptedCb()
+  releaseOpen()
+  await streamP
+
+  assert.equal(openCount, 1, 'unrelated adoption during first open() must not kill and reopen the CLI session')
+  assert.equal(chunks.join(''), 'first open ok')
+})

@@ -1784,7 +1784,8 @@ export function install(rt, {
           const { entry } = findProfile(body)
           if (entry === undefined) throw new Error('Unknown profile')
           const route = profileRoute(entry.baseRoute, entry.id)
-          if (body?.expectedRefs && typeof body.expectedRefs === 'object') {
+          const assertExpectedRefs = () => {
+            if (!body?.expectedRefs || typeof body.expectedRefs !== 'object') return
             const actualRefs = accountRefsOf(route)
             const exp = body.expectedRefs
             const changed = actualRefs.bots !== Number(exp.bots ?? 0)
@@ -1798,6 +1799,7 @@ export function install(rt, {
               )
             }
           }
+          assertExpectedRefs()
           const release = adapter.gateRoute(route)
           const releaseConfigGate = gateConfigRoute(route)
           pendingConfigUpdates.add(route)
@@ -1831,6 +1833,7 @@ export function install(rt, {
               ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
               stage: () => {
                 assertWriteLease(leaseState)
+                assertExpectedRefs()
                 const list = store().profiles
                 const idx = list.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
                 const removedEntry = idx !== -1 ? list.splice(idx, 1)[0] : undefined
@@ -1867,14 +1870,20 @@ export function install(rt, {
                   }
                 }
               },
+              beforeCommit: () => {
+                assertWriteLease(leaseState)
+                assertExpectedRefs()
+              },
               commit: () => {
                 assertWriteLease(leaseState)
+                assertExpectedRefs()
                 applyRemoval()
                 committed = true
               },
             })
             if (!committed) {
               assertWriteLease(leaseState)
+              assertExpectedRefs()
               applyRemoval()
             }
             adapter.dropWindows(route)
