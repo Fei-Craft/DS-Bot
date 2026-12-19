@@ -749,6 +749,7 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
     { code: 'CLIENT_UPGRADE_REQUIRED' },
     { code: 'TURN_PAUSED_LOOP' },
     { code: 'TURN_PAUSED_SWITCH_LIMIT' },
+    { code: 'TURN_PAUSED_UNRECOVERABLE' },
   ]) {
     const nonRec = cell({
       code: entry.code,
@@ -777,6 +778,21 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
   const overflowTree = overflow.render()
   assert.equal(walk(overflowTree, node => node.props?.className === 'bt-fail-hint').length, 0)
   assert.deepEqual(labels(overflow.buttons(overflowTree)), ['Start a new part', 'Pick another model', 'Retry'])
+
+  // A part the model service keeps refusing keeps the manual escape without a duplicate hint,
+  // and the card says what the host already proved: another fresh part will not help.
+  const unrecoverable = cell({
+    code: 'TURN_PAUSED_UNRECOVERABLE',
+    turn: 4,
+    bot: { failures: { 'chief-part': { turn: 4, code: 'TURN_PAUSED_UNRECOVERABLE', consecutive: 3 } } },
+  })
+  const unrecoverableTree = unrecoverable.render()
+  assert.equal(walk(unrecoverableTree, node => node.props?.className === 'bt-fail-hint').length, 0)
+  assert.deepEqual(labels(unrecoverable.buttons(unrecoverableTree)), ['Start a new part', 'Retry'])
+  const unrecoverableText = textOf(walk(unrecoverableTree, node => node.props?.className === 'bt-fail-text')[0])
+  assert.match(unrecoverableText, /fresh part did not help/)
+  assert.match(unrecoverableText, /Check the model service or the model settings/)
+  assert.doesNotMatch(unrecoverableText, /Start a new part to continue/)
 
   // Chinese copy reads cleanly in Chinese.
   const dicts = new Map()

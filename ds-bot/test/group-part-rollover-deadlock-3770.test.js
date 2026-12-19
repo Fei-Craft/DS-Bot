@@ -786,6 +786,55 @@ test('Scenario C (#3770): TURN_PAUSED_SWITCH_LIMIT in a group member session sur
     )
     assert.ok(groupNotice !== undefined, 'idle tryIdleContextSwitch pause must also post a visible group failure notice')
   }
+
+  // Subcase C4: the prefix-shape pause (#4016) is the other code that stops a group member
+  // session, so it must surface the same way: bot.blocked, an Inbox entry whose Retry
+  // continues the paused turn instead of replaying a generic retry, and a visible group
+  // notice that names the code.
+  {
+    const host = await startHost()
+    t.after(async () => { await host.stop() })
+    const { rt } = host
+
+    const paused = new LlmError(
+      'Paused: the model service keeps refusing this conversation before it starts and does not say why. A fresh part did not help, so check the model service or the model settings before continuing.',
+      'TURN_PAUSED_UNRECOVERABLE',
+    )
+    host.emit('g-b1-1', 'turn/start', { turn: 1 })
+    host.emit('g-b1-1', 'turn/end', { turn: 1, reason: { kind: 'error', error: paused } })
+
+    const b1 = rt.botOf('b1')
+    assert.equal(b1.blocked?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the prefix-shape pause must block the group member session')
+    assert.equal(b1.blocked?.roomId, 'r1')
+    assert.equal(b1.blocked?.sessionId, 'g-b1-1')
+
+    const item = rt.inboxView().items.find(entry => entry.id === 'blocked:b1')
+    assert.ok(item !== undefined, 'the paused group member must appear in the Inbox')
+    assert.equal(item.kind, 'blocked')
+    assert.equal(item.group, 'fix')
+    assert.equal(item.roomId, 'r1')
+    assert.equal(item.sessionId, 'g-b1-1')
+    assert.equal(item.text, 'TURN_PAUSED_UNRECOVERABLE')
+
+    await waitFor(
+      () => (rt.roomOf('r1').log ?? []).some(line => line.kind === 'notice' && line.reason === 'failed' && line.about === 'b1' && line.code === 'TURN_PAUSED_UNRECOVERABLE'),
+      3000,
+      'group failure notice for the prefix-shape pause',
+    )
+    const log = rt.roomOf('r1').log ?? []
+    const notice = log.find(line => line.kind === 'notice' && line.reason === 'failed' && line.about === 'b1' && line.code === 'TURN_PAUSED_UNRECOVERABLE')
+    assert.match(notice.detail, /TURN_PAUSED_UNRECOVERABLE/, 'the notice detail names the pause code')
+    assert.equal(notice.message, paused.message)
+
+    // The Inbox Retry is the repair entry: for a paused code it continues the paused turn.
+    const retryRes = await host.call('resume', { botId: 'b1', roomId: 'r1', sessionId: 'g-b1-1' })
+    assert.equal(retryRes.ok, true, JSON.stringify(retryRes))
+    const delivered = host.agentOf('g-b1-1').calls
+      .filter(([kind]) => kind === 'followup')
+      .map(([, message]) => JSON.stringify(message))
+      .join('\n')
+    assert.match(delivered, /automatically paused/i, 'Continue after the pause must tell the member the turn was paused')
+  }
 })
 
 test('Scenario A3 (#3770): repeated pre-commit createSession failures with healthy rollback flush exhaust bounded attempts, stop silent looping, and recover on Retry', async (t) => {

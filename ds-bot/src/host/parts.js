@@ -22,9 +22,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, PREFIX_SHAPE_SWITCH_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isDetailLessRequestError, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, isUnsupportedContentMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
@@ -480,6 +480,8 @@ export function install(rt) {
   const NOTE_COOLDOWN_MS = [60_000, 300_000, 900_000]
   const SWITCH_ATTEMPTS = 5
   const OVERFLOW = 'CONTEXT_WINDOW_EXCEEDED'
+  // Thrown once the one automatic switch for a detail-less refusal did not help.
+  const PREFIX_SHAPE_PAUSE = 'TURN_PAUSED_UNRECOVERABLE'
   // A gateway or compatible endpoint that turns a request down for its size, without
   // DSH's own overflow code (#1716).
   const TOO_LARGE = /\b413 status code\b|payload too large|request (?:body|entity) too large|length limit exceeded/i
@@ -1435,7 +1437,8 @@ export function install(rt) {
   }
 
   const PREFIX_SHAPE_CODES = new Set(['INVALID_REQUEST', 'BAD_REQUEST', 'INVALID_REPLAY_STATE', TOOL_HISTORY_INVALID])
-  const AMBIGUOUS_400_CODES = new Set(['', 'UNKNOWN', 'PI_AI_ERROR'])
+  // A raw `HTTP_400` names the status and nothing else, so it says as little as an empty code.
+  const AMBIGUOUS_400_CODES = new Set(['', 'UNKNOWN', 'PI_AI_ERROR', 'HTTP_400'])
   const isPrefixShapeError = (error) => {
     if (isContentModerationFailure(error)) return false
     const seen = new Set()
@@ -2848,6 +2851,7 @@ export function install(rt) {
       return note === undefined ? `${head})` : `${head} Below is the note written at the end of part ${segment.noteFrom}, carried over unchanged.)\n\n${note}`
     }
     const why = segment.fallback === 'overflow' ? 'the part overflowed the model\'s window'
+      : segment.fallback === 'prefix-shape' ? 'the model service kept refusing the part\'s request prefix without saying why'
       : segment.fallback === 'cutoff' ? 'the part kept being cut off at the output limit'
         : segment.fallback === 'runtime-lost' ? 'the local agent session could no longer be resumed'
           : segment.fallback === 'tool-history' ? 'an interrupted tool call in the previous part left the history incomplete'
@@ -2865,7 +2869,7 @@ export function install(rt) {
   const handoffHeading = number => `[Handoff · part ${number}]`
   const namesReceivingPart = (content, number) => textOf(content).startsWith(`${handoffHeading(number)}\n`)
 
-  function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset }) {
+  function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, prefixShape = false, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset }) {
     const where = room === undefined ? 'your own chat with the user'
       : self ? `the group chat "${room.name}"` : `your conversation in the group chat "${room.name}"`
     const lookup = room === undefined
@@ -2873,6 +2877,7 @@ export function install(rt) {
       : self ? 'the earlier part stays in the group\'s saved record.'
         : 'read_group_chat shows the group\'s latest messages, and read_own_chat your own chat (or pass group to search your earlier parts here, or call_id to recall a tool output).'
     const reason = failed !== undefined ? `a request in the previous part kept failing (${failed})`
+      : prefixShape ? 'the model service kept refusing the previous part\'s request prefix without saying why'
       : toolHistoryRepair ? 'an interrupted tool call in the previous part left the history incomplete'
         : runtimeLost ? 'the local agent session could no longer be resumed'
           : overflow ? 'the previous part overflowed the model\'s window'
@@ -3927,6 +3932,7 @@ export function install(rt) {
       number,
       resume,
       overflow: meta.overflow === true,
+      prefixShape: meta.prefixShape === true,
       cutoff: meta.cutoff === true,
       runtimeLost: meta.runtimeLost === true,
       toolHistoryRepair: meta.toolHistoryRepair === true,
@@ -3993,6 +3999,7 @@ export function install(rt) {
       let engine = newestMeta.engine === true
       let preset = newestMeta.preset === true
       let bare = newestMeta.bare === true
+      let prefixShape = newestMeta.prefixShape === true
       let failed = newestMeta.failed
       let primaryInfo
       let resumeOrigin
@@ -4011,6 +4018,9 @@ export function install(rt) {
         if (meta.folder === true) folder = true
         if (meta.engine === true) engine = true
         if (meta.preset === true) preset = true
+        // A part may have been recorded by the switch rather than by the handoff it never wrote,
+        // and the merged metadata is what the resumed part reads back (#4016).
+        if (meta.prefixShape === true || entry.owner.prefixShape === true) prefixShape = true
         if (meta.failed !== undefined) failed = meta.failed
         if (meta.info !== undefined) primaryInfo = meta.info
         if (meta.resumeOrigin !== undefined) resumeOrigin = meta.resumeOrigin
@@ -4037,6 +4047,7 @@ export function install(rt) {
         engine,
         preset,
         bare,
+        ...(prefixShape ? { prefixShape: true } : {}),
         ...(failed !== undefined ? { failed } : {}),
         ...(primaryInfo !== undefined ? { info: primaryInfo } : {}),
         ...(joined.length > 0 ? { joined } : {}),
@@ -5077,16 +5088,48 @@ export function install(rt) {
   // bail out atomically if a new turn started meanwhile so running work is never killed.
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
+  // A prefix-shape pause is the exception: retries, queued input, Continue and automatic switches
+  // of another kind are all requests going to the service again, not a sign that it takes this
+  // conversation, so they leave the saturated count alone. Only a turn end that really got a
+  // model response, or a fresh part the user explicitly asked for, drops it, and the helpers
+  // below are the only places that decide that.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+  const prefixShapePauseOf = (entry) => entry?.prefixShapePaused === true
+    ? {
+        prefixShapeSwitches: entry.prefixShapeSwitches ?? PREFIX_SHAPE_SWITCH_LIMIT,
+        prefixShapePaused: true,
+        ...(Number.isInteger(entry.minReleaseTurn) ? { minReleaseTurn: entry.minReleaseTurn } : {}),
+      }
+    : undefined
+  // `released`: the turn ended cleanly, so the service takes the conversation again.
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false, released = false } = {}) => {
     if (typeof id !== 'string' || id === '') return
     const entry = autoSwitchChains.get(id)
     if (entry === undefined) return
     if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
-    autoSwitchChains.delete(id)
+    const pause = released ? undefined : prefixShapePauseOf(entry)
+    if (pause === undefined) autoSwitchChains.delete(id)
+    else autoSwitchChains.set(id, { resumeSwitches: 0, runtimeLostSwitches: 0, ...pause })
+  }
+  // A pause after PREFIX_SHAPE_SWITCH_LIMIT automatic switches keeps its saturated count so
+  // the next failure on this part pauses again instead of switching once more. Only a readable
+  // turn end that really got a model response — a clean completion, a yield, or a max-tokens
+  // turn that produced output — shows the service takes the conversation again; an error, a
+  // user stop or steer, a blocked/interrupted/forked turn, or a max-tokens turn with no output
+  // leaves the pause alone. The release goes through clearAutoSwitchChain so the fresh part's
+  // handoff turn is gated by minReleaseTurn and the synthetic acknowledgement is not output.
+  const releasePrefixShapePause = (agent, end) => {
+    const id = agent?.id
+    if (typeof id !== 'string' || id === '') return
+    if (autoSwitchChains.get(id)?.prefixShapePaused !== true) return
+    if (end === undefined) return
+    const kind = end.data?.reason?.kind
+    if (kind !== 'completed' && kind !== 'yielded' && kind !== 'max-tokens') return
+    if (kind === 'max-tokens' && !turnWroteOutput(agent, end)) return
+    clearAutoSwitchChain(id, { turn: end.data?.turn, respectHandoffTurn: true, released: true })
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, userInitiated = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, prefixShape = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || userInitiated || runtimeLost || toolHistoryRepair || prefixShape || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (!manualClean && !allowStalled && isStalledSwitchingEntry(agent.id)) return false
@@ -5104,7 +5147,7 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, userInitiated, allowStalled, runtimeLost, toolHistoryRepair, prefixShape, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5424,6 +5467,7 @@ export function install(rt) {
       ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
       ...(prevFreshId !== undefined ? { freshId: prevFreshId } : {}),
       ...(job.contentBlocked ? { contentBlocked: true } : {}),
+      ...(job.prefixShape === true ? { prefixShape: true } : {}),
       ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
       since: resetBudget ? Date.now() : (prevSince ?? job.since),
       ...(resetBudget ? { attempts: 0 } : (prevAttempts !== undefined ? { attempts: prevAttempts } : {})),
@@ -5648,7 +5692,11 @@ export function install(rt) {
     // A tool-history repair rotation starts with tool blocks stripped into plain text so
     // the handoff note succeeds even when the session contains orphan tool_use blocks.
     const tryToolRepairNote = job.toolHistoryRepair === true && !local && !job.bare && bot !== undefined
-    if (tryToolRepairNote || (!job.bare && !job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && bot !== undefined)) {
+    // The request that kept failing is the part's own prefix with its history and tools,
+    // so a note over that same prefix would meet the same refusal: carry the messages
+    // over and record why there is no note instead.
+    const skipNote = job.prefixShape === true
+    if (!skipNote && (tryToolRepairNote || (!job.bare && !job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && bot !== undefined))) {
       try {
         const timeoutMs = tryToolRepairNote ? TOOL_REPAIR_NOTE_TIMEOUT_MS : NOTE_TIMEOUT_MS
         const noteSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
@@ -5676,6 +5724,7 @@ export function install(rt) {
     }
     if (failure !== undefined) rt.warn('ds-bot: handoff note for %s failed past the hard line; moving on with the earlier note: %s', name, failure)
     const fallback = written !== undefined || job.contentBlocked || job.manualClean ? undefined
+      : job.prefixShape === true ? 'prefix-shape'
       : job.engine ? 'engine'
       : job.toolHistoryRepair === true ? 'tool-history'
       : job.runtimeLost === true ? 'runtime-lost'
@@ -5784,6 +5833,7 @@ export function install(rt) {
       switching.handoffMeta = {
         resume,
         overflow: job.overflow === true,
+        prefixShape: job.prefixShape === true,
         cutoff: job.cutoff === true,
         runtimeLost: job.runtimeLost === true,
         ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
@@ -6115,17 +6165,38 @@ export function install(rt) {
     }
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
-    if (resume || job.overflow === true) {
-      const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
+    if (job.userInitiated === true) {
+      // Every switch the recovery card starts is the user asking for a new conversation: the
+      // old part's pause and its saturated count do not follow the fresh part.
+      autoSwitchChains.delete(agent.id)
+    } else if (resume || job.overflow === true) {
+      const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0, prefixShapeSwitches: 0 }
+      const pause = prefixShapePauseOf(prevChain)
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
-        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
+        prefixShapeSwitches: job.prefixShape ? (prevChain.prefixShapeSwitches ?? 0) + 1 : (prevChain.prefixShapeSwitches ?? 0),
+        ...pause,
+        // A handoff the model actually answers can release the pause on its first turn; one
+        // whose first turn is the local acknowledgement can only release from its second.
+        ...(pause === undefined
+          ? (job.overflow === true ? { minReleaseTurn: 2 } : {})
+          : { minReleaseTurn: handoffResume ? 1 : 2 }),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
-    } else {
+    } else if (job.manualClean === true || job.prefixShape === true) {
+      // A fresh part the user asked for — the clean-new-part card, or the pause card's own
+      // action — is the explicit new conversation the pause waits for.
       autoSwitchChains.delete(agent.id)
+    } else {
+      // Any other automatic switch is still the same conversation, so a pause keeps its
+      // saturated count on the fresh part and pauses there instead of switching once more.
+      // The fresh part's first turn is the local handoff acknowledgement rather than a model
+      // call, so the pause can only release from its second turn on.
+      const pause = prefixShapePauseOf(autoSwitchChains.get(agent.id))
+      autoSwitchChains.delete(agent.id)
+      if (pause !== undefined) autoSwitchChains.set(freshId, { resumeSwitches: 0, runtimeLostSwitches: 0, ...pause, minReleaseTurn: 2 })
     }
     if (job.contentBlocked) {
       rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry])
@@ -6186,7 +6257,7 @@ export function install(rt) {
             pinCurrentTurn: !hasRuntimeLostUnread,
           })
         }
-        const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset })
+        const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, prefixShape: job.prefixShape === true, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset })
         freshParts.set(freshId, estimateTokens(text))
         const handoffSrc = handoffSource(job, handoffResume, { from: agent.id, omitOrigin: hasRuntimeLostUnread })
         const matchesHandoff = (m) => m?.source?.handoff === true
@@ -6606,7 +6677,7 @@ export function install(rt) {
     }
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
     if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
       rt.warn('ds-bot: pausing %s after %d consecutive auto-resumed part switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
     }
@@ -6824,7 +6895,7 @@ export function install(rt) {
       const { agent } = payload
       if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id)) return next()
       if ((autoSwitchChains.get(agent.id)?.runtimeLostSwitches ?? 0) >= LOCAL_AGENT_SESSION_LOST_LIMIT) {
-        autoSwitchChains.delete(agent.id)
+        clearAutoSwitchChain(agent.id)
         rt.warn('ds-bot: stopping LOCAL_AGENT_SESSION_LOST auto-switch for %s after %d consecutive switches', agent.id, LOCAL_AGENT_SESSION_LOST_LIMIT)
         return next()
       }
@@ -6873,11 +6944,53 @@ export function install(rt) {
       return undefined
     }
     const normalizedCode = payload.failure === undefined || payload.failure === null ? code : normalizeFailureCode(payload.failure)
+    // A gateway may keep its own code for the same refusal (`HTTP_400`, `PI_AI_ERROR`), so the
+    // refusal itself decides as well as the code (#4016).
+    const prefixShapeRefusal = isPrefixShapeError(payload.failure)
     if (code !== OVERFLOW && code !== REQUEST_TOO_LARGE && code !== 'INVALID_REQUEST'
-      && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE) return next()
+      && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE && normalizedCode !== 'INVALID_REQUEST'
+      && !prefixShapeRefusal) return next()
     await rt.load()
     const { agent } = payload
-    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || !await overflowed(agent, payload.failure)) return next()
+    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id)) return next()
+    if (!await overflowed(agent, payload.failure)) {
+      // A refusal that names nothing about the request cannot be repaired in place: the
+      // history itself may be what the endpoint turns down, so a retry on this part fails
+      // the same way and only a fresh part starts below whatever it refuses (#4016). The
+      // first refusal keeps the old behaviour, and a real bad request keeps its own error
+      // because a fresh part would hit it again.
+      // An adapter may keep the raw gateway code (`HTTP_400`, `PI_AI_ERROR`) instead of
+      // normalising it to INVALID_REQUEST; the refusal itself is what decides here.
+      if (normalizedCode !== 'INVALID_REQUEST' && !isPrefixShapeError(payload.failure)) return next()
+      if (isContentModerationFailure(payload.failure) || isImageUrlRejection(payload.failure)) return next()
+      const refusal = String(payload.failure?.message ?? '')
+      if (isOutputConfigLimitMessage(refusal) || isUnsupportedContentMessage(refusal)) return next()
+      if (localPart(agent.session) || !isPrefixShapeError(payload.failure) || !isDetailLessRequestError(payload.failure)) return next()
+      const recorded = rt.botOf(rt.selfOf(agent.id))?.failures?.[agent.id]
+      // The saved failure keeps only the message, so a structured body that named a part of the
+      // request is gone by now: trust what turnFailure decided while it had the body (#4016).
+      const recordedDetailLess = typeof recorded?.detailLessRefusal === 'boolean'
+        ? recorded.detailLessRefusal
+        : isDetailLessRequestError(recorded)
+      if ((recorded?.consecutive ?? 0) < 1 || !isPrefixShapeError(recorded) || !recordedDetailLess) return next()
+      if ((autoSwitchChains.get(agent.id)?.prefixShapeSwitches ?? 0) >= PREFIX_SHAPE_SWITCH_LIMIT) {
+        // Keep the saturated count instead of dropping it: a queued message, a new group
+        // turn, a scheduled run or a retry would otherwise start from zero and switch this
+        // part once more, turning the pause into switch → pause → switch. Only a turn end that
+        // really got a model response (completed, yielded, or max-tokens with output), or a
+        // fresh part the user asked for, shows the service takes the conversation again;
+        // without a readable turn end the pause stays. User input, Continue and Retry clear the
+        // chain through clearAutoSwitchChain without `released`, so they keep the pause too.
+        const chain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0, prefixShapeSwitches: 0 }
+        autoSwitchChains.set(agent.id, { ...chain, prefixShapeSwitches: PREFIX_SHAPE_SWITCH_LIMIT, prefixShapePaused: true })
+        rt.warn('ds-bot: pausing %s after %d automatic part switch for an undetailed request refusal', agent.id, PREFIX_SHAPE_SWITCH_LIMIT)
+        throw new LlmError('Paused: the model service keeps refusing this conversation before it starts and does not say why. A fresh part did not help, so check the model service or the model settings before continuing.', PREFIX_SHAPE_PAUSE)
+      }
+      const entry = rt.liveOf(agent.id)
+      const started = startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], prefixShape: true })
+      if (started !== false) entry.switched = true
+      return undefined
+    }
     if (isSizeError(payload.failure)) {
       const route = agent.session?.requestHeader?.()?.config
       if (route?.provider && route?.model) {
@@ -6898,7 +7011,7 @@ export function install(rt) {
       }
     }
     if ((autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
       rt.warn('ds-bot: pausing %s after %d consecutive overflow auto-switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
     }
@@ -6934,7 +7047,7 @@ export function install(rt) {
   async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true }) {
     if (switches.has(agent.id) || !isAgentIdle(agent)) return false
     if (overflow && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
       if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: true })
       const message = `Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`
       rt.warn('ds-bot: pausing idle overflow auto-switches for %s after %d consecutive switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
@@ -7023,7 +7136,9 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
-        autoSwitchChains.delete(agent.id)
+        // A small part says nothing about the service taking the conversation again, so a
+        // prefix-shape pause keeps its saturated count here (#4016).
+        clearAutoSwitchChain(agent.id)
       }
       return
     }
@@ -7103,7 +7218,7 @@ export function install(rt) {
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
     if (tokens !== undefined && tokens < lines.check) {
       deferredSwitch.delete(agent.id)
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
     }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)
@@ -7159,6 +7274,33 @@ export function install(rt) {
       if (event?.type === 'turn/end') return event
     }
     return undefined
+  }
+
+  // Whether a max-tokens turn produced any assistant output before it was cut off. Read the
+  // turn's assistant messages the way the turn-end handler counts them: visible text (never
+  // the synthetic handoff acknowledgement), reasoning, or a tool call.
+  function turnWroteOutput(agent, end) {
+    const session = agent?.session
+    const turn = end?.data?.turn
+    if (!Number.isInteger(turn) || typeof session?.eventAt !== 'function') return false
+    const latest = (session.seq ?? 0) - 1
+    for (let seq = latest; seq >= Math.max(0, latest - 199); seq -= 1) {
+      const event = session.eventAt(seq)
+      if (event === undefined) break
+      if (event.type === 'turn/start') break
+      if (event.type !== 'assistant/message' || event.data?.turn !== turn) continue
+      const blocks = event.data?.message?.content
+      if (!Array.isArray(blocks)) continue
+      for (const block of blocks) {
+        if (block?.type === 'tool-call') return true
+        if (block?.type === 'reasoning' && typeof block.text === 'string' && block.text.trim() !== '') return true
+        if (block?.type === 'text' && typeof block.text === 'string') {
+          const text = block.text.trim()
+          if (text !== '' && text !== HANDOFF_ACK) return true
+        }
+      }
+    }
+    return false
   }
 
   function releaseRescued(agent) {
@@ -7247,6 +7389,7 @@ export function install(rt) {
       releaseRescued(agent)
       const end = lastTurnEnd(agent)
       releaseToolHistoryRecovery(agent, end)
+      releasePrefixShapePause(agent, end)
       if (end?.data?.reason?.kind === 'error') {
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
@@ -9504,7 +9647,16 @@ export function install(rt) {
       && canUseRecorded
       && (recorded?.consecutive ?? 0) >= 2
       && isConsecutiveRecoverableCode(recorded?.code, recorded?.status)
-    if (!manualAllowed && !contentBlocked && !overflow && !toolHistoryBroken && !repeatedFailure) {
+    // This pause is thrown after the one automatic switch already failed, and it is the
+    // card's own main action that starts the fresh part. Accept the code itself: the
+    // paused turn records no second failure for `repeatedFailure`, and the saved record
+    // can be evicted by the six-record cap while the part still shows the pause. The pause
+    // card wins over an overflow or tool-history recovery card: its fresh part is bare, so
+    // neither the refused prefix nor the broken tool history is replayed.
+    const pausedPrefixShape = !manualAllowed && !contentBlocked
+      && (normalizedLast === PREFIX_SHAPE_PAUSE
+        || (canUseRecorded && recorded?.code === PREFIX_SHAPE_PAUSE))
+    if (!manualAllowed && !contentBlocked && !overflow && !toolHistoryBroken && !repeatedFailure && !pausedPrefixShape) {
       throw new Error('This conversation does not need a recovery switch')
     }
     if (!isCurrent()) throw new Error('Unknown conversation part')
@@ -9530,11 +9682,13 @@ export function install(rt) {
       }
     }
     const hadStalledSwitch = isStalledSwitchingEntry(targetId)
-    const moved = manualClean
-      ? await startSwitch(agent, { hard: true, idle: true, manualClean: true, allowStalled: true, bare: true, resume: false })
-      : contentBlocked
-        ? await startSwitch(agent, { hard: true, idle: true, contentBlocked: true, blockedRoomSeq, allowStalled: true, bare: true, resume: false })
-        : await startSwitch(agent, { hard: true, idle: true, overflow, contentBlocked, toolHistoryRepair: toolHistoryBroken, allowStalled: true, bare: !toolHistoryBroken, resume: false })
+    const moved = pausedPrefixShape
+      ? await startSwitch(agent, { hard: true, idle: true, prefixShape: true, userInitiated: true, allowStalled: true, bare: true, resume: false })
+      : manualClean
+        ? await startSwitch(agent, { hard: true, idle: true, manualClean: true, userInitiated: true, allowStalled: true, bare: true, resume: false })
+        : contentBlocked
+          ? await startSwitch(agent, { hard: true, idle: true, contentBlocked: true, userInitiated: true, blockedRoomSeq, allowStalled: true, bare: true, resume: false })
+          : await startSwitch(agent, { hard: true, idle: true, overflow, contentBlocked, toolHistoryRepair: toolHistoryBroken, userInitiated: true, allowStalled: true, bare: !toolHistoryBroken, resume: false })
     if (moved !== true) throw new Error('Could not start a new part right now')
     if (bot.failures?.[targetId] !== undefined) {
       delete bot.failures[targetId]

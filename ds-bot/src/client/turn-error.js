@@ -97,6 +97,7 @@ export function failureText(code, { name, provider, status }) {
     case 'MODEL_SWITCH_COMPACTION_FAILED': return t("The conversation could not be compacted for this model. Try again or choose another model.")
     case 'TURN_PAUSED_LOOP': return t('{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.', { name })
     case 'TURN_PAUSED_SWITCH_LIMIT': return t('{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.', { name })
+    case 'TURN_PAUSED_UNRECOVERABLE': return t('{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.', { name })
     default: return knownFailure(code) ?? t('This turn failed.')
   }
 }
@@ -125,6 +126,7 @@ export function fixesFor(code, { canSignIn, official, topUp, onAccount = false }
     case 'LOCAL_AGENT_MODEL': return ['model']
     case INPUT_CONTENT_BLOCKED:
     case TOOL_HISTORY_INVALID:
+    case 'TURN_PAUSED_UNRECOVERABLE':
     case 'INVALID_REPLAY_STATE': return ['new-part']
     case 'CONTEXT_WINDOW_EXCEEDED':
     case 'IMAGE_REQUEST_TOO_LARGE':

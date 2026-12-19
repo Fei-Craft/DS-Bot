@@ -467,6 +467,35 @@ test('post-commit route refresh or save failure never runs unmoved rollback and 
   assert.equal(postCommit.rt.state.switching.s1, undefined)
 })
 
+// #4016: the switch committed and then failed before the handoff reached the fresh part, so only
+// the crash-recovery record is left to tell the fresh part why it exists. A prefix-shape switch
+// must not come back as "the previous part grew long".
+test('a part switch recovered after a crash keeps the reason it was made', async () => {
+  const h = makeHarness({ currentTokens: 95_000 })
+  h.rt.ensureCapabilities = async (id) => {
+    if (id === 's2') throw new Error('transient post-commit capability failure')
+  }
+  h.rt.noteCutOffTurn('s1', { withoutText: true, premature: false })
+  h.rt.noteCutOffTurn('s1', { withoutText: true, premature: false })
+  await h.idle()
+  await sleep(150)
+  const journal = h.rt.state.switching.s1
+  assert.equal(journal?.handoffPending, true, 'the switch is journaled with its handoff still pending')
+  // What a prefix-shape switch leaves behind when the crash came before it wrote the handoff
+  // metadata: the reason sits on the switch record only.
+  journal.prefixShape = true
+  delete journal.handoffMeta
+
+  h.rt.ensureCapabilities = async () => {}
+  await h.rt.heldBack()
+
+  const delivered = h.followed
+    .filter(([id]) => id === 's2')
+    .map(([, message]) => (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    .join('\n')
+  assert.match(delivered, /kept refusing the previous part's request prefix without saying why/)
+})
+
 test('lightweight save mocks ignoring stage and commit still complete non-foreground moves', async () => {
   const h = makeHarness({ currentTokens: 95_000 })
   h.rt.save = async () => {}

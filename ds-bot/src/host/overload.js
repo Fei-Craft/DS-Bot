@@ -170,11 +170,18 @@ function parseEmbeddedJsonObject(text) {
 
 function statusFromHead(message) {
   const prefix = /^(\d{3})(?::\s*|\s+)/.exec(message)
-  if (prefix !== null) return { status: Number(prefix[1]), bodyStart: prefix[0].length }
+  if (prefix !== null) return { status: Number(prefix[1]), bodyStart: prefix[0].length, before: '' }
   const jsonStart = message.indexOf('{')
   const head = jsonStart >= 0 ? message.slice(0, jsonStart) : message
   const match = HTTP_STATUS_IN_HEAD.exec(head)
-  return { status: match === null ? undefined : Number(match[1]), bodyStart: 0 }
+  if (match === null) return { status: undefined, bodyStart: 0, before: '' }
+  // The body starts after the status wording: `HTTP 400 Bad Request` carries `Bad Request`
+  // as the body, and a bare `Status code: 400` carries nothing at all. The status head may
+  // end in its own separator (`HTTP 400: ...`, `API error (400): ...`); that punctuation
+  // belongs to the head, not to the body.
+  let bodyStart = match.index + match[0].length
+  while (bodyStart < message.length && /[):\s]/.test(message[bodyStart])) bodyStart += 1
+  return { status: Number(match[1]), bodyStart, before: head.slice(0, match.index) }
 }
 
 // DeepSeek passes the message and status separately. pi-ai flattens the HTTP
@@ -446,7 +453,112 @@ const UNSUPPORTED_CONTENT_PATTERNS = [
   /\bunsupported\s+(?:image|media|content|file|attachment)\s+type\b/i,
   /\bmodel\s+is\s+not\s+multimodal\b/i,
 ]
-const isUnsupportedContentMessage = message => message !== '' && UNSUPPORTED_CONTENT_PATTERNS.some(pattern => pattern.test(message))
+export const isUnsupportedContentMessage = message => message !== '' && UNSUPPORTED_CONTENT_PATTERNS.some(pattern => pattern.test(message))
+
+// Wording a gateway uses when it turns the whole request down without naming a part of it:
+// `400: {"message":"openai_error","type":"bad_response_status_code"}` or a bare
+// `400 Bad Request`. Nothing in it says what to drop, so the same history cannot be
+// repaired in place and only a fresh part can get past it (#4016).
+const DETAIL_LESS_WORDING = /^(?:bad request|invalid[\s_-]?request(?:[\s_-]?error)?|bad_response_status_code|openai_error|request failed|unknown error|error|status code(?:\s*\(no body\))?)\.?$/i
+
+// A gateway may put the status in the middle of its own message. Wording before the status
+// that is only a generic wrapper (`Error:`, `Request failed with`, `API error`) says nothing
+// about the request; anything else before it — a named parameter, a field path — is a detail
+// the status head must not hide.
+const GENERIC_STATUS_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'by', 'from', 'in', 'at', 'on', 'to', 'of', 'with', 'while',
+  'request', 'call', 'calling', 'sending', 'response', 'reply', 'result',
+  'api', 'http', 'https', 'upstream', 'provider', 'gateway', 'service', 'server', 'client',
+  'openai', 'deepseek', 'anthropic', 'completions', 'completion', 'chat',
+  'failed', 'fail', 'failure', 'error', 'errors', 'exception', 'invalid', 'bad', 'unknown',
+  'status', 'code', 'occurred', 'returned', 'responded', 'got', 'received',
+])
+const isGenericStatusPrefix = (before) => {
+  const words = before.trim().replace(/[\s:;,.!-]+$/, '').split(/[\s:;,.!-]+/).filter(Boolean)
+  return words.every(word => GENERIC_STATUS_WORDS.has(word.toLowerCase()))
+}
+
+// What a gateway says around the provider's JSON object is part of the refusal too: it may
+// name the part of the request the object is silent about.
+const outsideEmbeddedJson = (text) => {
+  let out = ''
+  let from = 0
+  while (from < text.length) {
+    const start = text.indexOf('{', from)
+    if (start < 0) return out + text.slice(from)
+    out += text.slice(from, start)
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let end = -1
+    for (let at = start; at < text.length; at += 1) {
+      const ch = text[at]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === '{') depth += 1
+      else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) {
+          end = at
+          break
+        }
+      }
+    }
+    if (end < 0) return out + text.slice(start)
+    from = end + 1
+  }
+  return out
+}
+
+// Every value a refusal can name a part of the request with. `deep` records that the walk
+// stopped at the depth limit, so a named part below it cannot be ruled out either way.
+const detailValues = (value, out, depth = 0) => {
+  if (value === null || value === undefined) return out
+  if (depth > 4) {
+    out.deep = true
+    return out
+  }
+  if (typeof value === 'string') out.values.push(value.trim())
+  // A code or a flag names something as surely as a sentence does.
+  else if (typeof value === 'number' || typeof value === 'boolean') out.values.push(String(value))
+  else if (Array.isArray(value)) for (const item of value) detailValues(item, out, depth + 1)
+  else if (typeof value === 'object') for (const item of Object.values(value)) detailValues(item, out, depth + 1)
+  return out
+}
+
+// True only when the refusal carries no detail at all. A named parameter, tool, or piece of
+// content is a real bad request that a fresh part hits again, so it keeps its own error.
+export function isDetailLessRequestError(error, message = typeof error?.message === 'string' ? error.message : '') {
+  const text = String(message ?? '').trim()
+  const { bodyStart, before } = statusFromHead(text)
+  // A status head in the middle of the message hides the body only when what comes before it
+  // is a generic wrapper. Wording that names a parameter or a field is a detail the status
+  // head must not hide: such a refusal is not detail-less.
+  if (!isGenericStatusPrefix(before)) return false
+  const body = text.slice(bodyStart)
+  // An adapter may keep the provider's JSON as a structured field instead of in the message,
+  // and it does so even when the message itself says nothing at all.
+  const embedded = parseEmbeddedJsonObject(body)
+  const structured = [error?.error, error?.data?.error].filter(value => value !== null && typeof value === 'object')
+  const bodies = [...(embedded === undefined ? [] : [embedded]), ...structured]
+  const outside = outsideEmbeddedJson(body).trim()
+  if (outside !== '' && !DETAIL_LESS_WORDING.test(outside)) return false
+  // A status named in the head may leave nothing after it. That is detail-less only when no
+  // structured field says otherwise, and an object that would not parse proves nothing.
+  if (bodies.length === 0) return !body.includes('{')
+  const found = { values: [], deep: false }
+  for (const value of bodies) detailValues(value, found, 0)
+  // Wording past the depth limit is not proof that the refusal named nothing.
+  if (found.deep) return false
+  // Nothing to read is not the same as nothing to say: a body of numbers only cannot prove it.
+  if (found.values.length === 0) return false
+  return found.values.every(value => value === '' || DETAIL_LESS_WORDING.test(value))
+}
 
 const UNKNOWN_MODEL_PATTERNS = [
   /(?<![a-z0-9_])model_not_found(?![a-z0-9_])/i,

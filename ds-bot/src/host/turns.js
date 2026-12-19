@@ -14,7 +14,7 @@ import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
-import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isDetailLessRequestError, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
@@ -22,8 +22,11 @@ import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './s
 // (`LOCAL_AGENT_BUSY`, `SERVER`, `RATE_LIMIT`) stay out of this set (#2555).
 export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR'])
 // Automatic loop/runaway pauses: stop visibly so the user can steer or click Continue,
-// without auto-waking queued inbox messages behind them.
-export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+// without auto-waking queued inbox messages behind them. `TURN_PAUSED_UNRECOVERABLE` is
+// the same kind of pause (a part switch the service kept refusing without a reason), so a
+// queued message must not wake the turn behind it and a hidden group member must surface
+// the pause like any other.
+export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'TURN_PAUSED_UNRECOVERABLE'])
 // Host-originated structural recovery failures that require user intervention or retry
 // once bounded automatic retries are exhausted (e.g. a stalled part rollover).
 export const HOST_BLOCKING_CODES = new Set(['PART_SWITCH_FAILED'])
@@ -66,9 +69,15 @@ export function turnFailure(error) {
   const message = authLike || raw === '' ? '' : cleanText(raw).slice(0, 500)
   const requestId = typeof error?.requestId === 'string' && error.requestId !== '' ? error.requestId : requestIdOf(raw)
   const providerRetryAfterMs = providerRetryAfterMsOf(error)
+  // The saved failure keeps only the message, so whether the refusal named a part of the
+  // request is decided here, while its structured body is still in hand (#4016).
+  const detailLessRefusal = code === 'INVALID_REQUEST' || status === 400
+    ? isDetailLessRequestError(error, raw)
+    : undefined
   return {
     code,
     message,
+    ...(detailLessRefusal === undefined ? {} : { detailLessRefusal }),
     ...(status === undefined ? {} : { status }),
     ...(requestId === undefined ? {} : { requestId }),
     ...(providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs }),
@@ -3695,7 +3704,8 @@ export function install(rt) {
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           if (!replayingLostTurn) dropLostUserPrompt(id)
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
+          // The service took the conversation again, so a prefix-shape pause goes with the chain.
+          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true, released: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
