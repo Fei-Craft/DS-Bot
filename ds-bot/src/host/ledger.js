@@ -1148,7 +1148,7 @@ export function install(rt) {
 
   // Non-blocking counterpart to `open(book)`: single-flight per book, racing safely
   // with sync `open()`, `append()`, `prepend()`, `mergeRecords()`, and `drop()`.
-  async function openAsync(book) {
+  async function openAsyncInternal(book, { skipEmpty = false } = {}) {
     if (disposed) return emptyEntry()
     const known = books.get(book)
     const canWrite = writes()
@@ -1158,8 +1158,12 @@ export function install(rt) {
       return known
     }
     const inflight = opening.get(book)
-    if (inflight !== undefined) return inflight
+    if (inflight !== undefined) {
+      if (!skipEmpty) inflight.pinEmpty = true
+      return inflight.job
+    }
     const gen = dropGen.get(book) ?? 0
+    const inflightState = { job: undefined, pinEmpty: !skipEmpty }
     const job = (async () => {
       const currentKnown = books.get(book)
       const writableNow = writes()
@@ -1170,7 +1174,7 @@ export function install(rt) {
       }
       if (isDropInFlight(book)) {
         const fresh = emptyEntry()
-        if (writableNow && books.get(book) === undefined && (dropGen.get(book) ?? 0) === gen) {
+        if (inflightState.pinEmpty && writableNow && books.get(book) === undefined && (dropGen.get(book) ?? 0) === gen) {
           setBook(book, fresh)
         }
         return fresh
@@ -1324,7 +1328,7 @@ export function install(rt) {
           if (canWriteNow && !live.readOnly) return live
           if (!canWriteNow && live.readOnly && writes() === fullWritable) return markReadOnlyFresh(live)
         }
-        return open(book)
+        return inflightState.pinEmpty ? open(book) : emptyEntry()
       }
       const raced = books.get(book)
       if (racedFull(raced) || writing.get(book) !== preFullWriting || writes() !== fullWritable) {
@@ -1434,13 +1438,22 @@ export function install(rt) {
         torn: buf !== undefined && buf.length > 0 && buf[buf.length - 1] !== 0x0a,
       }
       markReadOnlyFresh(entry)
-      setBook(book, entry)
+      // Speculative preload() calls must not pin empty entries for non-existent books
+      // into the LRU cache (which would evict real books and make hasBook() report true).
+      if (inflightState.pinEmpty || entry.size >= 0 || entry.records.length > 0) {
+        setBook(book, entry)
+      }
       return entry
     })().finally(() => {
-      if (opening.get(book) === job) opening.delete(book)
+      if (opening.get(book) === inflightState) opening.delete(book)
     })
-    opening.set(book, job)
+    inflightState.job = job
+    opening.set(book, inflightState)
     return job
+  }
+
+  function openAsync(book) {
+    return openAsyncInternal(book)
   }
 
   async function preload(bookNames) {
@@ -1468,7 +1481,7 @@ export function install(rt) {
     let loadedCount = 0
     await eachLimited(names, LEDGER_CONCURRENCY, async (book) => {
       if (disposed) return
-      const entry = await openAsync(book)
+      const entry = await openAsyncInternal(book, { skipEmpty: true })
       if (entry.size >= 0 || entry.records.length > 0) loadedCount += 1
     })
     return loadedCount
@@ -2439,7 +2452,7 @@ export function install(rt) {
   // What is still on its way to disk lands before the plugin goes.
   rt.ctx?.effect?.(() => () => {
     disposed = true
-    return Promise.allSettled([flush(), ...opening.values()]).finally(() => {
+    return Promise.allSettled([flush(), ...Array.from(opening.values(), state => state.job)]).finally(() => {
       books.clear()
       opening.clear()
       totalBytes = 0

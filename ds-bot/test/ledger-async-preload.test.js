@@ -461,3 +461,29 @@ test('preload/openAsync on a legacy unversioned room imports room.log lines with
   assert.equal(room.seq, 2)
   assert.equal(rt.ledger.records('group-r1').length, 2)
 })
+
+test('preload() does not pin empty non-existent books in cache or flip hasBook() to true', async (t) => {
+  const home = makeTempHome(t, 'dsb-preload-no-empty-pin-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+  const rt = { ctx, home, readOnly: () => undefined, warn: () => {} }
+  installLedger(rt)
+
+  // Seed one real book on disk; leave unused pair books absent.
+  rt.ledger.append('pair-a-b', { id: 'm1', from: 'a', to: 'b', text: 'hello' })
+  await rt.ledger.flush()
+
+  // Fresh host instance to simulate startup preload.
+  const ctx2 = fakeContext()
+  t.after(() => ctx2.dispose?.())
+  const rt2 = { ctx: ctx2, home, readOnly: () => undefined, warn: () => {} }
+  installLedger(rt2)
+
+  const loaded = await rt2.ledger.preload(['pair-a-b', 'pair-c-d', 'events-2099-01'])
+  assert.equal(loaded, 1)
+  assert.equal(rt2.ledger.cachedBooks(), 1)
+  assert.equal(rt2.ledger.hasBook('pair-a-b'), true)
+  assert.equal(rt2.ledger.hasBook('pair-c-d'), false)
+  assert.equal(await rt2.ledger.hasBookAsync('pair-c-d'), false)
+  assert.equal(rt2.ledger.hasBook('events-2099-01'), false)
+})
