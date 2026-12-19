@@ -1322,7 +1322,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   beginSwitchRef.current = beginSwitch
   const panelActions = useMemo(() => {
     const next = { ...actions }
-    for (const name of ['openBrowser', 'browserNewTab', 'browserPick']) {
+    for (const name of ['openBrowser', 'browserNewTab', 'browserPick', 'browserOpenUrl']) {
       if (actions[name]) next[name] = (...args) => { if (viewRef.current !== 'browser') beginSwitchRef.current('browser'); return actions[name](...args) }
     }
     for (const name of ['openSideChat', 'newSideChat']) {
