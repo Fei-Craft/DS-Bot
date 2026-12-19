@@ -19,7 +19,7 @@ import {
   validateMcpConfig,
   validateRegistryUrl,
 } from './catalog.js'
-import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, localPluginDirOf } from './content-hash.js'
+import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -28,8 +28,8 @@ import { normalizeExecutionWithImplied, tryNormalizeExecution } from './tiers.js
 import { defaultRegistryUrl } from './registry-url.js'
 import { defineBotPlugin, defineBrowserProvider, PLUGIN_CATEGORIES } from './sdk.js'
 import { installPluginManagerBridge } from './bridge.js'
+import { createMcpClientLoader } from '../mcp-client-loader.js'
 
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
 
@@ -38,8 +38,14 @@ const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
 const SYSTEM_BUNDLES = new Set([
   'ds-bot',
   '@deepseek-ai/ds-bot',
+  'dsbot-engine',
   '@deepseek-ai/dsh-base',
+  '@deepseek-ai/dsh-desktop-host',
   '@deepseek-ai/dsh-web-app',
+  '@deepseek-ai/dsh-acp-app',
+  '@deepseek-ai/dsh-headless',
+  '@deepseek-ai/dsh-sdk-app',
+  '@deepseek-ai/dsh-sdk-minimal',
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
 ])
 
@@ -229,7 +235,7 @@ export function install(rt) {
   // The probe is deferred to the first stdio MCP config resolution, which awaits it.
   const pluginStore = () => {
     if (!state.plugins || typeof state.plugins !== 'object' || Array.isArray(state.plugins)) {
-      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} }
+      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {}, managedBundles: {} }
     }
     state.plugins.slots ??= {}
     state.plugins.slotPackages ??= {}
@@ -240,6 +246,9 @@ export function install(rt) {
     if (!Array.isArray(state.plugins.sources)) state.plugins.sources = []
     state.plugins.knownPrefixes ??= {}
     state.plugins.consent ??= {}
+    if (!state.plugins.managedBundles || typeof state.plugins.managedBundles !== 'object' || Array.isArray(state.plugins.managedBundles)) {
+      state.plugins.managedBundles = {}
+    }
     return state.plugins
   }
 
@@ -318,7 +327,6 @@ export function install(rt) {
   const inactiveSlotWarned = new Set()
   /** @type {Map<string, any>} */
   let cachedBundles = new Map()
-  let mcpPluginPromise = null
   let stopped = false
   let suspendingSlots = false
   const slotsSuspended = () => suspendingSlots || rt.hasLoaded?.() === false || pluginStore().slotsSuspended === true
@@ -379,21 +387,7 @@ export function install(rt) {
     return cachedBundles
   }
 
-  async function loadMcpPlugin() {
-    if (!mcpPluginPromise) {
-      mcpPluginPromise = (async () => {
-        const loader = ctx.get?.('loader')
-        if (typeof loader?.import !== 'function') throw new Error('This DSH runtime cannot load MCP plugins.')
-        const exports = await loader.import(MCP_CLIENT)
-        return loader.unwrapExports?.(exports) ?? exports?.default ?? exports
-      })().catch((error) => {
-        // Clear cached rejection so a transient load failure can recover on retry.
-        mcpPluginPromise = null
-        throw error
-      })
-    }
-    return mcpPluginPromise
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH runtime cannot load MCP plugins.' })
 
   // The DSH runtime resolves bundle packages installation-first, then in the profile —
   // exactly what `resolveBundleDir` implements. It is reached through the Cordis loader
@@ -1565,7 +1559,7 @@ function oversizedConsentMessage(hashError) {
     if (stopped || isReadOnly() || slotsSuspended()) return
 
     const activateFallback = async (statusInfo) => {
-      if (slotsSuspended()) return
+      if (stopped || isReadOnly() || slotsSuspended()) return
       runtimeStatus.set(mountKey, statusInfo)
       // Any runtime failure, missing/not-loaded plugin (including pre-upgrade disabled
       // `provider:` slots), Engine disable, pending restart, or security block fails closed
@@ -1574,8 +1568,13 @@ function oversizedConsentMessage(hashError) {
       if (allowFallback && chosenFallback && chosenFallback !== targetId && builtinPlugins.has(chosenFallback)) {
         try {
           const fbMount = await mountNativeDescriptor(builtinPlugins.get(chosenFallback), { slotTargetId: chosenFallback })
+          if (fbMount && (stopped || isReadOnly())) {
+            try { await fbMount.dispose?.() } catch { /* ignore */ }
+            return
+          }
           if (fbMount) activeMounts.set(mountKey, fbMount)
         } catch (fbError) {
+          if (stopped || isReadOnly()) return
           rt.warn?.('ds-bot: fallback plugin %s failed: %s', chosenFallback, fbError?.message ?? fbError)
         }
       }
@@ -1618,12 +1617,13 @@ function oversizedConsentMessage(hashError) {
         return
       }
       const gate = await activationSecurityCheck(targetId, { activationKind: 'provider', descriptor: nativeDesc, entry, slot })
+      if (stopped || isReadOnly()) return
       if (gate?.blocked) {
         await activateFallback({ status: gate.blocked.status, desiredId: targetId, error: gate.blocked.error })
         return
       }
       if (backing?.kind === 'disabled') {
-        if (slotsSuspended()) return
+        if (stopped || isReadOnly() || slotsSuspended()) return
         if (!enforcementDisabled.has(backing.pkgName) || typeof pluginManager()?.setBundleEnabled !== 'function') {
           await activateFallback({
             status: 'unavailable',
@@ -1634,11 +1634,13 @@ function oversizedConsentMessage(hashError) {
         }
         let res = null
         try {
-          res = await pluginManager().setBundleEnabled(backing.pkgName, true)
+          res = await runReconcilePmWrite(() => pluginManager().setBundleEnabled(backing.pkgName, true))
         } catch (enableError) {
+          if (stopped || isReadOnly()) return
           await activateFallback({ status: 'error', desiredId: targetId, error: redactError(rt, enableError) })
           return
         }
+        if (stopped || isReadOnly()) return
         if (res?.application === 'failed' || res?.application === 'cancelled') {
           await activateFallback({
             status: 'error',
@@ -1658,10 +1660,15 @@ function oversizedConsentMessage(hashError) {
           return
         }
         await refreshBundles()
+        if (stopped || isReadOnly()) return
       }
       try {
         const mount = await mountNativeDescriptor(nativeDesc, { slotTargetId: targetId })
         if (mount) {
+          if (stopped || isReadOnly()) {
+            try { await mount.dispose?.() } catch { /* ignore */ }
+            return
+          }
           if (gate) {
             mount.securityInputs = gate.inputs
             mount.securityFingerprint = gate.fingerprint ?? null
@@ -1671,6 +1678,7 @@ function oversizedConsentMessage(hashError) {
           runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
         }
       } catch (error) {
+        if (stopped || isReadOnly()) return
         await activateFallback({ status: 'error', desiredId: targetId, error: redactError(rt, error) })
       }
       rt.reapplyToolMasks?.()
@@ -2066,6 +2074,35 @@ function oversizedConsentMessage(hashError) {
     return keys
   }
 
+  function isSharedDshHost() {
+    if (rt.config?.ownWindow === true || process.env.DS_BOT_APP === '1') return false
+    const profile = typeof ctx.get === 'function' ? ctx.get('profileContext') : null
+    const profileName = typeof profile?.name === 'string' ? profile.name.trim() : ''
+    if (profileName && profileName !== 'ds-bot') return true
+    if (cachedBundles.has('@deepseek-ai/dsh-desktop-host')) return true
+    if (Array.isArray(profile?.startedBundles) && profile.startedBundles.includes('@deepseek-ai/dsh-desktop-host')) return true
+    return false
+  }
+
+  // In a shared DSH host (DSH Desktop / DSH Web), DS Bot shares the profile with
+  // DSH's own built-in bundles and user-installed DSH plugins. Consent drift and
+  // directory-verification enforcement on the shared profile applies only to bundles
+  // DS Bot itself owns (native DS Bot providers, catalog/custom/snapshot entries,
+  // slot-bound bundles, or packages installed through DS Bot) — never to foreign
+  // DSH bundles, which DSH itself governs. Explicit kill-list revocations still apply.
+  function isDsBotOwnedBundle(bundle, catalogEntries) {
+    if (!bundle?.name) return false
+    const pkg = bundle.name
+    if (nativeIdsForPackage(pkg).length > 0) return true
+    if (findRetiredSlotBundle(pkg) !== null) return true
+    const store = pluginStore()
+    if (own(store.managedBundles, pkg) === true) return true
+    if (Object.values(store.slots).some(target => target === `dsh:${pkg}` || target === pkg)) return true
+    if (Object.values(store.slotPackages).includes(pkg)) return true
+    if (consentKeysForBundle(pkg, catalogEntries).some(key => key !== `dsh:${pkg}`)) return true
+    return false
+  }
+
   function isManagedBundle(bundle, catalogEntries) {
     return isBundleAvailable(bundle) || (bundle?.availability === 'installation' && (
       enforcementDisabled.has(bundle.name) || pendingRestartPackages.has(bundle.name)
@@ -2172,20 +2209,43 @@ function oversizedConsentMessage(hashError) {
       // slot and replaces differ per entry, and the fingerprint must match what the
       // gate recorded under that key. Hash cost is bounded: keys of one package share
       // one tree and user-installed bundles are few.
-      const evaluations = []
-      for (const { key, spec } of resolvedSpecs) {
-        if (stopped || isReadOnly()) return
-        try {
-          const inputs = await targetSecurityInputs(key, spec, { allowOversized })
-          if (stopped || isReadOnly()) return
-          if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
-          if (inputs.packageName && inputs.packageName !== bundle.name) continue
-          evaluations.push({ key, inputs })
-        } catch { /* an unresolvable target contributes no consent coverage */ }
+      const evaluateResolvedSpecs = async () => {
+        const list = []
+        for (const { key, spec } of resolvedSpecs) {
+          if (stopped || isReadOnly()) return null
+          try {
+            const inputs = await targetSecurityInputs(key, spec, { allowOversized })
+            if (stopped || isReadOnly()) return null
+            if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
+            if (inputs.packageName && inputs.packageName !== bundle.name) continue
+            list.push({ key, inputs })
+          } catch { /* an unresolvable target contributes no consent coverage */ }
+        }
+        return list
       }
-      if (stopped || isReadOnly()) return
+      let evaluations = await evaluateResolvedSpecs()
+      if (!evaluations || stopped || isReadOnly()) return
       if (evaluations.length === 0) continue
-      const unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
+      const foreignSharedBundle = isSharedDshHost() && !isDsBotOwnedBundle(bundle, catalogEntries)
+      let unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
+      // During package-manager directory relayout (pnpm link/move), a non-asar bundle
+      // tree can fail with a transient raw fs error (ENOENT/EBUSY/EACCES/EPERM) for a
+      // moment. Give it one bounded retry before failing closed so relayout does not
+      // trigger a spurious profile disable, while persistent unreadable dirs and symlink
+      // escapes still fail closed.
+      if (!foreignSharedBundle && unverifiableError && isTransientHashReadError(unverifiableError)) {
+        const firstUnverifiable = evaluations.find(e => e.inputs.hashError === unverifiableError)?.inputs ?? null
+        if (firstUnverifiable?.shippedWithApp !== true) {
+          await new Promise(resolve => setTimeout(resolve, 50))
+          if (stopped || isReadOnly()) return
+          const retried = await evaluateResolvedSpecs()
+          if (!retried || stopped || isReadOnly()) return
+          if (retried.length > 0) {
+            evaluations = retried
+            unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
+          }
+        }
+      }
       // The copy that explains an unverifiable bundle must read the SAME signal the
       // slot and consent gates read (`inputs.shippedWithApp`), not re-derive it from
       // the bundle here: a bundle that lives inside `app.asar` is shipped with the app
@@ -2200,7 +2260,9 @@ function oversizedConsentMessage(hashError) {
         key,
         inputs,
         fingerprint: (unverifiableError || oversizedError) ? null : consentFingerprint(inputs),
-        kill: unverifiableError ? null : killHitForInputs(key, inputs),
+        // A kill-list entry that names only the id (or id+version) still matches when
+        // the tree cannot be hashed; removing files must never bypass a revocation.
+        kill: killHitForInputs(key, inputs),
       }))
       const killHit = evaluated.map(e => e.kill).find(Boolean) ?? null
       const states = evaluated.map(({ key, fingerprint: fp }) => ({
@@ -2211,14 +2273,17 @@ function oversizedConsentMessage(hashError) {
       const consented = states.some(s => s.state === 'granted')
       const unverifiable = Boolean(unverifiableError)
       const oversizedUnconsented = Boolean(oversizedError) && !consented
-      const invalid = unverifiable || Boolean(killHit) || oversizedUnconsented || (!consented && states.some(s => s.state === 'required'))
+      const invalid = foreignSharedBundle
+        ? Boolean(killHit)
+        : (unverifiable || Boolean(killHit) || oversizedUnconsented || (!consented && states.some(s => s.state === 'required')))
 
+      if (!invalid) enforcementWarned.delete(bundle.name)
       if (invalid) {
-        const status = unverifiable ? 'unverifiable' : killHit ? 'killed' : 'consent-required'
-        const error = unverifiable
-          ? unverifiableMessage(unverifiableError, { shippedWithApp: unverifiableInputs?.shippedWithApp === true })
-          : killHit
-            ? (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
+        const status = killHit ? 'killed' : unverifiable ? 'unverifiable' : 'consent-required'
+        const error = killHit
+          ? (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
+          : unverifiable
+            ? unverifiableMessage(unverifiableError, { shippedWithApp: unverifiableInputs?.shippedWithApp === true })
             : oversizedUnconsented
               ? oversizedConsentMessage(oversizedError)
               : 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
@@ -2226,7 +2291,10 @@ function oversizedConsentMessage(hashError) {
           if (stopped || isReadOnly()) return
           enforcementDisabled.delete(bundle.name)
           try {
-            const res = await runReconcilePmWrite(() => pm.setBundleEnabled(bundle.name, false))
+            const res = await withHostMutation(
+              () => runReconcilePmWrite(() => pm.setBundleEnabled(bundle.name, false)),
+              { healOnError: false },
+            )
             if (stopped) return
             const current = (await refreshBundles()).get(bundle.name)
             if (stopped) return
@@ -2245,7 +2313,7 @@ function oversizedConsentMessage(hashError) {
                   ? (oversizedUnconsented ? ' Approve it in Settings → Plugins to re-enable.' : ' Approve it again in Settings → Plugins to re-enable.')
                   : ''
                 const restart = res.application === 'restart-required' ? ' Restart the host to apply the disable.' : ''
-                rt.warn?.('ds-bot: disabled plugin bundle %s in the profile: %s%s%s', bundle.name, why, restart, recovery)
+                rt.warn?.('ds-bot: disabled plugin bundle %s in the profile: %s%s%s', bundle.name, why, recovery, restart)
               }
             }
           } catch (error) {
@@ -2274,7 +2342,7 @@ function oversizedConsentMessage(hashError) {
       }
       const bareKey = `dsh:${bundle.name}`
       const bareState = states.find(s => s.key === bareKey)
-      if (bundle.enabled && bareState?.fingerprint && bareState.state === 'baseline' && !states.some(s => s.state === 'granted' || s.state === 'required')) {
+      if (!foreignSharedBundle && bundle.enabled && bareState?.fingerprint && bareState.state === 'baseline' && !states.some(s => s.state === 'granted' || s.state === 'required')) {
         recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline')
       }
       // Auto-re-enable only what enforcement itself disabled this session, once its
@@ -2293,7 +2361,10 @@ function oversizedConsentMessage(hashError) {
         } else {
           if (stopped || isReadOnly()) return
           try {
-            const res = await runReconcilePmWrite(() => pm.setBundleEnabled(bundle.name, true))
+            const res = await withHostMutation(
+              () => runReconcilePmWrite(() => pm.setBundleEnabled(bundle.name, true)),
+              { healOnError: false },
+            )
             if (stopped) return
             if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
               enforcementDisabled.delete(bundle.name)
@@ -3213,12 +3284,12 @@ function oversizedConsentMessage(hashError) {
   let hostMutationDepth = 0
   let hostMutationFailed = false
   let schedulePmChangedReconcile = () => {}
-  async function withHostMutation(fn) {
+  async function withHostMutation(fn, { healOnError = true } = {}) {
     hostMutationDepth += 1
     try {
       return await fn()
     } catch (error) {
-      hostMutationFailed = true
+      if (healOnError) hostMutationFailed = true
       throw error
     } finally {
       hostMutationDepth -= 1
@@ -3486,6 +3557,7 @@ function oversizedConsentMessage(hashError) {
     }
 
     await refreshBundles()
+    if (actualPkg) store.managedBundles[actualPkg] = true
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
     if (snapshotTarget && !customEntry) savePluginSnapshot(store, snapshotTarget)
     if (remappedOldPkg) {
@@ -3709,6 +3781,7 @@ function oversizedConsentMessage(hashError) {
       delete store.offFor[targetId]
       delete store.snapshots[targetId]
       delete store.consent[targetId]
+      if (removedPkg) delete store.managedBundles[removedPkg]
       if (custom) delete store.custom[targetId]
 
       if (removedPkg && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
