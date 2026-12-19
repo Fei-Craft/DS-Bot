@@ -4,7 +4,7 @@
 // background editor. The settings page hands in its own rows and controls.
 import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ACCENT_INKS, INKS } from './inks.js'
+import { ACCENT_INKS, INKS } from '../shared/inks.js'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SearchIcon } from './icons.js'
 import { BotAvatar } from './mark.js'
 import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'

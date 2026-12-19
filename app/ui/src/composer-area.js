@@ -19,7 +19,7 @@ import {
   setDraftPendingSend,
   takeDraft,
 } from '../../../ds-bot/src/client/draft-keep.js'
-import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
