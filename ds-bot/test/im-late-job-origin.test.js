@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -23,7 +23,7 @@ import { adapters } from '../src/host/im/platforms/index.js'
 // fake-adapter harness conventions of im.test.js, whose same-turn cases (#2071) must
 // keep passing unchanged.
 
-const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
+const fakeAdapter = ({ buttons = true, quote = false, fileMaxBytes } = {}) => {
   const sent = []
   const sends = new EventEmitter()
   const edited = []
@@ -34,6 +34,7 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
   const adapter = {
     id: 'fake',
     quote,
+    fileMaxBytes,
     sent,
     edited,
     typed,
@@ -65,6 +66,17 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
           if (next !== undefined) throw next
           return { messageId }
         },
+        ...(fileMaxBytes === undefined ? {} : { sendFile: async (chat, file) => {
+          const messageId = String(++nextMessage)
+          sent.push({ chat, messageId, file })
+          sends.emit('send', sent.at(-1))
+          return { messageId }
+        }, sendImage: async (chat, image) => {
+          const messageId = String(++nextMessage)
+          sent.push({ chat, messageId, image })
+          sends.emit('send', sent.at(-1))
+          return { messageId }
+        } }),
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
@@ -184,6 +196,74 @@ const pairedConn = async (s) => {
 
 const reply = (s, text, sessionId = 'a') =>
   s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+
+test('Telegram sends presented files only to the originating chat and feeds quoted context to the model', { timeout: 10_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-im-presented-'))
+  const home = join(root, 'data')
+  const workspace = join(root, 'workspace')
+  mkdirSync(home)
+  mkdirSync(workspace)
+  const report = join(workspace, 'report#final.raw')
+  const pdf = join(workspace, 'report.pdf')
+  const plot = join(workspace, 'plot.png')
+  const oversized = join(workspace, 'oversized.pdf')
+  const privateFile = join(home, 'private.txt')
+  writeFileSync(report, 'report bytes')
+  writeFileSync(pdf, 'pdf bytes')
+  writeFileSync(plot, 'plot bytes')
+  writeFileSync(oversized, '')
+  truncateSync(oversized, 50 * 1024 * 1024 + 1)
+  writeFileSync(privateFile, 'never share')
+  const seed = TEAM()
+  seed.bots.a.workDir = workspace
+  seed.rooms.r1.workDir = workspace
+  const s = await start({ home, seed, adapter: fakeAdapter({ fileMaxBytes: 50 * 1024 * 1024 }) })
+  t.after(async () => {
+    await s.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const present = (...paths) => s.emitEvent('a', 'deliverables/presented', { files: paths.map(path => ({ path })) })
+  present(report)
+  await dm(s, 'u1', 'make it shorter', { quote: { text: '@fakebot\nOriginal draft' } })
+  assert.match(s.prompts.at(-1).content[0].text, /> @fakebot\n> Original draft\n\nmake it shorter$/)
+  s.imTurn()
+  const afterFiles = s.fake.waitForSend(job => job.text === 'Done')
+  present(report, report, oversized, privateFile, pdf, plot)
+  reply(s, `Done: [Report](<${pdf}>) ![Plot](<${plot}>)`)
+  reply(s, 'Done')
+  await afterFiles
+  assert.deepEqual(s.fake.sent.filter(job => job.file !== undefined).map(({ chat, file }) => [
+    chat.key, file.name, file.data.toString(),
+  ]), [
+    ['dm-u1', 'report#final.raw', 'report bytes'],
+    ['dm-u1', 'report.pdf', 'pdf bytes'],
+    ['dm-u1', 'plot.png', 'plot bytes'],
+  ])
+  assert.ok(s.fake.sent.some(job => job.text === `Done: [Report](<${pdf}>) ![Plot](<${plot}>)`))
+  assert.ok(s.fake.sent.every(job => job.image === undefined))
+  assert.ok(s.fake.sent.some(job => job.chat.key === 'dm-u1' && job.text?.includes(oversized)))
+  assert.ok(s.fake.sent.some(job => job.text === '[File unavailable: private.txt]'))
+  assert.ok(s.fake.sent.every(job => !job.text?.includes(privateFile)))
+
+  await gm(s, 'u1', 'present to the group')
+  s.imTurn('r1')
+  const groupFile = s.fake.waitForSend(job => job.chat.key === 'g1' && job.file !== undefined)
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '', presented: [{ path: report }] })
+  assert.equal((await groupFile).file.data.toString(), 'report bytes')
+
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args)
+  s.emitEvent('r1', 'user/message', { source: { kind: 'user', rpcId: 'im:telegram:unknown' } })
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '', presented: [{ path: pdf }] })
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.chat.key === 'g1' && job.file !== undefined).length, 1)
+  assert.equal(warnings.filter(([format]) => format.startsWith('ds-bot: IM reply withheld:')).length, 1)
+})
+
 const endTurn = (s, turn, sessionId = 'a') => s.emitEvent(sessionId, 'turn/end', { turn, reason: { kind: 'completed' } })
 const jobNotice = (jobId, text) => ({
   source: { kind: 'tool-jobs', form: 'notice', summary: `bash job ${jobId} finished` },

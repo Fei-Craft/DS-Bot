@@ -10,11 +10,12 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
+import { presentedFileName, presentedFiles } from '../../shared/group-replies.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
-import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
+import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
@@ -1647,8 +1648,9 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
-    const imageLinks = extractLocalMarkdownImages(body)
-    const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
+    const presentedOnly = conn.platform === 'telegram'
+    const imageLinks = presentedOnly ? [] : extractLocalMarkdownImages(body)
+    const filesPossible = !presentedOnly && (typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined)
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
     const maybeImages = typeof rt.mobileEndpoint === 'function'
       && (typeof runner?.handle?.sendImage === 'function' || runner?.handle === undefined)
@@ -1691,6 +1693,45 @@ export function install(rt) {
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
+    })
+  }
+  const sendPresented = (origin, files, sessionId, botId) => {
+    const { conn, chatKey, chat, senderId, binding } = origin
+    if (conn.platform !== 'telegram' || files.length === 0) return
+    const runner = runners.get(conn.id)
+    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const unique = [...new Map(files.map(file => [file.path, file])).values()]
+    const room = rt.roomOf(sessionId)
+    afterStage(conn, chatKey, async () => {
+      if (typeof runner?.handle?.sendFile !== 'function') return
+      let remaining = adapters.telegram.fileMaxBytes
+      for (const { path, sessionId: sourceId } of unique.slice(0, MAX_OUTBOUND_FILES)) {
+        if (originStillValid(conn.id, chatKey, runner, senderId, binding) === undefined) return
+        const owner = rt.groupOwners.get(sourceId) ?? rt.pastOwners.get(sourceId)
+        const fileSessionId = room !== undefined && owner?.roomId === room.id && owner.botId === botId ? sourceId : sessionId
+        let job
+        try {
+          const file = await resolveOutboundFile(rt, {
+            sessionId: fileSessionId, path, trustedAuthorId: botId, maxBytes: remaining, presented: true,
+          })
+          if (file.size === 0) throw new Error('Empty file')
+          remaining -= file.size
+          job = { file: { data: file.bytes, mediaType: file.mime, name: file.name } }
+        } catch (error) {
+          const tooLarge = error?.safeFileReason === 'too-large'
+          const label = rt.redactSecrets(tooLarge ? path : presentedFileName(path))
+          job = { text: tooLarge
+            ? `File not sent (Telegram upload size limit). Open it on the host: ${label}`
+            : `[File unavailable: ${label}]` }
+        }
+        const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+        if (liveConn === undefined) return
+        enqueue(liveConn, chatKey, { chat: where, ...job })
+      }
+      if (unique.length > MAX_OUTBOUND_FILES) {
+        const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+        if (liveConn !== undefined) enqueue(liveConn, chatKey, { chat: where, text: `Only the first ${MAX_OUTBOUND_FILES} presented files can be sent at once.` })
+      }
     })
   }
 
@@ -4790,6 +4831,10 @@ export function install(rt) {
       return
     }
     const origin = originOf(session.id)
+    if (event.type === 'deliverables/presented') {
+      if (origin !== undefined) sendPresented(origin, presentedFiles(event.data?.files), session.id, botId)
+      return
+    }
     const liveEntry = rt.live?.get(session.id)
     const liveInfo = liveEntry?.info
     // The audience filter is a QQ-only quota adaptation: bots messaging each
@@ -4870,22 +4915,27 @@ export function install(rt) {
 
   rt.onRoomLine((room, line) => {
     if (line.questionId !== undefined || line.viewId !== undefined) return
-    if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
+    if (line.botId === undefined || line.kind !== undefined) return
+    const files = presentedFiles(line.presented)
+    const hasText = typeof line.text === 'string' && line.text.trim() !== ''
+    if (!hasText && files.length === 0) return
     const roomSessionId = room.sessionId ?? room.id
+    const origin = originOf(roomSessionId)
     let rawImText
     if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
       rawImText = pendingRoomImText.text
       pendingRoomImText = null
     }
-    const origin = originOf(roomSessionId)
     if (origin === undefined) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
+    if (!hasText && origin.conn.platform !== 'telegram') return
     const body = rawImText !== undefined
       ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
       : line.text
-    sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    if (hasText) sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    sendPresented(origin, files, roomSessionId, line.botId)
   })
 
   rt.onApproval((kind, data) => {

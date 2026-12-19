@@ -1349,7 +1349,7 @@ test('im/index.js failedSends evicts oldest images when buffered image bytes exc
       im: {
         connections: {
           c1: {
-            id: 'c1', platform: 'telegram', botId: 'a', enabled: true,
+            id: 'c1', platform: 'feishu', botId: 'a', enabled: true,
             settings: {}, secrets: { token: 'TOK' },
             paired: [{ id: 'u1', name: 'U1', at: 1 }],
             chats: { 'dm-u1': { kind: 'direct', title: 'U1', target: { botId: 'a' }, at: 1 } },
@@ -1381,9 +1381,9 @@ test('im/index.js failedSends evicts oldest images when buffered image bytes exc
     own: (obj, key) => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined),
   }
   const { adapters } = await import('../src/host/im/platforms/index.js')
-  const origTelegram = adapters.telegram
-  adapters.telegram = {
-    id: 'telegram',
+  const origFeishu = adapters.feishu
+  adapters.feishu = {
+    id: 'feishu',
     connect: (_f, _e, h) => {
       adapterHandlers = h
       h.onStatus({ state: 'ready' })
@@ -1398,11 +1398,11 @@ test('im/index.js failedSends evicts oldest images when buffered image bytes exc
       }
     },
   }
-  t.after(() => { adapters.telegram = origTelegram })
+  t.after(() => { adapters.feishu = origFeishu })
 
   installIm(rt)
   await until(() => adapterHandlers !== undefined)
-  assert.ok(adapterHandlers, 'IM telegram adapter must connect before testing failedSends')
+  assert.ok(adapterHandlers, 'IM image adapter must connect before testing failedSends')
 
   await adapterHandlers.onMessage({
     chat: { key: 'dm-u1', kind: 'direct', title: 'U1' },
