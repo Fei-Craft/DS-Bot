@@ -313,6 +313,7 @@ export function isMetadataBrowserHost(hostname) {
     || /^fe[89ab][0-9a-f]:/.test(host)
     || host === 'fd00:ec2::254'
     || host === 'metadata.google.internal'
+    || host === 'metadata.goog'
 }
 
 /**

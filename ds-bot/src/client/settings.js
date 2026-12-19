@@ -24,6 +24,7 @@ import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
+import { readChatLinkOpening, writeChatLinkOpening } from './chat-link-pref.js'
 import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
@@ -169,6 +170,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
   const prefs = roster.prefs ?? {}
   const readOnly = Boolean(roster?.readOnly)
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
+  const desktopBrowser = Boolean(globalThis.dsBotApp?.browser) && roster?.browser !== false
+  const [chatLinkOpening, setChatLinkOpening] = useState(() => readChatLinkOpening())
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
   useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])
@@ -207,7 +210,16 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
-        : dshItem(dsh, 'composer-enter')),
+        : dshItem(dsh, 'composer-enter'),
+      desktopBrowser
+        ? h(SetRow, { label: t('Open chat links in the sidebar browser'), settingId: 'chat-link-opening' },
+          h(Switch, {
+            label: t('Open chat links in the sidebar browser'),
+            on: chatLinkOpening === 'sidebar',
+            disabled: readOnly,
+            onChange: sidebar => setChatLinkOpening(writeChatLinkOpening(sidebar ? 'sidebar' : 'system')),
+          }))
+        : null),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {

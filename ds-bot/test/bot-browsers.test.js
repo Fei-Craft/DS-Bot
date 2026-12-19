@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
+import { blockedAddress, browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -156,6 +156,20 @@ test('a navigation before the guest is ready waits for dom-ready, and the addres
   // Cloud metadata stays shut, typed or reached by a link; LAN pages open.
   assert.equal(await browsers.navigate(tab, '169.254.169.254/latest/meta-data'), false)
   assert.match(browsers.pages.getSnapshot()[tab].error, /metadata/)
+  for (const blocked of [
+    'http://169.254.170.2/v2/credentials',
+    'http://100.100.100.200/latest/meta-data',
+    'http://metadata.google.internal./x',
+    'http://metadata.goog/',
+    'http://[fd00:ec2::254]/x',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://[::ffff:a9fe:a9fe]/',
+    'http://[0:0:0:0:0:ffff:169.254.169.254]/',
+    'http://[::ffff:100.100.100.200]/x',
+  ]) {
+    assert.equal(blockedAddress(blocked), true, `expected metadata refusal: ${blocked}`)
+  }
+  assert.equal(blockedAddress('https://example.com/'), false)
   view.emit('did-start-navigation', { isMainFrame: true, url: 'http://169.254.169.254/' })
   assert.equal(view.stopped, true)
   assert.equal(await browsers.navigate(tab, '192.168.1.8'), true)

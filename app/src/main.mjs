@@ -34,7 +34,7 @@ import {
   resolveLockTiming,
   writeUpdateHandoffMarker,
 } from './single-instance.mjs'
-import { attachContextMenu } from './context-menu.mjs'
+import { attachContextMenu, isSidebarLinkUrl } from './context-menu.mjs'
 import { disk } from './copy-tree.mjs'
 import { configureIdentity } from './legacy.mjs'
 import { hostPort } from './host-port.mjs'
@@ -98,6 +98,7 @@ const IPC = {
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
+  sidebarLinkContext: 'ds-bot:sidebar-link-context', openSidebarLink: 'ds-bot:open-sidebar-link',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
 // A cookie export larger than this is not a cookie export.
@@ -291,6 +292,8 @@ async function applyProxyToAllSessions() {
 // The Host's loopback origin, which the window loads.
 let origin
 let port
+// The Bot whose chat the team window shows, for the native link menu's sidebar entry.
+let sidebarLinkBotId = null
 let hostStop
 let updates
 let updatesStarted = false
@@ -1397,6 +1400,10 @@ function handleIpc() {
     if (!fromWindow(event)) return ''
     return preferredSystemLanguage()
   })
+  ipcMain.on(IPC.sidebarLinkContext, (event, botId) => {
+    if (!fromWindow(event)) return
+    sidebarLinkBotId = sidebarBotIdOf(botId)
+  })
   ipcMain.on(IPC.ready, (event, report) => {
     if (!fromWindow(event)) return
     if (!mainReady) mainReadySince = performance.now()
@@ -2402,6 +2409,7 @@ function safeUrlPath(rawUrl) {
 
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
 function createWindow() {
+  sidebarLinkBotId = null
   const rebuilt = startWindow.revealed
   const savedBounds = savedMainBounds({ refresh: rebuilt })
   const dark = nativeTheme.shouldUseDarkColors
@@ -2456,6 +2464,7 @@ function createWindow() {
   })
   win.on('closed', () => {
     clearPendingMenuActions(win)
+    sidebarLinkBotId = null
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
     if (mainWindow !== win) return
@@ -2547,9 +2556,17 @@ function createWindow() {
     openExternal: url => electronShell.openExternal(url),
     getLang: () => langOf(preferredSystemLanguage() || app.getLocale()),
     isPackaged: app.isPackaged,
+    getOrigin: () => origin,
+    getSidebarBotId: () => (mainWindow === win ? sidebarLinkBotId : null),
+    onOpenSidebarLink: ({ botId, url }) => {
+      if (mainWindow !== win || sidebarLinkBotId !== botId || !isSidebarLinkUrl(url, origin)) return
+      sendToMainFrame(contents, IPC.openSidebarLink, { botId, url })
+    },
   })
+  contents.once('destroyed', () => { if (mainWindow === win) sidebarLinkBotId = null })
   contents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
     if (mainWindow !== win || !(event.isMainFrame ?? isMainFrame) || (event.isSameDocument ?? isInPlace)) return
+    sidebarLinkBotId = null
     if (mainReady) recoveryFailure = undefined
     if (stableRenderer()) triedRendererRecovery = false
     mainNavigation += 1
@@ -2623,6 +2640,7 @@ function createWindow() {
   }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    sidebarLinkBotId = null
     const wasReady = mainReady
     const stable = stableRenderer()
     if (mainReady) recoveryFailure = undefined
@@ -3141,6 +3159,13 @@ function assertWindow(event) {
 
 function fromWindow(event) {
   try { assertWindow(event); return true } catch { return false }
+}
+
+function sidebarBotIdOf(value) {
+  if (typeof value !== 'string') return null
+  const id = value.trim()
+  if (id === '' || id.length > 200 || /[\u0000-\u001f\u007f]/u.test(id)) return null
+  return id
 }
 
 function openOutside(url) {

@@ -1,0 +1,19 @@
+// Device preference for a plain left click on a chat link in the standalone desktop app.
+// Not a STORAGE key: that object is in the eager core chunk, and this preference has no legacy name.
+export const CHAT_LINK_OPENING = 'ds-bot:chat-link-opening'
+
+export function readChatLinkOpening(storage) {
+  try {
+    return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === 'system' ? 'system' : 'sidebar'
+  } catch {
+    return 'sidebar'
+  }
+}
+
+export function writeChatLinkOpening(value, storage) {
+  const next = value === 'system' ? 'system' : 'sidebar'
+  try {
+    (storage ?? globalThis.localStorage)?.setItem?.(CHAT_LINK_OPENING, next)
+  } catch { /* storage unavailable */ }
+  return next
+}

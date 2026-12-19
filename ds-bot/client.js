@@ -1118,6 +1118,7 @@ var init_zh = __esm({
       "Text width": "正文宽度",
       "Show thinking": "显示思考过程",
       "Enter sends message": "回车发送消息",
+      "Open chat links in the sidebar browser": "在侧边栏浏览器中打开聊天链接",
       "Background work": "后台工作",
       "Background commands after (seconds)": "命令转后台（秒）",
       "Bring up related memory": "自动带上相关记忆",
@@ -5459,6 +5460,7 @@ var init_ja = __esm({
       "Text width": "本文の幅",
       "Show thinking": "思考プロセスを表示",
       "Enter sends message": "Enter キーでメッセージを送信",
+      "Open chat links in the sidebar browser": "チャットのリンクをサイドバーブラウザで開く",
       "Bring up related memory": "関連するメモリを自動的に参照",
       "Group memory size": "グループメモリの容量",
       "Bot memory size": "Bot メモリの容量",
@@ -10126,6 +10128,7 @@ var init_ko = __esm({
       "Text width": "본문 너비",
       "Show thinking": "사고 과정 표시",
       "Enter sends message": "Enter 키로 메시지 전송",
+      "Open chat links in the sidebar browser": "채팅 링크를 사이드바 브라우저에서 열기",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
       "Group memory size": "그룹 메모리 용량",
       "Bot memory size": "Bot 메모리 용량",
@@ -14819,6 +14822,7 @@ var init_es = __esm({
       "Text width": "Ancho de texto",
       "Show thinking": "Mostrar razonamiento",
       "Enter sends message": "Enter envía el mensaje",
+      "Open chat links in the sidebar browser": "Abrir los enlaces del chat en el navegador lateral",
       "Bring up related memory": "Traer memoria relacionada",
       "Group memory size": "Tamaño de memoria del grupo",
       "Bot memory size": "Tamaño de memoria del Bot",
@@ -19493,6 +19497,7 @@ var init_fr = __esm({
       "Text width": "Largeur du texte",
       "Show thinking": "Afficher la réflexion",
       "Enter sends message": "Entrée envoie le message",
+      "Open chat links in the sidebar browser": "Ouvrir les liens du chat dans le navigateur latéral",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
       "Group memory size": "Capacité de mémoire du groupe",
       "Bot memory size": "Capacité de mémoire du Bot",
@@ -24160,6 +24165,7 @@ var init_de = __esm({
       "Text width": "Textbreite",
       "Show thinking": "Denkprozess anzeigen",
       "Enter sends message": "Enter sendet Nachricht",
+      "Open chat links in the sidebar browser": "Chat-Links im Seitenleisten-Browser öffnen",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
       "Group memory size": "Kapazität des Gruppengedächtnisses",
       "Bot memory size": "Kapazität des Bot-Gedächtnisses",
@@ -39518,9 +39524,14 @@ function createAppViewProxy(bridge3, botId, tabId) {
     }
   };
 }
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
+var METADATA_HOST = /^(?:169\.254\.\d+\.\d+|a9fe:[0-9a-f]{1,4}|100\.100\.100\.200|6464:64c8|fd00:ec2::254|metadata\.google\.internal|metadata\.goog)$/;
+function isMetadataHost(hostname) {
+  if (typeof hostname !== "string") return false;
+  const host = hostname.replace(/^\[|\]$/g, "").replace(/\.$/g, "").toLowerCase();
+  return METADATA_HOST.test(host.replace(/^::(?:ffff:)?/, ""));
+}
+var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
 function browserAddress(input) {
   const text = String(input ?? "").trim();
   if (text === "") return null;
@@ -81072,7 +81083,6 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const labels2 = mdLabels();
   const linked = (0, import_react65.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
   const openFile = (0, import_react65.useMemo)(() => typeof actions?.openFile === "function" ? (target) => actions.openFile(typeof target === "string" ? { path: target, sessionId, ...selfId ? { botId: selfId } : {} } : { ...target, sessionId: target?.sessionId ?? sessionId, ...selfId && !target?.botId ? { botId: selfId } : {} }) : void 0, [actions, sessionId, selfId]);
-  const openPreviewUrl = (0, import_react65.useMemo)(() => typeof actions?.browserOpenUrl === "function" && selfId ? (url) => actions.browserOpenUrl(selfId, url) : void 0, [actions, selfId]);
   const revealFolder = (0, import_react65.useMemo)(() => typeof actions?.revealFolder === "function" ? (target) => actions.revealFolder(typeof target === "string" ? { path: target, sessionId } : { ...target, sessionId: target?.sessionId ?? sessionId }) : void 0, [actions, sessionId]);
   const mediaSessionId = imageSessionId ?? sessionId;
   const body = (0, import_react65.useMemo)(
@@ -81085,10 +81095,9 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       ...mediaSessionId ? { sessionId: mediaSessionId } : {},
       ...selfId ? { botId: selfId } : {},
       ...openFile ? { onOpenFile: openFile } : {},
-      ...revealFolder ? { onRevealFolder: revealFolder } : {},
-      ...openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}
+      ...revealFolder ? { onRevealFolder: revealFolder } : {}
     }),
-    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
+    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder]
   );
   const row = (0, import_react65.useRef)(null);
   const [toolsOpen, setToolsOpen] = (0, import_react65.useState)(false);
@@ -87006,6 +87015,24 @@ function settingsPreferences(ctx) {
       };
     }
   };
+}
+
+// src/client/chat-link-pref.js
+var CHAT_LINK_OPENING = "ds-bot:chat-link-opening";
+function readChatLinkOpening(storage) {
+  try {
+    return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
+  } catch {
+    return "sidebar";
+  }
+}
+function writeChatLinkOpening(value, storage) {
+  const next = value === "system" ? "system" : "sidebar";
+  try {
+    (storage ?? globalThis.localStorage)?.setItem?.(CHAT_LINK_OPENING, next);
+  } catch {
+  }
+  return next;
 }
 
 // src/client/shortcuts-model.js
@@ -103882,6 +103909,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "chat-link-opening", label: "Open chat links in the sidebar browser", group: "General", section: "Basics", page: "general", icon: "general", settingId: "chat-link-opening", requiresDesktopBrowser: true, keywords: "link links opening sidebar browser chat external system open 链接 侧边栏 浏览器 聊天 打开方式 系统浏览器 外部浏览器" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -104251,7 +104279,8 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+  const hasDesktopBrowser = Boolean(globalThis.dsBotApp?.browser) && roster?.browser !== false;
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresDesktopBrowser || hasDesktopBrowser) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
     return {
@@ -106170,6 +106199,8 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
   const prefs = roster.prefs ?? {};
   const readOnly = Boolean(roster?.readOnly);
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
+  const desktopBrowser = Boolean(globalThis.dsBotApp?.browser) && roster?.browser !== false;
+  const [chatLinkOpening, setChatLinkOpening] = (0, import_react106.useState)(() => readChatLinkOpening());
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react106.useState)(() => Boolean(openAdvanced));
   (0, import_react106.useEffect)(() => {
@@ -106238,7 +106269,17 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      desktopBrowser ? (0, import_react106.createElement)(
+        SettingRow,
+        { label: t("Open chat links in the sidebar browser"), settingId: "chat-link-opening" },
+        (0, import_react106.createElement)(Switch, {
+          label: t("Open chat links in the sidebar browser"),
+          on: chatLinkOpening === "sidebar",
+          disabled: readOnly,
+          onChange: (sidebar) => setChatLinkOpening(writeChatLinkOpening(sidebar ? "sidebar" : "system"))
+        })
+      ) : null
     ),
     (0, import_react106.createElement)(
       SettingSection,

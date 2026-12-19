@@ -16,6 +16,10 @@ import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from '.
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
+import { sidebarLinksReady } from './sidebar-link-ui.js'
+
+let sidebarLinks = null
+sidebarLinksReady.then(mod => { sidebarLinks = mod }).catch(() => {})
 
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
@@ -735,6 +739,7 @@ export const Transcript = memo(function Transcript({
   onSubagentCatalogChange,
   actions,
   hooks,
+  snapshots,
   feed,
   registry,
 }) {
@@ -1131,7 +1136,10 @@ export const Transcript = memo(function Transcript({
   }
 
   const onFlowPointerDownCapture = (event) => noteFlowInteraction(event.target, false)
-  const onFlowClickCapture = (event) => noteFlowInteraction(event.target, true)
+  const onFlowClickCapture = (event) => {
+    noteFlowInteraction(event.target, true)
+    sidebarLinks?.onChatLinkClick(event, { snapshots, sessionId, actions })
+  }
   const onFlowKeyDownCapture = (event) => {
     if (event.key === 'Enter' || event.key === ' ') noteFlowInteraction(event.target, true)
   }
