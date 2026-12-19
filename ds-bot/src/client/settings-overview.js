@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
-import { ChevronRightIcon, CompassIcon, PlusIcon, SearchIcon } from './icons.js'
+import { ChevronRightIcon, CompassIcon, PlusIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { KeyEditor, UsedBy, translated, usersOf } from './providers-page.js'
 import { modelLine } from './bot-models-page.js'
@@ -138,8 +138,8 @@ function Chip({ tone, children }) {
   return h('span', { className: 'bt-ov-chip', 'data-tone': tone || undefined }, tone === 'ok' ? h('span', { className: 'bt-ov-chip-dot', 'aria-hidden': true }) : null, children)
 }
 
-function Tile({ icon: Icon, title, onOpen, value, unit, children, extra = null }) {
-  return h('button', { type: 'button', className: 'bt-ov-tile', onClick: onOpen },
+function Tile({ icon: Icon, title, onOpen, value, unit, children, extra = null, wide = false }) {
+  return h('button', { type: 'button', className: 'bt-ov-tile', 'data-wide': wide ? '' : undefined, onClick: onOpen },
     h('span', { className: 'bt-ov-tile-head' }, h(Icon), h('span', { className: 'bt-ov-tile-title' }, title), h(ChevronRightIcon)),
     h('span', { className: 'bt-ov-tile-body' },
       h('span', { className: 'bt-ov-value' }, value, unit ? h('span', { className: 'bt-ov-unit' }, unit) : null),
@@ -166,7 +166,8 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const im = roster.im?.connections ?? []
   const phone = roster.phone ?? {}
   const phoneOnline = Boolean(phone.on && phone.status === 'online' && (phone.phones ?? []).some(entry => entry.connected))
-  const connected = mail.length + apps.length + im.length + (phoneOnline ? 1 : 0)
+  const connected = im.length + (phoneOnline ? 1 : 0)
+  const plugins = roster.plugins?.installedCount ?? 0
 
   const capabilities = roster.capabilities ?? []
   const secrets = roster.secrets ?? []
@@ -183,25 +184,17 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
       providers.slice(0, 3).map(name => h(Chip, { key: name }, name)),
       keyless.map(name => h(Chip, { key: `k:${name}`, tone: 'warn' }, name)),
       local > 0 ? h(Chip, null, t('Local {count}', { count: local })) : null),
-    h(Tile, { icon: icons.connectors, title: t('Connect'), onOpen: () => navigate('connectors'), value: connected, unit: t('connected') },
-      phone.on ? h(Chip, { tone: phoneOnline ? 'ok' : null }, t('Phone')) : null,
-      uniq(im.map(conn => t(platformOf(conn.platform).name))).slice(0, 2).map(name => h(Chip, { key: `im:${name}` }, name)),
+    h(Tile, { icon: icons.plugins, title: t('Extensions'), onOpen: () => navigate('plugins'), value: plugins + apps.length + mail.length, unit: t('in use') },
+      plugins > 0 ? h(Chip, { tone: roster.plugins?.pendingRestart ? 'warn' : null }, t('Plugins')) : null,
       apps.slice(0, 2).map(app => h(Chip, { key: app.id }, app.name)),
       mail.length > 0 ? h(Chip, null, t('Mailbox')) : null),
+    h(Tile, { icon: icons.connectors, title: t('Connect'), onOpen: () => navigate('im'), value: connected, unit: t('connected') },
+      phone.on ? h(Chip, { tone: phoneOnline ? 'ok' : null }, t('Phone')) : null,
+      uniq(im.map(conn => t(platformOf(conn.platform).name))).slice(0, 2).map(name => h(Chip, { key: `im:${name}` }, name))),
     h(Tile, { icon: icons.capabilities, title: t('Tools'), onOpen: () => navigate('computer'), value: capabilities.length, unit: t('capabilities') },
       roster.browser ? h(Chip, null, t('Browser')) : null,
       roster.computer?.enabled ? h(Chip, null, t('Computer use')) : null,
-      (roster.plugins?.installedCount ?? 0) > 0
-        ? h(Chip, { tone: roster.plugins?.pendingRestart ? 'warn' : null }, t('Plugins'))
-        : null,
       secrets.length > 0 ? h(Chip, null, t('Secrets {count}', { count: secrets.length })) : null),
-    h(Tile, {
-      icon: icons.usage, title: t('Last 7 days'), onOpen: () => navigate('usage'),
-      value: week ? compact(week.total) : '–', unit: t('tokens'),
-      extra: week ? h('span', { className: 'bt-ov-bars', 'aria-hidden': true }, week.days.map((day, at) => h('span', {
-        key: at, className: 'bt-ov-bar', 'data-today': at === week.days.length - 1 || undefined, style: { height: `${Math.max(8, Math.round((day / peak) * 100))}%` },
-      }))) : null,
-    }, week ? t('Today {count}', { count: compact(week.days.at(-1) ?? 0) }) : null),
     h(Tile, { icon: icons.schedules, title: t('Scheduled tasks'), onOpen: () => navigate('schedules'), value: tasks.length, unit: t('active') },
       soonest ? h('span', { className: 'bt-ov-meta' }, nextText(soonest)) : null),
     h(Tile, {
@@ -210,7 +203,14 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
       extra: h('span', { className: 'bt-ov-swatch', 'aria-hidden': true },
         h('span', { style: { background: theme.light.bg } }, h('i', { style: { background: theme.light.accent } })),
         h('span', { style: { background: theme.dark.bg } }, h('i', { style: { background: theme.dark.accent } }))),
-    }, h('span', { className: 'bt-ov-meta' }, [layoutOf(prefs) === 'flat' ? t('Flat') : t('Bubble'), effectsOf(prefs) === 'full' ? null : effectsOf(prefs) === 'reduced' ? t('Reduced') : t('None')].filter(Boolean).join(' · '))))
+    }, h('span', { className: 'bt-ov-meta' }, [layoutOf(prefs) === 'flat' ? t('Flat') : t('Bubble'), effectsOf(prefs) === 'full' ? null : effectsOf(prefs) === 'reduced' ? t('Reduced') : t('None')].filter(Boolean).join(' · '))),
+    h(Tile, {
+      wide: true, icon: icons.usage, title: t('Last 7 days'), onOpen: () => navigate('usage'),
+      value: week ? compact(week.total) : '–', unit: t('tokens'),
+      extra: week ? h('span', { className: 'bt-ov-bars', 'aria-hidden': true }, week.days.map((day, at) => h('span', {
+        key: at, className: 'bt-ov-bar', 'data-today': at === week.days.length - 1 || undefined, style: { height: `${Math.max(8, Math.round((day / peak) * 100))}%` },
+      }))) : null,
+    }, week ? t('Today {count}', { count: compact(week.days.at(-1) ?? 0) }) : null))
 }
 
 // Phone width: the page list, as rows under the team.
@@ -235,7 +235,7 @@ function TourBanner({ onStart, onDismiss }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-ov-tour-dismiss', onClick: onDismiss }, t('Dismiss'))))
 }
 
-export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onSearch, onStartTour }) {
+export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onStartTour }) {
   const [view, setView, loaded] = useProviders(actions)
   const [showTourBanner, setShowTourBanner] = useState(() => canAutoStartTour())
   const tourBannerVisible = showTourBanner && typeof onStartTour === 'function' && canAutoStartTour()
@@ -249,7 +249,6 @@ export function OverviewPage({ roster, actions, run, icons, hasProviders, needsM
     setShowTourBanner(false)
   }
   return [
-    h('button', { key: 'search', type: 'button', className: 'bt-ov-search', 'data-tour': 'search', onClick: onSearch }, h(SearchIcon), h('span', null, t('Search'))),
     h(Attention, { key: 'attention', roster, actions, run, view, setView, loaded, needsModel, keyMissing, onNavigate }),
     tourBannerVisible ? h(TourBanner, { key: 'tour-banner', onStart: startQuickTour, onDismiss: dismissTourBanner }) : null,
     h(Team, { key: 'team', roster, actions, onNavigate }),
