@@ -2309,7 +2309,7 @@ export function install(rt) {
     }
   }
 
-  async function markPairExchangeDelivered({
+  function markPairExchangeDelivered({
     id,
     from,
     to,
@@ -2323,30 +2323,35 @@ export function install(rt) {
     const book = pairBook(from, to)
     const markKey = `${book}\u0000${id}`
     if (deliveredPairMarks.has(markKey)) return id
-    if (typeof rt.ledger.openAsync === 'function') await rt.ledger.openAsync(book)
-    if (!writes() || deliveredPairMarks.has(markKey)) return id
-    // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
-    // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
-    const existing = typeof rt.ledger.records === 'function' ? rt.ledger.records(book) : undefined
-    if (Array.isArray(existing) && existing.some(rec => rec?.event === 'delivered' && rec?.id === id)) {
+    const applyMark = () => {
+      if (!writes() || deliveredPairMarks.has(markKey)) return id
+      // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
+      // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
+      const existing = typeof rt.ledger.records === 'function' ? rt.ledger.records(book) : undefined
+      if (Array.isArray(existing) && existing.some(rec => rec?.event === 'delivered' && rec?.id === id)) {
+        deliveredPairMarks.add(markKey)
+        if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
+        return id
+      }
       deliveredPairMarks.add(markKey)
       if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
+      rt.ledger.append(book, {
+        event: 'delivered',
+        id,
+        sessionId: sessionId ?? rt.chatOf?.(to),
+        time: Date.now(),
+        ...(typeof work === 'string' && work !== '' ? { work } : {}),
+      })
+      const written = rt.ledger.written?.(book)
+      if (written && typeof written.then === 'function') {
+        return written.then(() => id)
+      }
       return id
     }
-    deliveredPairMarks.add(markKey)
-    if (deliveredPairMarks.size > 4000) deliveredPairMarks.delete(deliveredPairMarks.values().next().value)
-    rt.ledger.append(book, {
-      event: 'delivered',
-      id,
-      sessionId: sessionId ?? rt.chatOf?.(to),
-      time: Date.now(),
-      ...(typeof work === 'string' && work !== '' ? { work } : {}),
-    })
-    const written = rt.ledger.written?.(book)
-    if (written && typeof written.then === 'function') {
-      await written
+    if (typeof rt.ledger.openAsync === 'function' && rt.ledger.isCached?.(book) !== true) {
+      return Promise.resolve(rt.ledger.openAsync(book)).then(() => applyMark())
     }
-    return id
+    return applyMark()
   }
 
   // Subagent sub-work lifecycle helpers backed by `coordDb` (`meta.child`).

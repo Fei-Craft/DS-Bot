@@ -1257,8 +1257,9 @@ export function install(rt) {
           // Any part id of the group's own Session means the group itself.
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
           const targetRoomId = room?.id ?? body.roomId
-          if (typeof targetRoomId === 'string' && targetRoomId !== '' && typeof rt.ledger?.openAsync === 'function') {
-            await rt.ledger.openAsync(`group-${targetRoomId}`)
+          const hasProgress = room !== undefined && [...rt.roomProgress.values()].some(entry => entry.roomId === room.id)
+          if (hasProgress && typeof rt.ledger?.openAsync === 'function') {
+            await rt.ledger.openAsync(`group-${room.id}`)
           }
           return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === targetRoomId).map(([callId, entry]) => ({ callId, replies: rt.groupRows(entry.roomId, entry.from, undefined, entry.anchor), speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id) })))
         }

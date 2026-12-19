@@ -1479,11 +1479,19 @@ export function install(rt) {
     }
     if (disposed || names.length === 0) return 0
     let loadedCount = 0
-    await eachLimited(names, LEDGER_CONCURRENCY, async (book) => {
+    // Load coldest-first so if byte-limit eviction occurs during preload, higher-priority
+    // books survive; then touch in reverse priority order so `names[0]` is most-recently-used.
+    await eachLimited([...names].reverse(), LEDGER_CONCURRENCY, async (book) => {
       if (disposed) return
       const entry = await openAsyncInternal(book, { skipEmpty: true })
       if (entry.size >= 0 || entry.records.length > 0) loadedCount += 1
     })
+    if (!disposed) {
+      for (let i = names.length - 1; i >= 0; i -= 1) {
+        const entry = books.get(names[i])
+        if (entry !== undefined) touch(names[i], entry)
+      }
+    }
     return loadedCount
   }
 
@@ -2324,6 +2332,11 @@ export function install(rt) {
     preload,
     hasBook: book => books.has(book) || statOfLive(book) !== undefined,
     hasBookAsync,
+    isCached: (book) => {
+      const known = books.get(book)
+      if (known === undefined) return false
+      return writes() ? !known.readOnly : isReadOnlyFresh(known)
+    },
     append,
     prepend,
     mergeRecords,
