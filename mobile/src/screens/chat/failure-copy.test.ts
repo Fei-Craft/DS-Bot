@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { blockedFailureMessage, currentChatFailure, failureCardActions, failureText, offersModelFix } from './failure-copy.ts'
+import { blockedActions, blockedFailureMessage, currentChatFailure, failureCardActions, failureText, offersModelFix } from './failure-copy.ts'
 import { roundEventText } from './settled.ts'
 import { cardFailureReasonText, failureReasonText, setLang } from '../../ui/i18n.ts'
 
@@ -198,5 +198,38 @@ test('the phone card reads a cut JSON message and a removed profile like the des
     failureReasonText('Claude Code stopped reading input: write EPIPE: {"type":"error","error":{"message":"Overloaded"}}', 'LOCAL_AGENT_EXIT'),
     'Claude Code 停止读取输入：Overloaded',
   )
+  setLang('system')
+})
+
+test('blockedActions enables key, topUp, and newPart appropriately', () => {
+  setLang('en')
+  assert.deepEqual(blockedActions({ code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity' }, 'local-antigravity'), {
+    key: false,
+    topUp: false,
+    newPart: false,
+    keyLabel: 'Enter the key again',
+  })
+  assert.deepEqual(blockedActions({ code: 'MISSING_CREDENTIAL', provider: 'openai' }, 'openai'), {
+    key: true,
+    topUp: false,
+    newPart: false,
+    keyLabel: 'Enter API key',
+  })
+  assert.deepEqual(blockedActions({ code: 'QUOTA', provider: 'deepseek-official' }, 'deepseek-official'), {
+    key: false,
+    topUp: true,
+    newPart: false,
+    keyLabel: 'Enter the key again',
+  })
+  assert.deepEqual(blockedActions({ code: 'CONTEXT_WINDOW_EXCEEDED', provider: 'deepseek-official' }, 'deepseek-official'), {
+    key: false,
+    topUp: false,
+    newPart: true,
+    keyLabel: 'Enter the key again',
+  })
+  assert.equal(failureText('LOCAL_AGENT_QUOTA', '总助理', 'Antigravity'), 'The local agent is out of quota.')
+  assert.equal(failureText('LOCAL_AGENT_SIGNIN', '总助理', 'Antigravity'), 'The local agent needs a sign-in before it can run.')
+  assert.equal(failureText('CONTEXT_WINDOW_EXCEEDED', '总助理', 'DeepSeek'), 'This conversation no longer fits in the context window. Start a new part to continue.')
+  assert.equal(failureText('RATE_LIMIT', '总助理', 'OpenAI', 429), 'Too many requests (429). Wait a moment, then try again.')
   setLang('system')
 })

@@ -37,6 +37,7 @@ export interface Bot {
   avatar?: { shape?: string; image?: string; imageRef?: string }
   model?: string
   appliedModel?: string
+  engine?: string
   capabilities?: string[]
   browser?: boolean
   effort?: string
@@ -171,12 +172,13 @@ export interface TeamState {
   revision: number
   unchanged?: boolean
   liveKey?: string
+  modelsKey?: string
   bots: Bot[]
   rooms?: Room[]
   agents?: Agent[]
   mainBotId?: string | null
   mainBotIds?: string[]
-  models?: { ref: string; name: string; provider?: string; providerName?: string }[]
+  models?: { ref: string; id?: string; name: string; provider?: string; providerName?: string; needsKey?: boolean; reasoning?: { efforts?: { id: string; name: string }[]; defaultEffort?: string } }[]
   defaultModel?: string
   permissions?: { options?: { value: string; name: string }[]; defaultPreset?: string } | null
   readOnly?: string | null

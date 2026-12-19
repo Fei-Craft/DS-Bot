@@ -93,6 +93,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'repo-analysis-person',
   'repo-analysis-search',
   'repo-analysis-tech',
+  // Plans changes to this window's own settings, computer-only ones among them.
+  'settings-intent',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
   // Dry-runs an arbitrary unsaved draft check script; stays on this computer.
