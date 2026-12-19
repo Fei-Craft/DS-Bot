@@ -15,7 +15,8 @@ const { JSDOM } = harnessReq('jsdom')
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      export { SettingsDialog, settingsOwnsKeyboard } from './src/client/settings.js'
+      export { SettingsDialog } from './src/client/settings-home.js'
+      export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
@@ -90,7 +91,7 @@ test('covered surfaces release only their own inert lock on close', async () => 
   }
 })
 
-test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a foreground modal dialog', async () => {
+test('⌘K goes to the Settings input, ignores repeat holds and never steals focus from a foreground modal dialog', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
   const prev = {
     window: globalThis.window,
@@ -189,27 +190,33 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
   }
 
   try {
-    // 1. SettingsDialog alone: ⌘K opens SettingsPalette and focuses its search input.
+    // 1. Settings alone: ⌘K goes to the input from anywhere in the window.
     renderTree(false)
     const settingsEl = dom.window.document.querySelector('.bt-settings')
-    assert.ok(settingsEl, 'SettingsDialog must be mounted')
+    assert.ok(settingsEl, 'the settings pages must be mounted')
     assert.equal(settingsOwnsKeyboard(settingsEl, dom.window.document), true)
-
+    const input = dom.window.document.querySelector('.bt-intent-input')
+    const elsewhere = dom.window.document.querySelector('.bt-settings-item')
+    act(() => { elsewhere.focus() })
+    assert.notEqual(dom.window.document.activeElement, input)
     pressCmdK()
-    const input = dom.window.document.querySelector('.bt-set-search-input')
-    assert.ok(input, '⌘K opens SettingsPalette when Settings owns the top modal layer')
+    assert.equal(dom.window.document.activeElement, input, '⌘K goes to the input when Settings owns the top modal layer')
+
+    // 2. Holding ⌘K (repeat: true) and pressing it again leave the keyboard there.
+    pressCmdK({ repeat: true })
+    pressCmdK()
     assert.equal(dom.window.document.activeElement, input)
 
-    // 2. Holding ⌘K (repeat: true) must NOT flicker or close SettingsPalette.
-    pressCmdK({ repeat: true })
-    assert.ok(dom.window.document.querySelector('.bt-set-search-input'), 'repeat ⌘K must not toggle search closed')
-
-    // 3. Releasing and pressing ⌘K closes SettingsPalette.
-    pressCmdK()
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null)
+    // 3. Without the modifier, with the other platform's, or with one more key held, it is a
+    //    key like any other.
+    act(() => { elsewhere.focus() })
+    for (const extra of [{ metaKey: false }, { metaKey: false, ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      assert.equal(pressCmdK(extra).defaultPrevented, false)
+      assert.notEqual(dom.window.document.activeElement, input)
+    }
 
     // 4. Mount a foreground modal (ShortcutsDialog) on top of Settings:
-    //    ⌘K must NOT open SettingsPalette or steal focus from the foreground modal.
+    //    ⌘K must NOT steal focus from the foreground modal.
     renderTree(true)
     const closeBtn = dom.window.document.querySelector('.dsb-shortcuts-close')
     assert.ok(closeBtn)
@@ -218,12 +225,10 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
 
     const blocked = pressCmdK()
     assert.equal(blocked.defaultPrevented, false, 'SettingsDialog must not swallow ⌘K when covered by a foreground modal')
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null, 'SettingsPalette must stay closed under ShortcutsDialog')
     assert.equal(dom.window.document.activeElement, closeBtn, 'focus must stay on foreground ShortcutsDialog')
 
     // 5. Repeat ⌘K while covered also stays a no-op.
     pressCmdK({ repeat: true })
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null)
     assert.equal(dom.window.document.activeElement, closeBtn)
 
     // 6. A fading-out modal (data-leaving) does NOT block SettingsDialog once dismissed.
@@ -237,7 +242,7 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
     renderTree(false)
     assert.equal(settingsOwnsKeyboard(settingsEl, dom.window.document), true, 'fading-out modal must not block Settings')
     pressCmdK()
-    assert.ok(dom.window.document.querySelector('.bt-set-search-input'), '⌘K works again after foreground modal closes')
+    assert.equal(dom.window.document.activeElement, input, '⌘K works again after foreground modal closes')
     leavingLayer.remove()
 
     // 7. An open alertdialog (e.g. sign-out confirmation) also blocks Settings ⌘K.
@@ -388,8 +393,10 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // First open without TOUR_SEEN_KEY starts SettingsTour automatically.
+    // Going on to the pages for the first time starts SettingsTour; the input alone does not.
     renderTour(false)
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null)
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'SettingsTour auto-starts on first open')
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour marks non-settings body siblings inert')
@@ -511,8 +518,9 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open Settings -> SettingsTour auto-starts at step 1 and marks background inert.
+    // 1. Open the settings pages -> SettingsTour auto-starts at step 1 and marks background inert.
     renderAll()
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     const initialStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(initialStep && initialStep.startsWith('1 /'), `tour starts at step 1 (got ${initialStep})`)

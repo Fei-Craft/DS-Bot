@@ -2936,3 +2936,78 @@ test('PluginsSettingsPage onlyWindowPlugins mode skips RPCs, hides when empty, r
   assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0].props['aria-expanded'], true)
   assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0].props['aria-expanded'], true)
 })
+
+test('Engine PluginsSettingsPage keeps switch enabled to turn off an already-enabled unsupported-platform bundle (e.g. synced CUA) while blocking enabling a disabled one', async () => {
+  const toggled = []
+  let cuaEnabled = true
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') return { available: true, writable: true, namespaces: [] }
+    if (endpoint === 'engine-plugins-toggle-bundle') {
+      toggled.push(payload)
+      if (payload.name === '@deepseek-ai/dsh-cua-bundle') cuaEnabled = payload.enabled
+      return { changed: true, application: 'applied' }
+    }
+    if (endpoint === 'engine-plugins-list') {
+      return {
+        available: true,
+        bundles: [
+          {
+            name: '@deepseek-ai/dsh-cua-bundle',
+            official: true,
+            availability: 'installation',
+            installed: false,
+            optional: true,
+            enabled: cuaEnabled,
+            removable: false,
+            error: { code: 'unsupported-platform' },
+            meta: { title: { en: 'Computer use' } },
+          },
+          {
+            name: '@vendor/darwin-off',
+            official: false,
+            availability: 'profile',
+            installed: true,
+            optional: false,
+            enabled: false,
+            removable: true,
+            error: { code: 'unsupported-platform' },
+            meta: { title: { en: 'Darwin Off' } },
+          },
+        ],
+        plugins: [],
+      }
+    }
+    return {}
+  })
+
+  const harness = createHarness(mod.PluginsSettingsPage, { readOnly: false })
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  let tree = harness.render()
+  const moreBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-plug-more-btn')[0]
+  if (moreBtn) {
+    moreBtn.props.onClick()
+    tree = harness.render()
+  }
+
+  const cuaRow = findAll(tree, n => n.props?.['data-plugin-bundle'] === '@deepseek-ai/dsh-cua-bundle')[0]
+  const offRow = findAll(tree, n => n.props?.['data-plugin-bundle'] === '@vendor/darwin-off')[0]
+  assert.ok(cuaRow, 'enabled unsupported CUA bundle renders in Engine plugins')
+  assert.ok(offRow, 'disabled unsupported third-party bundle renders in Engine plugins')
+  assert.match(textOf(cuaRow), /Not supported/)
+  assert.match(textOf(cuaRow), /Not supported on this platform\./)
+  assert.doesNotMatch(textOf(cuaRow), /Failed to load/)
+
+  const cuaSwitch = findAll(cuaRow, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  const offSwitch = findAll(offRow, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  assert.ok(cuaSwitch && offSwitch)
+  assert.equal(cuaSwitch.props.disabled, false, 'already-enabled unsupported bundle must remain switchable off')
+  assert.equal(offSwitch.props.disabled, true, 'disabled unsupported bundle stays non-enableable')
+
+  cuaSwitch.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.deepEqual(
+    toggled.map(item => ({ name: item.name, enabled: item.enabled })),
+    [{ name: '@deepseek-ai/dsh-cua-bundle', enabled: false }],
+  )
+})
