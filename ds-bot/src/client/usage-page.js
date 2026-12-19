@@ -167,7 +167,7 @@ function ownerFace(owner, roster) {
 }
 
 function kindLabel(kind, botFocus) {
-  const labels = { chat: botFocus ? t('Own chat') : t('Conversations'), group: t('Group chats'), compaction: t('Compaction and handoff'), image: t('Image reading'), memory: t('Memory'), 'session-title': t('Titles'), btw: t('Side chat'), side: t('Side chat'), other: t('Other') }
+  const labels = { chat: botFocus ? t('Own chat') : t('Conversations'), group: t('Group chats'), compaction: t('Compaction and handoff'), image: t('Image reading'), memory: t('Memory'), 'session-title': t('Titles'), btw: t('Side chat'), side: t('Side chat'), settings: t('Settings'), other: t('Other') }
   return labels[kind] ?? kind
 }
 
@@ -799,11 +799,11 @@ export function UsagePage({ roster, actions, focusId }) {
   }
   if (view.rows.length === 0) {
     return h('div', { className: 'bt-us', 'data-tour': 'usage-tabs' },
-      h(UsageQuotasCard, { key: 'quotas' }),
       h('div', { className: 'bt-us-empty' },
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
         h('b', null, view.scanning ? t('Reading your chats…') : t('No usage yet.')),
-        h('span', null, t('Token usage shows up here after a model is called.'))))
+        h('span', null, t('Token usage shows up here after a model is called.'))),
+      h(UsageQuotasCard, { key: 'quotas' }))
   }
   const { faces, models, ownerAt, modelAt, face, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest } = shaped
   const pick = next => actions.openSettings('usage', `${next.kind}:${next.key}`)
@@ -883,7 +883,6 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(all.models)
     body = [
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
-        h(UsageQuotasCard, { key: 'quotas' }),
         h(Stats, { key: 'stats', range, total: all.total, previous: all.previous }),
         h(Chart, { key: 'chart', range, columns, series, tipSeries, by, onBy: setBy, onPick: pick }),
         h('div', { key: 'pair', className: 'bt-us-pair' },
@@ -893,7 +892,8 @@ export function UsagePage({ roster, actions, focusId }) {
             bots.length > 0 && rest.length > 0 ? h('div', { className: 'bt-us-split', role: 'separator' }) : null,
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 })),
+        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 }),
+        h(UsageQuotasCard, { key: 'quotas' })),
     ]
   }
 
