@@ -93,6 +93,8 @@ export function derivePaletteTokens(mode, dark, accent = mode.accent) {
     tagBg: rgba(mode.text, dark ? 0.09 : 0.06), tagInk: rgba(mode.text, 0.58),
     // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
     warn: dark ? '#f0b84a' : '#8a5a00',
+    // Text and icons on a --bt-danger fill, computed for contrast in both modes.
+    dangerInk: accentInk(dark ? '#ff6b72' : INKS.red[1]),
   }
 }
 
