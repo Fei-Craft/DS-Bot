@@ -4,7 +4,7 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ClockIcon, CodeIcon, PauseIcon, PlusIcon, RefreshIcon, ResumeIcon, TrashIcon } from './icons.js'
-import { Segmented, reducedMotion } from './motion.js'
+import { SPRING_SHAPE, Segmented, reducedMotion } from './motion.js'
 import { SelectMenu } from './select-menu.js'
 import { dateLocale, hostText, t } from './i18n.js'
 
@@ -639,13 +639,13 @@ export const SCHEDULE_CSS = `
 .bt-task-remove svg{width:14px;height:14px}
 .bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-task-head{display:flex;align-items:center;gap:6px}
-.bt-task-form{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-task-form{animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
 .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px;max-width:58%}
 .bt-sel.bt-task-bot{width:auto;min-width:min(220px,58%);max-width:58%}
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
 .bt-task-when .bt-input{width:auto;height:34px}
 .bt-task-time{min-width:116px}
-.bt-task-count{width:76px!important}
+.bt-task-when .bt-input.bt-task-count,.bt-task-count{width:76px}
 .bt-task-unit{width:auto;height:34px}
 .bt-task-every{font-size:13px;color:var(--bt-ink-2)}
 .bt-task-days{display:flex;gap:6px}
@@ -679,6 +679,6 @@ export const SCHEDULE_CSS = `
    fields wrap and share the row. */
 @media (max-width:640px){
   .bt-task-time{min-width:0;flex:1 1 110px}
-  .bt-task-count{width:auto!important;flex:1 1 72px}
+  .bt-task-when .bt-input.bt-task-count,.bt-task-count{width:auto;flex:1 1 72px}
 }
 `

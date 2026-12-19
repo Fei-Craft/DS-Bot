@@ -912,7 +912,7 @@ test('the installer hands SettingsShell the hold through the seat\'s face', () =
 })
 
 test('settings slot icons take precedence over legacy plugin nav decorators', () => {
-  assert.match(styles.SHELL_CSS, /\.bt-settings-item:has\(>\.bt-settings-icon\)::before\{content:none!important\}/)
+  assert.match(styles.SHELL_CSS, /body \.bt-settings-item:has\(>\.bt-settings-icon\)::before\{content:none\}/)
   assert.match(
     styles.DSH_SHELL_CSS,
     /\.bt-settings-icon>\[data-slot="settings\.section\.icon"\]>svg,\.bt-settings-icon>\[data-slot="settings\.section\.icon"\]>\[data-slot-item\]>svg\{display:block!important\}/,

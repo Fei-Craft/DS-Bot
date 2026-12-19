@@ -366,7 +366,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     // The shell forwards app shortcuts from a focused webview that carries these
     // attributes, as it does for its own Sidebar browser.
     element.dataset.sidebarBrowserFrame = 'webview'
-    Object.assign(element.style, { position: 'fixed', display: 'flex', border: '0', pointerEvents: 'auto', background: '#fff' })
+    Object.assign(element.style, { position: 'fixed', display: 'flex', border: '0', pointerEvents: 'auto', background: 'var(--bt-white)' })
     element.dataset.btBrowser = tabId
     if (!guest.appView) {
       element.setAttribute('name', reservation.lease)

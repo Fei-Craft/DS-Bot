@@ -179,4 +179,4 @@ export function PasteGuard({ sessionId, inputActions, useInput, useUi, actions }
     list)
 }
 
-export const DSH_PASTE_CSS = `[data-composer-card] [data-bt-paste]{display:none!important}`
+export const DSH_PASTE_CSS = `body [data-composer-card] [data-bt-paste][data-bt-paste]{display:none}`
