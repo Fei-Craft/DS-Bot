@@ -54,7 +54,7 @@
 
 ## 还没发出的消息里，「@名字」显示成文件
 
-**在哪里：** 你自己的消息还在等待时：刚按下发送的一瞬间，或者 Bot 正忙、消息在排队的时候。
+**在哪里：** 仅限 DSH Web / DSH Desktop 插件模式（独立桌面应用使用自绘前端，不受此问题影响）。出现在你自己的消息还在等待时：刚按下发送的一瞬间，或者 Bot 正忙、消息在排队的时候。
 
 **会看到什么：** DeepSeek Harness 会把这条消息里的「@」部分画成文件引用，带一个文件图标。下面这些情况还会把名字切错：
 
@@ -103,14 +103,14 @@ Error: configured web provider "auto" is not registered
 
 错误码是 `WEB_PROVIDER_CONFIGURED_MISSING`。
 
-独立桌面应用在下次启动时会恢复基础 bundle 的网页搜索配置（`app/src/search-patch.mjs`）。先重启应用。下面的手动恢复适用于插件宿主，或没有可用基础选择的情况。
+独立桌面应用在下次启动时会自动恢复 `web-search-auto`（`searchProvider`）与 `web-fetch-auto`（`fetchProvider`）的基础配置（`app/src/search-patch.mjs`）。先重启应用。下面的手动恢复适用于插件宿主，或没有可用基础选择的情况。
 
-**原因：** 不管 `web-search-auto` 这一行开没开，DS Bot 的 `cordis.patch.yml` 都会把 `web` 行的 `searchProvider` 设成 `auto`；而它指定的 provider 不存在时，DeepSeek Harness 不会换用别的 provider。
+**原因：** 不管 `web-search-auto` / `web-fetch-auto` 这一行开没开，DS Bot 的 `cordis.patch.yml` 都会把 `web` 行的 `searchProvider` 与 `fetchProvider` 设成 `auto`；而指定的 provider 不存在时，DeepSeek Harness 不会换用别的 provider。
 
 **怎么处理：** profile 文件夹和上一条里的一样。
 
 1. 退出 DSH。
-2. 打开 profile 文件夹里的 `cordis.patch.yml`。在关掉 `web-search-auto` 的那一行旁边，加一条 `web` 行，指定另一个搜索 provider。这一条会替换 `web` 行的整个 config，所以 `fetchProvider` 也要写上：
+2. 打开 profile 文件夹里的 `cordis.patch.yml`。在关掉 `web-search-auto`（或 `web-fetch-auto`）的那一行旁边，加一条 `web` 行，指定另一个 provider。这一条会替换 `web` 行的整个 config，所以 `searchProvider` 和 `fetchProvider` 都要写上（未禁用 `web-fetch-auto` 时保持 `fetchProvider: auto`，同时禁用时改为 `fetchProvider: http`）：
 
    ```yaml
    - id: web-search-auto
@@ -120,7 +120,7 @@ Error: configured web provider "auto" is not registered
      name: '@deepseek-ai/dsh-web'
      config:
        searchProvider: deepseek-official
-       fetchProvider: http
+       fetchProvider: auto
    ```
 
 3. 重新启动 DSH。

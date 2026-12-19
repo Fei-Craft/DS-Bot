@@ -138,7 +138,7 @@ function wrapHardenedProgram(script, programFormat) {
     script,
     '}).call(undefined);',
   ].join('\n')
-  return programFormat === 'function-body'
+  return (programFormat ?? 'function-body') === 'function-body'
     ? lockedBody
     : `await (async () => {\n${lockedBody}\n})()`
 }
