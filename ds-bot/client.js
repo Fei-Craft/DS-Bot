@@ -50425,11 +50425,9 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (!content || typeof ResizeObserver !== "function") return void 0;
     const observer2 = new ResizeObserver(() => pour());
     observer2.observe(content);
-    return () => {
-      observer2.disconnect();
-      springs.current.stop();
-    };
+    return () => observer2.disconnect();
   }, []);
+  (0, import_react14.useEffect)(() => () => springs.current.stop(), []);
   return (0, import_react14.createElement)(
     "div",
     {
@@ -74599,7 +74597,8 @@ function useResting(value, save, delay = 350, scope = void 0) {
     setShown(next);
     pending.current = { value: next, save };
     clearTimeout(timer3.current);
-    timer3.current = setTimeout(flush, delay);
+    if (delay === 0) flush();
+    else timer3.current = setTimeout(flush, delay);
   };
   const cancel = () => {
     clearTimeout(timer3.current);
@@ -109200,6 +109199,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       (0, import_react_dom20.flushSync)(() => {
         pagesRef?.current?.dismissTour();
       });
+      latest.current.leaveDone();
       toInput(true);
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -109393,16 +109393,19 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2("preview", rows2.map(({ id, hit }) => ({ id, hit })));
     }
   };
+  latest.current.leaveDone = () => {
+    if (phase === "done" && !paged) (0, import_react_dom20.flushSync)(() => {
+      setDone(null);
+      show2("idle");
+    });
+  };
   latest.current.catchLetter = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key?.length !== 1 && event.key !== "Process" || event.key === " ") return;
     if (phase === "thinking" || phase === "saving" || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return;
     if (event.target?.nodeType !== 1 || event.target !== document.body && !dialog.current?.contains(event.target)) return;
     if (event.target.closest("input,textarea,select,[contenteditable],[role=listbox],[role=menu],[aria-haspopup][aria-expanded=true],.bt-tour-layer")) return;
     if (dialog.current.querySelector(".bt-tour-layer")) return;
-    if (phase === "done" && !paged) (0, import_react_dom20.flushSync)(() => {
-      setDone(null);
-      show2("idle");
-    });
+    latest.current.leaveDone();
     toInput(true);
   };
   const walk2 = (event) => {
