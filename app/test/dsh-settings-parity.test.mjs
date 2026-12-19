@@ -269,8 +269,8 @@ test('every DSH settings capability discovered from slots has a DS Bot entry poi
 })
 
 test('DS Bot settings IA keeps common items promoted, technical diagnostics default-collapsed, and no duplicate default model', () => {
-  const settingsSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings.js'), 'utf8')
-  const directorySrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings-directory.js'), 'utf8')
+  // The rail, then what each page holds.
+  const settingsSrc = ['settings.js', 'settings-part.js'].map(name => readFileSync(join(REPO_ROOT, 'ds-bot/src/client', name), 'utf8')).join('\n')
   const paletteSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings-palette.js'), 'utf8')
   const shellSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/settings-shell.js'), 'utf8')
   const pluginsPageSrc = readFileSync(join(REPO_ROOT, 'ds-bot/src/client/plugins-page.js'), 'utf8')
@@ -282,15 +282,15 @@ test('DS Bot settings IA keeps common items promoted, technical diagnostics defa
   ].join('\n')
 
   // 1. Account is promoted to the main rail above General and excluded from the bottom Engine section.
-  const accountIdx = directorySrc.indexOf("id: 'account'")
-  const generalIdx = directorySrc.indexOf("id: 'general'")
-  assert.ok(accountIdx > 0 && generalIdx > accountIdx, 'Account must appear before General in the shared directory')
+  const accountIdx = settingsSrc.indexOf("id: 'account'")
+  const generalIdx = settingsSrc.indexOf("id: 'general'")
+  assert.ok(accountIdx > 0 && generalIdx > accountIdx, 'Account must appear before General in NAV_GROUPS')
   assert.match(settingsSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'account'/)
   assert.match(shellSrc, /if\s*\(id === 'account'\)\s*return \['account'\]/)
   assert.match(paletteSrc, /id:\s*'account'[\s\S]*?page:\s*'account'/)
 
   // 2. Web search sits in Tools alongside Computer use, Browser, Capabilities, and Secrets.
-  assert.match(directorySrc, /id:\s*'tools'[\s\S]*?\['web-search',\s*'Web search'\]/)
+  assert.match(settingsSrc, /id:\s*'tools'[\s\S]*?\['web-search',\s*'Web search'\]/)
   assert.match(settingsSrc, /MERGED_SECTIONS\s*=\s*new Set\(\[[^\]]*'web-search'/)
   assert.match(bridgeSrc, /id:\s*'web-search'[\s\S]*?LazyWebSearchSection/)
   assert.match(paletteSrc, /id:\s*'web-search'[\s\S]*?group:\s*'Tools'/)

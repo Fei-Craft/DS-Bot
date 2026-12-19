@@ -427,8 +427,9 @@ test('Settings wires the page into its nav, render switch and action gate', () =
   const directory = readFileSync(new URL('../src/client/settings-directory.js', import.meta.url), 'utf8')
   assert.match(directory, /\['deepseek-services', 'DeepSeek services'\]/)
   assert.match(source, /'deepseek-services': WaveIcon/)
-  assert.match(source, /key !== 'deepseek-services' \|\| actions\.deepseekServices !== undefined/)
-  assert.match(source, /case 'deepseek-services': return h\(DeepSeekServicesPage/)
+  const parts = readFileSync(new URL('../src/client/settings-part.js', import.meta.url), 'utf8')
+  assert.match(parts, /key !== 'deepseek-services' \|\| actions\.deepseekServices !== undefined/)
+  assert.match(parts, /case 'deepseek-services': return h\(DeepSeekServicesPage/)
 })
 
 test('loading state stays neutral and hides setup buttons when Plugins page is unavailable or ASR is not ready', () => {

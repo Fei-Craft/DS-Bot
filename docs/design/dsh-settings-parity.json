@@ -97,7 +97,7 @@
     "settings.general.item::composer-enter::dsh-client-ui-conversation": {
       "status": "implemented",
       "anchor": {
-        "file": "ds-bot/src/client/settings.js",
+        "file": "ds-bot/src/client/settings-part.js",
         "pattern": "Enter sends message"
       }
     },
@@ -242,8 +242,8 @@
           "pattern": "export function AccountSettingsPage"
         },
         {
-          "file": "ds-bot/src/client/settings-directory.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "file": "ds-bot/src/client/settings.js",
+          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'app' }"
         }
       ]
     },
@@ -257,7 +257,7 @@
     "settings.section::general::dsh-client-ui-settings-general": {
       "status": "implemented",
       "anchor": {
-        "file": "ds-bot/src/client/settings.js",
+        "file": "ds-bot/src/client/settings-part.js",
         "pattern": "function GeneralPage"
       }
     },
@@ -498,7 +498,7 @@
       "location": "Settings -> Models -> Defaults and uses -> Default model",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         },
         {
@@ -513,7 +513,7 @@
       "location": "Settings -> Models -> Defaults and uses -> Default model",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         },
         {
@@ -857,8 +857,8 @@
       "location": "Settings -> Account",
       "anchors": [
         {
-          "file": "ds-bot/src/client/settings-directory.js",
-          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' }"
+          "file": "ds-bot/src/client/settings.js",
+          "pattern": "{ id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'app' }"
         },
         {
           "file": "ds-bot/src/client/settings-palette.js",
@@ -901,7 +901,7 @@
           "pattern": "'agent-default-model'"
         },
         {
-          "file": "ds-bot/src/client/settings.js",
+          "file": "ds-bot/src/client/settings-part.js",
           "pattern": "defaultBotModel"
         }
       ]

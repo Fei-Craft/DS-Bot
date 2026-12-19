@@ -5,6 +5,7 @@ import { Suspense, createElement as h, useEffect, useMemo, useRef, useSyncExtern
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { PAGE_LOADING } from '../../../ds-bot/src/client/motion.js'
 import { pluginRuntime, usePlugins } from './plugin-runtime.js'
+import { LANGUAGE_OPTIONS, getAppLocale } from './locale.js'
 import {
   PLUGINS_BUNDLE_CONFIG_SLOT,
   SETTINGS_GENERAL_GROUP_ITEM_SLOTS,
@@ -219,9 +220,15 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     }
     for (const [slot, list] of visibleGeneralLists) byName[slot] = list
 
+    const locale = getAppLocale()
     return {
       ownWindow: true,
       pluginSubTarget: true,
+      language: locale?.getLocale ? {
+        value: locale.getLocale().preference,
+        options: LANGUAGE_OPTIONS.map(([id, nativeLabel]) => [id, nativeLabel ?? t('System default')]),
+        save: id => locale.setLocale(id),
+      } : undefined,
       surfaceMode,
       sections,
       items,
