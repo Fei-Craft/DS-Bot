@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+STAGED="$(git diff --cached --name-only)"
+if [ -z "$STAGED" ]; then
+  exit 0
+fi
+
+echo "pre-commit: checking .editorconfig formatting on staged files..."
+node scripts/check-format.mjs --staged
+
+echo "pre-commit: running leak scan on staged index..."
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-bot-precommit.XXXXXX")"
+cleanup() {
+  rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+TREE="$(git write-tree)"
+mkdir -p "$WORK/tree"
+git archive --output="$WORK/tree.tar" "$TREE"
+tar -xf "$WORK/tree.tar" -C "$WORK/tree"
+node scripts/scan.mjs "$WORK/tree"
+
+TOUCHED_DS_BOT=0
+TOUCHED_LINK=0
+if printf '%s\n' "$STAGED" | grep -qE '^ds-bot/'; then
+  TOUCHED_DS_BOT=1
+fi
+if printf '%s\n' "$STAGED" | grep -qE '^(link/|ds-bot/link\.js$)'; then
+  TOUCHED_LINK=1
+fi
+
+if [ "$TOUCHED_DS_BOT" -eq 1 ]; then
+  echo "pre-commit: running ds-bot lint..."
+  node ds-bot/scripts/lint.mjs
+
+  echo "pre-commit: checking ds-bot client/office/release-notes bundles..."
+  node ds-bot/scripts/build-client.mjs --check
+fi
+
+if [ "$TOUCHED_LINK" -eq 1 ]; then
+  echo "pre-commit: checking ds-bot link.js bundle..."
+  node ds-bot/scripts/build-link.mjs --check
+fi
