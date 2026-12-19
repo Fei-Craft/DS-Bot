@@ -1,9 +1,10 @@
 // Settings → Feedback: report a problem as a GitHub issue with the diagnostics filled
 // in, see the latest errors, and download the log. Also the toast for actions that
 // fail away from any form (menus, the palette).
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { DelayedLoading } from './delayed-loading.js'
 import { clearClientErrors, clientErrors, clientFacts, extractProviderReason, failureLabel, isAuthLikeFailure, issueUrl, shouldShowProviderReason, WHAT_MAX } from './diagnostics.js'
-import { dateLocale, t } from './i18n.js'
+import { dateLocale, hostText, t } from './i18n.js'
 import { SPRING_SHAPE } from './motion.js'
 import { reserveWindow } from './open-window.js'
 
@@ -51,15 +52,49 @@ const SOURCES = { turn: 'Model call', host: 'DS Bot', api: 'DS Bot', browser: 'T
 // Where the new issue opens; `go(url)` tells whether it did.
 const issueWindow = reserveWindow
 
+function FeedbackErrorsSkeleton() {
+  return h('div', { className: 'bt-set-row bt-fb-skel-row', 'aria-busy': true, 'aria-label': t('Loading…') },
+    h('span', { className: 'bt-fb-skel-dot' }),
+    h('div', { className: 'bt-set-copy bt-fb-skel-copy' },
+      h('span', { className: 'bt-fb-skel-line bt-fb-skel-title' }),
+      h('span', { className: 'bt-fb-skel-line bt-fb-skel-sub' })))
+}
+
 export function FeedbackPage({ actions, run, Section, Row }) {
   const [what, setWhat] = useState('')
   const [report, setReport] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [preview, setPreview] = useState(false)
   const [note, setNote] = useState('')
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
   // Each action reads the report again, so it holds errors from the last few seconds.
-  const fetchReport = () => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => { setReport(next); return next })
+  const fetchReport = () => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
+    if (aliveRef.current) {
+      setReport(next)
+      setLoadError('')
+      setLoading(false)
+    }
+    return next
+  })
   const load = () => fetchReport().then(() => undefined)
-  useEffect(() => { void run(load()) }, [])
+  const loadInitial = () => {
+    setLoading(true)
+    setLoadError('')
+    return fetchReport()
+      .then(() => undefined)
+      .catch((failure) => {
+        if (aliveRef.current) {
+          setLoadError(hostText(failure?.message ?? String(failure)))
+          setLoading(false)
+        }
+      })
+  }
+  useEffect(() => { void loadInitial() }, [])
 
   const copyReport = () => run(fetchReport().then(async (next) => {
     const copied = await copy(next.markdown)
@@ -107,14 +142,21 @@ export function FeedbackPage({ actions, run, Section, Row }) {
       h(Row, { label: t('Diagnostics'), settingId: 'feedback-diagnostics', hint: t('Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setPreview(!preview), 'aria-expanded': preview }, preview ? t('Hide') : t('Show')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: copyReport }, t('Copy'))),
-      preview ? h('div', { className: 'bt-set-row bt-fb-preview' }, h('pre', { tabIndex: 0, 'aria-label': t('Diagnostics') }, report?.markdown || t('Loading…'))) : null,
+      preview ? h('div', { className: 'bt-set-row bt-fb-preview' }, h('pre', { tabIndex: 0, 'aria-label': t('Diagnostics') }, report?.markdown || (loadError || t('Loading…')))) : null,
       h(Row, { label: t('GitHub issue'), hint: t('Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.') },
         h('button', { type: 'button', className: 'bt-fb-primary', onClick: openIssue }, t('Report on GitHub')))),
     note ? h('div', { key: 'note', className: 'bt-note bt-fb-note', role: 'status' },
       note,
       issueLink ? [' ', h('a', { key: 'link', href: issueLink, target: '_blank', rel: 'noopener noreferrer' }, t('Open the issue'))] : null) : null,
     h(Section, { key: 'errors', title: report ? t('Recent errors · {count}', { count: total }) : t('Recent errors') },
-      shown.length === 0
+      report === null && loadError
+        ? h('div', { key: 'load-error', className: 'bt-set-row bt-fb-err-row', role: 'alert' },
+            h('span', { className: 'bt-danger bt-set-hint' }, loadError),
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: loading, onClick: () => void loadInitial() }, t('Retry')))
+        : report === null
+          ? h(DelayedLoading, { key: 'loading' }, h(FeedbackErrorsSkeleton))
+          : null,
+      report !== null && shown.length === 0
         ? h(Row, { label: t('No errors recorded.'), hint: t('Failed model calls and DS Bot problems show here, newest first.') })
         : shown.map((entry, index) => h('div', { key: `${entry.time}-${index}`, className: 'bt-set-row bt-fb-entry', title: isAuthLikeFailure(entry.code, entry.status) ? (entry.code || undefined) : entry.text },
             h('span', { className: 'bt-fb-dot', 'data-level': entry.level, 'aria-hidden': true }),
@@ -130,7 +172,14 @@ export function FeedbackPage({ actions, run, Section, Row }) {
 
 export const FEEDBACK_CSS = `
 .bt-fb-what{cursor:default}
-.bt-fb-what:hover,.bt-fb-entry:hover,.bt-fb-preview:hover{background:none}
+.bt-fb-what:hover,.bt-fb-entry:hover,.bt-fb-preview:hover,.bt-fb-err-row:hover,.bt-fb-skel-row:hover{background:none}
+.bt-fb-err-row{cursor:default;justify-content:space-between;gap:12px}
+.bt-fb-skel-row{cursor:default;align-items:flex-start}
+.bt-fb-skel-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;margin-top:6px;background:var(--bt-hover)}
+.bt-fb-skel-copy{gap:6px}
+.bt-fb-skel-line{display:block;height:10px;border-radius:4px;background:var(--bt-hover)}
+.bt-fb-skel-title{width:52%}
+.bt-fb-skel-sub{width:34%}
 .bt-fb-what .bt-input-area{min-height:80px}
 .bt-fb-preview{cursor:default;padding:0}
 .bt-fb-preview pre{margin:0;width:100%;max-height:240px;overflow:auto;padding:10px 12px;box-sizing:border-box;font:11px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--bt-ink-2);white-space:pre-wrap;word-break:break-word;outline:none}

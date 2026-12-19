@@ -935,3 +935,90 @@ test('PluginsPage shares the unified engine blocklist, uses ownWindow prop, and 
   assert.match(desktopText, /Live share/, 'desktop keeps already-enabled desktop-unsupported bundles visible so users can disable them')
   assert.match(desktopText, /Auto review/, 'desktop keeps host-backed engine bundles')
 })
+
+test('PluginsPage hides empty cards on initial load failure, offers Retry, and recovers on retry', async () => {
+  let attempts = 0
+  let shouldFail = true
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: (refresh) => {
+        attempts += 1
+        assert.equal(refresh, false)
+        if (shouldFail) return Promise.reject(new Error('Could not load the plugin catalog.'))
+        return Promise.resolve(SAMPLE_VIEW)
+      },
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const failedTree = run.draw()
+    const failedText = textOf(failedTree)
+    assert.match(failedText, /Could not load the plugin catalog\./)
+    assert.doesNotMatch(failedText, /Extend Bots with more capabilities/, 'initial failure must not render empty invite card')
+    assert.doesNotMatch(failedText, /No matching plugins/, 'initial failure must not render empty notice')
+    const loadErrorCard = findAll(failedTree, n => n.props?.className?.includes('bt-plg-load-error'))[0]
+    assert.ok(loadErrorCard, 'initial failure must render the error card')
+    const retryBtn = findAll(loadErrorCard, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'initial failure must offer a Retry button')
+
+    shouldFail = false
+    retryBtn.props.onClick()
+    await flush()
+    const recoveredTree = run.draw()
+    assert.equal(attempts, 2)
+    assert.match(textOf(recoveredTree), /Browser control/)
+    assert.equal(findAll(recoveredTree, n => n.props?.className?.includes('bt-plg-load-error')).length, 0)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage keeps rendering existing plugins when a subsequent refresh fails', async () => {
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.resolve(SAMPLE_VIEW),
+      pluginsCatalogRefresh: () => Promise.reject(new Error('Catalog refresh failed')),
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const loadedTree = run.draw()
+    const refreshBtn = findAll(loadedTree, n => n.type === 'button' && n.props?.className === 'bt-plg-refresh')[0]
+    assert.ok(refreshBtn)
+    refreshBtn.props.onClick()
+    await flush()
+    const afterRefreshFail = run.draw()
+    const text = textOf(afterRefreshFail)
+    assert.match(text, /Catalog refresh failed/)
+    assert.match(text, /Browser control/, 'existing plugin list must remain visible under the error banner')
+    assert.equal(findAll(afterRefreshFail, n => n.props?.className?.includes('bt-plg-load-error')).length, 0)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage renders DelayedLoading skeleton instead of plain Loading… text while initial catalog loads', async () => {
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => new Promise(() => {}),
+    },
+  })
+  try {
+    const immediate = run.draw()
+    assert.equal(findAll(immediate, n => n.props?.className === 'bt-plg-skeleton').length, 0, 'skeleton must stay hidden before 150ms')
+    assert.doesNotMatch(textOf(immediate), /Loading…/)
+    assert.doesNotMatch(textOf(immediate), /No matching plugins/)
+    assert.doesNotMatch(textOf(immediate), /Extend Bots with more capabilities/)
+
+    await new Promise(r => setTimeout(r, 180))
+    const delayed = run.draw()
+    const skeleton = findAll(delayed, n => n.props?.className === 'bt-plg-skeleton')[0]
+    assert.ok(skeleton, 'DelayedLoading must render PluginsSkeleton after 150ms')
+    assert.equal(skeleton.props['aria-busy'], true)
+    assert.doesNotMatch(textOf(delayed), /Loading…/, 'skeleton must replace plain Loading… text')
+  } finally {
+    run.unmount()
+  }
+})

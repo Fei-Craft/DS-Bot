@@ -873,6 +873,20 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-banner[data-tone=error]{border-color:color-mix(in srgb,var(--bt-danger) 38%,transparent);background:color-mix(in srgb,var(--bt-danger) 8%,var(--bt-card));color:var(--bt-danger)}
 .bt-plg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--bt-warn) 42%,transparent);background:color-mix(in srgb,var(--bt-warn) 10%,var(--bt-card));color:var(--bt-warn)}
 .bt-plg-banner-actions{flex:none;display:inline-flex;align-items:center;gap:6px}
+.bt-plg-load-error{margin-top:6px;padding:12px 14px;gap:14px}
+.bt-plg-load-error-body{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.bt-plg-load-error-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-danger)}
+.bt-plg-load-error-msg{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-danger);overflow-wrap:anywhere}
+.bt-plg-load-retry{flex:none}
+.bt-plg-skeleton{display:flex;flex-direction:column;gap:12px}
+.bt-plg-skel-bar,.bt-plg-skel-icon,.bt-plg-skel-btn{display:block;background:var(--bt-hover)}
+.bt-plg-skel-head{width:132px;height:14px;border-radius:6px}
+.bt-plg-skel-tile{display:flex;align-items:center;gap:12px;min-height:60px;padding:4px 0}
+.bt-plg-skel-icon{flex:none;width:36px;height:36px;border-radius:10px}
+.bt-plg-skel-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.bt-plg-skel-name{width:54%;height:12px;border-radius:4px}
+.bt-plg-skel-sub{width:82%;height:10px;border-radius:4px}
+.bt-plg-skel-btn{flex:none;width:64px;height:28px;border-radius:999px}
 .bt-plg-section{display:flex;flex-direction:column;gap:8px;margin-top:6px}
 .bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
 .bt-plg-sec-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink)}
