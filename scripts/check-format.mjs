@@ -1,0 +1,211 @@
+#!/usr/bin/env node
+// Zero-dependency .editorconfig checker for DS-Bot.
+//
+// Enforces the rules in root .editorconfig:
+//   charset = utf-8 (no BOM, valid UTF-8)
+//   end_of_line = lf (no CRLF or bare CR)
+//   insert_final_newline = true
+//   indent_style = space (no tab indentation)
+//   trim_trailing_whitespace = true (except *.md)
+//
+// Usage:
+//   node scripts/check-format.mjs           check all tracked files
+//   node scripts/check-format.mjs --staged  check staged index content only
+import { execFileSync } from 'node:child_process'
+import { lstatSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+const GENERATED_BUNDLES = new Set([
+  'ds-bot/client.js',
+  'ds-bot/assets/deep-view-rich.js',
+  'ds-bot/office.js',
+  'ds-bot/link.js',
+  'ds-bot/src/shared/release-notes-generated.js',
+])
+
+const EXCLUDED_PATTERNS = [
+  /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/,
+  /(^|\/)test\/fixtures\//,
+  /^ds-bot\/assets\/fonts\/OFL-[^/]+\.txt$/,
+]
+
+const BINARY_EXT = /\.(png|jpe?g|gif|ico|icns|webp|bmp|svgz|woff2?|ttf|otf|eot|pdf|zip|tar|gz|tgz|7z|rar|mp3|mp4|wav|ogg|webm|exe|dll|so|dylib|node|wasm|sqlite|db|bin|dat|p12|pem|class|jar|apk|aab|dmg|deb|AppImage)$/i
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+export function shouldExclude(relPath) {
+  const normalized = relPath.replaceAll('\\', '/')
+  if (GENERATED_BUNDLES.has(normalized)) return true
+  if (BINARY_EXT.test(normalized)) return true
+  return EXCLUDED_PATTERNS.some((re) => re.test(normalized))
+}
+
+export function checkBuffer(relPath, buf) {
+  const normalized = relPath.replaceAll('\\', '/')
+  if (buf.length === 0 || buf.includes(0)) return []
+
+  const violations = []
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    violations.push({ file: normalized, line: 1, rule: 'charset', message: 'UTF-8 BOM is not allowed (charset = utf-8)' })
+  }
+
+  let text
+  try {
+    text = utf8Decoder.decode(buf)
+  } catch {
+    violations.push({ file: normalized, line: 0, rule: 'charset', message: 'file is not valid UTF-8 (charset = utf-8)' })
+    return violations
+  }
+
+  if (text.includes('\r')) {
+    const crLine = text.slice(0, text.indexOf('\r')).split('\n').length
+    violations.push({ file: normalized, line: crLine, rule: 'end_of_line', message: 'CRLF/CR line ending found (end_of_line = lf)' })
+  }
+
+  if (!text.endsWith('\n')) {
+    const lineCount = text.split('\n').length
+    violations.push({ file: normalized, line: lineCount, rule: 'insert_final_newline', message: 'missing final newline (insert_final_newline = true)' })
+  }
+
+  const isMarkdown = normalized.endsWith('.md')
+  const rawLines = text.split('\n')
+  const lines = text.endsWith('\n') ? rawLines.slice(0, -1) : rawLines
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].replace(/\r$/, '')
+    if (/^[ ]*\t/.test(line)) {
+      violations.push({ file: normalized, line: i + 1, rule: 'indent_style', message: 'tab indentation found (indent_style = space)' })
+    }
+    if (!isMarkdown && /[ \t]+$/.test(line)) {
+      violations.push({ file: normalized, line: i + 1, rule: 'trim_trailing_whitespace', message: 'trailing whitespace found (trim_trailing_whitespace = true)' })
+    }
+  }
+
+  return violations
+}
+
+function gitRoot(cwd) {
+  const res = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim()
+  return resolve(res)
+}
+
+function getStagedEntries(root) {
+  const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--diff-filter=ACMR'], {
+    cwd: root,
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  const parts = out.toString('utf8').split('\0')
+  const entries = []
+  let i = 0
+  while (i < parts.length) {
+    const header = parts[i]
+    if (!header) {
+      i += 1
+      continue
+    }
+    if (!header.startsWith(':')) {
+      i += 1
+      continue
+    }
+    // Format: :oldMode newMode oldSha newSha status
+    const fields = header.slice(1).split(' ')
+    const newMode = fields[1]
+    const newSha = fields[3]
+    const status = fields[4] || ''
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const destPath = parts[i + 2]
+      i += 3
+      if (destPath && newMode !== '120000' && newMode !== '160000') {
+        entries.push({ path: destPath, sha: newSha })
+      }
+    } else {
+      const filePath = parts[i + 1]
+      i += 2
+      if (filePath && newMode !== '120000' && newMode !== '160000') {
+        entries.push({ path: filePath, sha: newSha })
+      }
+    }
+  }
+  return entries
+}
+
+function getTrackedFiles(root) {
+  const out = execFileSync('git', ['ls-files', '-z'], {
+    cwd: root,
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  return out.toString('utf8').split('\0').filter(Boolean)
+}
+
+function main() {
+  const args = process.argv.slice(2)
+  if (args.includes('-h') || args.includes('--help')) {
+    console.log('Usage: node scripts/check-format.mjs [--staged]')
+    process.exit(0)
+  }
+  const unknown = args.filter((a) => a !== '--staged')
+  if (unknown.length > 0) {
+    console.error(`check-format: unknown option(s): ${unknown.join(', ')}`)
+    console.error('Usage: node scripts/check-format.mjs [--staged]')
+    process.exit(2)
+  }
+
+  const staged = args.includes('--staged')
+  let root
+  try {
+    root = gitRoot(process.cwd())
+  } catch (err) {
+    console.error(`check-format: failed to locate git repository root: ${err.message}`)
+    process.exit(2)
+  }
+
+  const allViolations = []
+  let checkedCount = 0
+
+  if (staged) {
+    const entries = getStagedEntries(root)
+    for (const { path: relPath, sha } of entries) {
+      if (shouldExclude(relPath)) continue
+      const buf = execFileSync('git', ['cat-file', 'blob', sha], {
+        cwd: root,
+        maxBuffer: 64 * 1024 * 1024,
+      })
+      if (buf.includes(0)) continue
+      checkedCount += 1
+      allViolations.push(...checkBuffer(relPath, buf))
+    }
+  } else {
+    const files = getTrackedFiles(root)
+    for (const relPath of files) {
+      if (shouldExclude(relPath)) continue
+      const absPath = join(root, relPath)
+      let st
+      try {
+        st = lstatSync(absPath)
+      } catch {
+        continue
+      }
+      if (!st.isFile() || st.isSymbolicLink()) continue
+      const buf = readFileSync(absPath)
+      if (buf.includes(0)) continue
+      checkedCount += 1
+      allViolations.push(...checkBuffer(relPath, buf))
+    }
+  }
+
+  if (allViolations.length > 0) {
+    console.error(`check-format: found ${allViolations.length} .editorconfig violation(s) across ${checkedCount} checked file(s):`)
+    for (const v of allViolations) {
+      const loc = v.line > 0 ? `${v.file}:${v.line}` : v.file
+      console.error(`  ${loc}  [${v.rule}] ${v.message}`)
+    }
+    console.error('Fix the formatting issues above (see .editorconfig) and re-run `node scripts/check-format.mjs`.')
+    process.exit(1)
+  }
+
+  console.log(`check-format: ok (${checkedCount} ${staged ? 'staged ' : ''}file(s) checked)`)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+  main()
+}

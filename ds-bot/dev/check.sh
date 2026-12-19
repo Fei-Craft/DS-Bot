@@ -1,8 +1,9 @@
 #!/bin/sh
 # One-command check of this checkout on both ends, with the mock model only:
 #   unit     npm test
-#   build    client.js matches src/client (build-client.mjs --check)
+#   build    client.js and link.js match sources (build-client.mjs --check, build-link.mjs --check)
 #   lint     npm run lint (warnings do not fail)
+#   scan     repo-wide leak/hygiene scan (scripts/scan.mjs on HEAD archive)
 #   smoke    a fresh smoke bench and dev/smoke.mjs
 #   web      a fresh Web bench and dev/ui-shots.mjs (sidebar, private chat, group, settings)
 #   desktop  a fresh Desktop (desktop-linux/desktop.sh), the same shots, browser-check.mjs,
@@ -24,7 +25,7 @@ MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-
 MAIN="${MAIN%/}"
 SLOT=${SLOT:-0}
 case "$SLOT" in [0-9]) ;; *) echo "SLOT must be one digit" >&2; exit 2 ;; esac
-STEPS="unit build lint smoke web desktop"
+STEPS="unit build lint scan smoke web desktop"
 SKIP=""
 ONLY=""
 OUT=""
@@ -33,7 +34,7 @@ while [ $# -gt 0 ]; do
     --skip) SKIP=$(echo "$2" | tr ',' ' '); shift 2 ;;
     --only) ONLY=$(echo "$2" | tr ',' ' '); shift 2 ;;
     --out) OUT=$2; shift 2 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -84,8 +85,18 @@ need_ports() {
 }
 
 step_unit() { cd "$PLUGIN" && npm test; }
-step_build() { cd "$PLUGIN" && node scripts/build-client.mjs --check; }
+step_build() { cd "$PLUGIN" && node scripts/build-client.mjs --check && node scripts/build-link.mjs --check; }
 step_lint() { cd "$PLUGIN" && npm run lint; }
+step_scan() {
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ds-bot-check-scan.XXXXXX")" || return 1
+  status=1
+  if mkdir -p "$tmp/tree" && git -C "$ROOT" archive --output="$tmp/tree.tar" HEAD && tar -xf "$tmp/tree.tar" -C "$tmp/tree"; then
+    node "$ROOT/scripts/scan.mjs" "$tmp/tree"
+    status=$?
+  fi
+  rm -rf "$tmp"
+  return $status
+}
 step_smoke() {
   cd "$PLUGIN" || return 1
   dev/bench.sh check-smoke "$SMOKE_PORT" "$SMOKE_MOCK" stop >/dev/null

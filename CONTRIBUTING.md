@@ -124,6 +124,9 @@ npm ci --prefix ../link
 
 # The DSH packages that the unit tests and the linter load, reproducibly from dev/harness/package-lock.json.
 npm run harness
+
+# Enable the repository's versioned pre-commit hooks (.githooks/pre-commit) from the repo root.
+cd .. && node scripts/setup-hooks.mjs
 ```
 
 For the test bench, add the DeepSeek Harness checkout next to the plugin folder (this folder is ignored by Git):
@@ -185,11 +188,14 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
+CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, and `docker`, plus `scan` (leak scan + `.editorconfig` format check) on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the format check and leak/hygiene scan locally from the repository root:
 
 ```sh
+node scripts/check-format.mjs
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
+
+If you ran `node scripts/setup-hooks.mjs`, `.githooks/pre-commit` automatically runs `node scripts/check-format.mjs --staged`, the staged leak scan, and (when `ds-bot/` or `link/` changes) `oxlint` and bundle freshness checks before each commit.
 
 A "must fix" finding fails CI; "can stay" findings are for reading. The branch rules require the single check **Test result**, which passes only when all the checks pass.
 

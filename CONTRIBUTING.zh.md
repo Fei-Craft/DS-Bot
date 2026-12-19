@@ -124,6 +124,9 @@ npm ci --prefix ../link
 
 # 单元测试和 lint 要加载的 DSH 包，按 dev/harness/package-lock.json 可复现安装。
 npm run harness
+
+# 在仓库根目录启用版本化的 pre-commit 钩子（.githooks/pre-commit）。
+cd .. && node scripts/setup-hooks.mjs
 ```
 
 测试台需要把 DeepSeek Harness 源码放在插件目录旁边（这个目录被 Git 忽略）：
@@ -185,11 +188,14 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`docker`，并对所有 PR 执行 `scan`，统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行泄漏与规范扫描，在仓库根目录执行：
+CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`docker`，并对所有 PR 执行 `scan`（泄漏扫描 + `.editorconfig` 格式校验），统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行格式校验与泄漏扫描，在仓库根目录执行：
 
 ```sh
+node scripts/check-format.mjs
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
+
+如果已运行 `node scripts/setup-hooks.mjs`，`.githooks/pre-commit` 会在每次提交前自动执行 `node scripts/check-format.mjs --staged`、暂存区泄漏扫描，以及在改动涉及 `ds-bot/` 或 `link/` 时自动运行 `oxlint` 和生成产物校验。
 
 「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则只要求一项检查 **Test result**，所有检查都通过它才通过。
 

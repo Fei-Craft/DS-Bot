@@ -52,7 +52,9 @@ dev/bench.sh smoke 3096 8796 stop             # always stop benches you start
 # mobile/:    npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 # cloud-auth/ & telemetry/: npm test
 
-# Repo-wide leak/hygiene scan (run from repo root; CI-enforced on every PR)
+# Repo-wide hooks, format check & leak/hygiene scan (run from repo root; CI-enforced on every PR)
+node scripts/setup-hooks.mjs                  # activate versioned .githooks/pre-commit via core.hooksPath
+node scripts/check-format.mjs                 # enforce .editorconfig rules across tracked files (--staged for staged only)
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
