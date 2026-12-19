@@ -291,7 +291,7 @@ export function install(rt) {
   ctx.on('session/event', (session, event) => {
     if (!rt.taskOwners?.has(session.id) && rt.chatOwners.has(session.id)) {
       if (event.type === 'tool/call') rt.bumpLive?.('work', 'activity', 'botTails')
-      else if (event.type === 'message' || event.type === 'turn/end' || event.type === 'turn/start') rt.bumpLive?.('botTails')
+      else if (event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'deliverables/presented' || event.type === 'turn/end' || event.type === 'turn/start') rt.bumpLive?.('botTails')
     }
     if (!listening()) {
       if (lastLocalLeftAt > 0) invalidateReplay()

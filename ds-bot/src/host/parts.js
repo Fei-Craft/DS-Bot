@@ -8533,6 +8533,7 @@ export function install(rt) {
     const existing = tails.get(freshId)
     const merged = mergeTail(existing, carried)
     tails.set(freshId, merged)
+    rt.bumpLive?.('botTails')
     clearPendingVerify(freshId)
     fillingTails.delete(freshId)
     staleLiveOverlays.delete(freshId)
@@ -9009,6 +9010,7 @@ export function install(rt) {
         }
         changed = true
       }
+      if (changed) rt.bumpLive?.('botTails')
       // If the turn delivered files without a visible text reply (e.g. files-only `[PASS]`),
       // live per-event displayItems cannot pair the delivery with the stripped reply; flush
       // and reconcile from the session page on `turn/end` instead of pinning the old preview.
