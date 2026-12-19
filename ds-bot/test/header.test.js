@@ -936,6 +936,7 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
     <div id="head" class="bt-head"></div>
     <div id="scroll-1" data-bt-scroll data-bt-following-tail="true">
       <div data-bt-flow id="flow-1"><div class="msg">Hello</div></div>
+      <div id="composer-1" data-bt-composer></div>
     </div>
   </body></html>`, { url: 'http://localhost/' })
   const win = dom.window
@@ -953,11 +954,12 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   scroll1.style.setProperty('--bt-composer-inset', '140px')
 
   let roCallback = null
+  const roObserved = new Set()
   win.ResizeObserver = class {
     constructor(cb) { roCallback = cb }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(target) { roObserved.add(target) }
+    unobserve(target) { roObserved.delete(target) }
+    disconnect() { roObserved.clear() }
   }
   const rafQueue = new Map()
   let rafSeq = 0
@@ -1105,7 +1107,11 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   assert.equal(scroll1RectReads, 2)
   assert.equal(computedStyleCalls, 0, 'scroll must reuse cached --bt-composer-inset')
 
-  // 4. Resize events refresh cached --bt-composer-inset.
+  // 4. Resize events, floating composer resizes, and inline style changes refresh cached --bt-composer-inset.
+  const composer1 = document.getElementById('composer-1')
+  assert.equal(roObserved.has(scroll1), true, 'ResizeObserver must observe the scroller')
+  assert.equal(roObserved.has(composer1), true, 'ResizeObserver must observe the floating composer')
+
   scroll1.style.setProperty('--bt-composer-inset', '220px')
   win.dispatchEvent(new win.Event('resize'))
   await flushRafs()
@@ -1113,10 +1119,16 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   assert.equal(latestView?.bottom, 228)
 
   scroll1.style.setProperty('--bt-composer-inset', '180px')
-  roCallback([{ target: scroll1 }])
+  roCallback([{ target: composer1 }])
   await flushRafs()
-  assert.equal(computedStyleCalls, 2, 'ResizeObserver must refresh cached --bt-composer-inset')
+  assert.equal(computedStyleCalls, 2, 'ResizeObserver on composer must refresh cached --bt-composer-inset')
   assert.equal(latestView?.bottom, 188)
+
+  scroll1.style.setProperty('--bt-composer-inset', '200px')
+  await delay(5)
+  await flushRafs()
+  assert.equal(computedStyleCalls, 3, 'inline style mutation on scroller must refresh cached --bt-composer-inset')
+  assert.equal(latestView?.bottom, 208)
 
   // 5. Scroller swap refreshes cached --bt-composer-inset for the new scroller.
   const scroll2 = document.createElement('div')
@@ -1128,7 +1140,7 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   scroll1.remove()
   scroll2.dispatchEvent(new win.Event('scroll'))
   await flushRafs()
-  assert.equal(computedStyleCalls, 3, 'scroller swap must refresh cached --bt-composer-inset')
+  assert.equal(computedStyleCalls, 4, 'scroller swap must refresh cached --bt-composer-inset')
   assert.equal(latestView?.bottom, 104)
   assert.equal(latestView?.unpinned, false)
 })

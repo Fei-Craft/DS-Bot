@@ -360,11 +360,11 @@ export function ReplyGuide({ box, active }) {
   useEffect(() => {
     const node = box.current
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') return undefined
-    let active = true
+    let alive = true
     let outlineFrame = 0
     const syncOutline = () => {
       outlineFrame = 0
-      if (!active) return
+      if (!alive) return
       const headings = headingsIn(node)
       headingsRef.current = headings
       const nextOutline = outlineOf(headings)
@@ -378,9 +378,11 @@ export function ReplyGuide({ box, active }) {
       if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline)
     }
     const observer = new MutationObserver(scheduleOutline)
+    // Omit characterData so streaming body text chunks do not rescan headings every frame;
+    // any in-place heading text update reconciles on the next structural childList change.
     observer.observe(node, { childList: true, subtree: true })
     return () => {
-      active = false
+      alive = false
       if (outlineFrame) {
         cancelAnimationFrame(outlineFrame)
         outlineFrame = 0

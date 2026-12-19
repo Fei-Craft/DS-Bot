@@ -78703,11 +78703,11 @@ function ReplyGuide({ box, active }) {
   (0, import_react62.useEffect)(() => {
     const node = box.current;
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
-    let active2 = true;
+    let alive = true;
     let outlineFrame = 0;
     const syncOutline = () => {
       outlineFrame = 0;
-      if (!active2) return;
+      if (!alive) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
       const nextOutline = outlineOf(headings);
@@ -78721,7 +78721,7 @@ function ReplyGuide({ box, active }) {
     const observer2 = new MutationObserver(scheduleOutline);
     observer2.observe(node, { childList: true, subtree: true });
     return () => {
-      active2 = false;
+      alive = false;
       if (outlineFrame) {
         cancelAnimationFrame(outlineFrame);
         outlineFrame = 0;
@@ -114451,18 +114451,30 @@ function useTranscriptView(headRef) {
   (0, import_react123.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedComposer = null;
     let cachedInset = 0;
     let insetDirty = true;
     let hadDivider = false;
     let lastUnpinned = null;
     const unpinned = pinWatch();
+    const findComposer = (scroller) => scroller?.querySelector?.("[data-bt-composer]") ?? scroller?.closest?.("[data-bt-center]")?.querySelector?.("[data-bt-composer]") ?? null;
+    const syncComposer = (scroller) => {
+      const next = scroller ? findComposer(scroller) : null;
+      if (next === watchedComposer) return;
+      if (watchedComposer) ro?.unobserve?.(watchedComposer);
+      watchedComposer = next;
+      if (watchedComposer) ro?.observe(watchedComposer);
+    };
     const inComposer = (record) => {
       const target = record.target;
       const el = target?.nodeType === 1 ? target : target?.parentElement;
       return typeof el?.closest === "function" && el.closest("[data-bt-composer]") !== null;
     };
     const observer2 = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return;
+      if (records.length > 0 && records.every(inComposer)) {
+        if (watched?.isConnected && !watchedComposer?.isConnected) syncComposer(watched);
+        return;
+      }
       const pinChanged = records.some((record) => record.type === "attributes");
       if (!pinChanged && watched?.isConnected && lastUnpinned === false && !hadDivider && watched.getAttribute?.("data-bt-following-tail") === "true" && newDividerIn(watched) === null) {
         return;
@@ -114473,21 +114485,28 @@ function useTranscriptView(headRef) {
       insetDirty = true;
       schedule();
     };
+    const styleObserver = new MutationObserver(onResize2);
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onResize2) : null;
     const measure = () => {
       frame3 = 0;
       const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
       if (scroller !== watched) {
         observer2.disconnect();
+        styleObserver.disconnect();
         ro?.disconnect();
         watched = scroller;
+        watchedComposer = null;
         insetDirty = true;
         hadDivider = false;
         lastUnpinned = null;
         if (scroller) {
           observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
+          styleObserver.observe(scroller, { attributes: true, attributeFilter: ["style"] });
           ro?.observe(scroller);
+          syncComposer(scroller);
         }
+      } else if (scroller && !watchedComposer?.isConnected) {
+        syncComposer(scroller);
       }
       if (!scroller) {
         setView(null);
@@ -114533,6 +114552,7 @@ function useTranscriptView(headRef) {
     return () => {
       cancelAnimationFrame(frame3);
       observer2.disconnect();
+      styleObserver.disconnect();
       ro?.disconnect();
       document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize2);

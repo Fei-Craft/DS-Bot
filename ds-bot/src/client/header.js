@@ -629,18 +629,34 @@ export function useTranscriptView(headRef) {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedComposer = null
     let cachedInset = 0
     let insetDirty = true
     let hadDivider = false
     let lastUnpinned = null
     const unpinned = pinWatch()
+    const findComposer = (scroller) => (
+      scroller?.querySelector?.('[data-bt-composer]')
+      ?? scroller?.closest?.('[data-bt-center]')?.querySelector?.('[data-bt-composer]')
+      ?? null
+    )
+    const syncComposer = (scroller) => {
+      const next = scroller ? findComposer(scroller) : null
+      if (next === watchedComposer) return
+      if (watchedComposer) ro?.unobserve?.(watchedComposer)
+      watchedComposer = next
+      if (watchedComposer) ro?.observe(watchedComposer)
+    }
     const inComposer = (record) => {
       const target = record.target
       const el = target?.nodeType === 1 ? target : target?.parentElement
       return typeof el?.closest === 'function' && el.closest('[data-bt-composer]') !== null
     }
     const observer = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return
+      if (records.length > 0 && records.every(inComposer)) {
+        if (watched?.isConnected && !watchedComposer?.isConnected) syncComposer(watched)
+        return
+      }
       const pinChanged = records.some(record => record.type === 'attributes')
       if (!pinChanged
         && watched?.isConnected
@@ -656,21 +672,28 @@ export function useTranscriptView(headRef) {
       insetDirty = true
       schedule()
     }
+    const styleObserver = new MutationObserver(onResize)
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     const measure = () => {
       frame = 0
       const scroller = watched?.isConnected ? watched : document.querySelector('[data-bt-scroll]')
       if (scroller !== watched) {
         observer.disconnect()
+        styleObserver.disconnect()
         ro?.disconnect()
         watched = scroller
+        watchedComposer = null
         insetDirty = true
         hadDivider = false
         lastUnpinned = null
         if (scroller) {
           observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] })
+          styleObserver.observe(scroller, { attributes: true, attributeFilter: ['style'] })
           ro?.observe(scroller)
+          syncComposer(scroller)
         }
+      } else if (scroller && !watchedComposer?.isConnected) {
+        syncComposer(scroller)
       }
       if (!scroller) { setView(null); return }
       const box = scroller.getBoundingClientRect()
@@ -711,6 +734,7 @@ export function useTranscriptView(headRef) {
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
+      styleObserver.disconnect()
       ro?.disconnect()
       document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onResize)
