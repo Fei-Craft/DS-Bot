@@ -1,0 +1,363 @@
+name: PR Triage Labels Relay
+
+# A review submitted on a fork PR runs pull_request_review with a read-only token, so
+# pr-triage-labels.yml cannot write labels there. It uploads the numeric review coordinates
+# and this relay re-reads the review from the API in the base repository context. Nothing
+# from the fork PR is checked out or executed here.
+
+on:
+  workflow_run:
+    workflows: ['PR Triage Labels']
+    types: [completed]
+
+permissions:
+  actions: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  relay-fork-review:
+    name: Relay fork review labels
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.event == 'pull_request_review' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name != github.repository
+    steps:
+      - name: Look for a fork review relay payload
+        id: scan
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRunArtifacts({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.payload.workflow_run.id,
+              per_page: 100,
+            });
+            const found = (data.artifacts || []).some(
+              (artifact) => artifact.name === 'fork-review-relay' && !artifact.expired,
+            );
+            core.info(`fork review relay payload ${found ? 'found' : 'absent'}.`);
+            core.setOutput('has_relay', found ? 'true' : 'false');
+      - name: Download the fork review relay payload
+        if: steps.scan.outputs.has_relay == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: fork-review-relay
+          path: relay
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sync labels from the API-verified review
+        if: steps.scan.outputs.has_relay == 'true'
+        uses: actions/github-script@v7
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FORK_REVIEW_RELAY_FILE: relay/fork-review-relay.json
+        with:
+          script: |
+            const fs = require('node:fs');
+
+            // The helpers below mirror pr-triage-labels.yml; keep both copies in step.
+            const REVIEW_STATUS_LABELS = [
+              'review/approved',
+              'review/changes-requested',
+              'review/needs-decision',
+              'review/re-review',
+            ];
+            const REVIEWED_BY_LABELS = [
+              'reviewed-by/antigravity',
+              'reviewed-by/claude-code',
+              'reviewed-by/codex',
+              'reviewed-by/devin',
+              'reviewed-by/dsbot',
+              'reviewed-by/gemini',
+              'reviewed-by/other',
+            ];
+            const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+            function stripNonProse(text) {
+              const normalized = String(text || '')
+                .replace(/\r\n?/g, '\n')
+                .replace(/<!--[\s\S]*?-->/g, '');
+              const out = [];
+              let fenceChar = null;
+              let fenceLen = 0;
+              for (const line of normalized.split('\n')) {
+                if (!fenceChar) {
+                  const open = line.match(/^[ ]{0,3}(`{3,}|~{3,})/);
+                  if (open && !(open[1][0] === '`' && line.slice(open[0].length).includes('`'))) {
+                    fenceChar = open[1][0];
+                    fenceLen = open[1].length;
+                    continue;
+                  }
+                  out.push(line);
+                } else {
+                  const closeRe = new RegExp(`^[ ]{0,3}\\${fenceChar}{${fenceLen},}[ \\t]*$`);
+                  if (closeRe.test(line)) {
+                    fenceChar = null;
+                    fenceLen = 0;
+                  }
+                }
+              }
+              return out.join('\n');
+            }
+
+            function unwrapInline(raw) {
+              let s = String(raw || '').trim();
+              for (let i = 0; i < 4; i++) {
+                const next = s
+                  .replace(/^(?:\*\*|__|[*_`])/, '')
+                  .replace(/(?:\*\*|__|[*_`])$/, '')
+                  .trim();
+                if (next === s) break;
+                s = next;
+              }
+              return s;
+            }
+
+            function matchKnownAgent(text) {
+              if (/\bantigravity\b|\bagy\b/i.test(text)) return 'antigravity';
+              if (/\bclaude[\s_-]*code\b/i.test(text)) return 'claude-code';
+              if (/\bcodex\b/i.test(text)) return 'codex';
+              if (/\bdevin\b/i.test(text)) return 'devin';
+              if (/\bds[\s_-]*bot\b/i.test(text)) return 'dsbot';
+              return null;
+            }
+
+            function mapAgentSlug(raw) {
+              const cleaned = unwrapInline(raw);
+              if (!cleaned) return null;
+              const primary = unwrapInline(cleaned.split(/[（(@]/)[0]);
+              if (!primary) return null;
+              if (/^<[^>]+>/.test(primary) || /^<[^>]+>/.test(cleaned)) return null;
+              if (/^(?:none|n\/a|human|manual|无)$/i.test(primary)) return null;
+              if (/^(?:none|n\/a|human|manual|无)$/i.test(cleaned)) return null;
+              return matchKnownAgent(primary) || 'other';
+            }
+
+            function parseAgentLine(text) {
+              const prose = stripNonProse(text);
+              const re = /^[ ]{0,3}(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
+              for (const m of prose.matchAll(re)) {
+                const slug = mapAgentSlug(m[1]);
+                if (slug) return slug;
+              }
+              return null;
+            }
+
+            const STATUS_BOUNDARY = '(?=$|[\\s*_`·–.,;:!/()（），。：；！、—-])';
+            const STATUS_RULES = [
+              [new RegExp(`^(?:approved|approve|lgtm|可合)${STATUS_BOUNDARY}`, 'i'), 'review/approved'],
+              [new RegExp(`^(?:changes[- ]requested|request[- ]changes|needs[- ]changes|需改)${STATUS_BOUNDARY}`, 'i'), 'review/changes-requested'],
+              [new RegExp(`^(?:needs[- ]decision|需拍板|需你拍板|需用户拍板)${STATUS_BOUNDARY}`, 'i'), 'review/needs-decision'],
+              [new RegExp(`^(?:re[- ]?review|待复审)${STATUS_BOUNDARY}`, 'i'), 'review/re-review'],
+            ];
+            const STANDALONE_REREVIEW_RE = /^(?:re[- ]?review|待复审)[.!。！]?$/i;
+
+            function extractReviewedSha(raw) {
+              const cleaned = unwrapInline(raw);
+              let last = null;
+              for (const m of cleaned.matchAll(/@[ \t]*[`*_]*([0-9a-f]{7,40})[`*_]*(?=$|[\s.,;:)/）\]—–-])/gi)) {
+                last = m[1].toLowerCase();
+              }
+              return last;
+            }
+
+            function parseReviewComment(text) {
+              const prose = stripNonProse(text);
+              const statusRe = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?(?:Independent[ \t]+)?Review(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
+              let status = null;
+              let statusCandidate = null;
+              for (const m of prose.matchAll(statusRe)) {
+                const candidate = unwrapInline(m[1]);
+                if (!candidate || candidate.includes('|') || /[?？]/.test(candidate)) continue;
+                for (const [pattern, label] of STATUS_RULES) {
+                  if (pattern.test(candidate)) {
+                    status = label;
+                    statusCandidate = candidate;
+                    break;
+                  }
+                }
+                if (status) break;
+              }
+              if (!status) return null;
+
+              const reviewerRe = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Reviewer(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
+              let hasReviewerLine = false;
+              let reviewerSlug = null;
+              let reviewedSha = null;
+              for (const m of prose.matchAll(reviewerRe)) {
+                const cleaned = unwrapInline(m[1]);
+                if (!cleaned || /^<[^>]+>/.test(cleaned)) continue;
+                const primary = unwrapInline(cleaned.split(/[（(@]/)[0]);
+                if (!primary || /^<[^>]+>/.test(primary)) continue;
+                hasReviewerLine = true;
+                reviewerSlug = /^gemini[ \t]+app$/i.test(primary) ? 'gemini' : mapAgentSlug(cleaned);
+                reviewedSha = extractReviewedSha(cleaned);
+                break;
+              }
+
+              if (status === 'review/re-review') {
+                if (!hasReviewerLine && !STANDALONE_REREVIEW_RE.test(statusCandidate)) {
+                  return null;
+                }
+              } else if (!hasReviewerLine) {
+                return null;
+              }
+
+              return {
+                status,
+                reviewedBy: reviewerSlug ? `reviewed-by/${reviewerSlug}` : null,
+                reviewedSha,
+              };
+            }
+
+            async function getCurrentLabels(owner, repo, issueNumber) {
+              const { data } = await github.rest.issues.listLabelsOnIssue({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                per_page: 100,
+              });
+              return new Set(data.map((l) => l.name));
+            }
+
+            async function applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd) {
+              for (const name of toRemove) {
+                if (!current.has(name)) continue;
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    name,
+                  });
+                  current.delete(name);
+                } catch (err) {
+                  if (err?.status === 404) continue;
+                  if (err?.status === 403) {
+                    core.warning(`PR #${issueNumber}: insufficient permissions to remove label ${name}; skipping.`);
+                    return;
+                  }
+                  throw err;
+                }
+              }
+              const addList = [...new Set(toAdd)].filter((name) => !current.has(name));
+              if (addList.length > 0) {
+                try {
+                  await github.rest.issues.addLabels({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    labels: addList,
+                  });
+                } catch (err) {
+                  if (err?.status === 403) {
+                    core.warning(`PR #${issueNumber}: insufficient permissions to add labels ${addList.join(', ')}; skipping.`);
+                    return;
+                  }
+                  throw err;
+                }
+              }
+            }
+
+            const { owner, repo } = context.repo;
+
+            const relayFile = process.env.FORK_REVIEW_RELAY_FILE;
+            if (!relayFile || !fs.existsSync(relayFile)) {
+              core.info('no fork review relay payload; nothing to relay.');
+              return;
+            }
+
+            let payload = null;
+            try {
+              payload = JSON.parse(fs.readFileSync(relayFile, 'utf8'));
+            } catch (err) {
+              core.warning(`unreadable fork review relay payload (${err?.message || err}); skipping.`);
+              return;
+            }
+
+            // The payload is untrusted input: accept positive integers only, then re-read
+            // everything else from the API.
+            const pullNumber = Number(payload?.pull_number);
+            const reviewId = Number(payload?.review_id);
+            if (!Number.isInteger(pullNumber) || pullNumber <= 0 || !Number.isInteger(reviewId) || reviewId <= 0) {
+              core.warning('fork review relay payload must carry positive integer pull_number and review_id; skipping.');
+              return;
+            }
+
+            const { data: livePr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+            if (!livePr || livePr.state !== 'open') {
+              core.info(`PR #${pullNumber}: PR is no longer open; skipping review label sync.`);
+              return;
+            }
+            if (livePr.head?.repo?.full_name && livePr.head.repo.full_name === livePr.base?.repo?.full_name) {
+              core.info(`PR #${pullNumber}: same-repository PR; pr-triage-labels.yml already labels it.`);
+              return;
+            }
+            const liveHeadSha = String(livePr.head?.sha || '').toLowerCase();
+
+            const { data: review } = await github.rest.pulls.getReview({
+              owner,
+              repo,
+              pull_number: pullNumber,
+              review_id: reviewId,
+            });
+            if (!review) return;
+            if (review.user?.type === 'Bot') {
+              core.info(`PR #${pullNumber}: ignoring bot review from ${review.user.login}.`);
+              return;
+            }
+            if (!TRUSTED_ASSOCIATIONS.has(review.author_association)) {
+              core.info(`PR #${pullNumber}: ignoring review marker from ${review.author_association}.`);
+              return;
+            }
+
+            const parsed = parseReviewComment(review.body);
+            if (!parsed) return;
+
+            if (parsed.status !== 'review/re-review') {
+              const reviewCommitId = review.commit_id ? String(review.commit_id).toLowerCase() : null;
+
+              if (!liveHeadSha) {
+                core.warning(`PR #${pullNumber}: missing live head SHA; skipping verdict.`);
+                return;
+              }
+              if (reviewCommitId && reviewCommitId !== liveHeadSha) {
+                core.info(
+                  `PR #${pullNumber}: ignoring stale review for ${reviewCommitId.slice(0, 8)} (current head is ${liveHeadSha.slice(0, 8)}).`,
+                );
+                return;
+              }
+              if (parsed.reviewedSha) {
+                if (!liveHeadSha.startsWith(parsed.reviewedSha)) {
+                  core.info(
+                    `PR #${pullNumber}: ignoring stale review marker @ ${parsed.reviewedSha} (current head is ${liveHeadSha.slice(0, 8)}).`,
+                  );
+                  return;
+                }
+              } else if (!reviewCommitId) {
+                core.info(
+                  `PR #${pullNumber}: ignoring ${parsed.status} without a reviewed commit SHA matching head ${liveHeadSha.slice(0, 8)}.`,
+                );
+                return;
+              }
+            }
+
+            const current = await getCurrentLabels(owner, repo, pullNumber);
+            const toRemove = REVIEW_STATUS_LABELS.filter((l) => l !== parsed.status);
+            const toAdd = [parsed.status];
+            if (parsed.status === 'review/re-review') {
+              toRemove.push(...REVIEWED_BY_LABELS);
+            } else if (parsed.reviewedBy) {
+              toAdd.push(parsed.reviewedBy);
+            }
+            await applyLabelDiff(owner, repo, pullNumber, current, toRemove, toAdd);
+            core.info(
+              `PR #${pullNumber}: relayed ${parsed.status}${parsed.reviewedBy ? ` + ${parsed.reviewedBy}` : ''}.`,
+            );

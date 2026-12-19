@@ -36,6 +36,16 @@ function loadWorkflow(filename) {
   return parseYaml(readFileSync(join(WORKFLOWS_DIR, filename), 'utf8'))
 }
 
+const workflowRequire = createRequire(join(REPO_ROOT, 'package.json'))
+
+// Runs a github-script step body the way actions/github-script does: an async function with
+// context, github, core and require in scope.
+function loadWorkflowScript(filename, jobId, predicate) {
+  const step = loadWorkflow(filename).jobs[jobId].steps.find(predicate)
+  assert.ok(step?.with?.script, `${filename} ${jobId}: missing github-script step`)
+  return new Function('context', 'github', 'core', 'require', `return (async () => { ${step.with.script} })()`)
+}
+
 function walkFiles(dir, predicate) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -189,6 +199,198 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
 }
 
 describe('CI workflow separation and path classification', () => {
+  it('labels Gemini App reviews without changing PR author classification and clears stale attribution', async (t) => {
+    const run = loadWorkflowScript('pr-triage-labels.yml', 'sync-labels', (step) => step.with?.script)
+    const relayDir = mkdtempSync(join(tmpdir(), 'dsb-fork-relay-'))
+    const relayFile = join(relayDir, 'fork-review-relay.json')
+    process.env.FORK_REVIEW_RELAY_FILE = relayFile
+    t.after(() => {
+      delete process.env.FORK_REVIEW_RELAY_FILE
+      rmSync(relayDir, { recursive: true, force: true })
+    })
+    const headSha = 'a'.repeat(40)
+    const pr = {
+      number: 1,
+      state: 'open',
+      body: 'Agent: Gemini App (Gemini)',
+      base: { repo: { full_name: 'owner/repo' } },
+      head: { sha: headSha, repo: { full_name: 'owner/repo' } },
+    }
+    const labels = new Set()
+    const github = { rest: {
+      pulls: { get: async () => ({ data: pr }) },
+      issues: {
+        listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+        addLabels: async ({ labels: added }) => added.forEach((name) => labels.add(name)),
+        removeLabel: async ({ name }) => labels.delete(name),
+      },
+    } }
+    const warnings = []
+    const core = { info: () => {}, warning: (message) => warnings.push(message) }
+    const runEvent = (eventName, payload) => run({
+      repo: { owner: 'owner', repo: 'repo' },
+      eventName,
+      payload: { pull_request: pr, ...payload },
+    }, github, core, workflowRequire)
+
+    await runEvent('pull_request_target', { action: 'opened' })
+    assert.deepEqual([...labels], ['agent/other'])
+
+    const marker = {
+      user: { type: 'User', login: 'klarkxy' },
+      author_association: 'COLLABORATOR',
+      body: `Review: changes-requested\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`,
+    }
+    const review = { ...marker, id: 4242, state: 'COMMENTED', commit_id: headSha }
+    await runEvent('pull_request_review', { review })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/changes-requested', 'reviewed-by/gemini'])
+    assert.equal(existsSync(relayFile), false, 'a same-repository review must not queue a relay payload')
+
+    await runEvent('pull_request_target', { action: 'synchronize' })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'])
+
+    pr.head.repo.full_name = 'contributor/repo'
+    await runEvent('pull_request_review', { review })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'], 'a read-only fork review run must not write labels')
+    assert.deepEqual(JSON.parse(readFileSync(relayFile, 'utf8')), { pull_number: 1, review_id: 4242 })
+
+    await runEvent('issue_comment', {
+      issue: { number: pr.number, state: 'open', pull_request: {} },
+      comment: { ...marker, body: marker.body.replace('changes-requested', 'approved') },
+    })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/approved', 'reviewed-by/gemini'])
+  })
+
+  it('rejects forged and stale review markers before writing any label', async () => {
+    const run = loadWorkflowScript('pr-triage-labels.yml', 'sync-labels', (step) => step.with?.script)
+    const headSha = 'a'.repeat(40)
+    const staleSha = 'b'.repeat(40)
+    const pr = {
+      number: 7,
+      state: 'open',
+      body: '',
+      base: { repo: { full_name: 'owner/repo' } },
+      head: { sha: headSha, repo: { full_name: 'owner/repo' } },
+    }
+    const labels = new Set()
+    const github = { rest: {
+      pulls: { get: async () => ({ data: pr }) },
+      issues: {
+        listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+        addLabels: async ({ labels: added }) => added.forEach((name) => labels.add(name)),
+        removeLabel: async ({ name }) => labels.delete(name),
+      },
+    } }
+    const core = { info: () => {}, warning: () => {} }
+    const runReview = (review) => run({
+      repo: { owner: 'owner', repo: 'repo' },
+      eventName: 'pull_request_review',
+      payload: { pull_request: pr, review },
+    }, github, core, workflowRequire)
+
+    const body = `Review: approved\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`
+    const trusted = { user: { type: 'User', login: 'klarkxy' }, author_association: 'COLLABORATOR' }
+    for (const association of ['CONTRIBUTOR', 'NONE']) {
+      await runReview({ id: 1, ...trusted, author_association: association, body, commit_id: headSha })
+    }
+    await runReview({ id: 2, user: { type: 'Bot', login: 'forger' }, author_association: 'OWNER', body, commit_id: headSha })
+    await runReview({ id: 3, ...trusted, body, commit_id: staleSha })
+    await runReview({
+      id: 4,
+      ...trusted,
+      body: `Review: approved\nReviewer: Gemini App (Gemini) @ ${staleSha.slice(0, 8)}`,
+      commit_id: headSha,
+    })
+    assert.deepEqual([...labels], [])
+  })
+
+  it('relays fork PR review labels from API-verified data only', async (t) => {
+    const relayWf = loadWorkflow('pr-triage-labels-relay.yml')
+    assert.deepEqual(relayWf.on.workflow_run.workflows, ['PR Triage Labels'])
+    assert.deepEqual(relayWf.on.workflow_run.types, ['completed'])
+    assert.deepEqual(relayWf.permissions, { actions: 'read', issues: 'write', 'pull-requests': 'read' })
+    const job = relayWf.jobs['relay-fork-review']
+    assert.match(String(job.if), /pull_request_review/)
+    assert.match(String(job.if), /conclusion == 'success'/)
+    assert.match(String(job.if), /head_repository\.full_name != github\.repository/)
+    assert.equal(
+      (job.steps || []).some((step) => String(step.uses || '').startsWith('actions/checkout@')),
+      false,
+      'the relay must never check out code',
+    )
+    const testText = readFileSync(join(WORKFLOWS_DIR, 'test.yml'), 'utf8')
+    assert.match(testText, /pr-triage-labels-relay/, 'test.yml ds_bot filter must cover the relay workflow')
+
+    const run = loadWorkflowScript(
+      'pr-triage-labels-relay.yml',
+      'relay-fork-review',
+      (step) => step.env?.FORK_REVIEW_RELAY_FILE,
+    )
+    const relayDir = mkdtempSync(join(tmpdir(), 'dsb-relay-'))
+    const relayFile = join(relayDir, 'fork-review-relay.json')
+    process.env.FORK_REVIEW_RELAY_FILE = relayFile
+    t.after(() => {
+      delete process.env.FORK_REVIEW_RELAY_FILE
+      rmSync(relayDir, { recursive: true, force: true })
+    })
+
+    const headSha = 'a'.repeat(40)
+    const staleSha = 'b'.repeat(40)
+    const forkPr = {
+      number: 11,
+      state: 'open',
+      base: { repo: { full_name: 'owner/repo' } },
+      head: { sha: headSha, repo: { full_name: 'contributor/repo' } },
+    }
+    const sameRepoPr = { ...forkPr, head: { sha: headSha, repo: { full_name: 'owner/repo' } } }
+    const trustedReview = {
+      id: 99,
+      user: { type: 'User', login: 'klarkxy' },
+      author_association: 'COLLABORATOR',
+      body: `Review: changes-requested\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`,
+      commit_id: headSha,
+    }
+    const relay = async (payload, pr, review) => {
+      writeFileSync(relayFile, JSON.stringify(payload))
+      const labels = new Set()
+      const github = { rest: {
+        pulls: { get: async () => ({ data: pr }), getReview: async () => ({ data: review }) },
+        issues: {
+          listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+          addLabels: async ({ labels: added }) => added.forEach((name) => labels.add(name)),
+          removeLabel: async ({ name }) => labels.delete(name),
+        },
+      } }
+      const warnings = []
+      await run({
+        repo: { owner: 'owner', repo: 'repo' },
+        eventName: 'workflow_run',
+        payload: { workflow_run: { id: 5 } },
+      }, github, { info: () => {}, warning: (message) => warnings.push(message) }, workflowRequire)
+      return { labels, warnings }
+    }
+
+    let result = await relay({ pull_number: 11, review_id: 99 }, forkPr, trustedReview)
+    assert.deepEqual([...result.labels].sort(), ['review/changes-requested', 'reviewed-by/gemini'])
+
+    for (const review of [
+      { ...trustedReview, author_association: 'CONTRIBUTOR' },
+      { ...trustedReview, user: { type: 'Bot', login: 'forger' } },
+      { ...trustedReview, commit_id: staleSha },
+      { ...trustedReview, body: trustedReview.body.replace(headSha.slice(0, 8), staleSha.slice(0, 8)) },
+    ]) {
+      result = await relay({ pull_number: 11, review_id: 99 }, forkPr, review)
+      assert.deepEqual([...result.labels], [], `forged or stale review must not be labelled: ${JSON.stringify(review.user)}`)
+    }
+
+    result = await relay({ pull_number: 11, review_id: 99 }, sameRepoPr, trustedReview)
+    assert.deepEqual([...result.labels], [], 'a same-repository PR is labelled by the direct path')
+
+    result = await relay({ pull_number: '11; rm -rf /', review_id: 99 }, forkPr, trustedReview)
+    assert.deepEqual([...result.labels], [])
+    assert.ok(result.warnings.some((message) => /positive integer/.test(message)))
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')
@@ -948,6 +1150,7 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/package.yml',
       '.github/workflows/full-package.yml',
       '.github/workflows/pr-triage-labels.yml',
+      '.github/workflows/pr-triage-labels-relay.yml',
       '.github/workflows/pr-merge-guard.yml',
       '.github/workflows/release.yml',
       '.github/workflows/alpha-release.yml',
