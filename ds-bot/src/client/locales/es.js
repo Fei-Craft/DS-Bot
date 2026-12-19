@@ -3736,6 +3736,7 @@ export const ES = {
   "New message": "Nuevo mensaje",
   "Member done": "Miembro completado",
   "Goal change": "Cambio de objetivo",
+  "Task change": "Cambio de tarea",
   "Stale": "Inactivo",
   "PR CI": "CI del PR",
   "PR reviews": "Revisiones del PR",

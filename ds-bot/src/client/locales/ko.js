@@ -3736,6 +3736,7 @@ export const KO = {
   "New message": "새 메시지",
   "Member done": "멤버 완료",
   "Goal change": "목표 변경",
+  "Task change": "작업 변경",
   "Stale": "정체",
   "PR CI": "PR CI",
   "PR reviews": "PR 리뷰",

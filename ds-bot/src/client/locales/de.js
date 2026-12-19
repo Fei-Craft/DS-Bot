@@ -3736,6 +3736,7 @@ export const DE = {
   "New message": "Neue Nachricht",
   "Member done": "Mitglied fertig",
   "Goal change": "Ziel geändert",
+  "Task change": "Aufgabe geändert",
   "Stale": "Inaktiv",
   "PR CI": "PR-CI",
   "PR reviews": "PR-Reviews",

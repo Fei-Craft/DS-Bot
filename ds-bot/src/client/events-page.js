@@ -1332,45 +1332,47 @@ export function EventsPage({ roster, actions, start = null }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void store.refresh() }, t('Retry'))))
   }
 
-  if (store.error && store.watches.length === 0) {
-    return h('section', { className: 'bt-set-section bt-ev-section' },
-      head,
-      h('div', { className: 'bt-set-card bt-ev-empty' },
-        h('span', { className: 'bt-ev-empty-mark', 'aria-hidden': true }, h(WatchIcon)),
-        h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, store.error),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void store.refresh() }, t('Retry'))))
-  }
-
   return h('section', { className: 'bt-set-section bt-ev-section' },
     head,
     tab === 'watches'
-      ? h(Fragment, null,
-          (adding || editing) && !readOnly
-            ? h(WatchForm, {
-                key: editing?.id ?? 'new',
-                watch: editing,
-                start: ownerFilter ?? start,
-                roster,
-                actions,
-                readOnly,
-                onSaved: () => { setAdding(false); setEditingId(null) },
-                onCancel: () => { setAdding(false); setEditingId(null) },
-              })
-            : null,
-          filteredWatches.length === 0
-            ? (!adding && !editing
+      ? (store.error && store.watches.length === 0 && !adding && !editing
+          ? h('div', { className: 'bt-set-card bt-ev-empty' },
+              h('span', { className: 'bt-ev-empty-mark', 'aria-hidden': true }, h(WatchIcon)),
+              h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, store.error),
+              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void store.refresh() }, t('Retry')))
+          : h(Fragment, null,
+              store.error
                 ? h('div', { className: 'bt-set-card' },
-                    h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No watches yet.'))))
-                : null)
-            : h('div', { className: 'bt-set-card' },
-                filteredWatches.map(watch => h(WatchRow, {
-                  key: watch.id,
-                  watch,
-                  roster,
-                  actions,
-                  readOnly,
-                  onEdit: (targetWatch) => { setAdding(false); setEditingId(targetWatch.id) },
-                }))))
+                    h('div', { className: 'bt-set-row', role: 'alert' },
+                      h('span', { className: 'bt-danger bt-set-hint' }, store.error),
+                      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void store.refresh() }, t('Retry'))))
+                : null,
+              (adding || editing) && !readOnly
+                ? h(WatchForm, {
+                    key: editing?.id ?? 'new',
+                    watch: editing,
+                    start: ownerFilter ?? start,
+                    roster,
+                    actions,
+                    readOnly,
+                    onSaved: () => { setAdding(false); setEditingId(null) },
+                    onCancel: () => { setAdding(false); setEditingId(null) },
+                  })
+                : null,
+              filteredWatches.length === 0
+                ? (!adding && !editing
+                    ? h('div', { className: 'bt-set-card' },
+                        h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No watches yet.'))))
+                    : null)
+                : h('div', { className: 'bt-set-card' },
+                    filteredWatches.map(watch => h(WatchRow, {
+                      key: watch.id,
+                      watch,
+                      roster,
+                      actions,
+                      readOnly,
+                      onEdit: (targetWatch) => { setAdding(false); setEditingId(targetWatch.id) },
+                    })))))
       : null,
     tab === 'timeline'
       ? h(Fragment, null,

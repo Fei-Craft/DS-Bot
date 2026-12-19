@@ -47,6 +47,7 @@ export const ROOM_EVENT_OPTIONS = [
   ['message', 'New message'],
   ['member_done', 'Member done'],
   ['goal_change', 'Goal change'],
+  ['task_change', 'Task change'],
 ]
 export const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change']
 

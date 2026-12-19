@@ -3703,6 +3703,7 @@ export const FR = {
   "New message": "Nouveau message",
   "Member done": "Membre terminé",
   "Goal change": "Objectif modifié",
+  "Task change": "Tâche modifiée",
   "Stale": "Inactif",
   "PR CI": "CI de la PR",
   "PR reviews": "Revues de la PR",

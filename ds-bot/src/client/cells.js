@@ -1169,7 +1169,7 @@ function stableChatRowBaseKey(row) {
     case 'divider': return `${seg}divider:${safeKeyPart(row.time)}`
     case 'bot': return `${seg}bot:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     case 'relay': return `${seg}relay:${safeKeyPart(row.reply?.botId)}:${safeKeyPart(row.reply?.kind)}:${safeKeyPart(row.time) || safeKeyPart(row.reply?.time)}`
-    case 'event': return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.botId) || safeKeyPart(row.roomId)}:${safeKeyPart(row.time)}`
+    case 'event': return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.eventId) || safeKeyPart(row.botId) || safeKeyPart(row.roomId) || safeKeyPart(row.seq)}:${safeKeyPart(row.time)}`
     case 'event-group': return `${seg}event-group:${stableChatRowBaseKey(row.items?.[0])}`
     case 'user': return `${seg}user:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     default: return `${seg}${kind}:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
@@ -1408,7 +1408,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
-      if (row.role === 'event') return h(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions })
+      if (row.role === 'event' || row.eventKind === 'watch-event') return h(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions })
       if (row.role === 'report') return h(MemoGroupEvent, { key, prefix: t('Replies from'), room: roster?.roomsById?.[row.roomId], name: t('a group chat'), roster, actions, locale })
       const other = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), 'gray')
       const prefix = {
@@ -1713,6 +1713,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       })
     }
     if (source.kind === 'event') {
+      if (source.deferred === true) return null
       return h(EventMessageRow, { source, content: data.content, time: data.time, actions })
     }
     if (source.kind === 'schedule') {

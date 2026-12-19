@@ -4172,6 +4172,7 @@ var init_zh = __esm({
       "New message": "新消息",
       "Member done": "成员完成",
       "Goal change": "目标变更",
+      "Task change": "任务变更",
       "Stale": "停滞超时",
       "PR CI": "PR CI",
       "PR reviews": "PR 审查",
@@ -8107,6 +8108,7 @@ var init_ja = __esm({
       "New message": "新規メッセージ",
       "Member done": "メンバー完了",
       "Goal change": "目標の変更",
+      "Task change": "タスクの変更",
       "Stale": "停滞",
       "PR CI": "PR CI",
       "PR reviews": "PR レビュー",
@@ -12908,6 +12910,7 @@ var init_ko = __esm({
       "New message": "새 메시지",
       "Member done": "멤버 완료",
       "Goal change": "목표 변경",
+      "Task change": "작업 변경",
       "Stale": "정체",
       "PR CI": "PR CI",
       "PR reviews": "PR 리뷰",
@@ -17710,6 +17713,7 @@ var init_es = __esm({
       "New message": "Nuevo mensaje",
       "Member done": "Miembro completado",
       "Goal change": "Cambio de objetivo",
+      "Task change": "Cambio de tarea",
       "Stale": "Inactivo",
       "PR CI": "CI del PR",
       "PR reviews": "Revisiones del PR",
@@ -22468,6 +22472,7 @@ var init_fr = __esm({
       "New message": "Nouveau message",
       "Member done": "Membre terminé",
       "Goal change": "Objectif modifié",
+      "Task change": "Tâche modifiée",
       "Stale": "Inactif",
       "PR CI": "CI de la PR",
       "PR reviews": "Revues de la PR",
@@ -27269,6 +27274,7 @@ var init_de = __esm({
       "New message": "Neue Nachricht",
       "Member done": "Mitglied fertig",
       "Goal change": "Ziel geändert",
+      "Task change": "Aufgabe geändert",
       "Stale": "Inaktiv",
       "PR CI": "PR-CI",
       "PR reviews": "PR-Reviews",
@@ -52422,7 +52428,8 @@ var DEFAULT_SESSION_EVENTS = ["turn_done", "blocked", "error"];
 var ROOM_EVENT_OPTIONS = [
   ["message", "New message"],
   ["member_done", "Member done"],
-  ["goal_change", "Goal change"]
+  ["goal_change", "Goal change"],
+  ["task_change", "Task change"]
 ];
 var DEFAULT_ROOM_EVENTS = ["message", "member_done", "goal_change"];
 var WORK_EVENT_OPTIONS = [
@@ -52597,29 +52604,79 @@ function watchSourceSummary(watch2, roster) {
 var import_react19 = require("react");
 init_i18n();
 init_text();
-function cleanRawText(raw) {
+var EVENT_FRAME_LINE_RE = /^\[(?:(?:External|Internal)\s+)?Event\b[^\]]*\]$|^\[Trust boundary:[^\]]*\]$|^\[Speculative mode:[^\]]*\]$/i;
+function parseEnvelopeText(raw) {
   const text = String(raw ?? "").trim();
-  if (text === "") return "";
-  return text.replace(/^\[Event[^\]]*\]\s*/i, "").trim();
+  if (text === "") return { title: "", summary: "", lines: [], body: "", hasStructuredHeader: false };
+  const rawLines = text.split(/\r?\n/);
+  let idx = 0;
+  let hasStructuredHeader = false;
+  while (idx < rawLines.length) {
+    const trimmed2 = rawLines[idx].trim();
+    if (trimmed2 === "") {
+      idx += 1;
+      continue;
+    }
+    if (EVENT_FRAME_LINE_RE.test(trimmed2)) {
+      hasStructuredHeader = true;
+      idx += 1;
+      continue;
+    }
+    const inlineFrame = /^\[(?:(?:External|Internal)\s+)?Event[^\]]*\]\s+(.+)$/i.exec(trimmed2);
+    if (inlineFrame) {
+      rawLines[idx] = inlineFrame[1];
+      hasStructuredHeader = true;
+    }
+    break;
+  }
+  let parsedTitle = "";
+  let parsedSummary = "";
+  while (idx < rawLines.length) {
+    const trimmed2 = rawLines[idx].trim();
+    if (trimmed2 === "") {
+      idx += 1;
+      continue;
+    }
+    const titleMatch = /^Title:\s*(.+)$/i.exec(trimmed2);
+    if (titleMatch && !parsedTitle) {
+      parsedTitle = titleMatch[1].trim();
+      hasStructuredHeader = true;
+      idx += 1;
+      continue;
+    }
+    const summaryMatch = /^Summary:\s*(.+)$/i.exec(trimmed2);
+    if (summaryMatch && !parsedSummary) {
+      parsedSummary = summaryMatch[1].trim();
+      hasStructuredHeader = true;
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  const body = rawLines.slice(idx).join("\n").trim();
+  const lines = body ? body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+  return { title: parsedTitle, summary: parsedSummary, lines, body, hasStructuredHeader };
 }
 function parseEventTrigger(source = {}, content = null) {
-  const src = source && typeof source === "object" ? source : {};
+  const rawSrc = source && typeof source === "object" ? source : {};
+  const nestedTrigger = rawSrc.source && typeof rawSrc.source === "object" && (rawSrc.source.role === "event" || rawSrc.source.kind === "bot" || rawSrc.source.kind === "event") ? rawSrc.source : null;
+  const src = nestedTrigger ? { ...rawSrc, ...nestedTrigger, source: nestedTrigger.source } : rawSrc;
   const env = (src.event && typeof src.event === "object" ? src.event : null) ?? (src.envelope && typeof src.envelope === "object" ? src.envelope : null) ?? {};
   const rawText = typeof content === "string" ? content : Array.isArray(content) ? contentText(content) : typeof src.text === "string" ? src.text : "";
-  const cleaned = cleanRawText(rawText);
-  const lines = cleaned ? cleaned.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  const parsed = parseEnvelopeText(rawText);
   const sourceKind = String(env.source?.kind ?? src.source?.kind ?? src.sourceKind ?? src.watchKind ?? "").trim();
   const sourceName = String(env.source?.name ?? src.source?.name ?? src.sourceName ?? src.watchName ?? "").trim();
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? "").trim();
   const rawTrust = env.trust ?? src.trust;
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted;
   const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind });
-  const title = String(env.title ?? src.title ?? lines[0] ?? t("Event")).trim() || t("Event");
+  const explicitTitle = String(env.title ?? src.title ?? "").trim();
   const explicitSummary = String(env.summary ?? src.summary ?? "").trim();
-  const fallbackSummary = lines.length > 1 ? lines[1] : "";
+  const title = explicitTitle || parsed.title || explicitSummary || parsed.summary || parsed.lines[0] || t("Event");
+  const fallbackSummary = parsed.summary || (parsed.lines.length > 1 ? parsed.lines[1] : "");
   const summary = explicitSummary || (fallbackSummary !== title ? fallbackSummary : "");
   const rawBody = env.body ?? src.body;
-  const body = rawBody !== void 0 && rawBody !== null && String(rawBody).trim() !== "" ? typeof rawBody === "string" ? rawBody.trim() : JSON.stringify(rawBody, null, 2) : lines.length > 1 ? cleaned : "";
+  const body = rawBody !== void 0 && rawBody !== null && String(rawBody).trim() !== "" ? typeof rawBody === "string" ? rawBody.trim() : JSON.stringify(rawBody, null, 2) : parsed.hasStructuredHeader ? parsed.body : parsed.lines.length > 1 ? parsed.body : "";
   return {
     id: String(env.id ?? src.eventId ?? "").trim(),
     watchId: String(env.watchId ?? src.watchId ?? "").trim(),
@@ -83072,7 +83129,7 @@ function stableChatRowBaseKey(row) {
     case "relay":
       return `${seg}relay:${safeKeyPart(row.reply?.botId)}:${safeKeyPart(row.reply?.kind)}:${safeKeyPart(row.time) || safeKeyPart(row.reply?.time)}`;
     case "event":
-      return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.botId) || safeKeyPart(row.roomId)}:${safeKeyPart(row.time)}`;
+      return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.eventId) || safeKeyPart(row.botId) || safeKeyPart(row.roomId) || safeKeyPart(row.seq)}:${safeKeyPart(row.time)}`;
     case "event-group":
       return `${seg}event-group:${stableChatRowBaseKey(row.items?.[0])}`;
     case "user":
@@ -83276,7 +83333,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       );
     }
     case "event": {
-      if (row.role === "event") return (0, import_react67.createElement)(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions });
+      if (row.role === "event" || row.eventKind === "watch-event") return (0, import_react67.createElement)(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions });
       if (row.role === "report") return (0, import_react67.createElement)(MemoGroupEvent, { key, prefix: t("Replies from"), room: roster?.roomsById?.[row.roomId], name: t("a group chat"), roster, actions, locale });
       const other = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t("a Bot"), "gray");
       const prefix = {
@@ -83540,6 +83597,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       });
     }
     if (source.kind === "event") {
+      if (source.deferred === true) return null;
       return (0, import_react67.createElement)(EventMessageRow, { source, content: data.content, time: data.time, actions });
     }
     if (source.kind === "schedule") {
@@ -94673,27 +94731,29 @@ function EventsPage({ roster, actions, start = null }) {
       )
     );
   }
-  if (store.error && store.watches.length === 0) {
-    return (0, import_react87.createElement)(
-      "section",
-      { className: "bt-set-section bt-ev-section" },
-      head,
-      (0, import_react87.createElement)(
-        "div",
-        { className: "bt-set-card bt-ev-empty" },
-        (0, import_react87.createElement)("span", { className: "bt-ev-empty-mark", "aria-hidden": true }, (0, import_react87.createElement)(WatchIcon)),
-        (0, import_react87.createElement)("span", { className: "bt-danger bt-set-hint", role: "alert" }, store.error),
-        (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void store.refresh() }, t("Retry"))
-      )
-    );
-  }
   return (0, import_react87.createElement)(
     "section",
     { className: "bt-set-section bt-ev-section" },
     head,
-    tab === "watches" ? (0, import_react87.createElement)(
+    tab === "watches" ? store.error && store.watches.length === 0 && !adding && !editing ? (0, import_react87.createElement)(
+      "div",
+      { className: "bt-set-card bt-ev-empty" },
+      (0, import_react87.createElement)("span", { className: "bt-ev-empty-mark", "aria-hidden": true }, (0, import_react87.createElement)(WatchIcon)),
+      (0, import_react87.createElement)("span", { className: "bt-danger bt-set-hint", role: "alert" }, store.error),
+      (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void store.refresh() }, t("Retry"))
+    ) : (0, import_react87.createElement)(
       import_react87.Fragment,
       null,
+      store.error ? (0, import_react87.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react87.createElement)(
+          "div",
+          { className: "bt-set-row", role: "alert" },
+          (0, import_react87.createElement)("span", { className: "bt-danger bt-set-hint" }, store.error),
+          (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void store.refresh() }, t("Retry"))
+        )
+      ) : null,
       (adding || editing) && !readOnly ? (0, import_react87.createElement)(WatchForm, {
         key: editing?.id ?? "new",
         watch: editing,
@@ -115488,10 +115548,16 @@ function WatchIslandPod({
   const [busyId, setBusyId] = (0, import_react122.useState)(null);
   const [confirmDeleteId, setConfirmDeleteId] = (0, import_react122.useState)(null);
   const [localUndo, setLocalUndo] = (0, import_react122.useState)(null);
-  const [error, setError] = (0, import_react122.useState)("");
+  const [errorState, setErrorState] = (0, import_react122.useState)(() => ({ targetKey: "", message: "" }));
   const localUndoAbsentRef = (0, import_react122.useRef)({ id: null, absent: false });
+  const targetKeyRef = (0, import_react122.useRef)(targetKey);
+  targetKeyRef.current = targetKey;
+  const openRef = (0, import_react122.useRef)(open);
+  openRef.current = open;
   const isControlledUndo = undo !== void 0;
   const items = Array.isArray(watches) ? watches : [];
+  const error = errorState.targetKey === targetKey ? errorState.message : "";
+  const clearError = () => setErrorState((prev) => prev.message === "" && prev.targetKey === "" ? prev : { targetKey: "", message: "" });
   if (!isControlledUndo && localUndo) {
     if (localUndoAbsentRef.current.id !== localUndo.id) {
       localUndoAbsentRef.current = { id: localUndo.id, absent: false };
@@ -115515,8 +115581,14 @@ function WatchIslandPod({
     if (!open) {
       setConfirmDeleteId(null);
       setLocalUndo(null);
+      clearError();
     }
   }, [open]);
+  (0, import_react122.useEffect)(() => {
+    setConfirmDeleteId(null);
+    setLocalUndo(null);
+    clearError();
+  }, [targetKey]);
   (0, import_react122.useEffect)(() => {
     if (isControlledUndo || !localUndo) return void 0;
     const id = localUndo.id;
@@ -115541,17 +115613,20 @@ function WatchIslandPod({
   const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t("Watching") : void 0;
   const runAction = (id, fn2, onSuccess) => {
     if (readOnly || busyId !== null) return;
+    const actionTargetKey = targetKey;
     setBusyId(id);
-    setError("");
+    clearError();
     void Promise.resolve(fn2()).then(
       (res) => {
-        setBusyId(null);
+        setBusyId((prev) => prev === id ? null : prev);
         if (res?.watch) upsertWatchInStore(res.watch);
         onSuccess?.(res);
       },
       (failure) => {
-        setBusyId(null);
-        setError(hostText(failure?.message ?? String(failure)));
+        setBusyId((prev) => prev === id ? null : prev);
+        if (targetKeyRef.current === actionTargetKey && openRef.current) {
+          setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) });
+        }
       }
     );
   };
@@ -115599,24 +115674,28 @@ function WatchIslandPod({
       setConfirmDeleteId(watch2.id);
       return;
     }
+    const actionTargetKey = targetKey;
     setConfirmDeleteId(null);
     setBusyId(watch2.id);
-    setError("");
+    clearError();
     void Promise.resolve(actions.eventsWatchDelete(watch2.id)).then(
       () => {
-        setBusyId(null);
+        setBusyId((prev) => prev === watch2.id ? null : prev);
         removeWatchFromStore(watch2.id);
         if (!isControlledUndo) setLocalUndo((prev) => prev?.id === watch2.id ? null : prev);
       },
       (failure) => {
-        setBusyId(null);
-        setError(hostText(failure?.message ?? String(failure)));
+        setBusyId((prev) => prev === watch2.id ? null : prev);
+        if (targetKeyRef.current === actionTargetKey && openRef.current) {
+          setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) });
+        }
       }
     );
   };
   const openSettings = () => {
     setConfirmDeleteId(null);
     setLocalUndo(null);
+    clearError();
     clearDisabledWatchUndo();
     onClose?.();
     actions?.openSettings?.("events", targetKey || void 0);

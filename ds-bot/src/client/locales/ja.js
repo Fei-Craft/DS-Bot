@@ -3703,6 +3703,7 @@ export const JA = {
   "New message": "新規メッセージ",
   "Member done": "メンバー完了",
   "Goal change": "目標の変更",
+  "Task change": "タスクの変更",
   "Stale": "停滞",
   "PR CI": "PR CI",
   "PR reviews": "PR レビュー",

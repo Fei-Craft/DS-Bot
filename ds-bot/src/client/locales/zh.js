@@ -4124,6 +4124,7 @@ const HOST_ZH = {
   'New message': '新消息',
   'Member done': '成员完成',
   'Goal change': '目标变更',
+  'Task change': '任务变更',
   'Stale': '停滞超时',
   'PR CI': 'PR CI',
   'PR reviews': 'PR 审查',

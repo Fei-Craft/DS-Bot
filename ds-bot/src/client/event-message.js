@@ -7,14 +7,64 @@ import { t } from './i18n.js'
 import { clockLabel, contentText, messageClock } from './text.js'
 import { isExternalEventTrust, kindLabel, WatchIcon } from './events-format.js'
 
-function cleanRawText(raw) {
+const EVENT_FRAME_LINE_RE = /^\[(?:(?:External|Internal)\s+)?Event\b[^\]]*\]$|^\[Trust boundary:[^\]]*\]$|^\[Speculative mode:[^\]]*\]$/i
+
+function parseEnvelopeText(raw) {
   const text = String(raw ?? '').trim()
-  if (text === '') return ''
-  return text.replace(/^\[Event[^\]]*\]\s*/i, '').trim()
+  if (text === '') return { title: '', summary: '', lines: [], body: '', hasStructuredHeader: false }
+  const rawLines = text.split(/\r?\n/)
+  let idx = 0
+  let hasStructuredHeader = false
+  while (idx < rawLines.length) {
+    const trimmed = rawLines[idx].trim()
+    if (trimmed === '') { idx += 1; continue }
+    if (EVENT_FRAME_LINE_RE.test(trimmed)) {
+      hasStructuredHeader = true
+      idx += 1
+      continue
+    }
+    const inlineFrame = /^\[(?:(?:External|Internal)\s+)?Event[^\]]*\]\s+(.+)$/i.exec(trimmed)
+    if (inlineFrame) {
+      rawLines[idx] = inlineFrame[1]
+      hasStructuredHeader = true
+    }
+    break
+  }
+  let parsedTitle = ''
+  let parsedSummary = ''
+  while (idx < rawLines.length) {
+    const trimmed = rawLines[idx].trim()
+    if (trimmed === '') { idx += 1; continue }
+    const titleMatch = /^Title:\s*(.+)$/i.exec(trimmed)
+    if (titleMatch && !parsedTitle) {
+      parsedTitle = titleMatch[1].trim()
+      hasStructuredHeader = true
+      idx += 1
+      continue
+    }
+    const summaryMatch = /^Summary:\s*(.+)$/i.exec(trimmed)
+    if (summaryMatch && !parsedSummary) {
+      parsedSummary = summaryMatch[1].trim()
+      hasStructuredHeader = true
+      idx += 1
+      continue
+    }
+    break
+  }
+  const body = rawLines.slice(idx).join('\n').trim()
+  const lines = body ? body.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : []
+  return { title: parsedTitle, summary: parsedSummary, lines, body, hasStructuredHeader }
 }
 
 export function parseEventTrigger(source = {}, content = null) {
-  const src = source && typeof source === 'object' ? source : {}
+  const rawSrc = source && typeof source === 'object' ? source : {}
+  const nestedTrigger = rawSrc.source && typeof rawSrc.source === 'object'
+    && (rawSrc.source.role === 'event' || rawSrc.source.kind === 'bot' || rawSrc.source.kind === 'event')
+    ? rawSrc.source
+    : null
+  const src = nestedTrigger
+    ? { ...rawSrc, ...nestedTrigger, source: nestedTrigger.source }
+    : rawSrc
   const env = (src.event && typeof src.event === 'object' ? src.event : null)
     ?? (src.envelope && typeof src.envelope === 'object' ? src.envelope : null)
     ?? {}
@@ -23,8 +73,7 @@ export function parseEventTrigger(source = {}, content = null) {
     : Array.isArray(content)
       ? contentText(content)
       : (typeof src.text === 'string' ? src.text : '')
-  const cleaned = cleanRawText(rawText)
-  const lines = cleaned ? cleaned.split('\n').map(l => l.trim()).filter(Boolean) : []
+  const parsed = parseEnvelopeText(rawText)
 
   const sourceKind = String(env.source?.kind ?? src.source?.kind ?? src.sourceKind ?? src.watchKind ?? '').trim()
   const sourceName = String(env.source?.name ?? src.source?.name ?? src.sourceName ?? src.watchName ?? '').trim()
@@ -33,14 +82,15 @@ export function parseEventTrigger(source = {}, content = null) {
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted
   const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind })
 
-  const title = String(env.title ?? src.title ?? lines[0] ?? t('Event')).trim() || t('Event')
+  const explicitTitle = String(env.title ?? src.title ?? '').trim()
   const explicitSummary = String(env.summary ?? src.summary ?? '').trim()
-  const fallbackSummary = lines.length > 1 ? lines[1] : ''
+  const title = explicitTitle || parsed.title || explicitSummary || parsed.summary || parsed.lines[0] || t('Event')
+  const fallbackSummary = parsed.summary || (parsed.lines.length > 1 ? parsed.lines[1] : '')
   const summary = explicitSummary || (fallbackSummary !== title ? fallbackSummary : '')
   const rawBody = env.body ?? src.body
   const body = rawBody !== undefined && rawBody !== null && String(rawBody).trim() !== ''
     ? (typeof rawBody === 'string' ? rawBody.trim() : JSON.stringify(rawBody, null, 2))
-    : (lines.length > 1 ? cleaned : '')
+    : (parsed.hasStructuredHeader ? parsed.body : (parsed.lines.length > 1 ? parsed.body : ''))
 
   return {
     id: String(env.id ?? src.eventId ?? '').trim(),
