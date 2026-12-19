@@ -18,6 +18,7 @@ const { outputFiles } = await build({
       "export { StatusIndicator as IndexedStatusIndicator } from './src/client/ui/index.js'",
       "export { DeepViewRow } from './src/client/ui/deep-view-row.js'",
       "export { TeamSidebar } from './src/client/sidebar.js'",
+      "export { SettingsPages } from './src/client/settings.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
   },
@@ -30,7 +31,7 @@ const { outputFiles } = await build({
 })
 
 const react = {
-  Component: class {},
+  Component: class { constructor(props) { this.props = props } },
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,
   useCallback: fn => fn,
@@ -49,17 +50,29 @@ const mod = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module: mod,
   exports: mod.exports,
-  window: { innerWidth: 1280 },
+  window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
   document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null },
-  require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: child => child } : {}),
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  require: name => (name === 'react'
+    ? react
+    : name === 'react-dom'
+      ? { createPortal: child => child }
+      : new Proxy({}, { get: () => () => null })),
 })
 
-const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, DeepViewRow, TeamSidebar } = mod.exports
+const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, DeepViewRow, TeamSidebar, SettingsPages } = mod.exports
 
 const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
   if (!node || typeof node !== 'object') return node
-  if (typeof node.type === 'function') return expand(node.type(node.props ?? {}))
+  if (typeof node.type === 'function') {
+    if (node.type.prototype?.render) {
+      const inst = new node.type(node.props ?? {})
+      inst.props = node.props ?? {}
+      return expand(inst.render())
+    }
+    return expand(node.type(node.props ?? {}))
+  }
   return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
 }
 
@@ -194,14 +207,51 @@ test('collapsed rail folder button announces active statusKind in aria-label and
   assert.equal(alert.ind.props['aria-hidden'], true)
 })
 
+test('SettingsPages renders StatusIndicator glyphs for models, connect, and plugins status cues', () => {
+  const roster = {
+    ready: true,
+    bots: [{ id: 'coder', name: 'Coder', model: 'anthropic/claude' }],
+    rooms: [],
+    agents: [],
+    sections: [],
+    models: [{ ref: 'anthropic/claude', needsKey: true }],
+    providers: [{ id: 'anthropic', configured: false }],
+    phone: { on: true, status: 'online', phones: [{ id: 'p1', connected: true }] },
+    plugins: { pendingRestart: true, items: [] },
+    prefs: {},
+    inbox: { count: 0, counts: { decide: 0, fix: 0, suggest: 0 }, items: [] },
+  }
+  const tree = expand(react.createElement(SettingsPages, {
+    page: 'general',
+    roster,
+    actions: { closeSettings() {}, openSettings() {} },
+    useUpdate: () => ({}),
+    dsh: { list: () => [], renderSlot: () => null },
+    frameRef: { current: null },
+  }))
+  const dots = walk(tree, node => node.props?.['data-status-ind'] !== undefined && classes(node).includes('bt-settings-dot'))
+  const summary = dots.map(node => ({
+    state: node.props['data-state'],
+    size: node.props['data-size'],
+    role: node.props.role,
+    label: node.props['aria-label'],
+  }))
+  assert.deepEqual(summary, [
+    { state: 'alert', size: 'md', role: 'img', label: 'Needs your attention' },
+    { state: 'alert', size: 'md', role: 'img', label: 'Restart required' },
+    { state: 'ok', size: 'md', role: 'img', label: 'Phone online' },
+  ])
+})
+
 test('app.css applies persistent default underlines to markdown and code URL links', () => {
   const css = readFileSync(join(ROOT, 'app/ui/src/app.css'), 'utf8')
   assert.match(css, /\.md_markdown a\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
   assert.match(css, /\.md_markdown a\.dsb-code-url\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
 })
 
-test('CONTROLS_CSS honors prefers-reduced-motion and meets >=3:1 contrast across all 10 built-in theme modes', () => {
+test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=off], and meets >=3:1 contrast across all 10 built-in theme modes', () => {
   assert.match(CONTROLS_CSS, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\[data-status-ind\]\[data-state=working\] svg\)?\{animation:none\}/)
+  assert.match(CONTROLS_CSS, /:where\(body\[data-bt-effects=off\] \[data-status-ind\]\[data-state=working\] svg\)\{animation:none\}/)
 
   const hexToRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
   const rgbToHex = rgb => `#${rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
