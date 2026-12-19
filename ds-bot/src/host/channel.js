@@ -816,6 +816,29 @@ export function install(rt) {
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('recycle-bin', {
+    'restore-bot': {
+      handler: async ({ body }) => {
+        await rt.load()
+        await rt.restoreBot(String(body.id ?? ''))
+        return view()
+      },
+    },
+    'purge-deleted-bot': {
+      handler: async ({ body }) => {
+        await rt.load()
+        await rt.purgeDeletedBot(String(body.id ?? ''))
+        return view()
+      },
+    },
+    'empty-deleted-bots': {
+      handler: async () => {
+        await rt.load()
+        await rt.emptyDeletedBots()
+        return view()
+      },
+    },
+  })
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1366,18 +1389,6 @@ export function install(rt) {
         case 'delete-bot':
           await rt.load()
           await rt.deleteBot(body.id)
-          return ok(view())
-        case 'restore-bot':
-          await rt.load()
-          await rt.restoreBot(String(body.id ?? ''))
-          return ok(view())
-        case 'purge-deleted-bot':
-          await rt.load()
-          await rt.purgeDeletedBot(String(body.id ?? ''))
-          return ok(view())
-        case 'empty-deleted-bots':
-          await rt.load()
-          await rt.emptyDeletedBots()
           return ok(view())
         case 'private-release':
           await rt.load()
