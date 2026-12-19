@@ -199,6 +199,8 @@ export interface HostRuntime {
   /** @owner src/host/btw.js */
   btwView: any
   /** @owner src/host/store.js */
+  bumpOwnershipRevision: any
+  /** @owner src/host/store.js */
   cacheAffinityOf: any
   /** @owner src/host/models.js */
   cachedCatalog: any
@@ -1200,6 +1202,8 @@ export interface HostRuntime {
   own: any
   /** @owner src/host/chat-index.js */
   ownChatBrief: any
+  /** @owner src/host/store.js */
+  ownershipRevision: any
   /** @owner src/host/usage.js */
   ownRequest: any
   /** @owner src/host/handoffs.js */
