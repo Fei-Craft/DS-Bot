@@ -5,7 +5,7 @@ import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
-import { threadCurrentOfPart, threadOfPart } from './threads.js'
+import { foregroundAddress, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { splitRef } from './text.js'
@@ -27,7 +27,7 @@ import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
-import { normalizeWorkStyle } from '../shared/work-style.js'
+import { defaultWorkStyleOf, normalizeWorkStyle, workStyleLabel } from '../shared/work-style.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { inboxRoutes } from './inbox.js'
 
@@ -855,8 +855,18 @@ export function install(rt) {
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+    const prevDefaultWorkStyle = defaultWorkStyleOf(before)
+    const nextDefaultWorkStyle = defaultWorkStyleOf(state.prefs)
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
+    if (prevDefaultWorkStyle !== nextDefaultWorkStyle) {
+      const text = `Your work style is now "${workStyleLabel(nextDefaultWorkStyle)}".`
+      for (const bot of Object.values(state.bots)) {
+        if (bot.workStyle !== undefined || bot.kickoff !== undefined) continue
+        void rt.deliver({ toId: bot.id, text, role: 'update', wake: false, logicalAddress: foregroundAddress(bot.id) })
+          .catch(error => rt.warn('ds-bot: work style update for %s not delivered: %s', bot.name, error?.message ?? error))
+      }
+    }
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,

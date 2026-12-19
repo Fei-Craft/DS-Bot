@@ -42,14 +42,24 @@ function PermissionRow({ bot, roster, actions, run }) {
 }
 
 function WorkStyleRow({ bot, roster, actions, run }) {
+  const [savingBotId, setSavingBotId] = useState(null)
+  const readOnly = Boolean(roster?.readOnly)
+  const saving = savingBotId === bot.id
+  const onPick = (workStyle) => {
+    if (readOnly || saving) return
+    const targetId = bot.id
+    setSavingBotId(targetId)
+    void Promise.resolve(run(actions.updateBot(targetId, { workStyle })))
+      .finally(() => setSavingBotId(cur => (cur === targetId ? null : cur)))
+  }
   return h('div', { className: 'bt-drawer-model' },
     h('div', { className: 'bt-section-title' }, t('Work style')),
     h(WorkStyleSelect, {
       value: bot.workStyle,
       prefs: roster?.prefs,
       wide: true,
-      disabled: Boolean(roster?.readOnly),
-      onPick: workStyle => run(actions.updateBot(bot.id, { workStyle })),
+      disabled: readOnly || saving,
+      onPick,
     }))
 }
 

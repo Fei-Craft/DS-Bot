@@ -1,5 +1,6 @@
-// Prompt: one section whose text depends only on the rendering Session's own Bot
-// record, so the prefix stays byte-stable across turns and roster changes.
+// Prompt: `bot-team-rules` (order 640) stays byte-stable across all Bots and turns;
+// `bot-identity` (order 10300, after DSH's static tail) reads the rendering Bot's record
+// plus team-level `defaultWorkStyle` from `rt.state.prefs` without busting the shared prefix.
 import { join } from 'node:path'
 import { effectiveWorkStyle } from '../shared/work-style.js'
 import { manualDirectory } from './manual-skills.js'

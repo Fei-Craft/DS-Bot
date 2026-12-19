@@ -285,10 +285,20 @@ test('host set-prefs, create-bot, update-bot, duplicate-bot, tools, and external
   const setAction = await host.call('set-prefs', { defaultWorkStyle: 'action' })
   assert.equal(setAction.ok, true)
   assert.equal(host.rt.state.prefs.defaultWorkStyle, 'action')
+  // Inheriting Bots receive a silent profile update note when team default changes.
+  assert.ok(host.sent.some(entry => entry.sessionId === 'chief' && entry.target === 'update' && /work style is now "Act first"/i.test(String(entry.message))))
+  assert.ok(host.sent.some(entry => entry.sessionId === 'dev' && entry.target === 'update' && /work style is now "Act first"/i.test(String(entry.message))))
 
+  // A Bot with an explicit override must NOT receive a team-default update note.
+  host.rt.state.bots.dev.workStyle = 'confirm'
+  host.sent.length = 0
   const resetConfirm = await host.call('set-prefs', { defaultWorkStyle: 'confirm' })
   assert.equal(resetConfirm.ok, true)
   assert.equal(host.rt.state.prefs.defaultWorkStyle, undefined)
+  assert.ok(host.sent.some(entry => entry.sessionId === 'chief' && entry.target === 'update' && /work style is now "Align first"/i.test(String(entry.message))))
+  assert.equal(host.sent.some(entry => entry.sessionId === 'dev'), false)
+  delete host.rt.state.bots.dev.workStyle
+  host.sent.length = 0
 
   // 2. create-bot accepts explicit workStyle and rejects invalid values.
   const badCreate = await host.call('create-bot', { name: 'BadBot', workStyle: 'fast' })

@@ -119522,6 +119522,15 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
   );
 }
 function WorkStyleRow({ bot, roster, actions, run: run2 }) {
+  const [savingBotId, setSavingBotId] = (0, import_react137.useState)(null);
+  const readOnly = Boolean(roster?.readOnly);
+  const saving = savingBotId === bot.id;
+  const onPick = (workStyle) => {
+    if (readOnly || saving) return;
+    const targetId = bot.id;
+    setSavingBotId(targetId);
+    void Promise.resolve(run2(actions.updateBot(targetId, { workStyle }))).finally(() => setSavingBotId((cur) => cur === targetId ? null : cur));
+  };
   return (0, import_react137.createElement)(
     "div",
     { className: "bt-drawer-model" },
@@ -119530,8 +119539,8 @@ function WorkStyleRow({ bot, roster, actions, run: run2 }) {
       value: bot.workStyle,
       prefs: roster?.prefs,
       wide: true,
-      disabled: Boolean(roster?.readOnly),
-      onPick: (workStyle) => run2(actions.updateBot(bot.id, { workStyle }))
+      disabled: readOnly || saving,
+      onPick
     })
   );
 }
