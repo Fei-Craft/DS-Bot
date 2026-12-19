@@ -1,6 +1,6 @@
 // Settings → Connectors. The catalog is a two-column grid of apps grouped by
-// category, with search and category chips on top and the connected count at the
-// right. A tile connects in place when nothing more is needed, and shows the
+// category, with category chips on top and the connected count at the right; the input
+// over the page finds an app by name. A tile connects in place when nothing more is needed, and shows the
 // sign-in it started; anything that needs a form or a choice opens the app's own
 // view, which reuses the rows in connectors.js. Connected apps and the mailbox
 // accounts have their own view.
@@ -8,14 +8,12 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from
 import { cliSetupText, ConnectorMark, ConnectorRow, MailAccount, MailCatalogRow, MailPending, MailRules, AddMenu, openSignIn, SignInPanel, useAutoOpenCliSignIn } from './connectors.js'
 import { useMorph } from './motion.js'
 import { reserveWindow } from './open-window.js'
-import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon, SearchIcon } from './icons.js'
+import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 
 const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
 const FEATURED = ['github', 'mail', 'notion', 'linear', 'slack', 'context7']
 const PREVIEW = 6
-
-const matches = (query, ...texts) => query === '' || texts.join(' ').toLowerCase().includes(query.toLowerCase())
 
 // The row that just turned ready plays one sweep; rows that load already
 // connected stay still.
@@ -162,9 +160,9 @@ function ConnectedSummary({ apps, count, onClick }) {
     t('{count} connected', { count }), h(ChevronRightIcon))
 }
 
-export function ConnectorsPage({ roster, actions }) {
+// `only`: one app by itself, for the Settings input; what it takes to connect opens in place.
+export function ConnectorsPage({ roster, actions, only = null }) {
   const readOnly = Boolean(roster?.readOnly)
-  const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [view, setView] = useState(null)
   const [error, setError] = useState(null)
@@ -219,14 +217,18 @@ export function ConnectorsPage({ roster, actions }) {
   }
   const banner = error ? h('div', { className: 'bt-connector-error bt-connector-banner', role: 'alert' }, hostText(error)) : null
 
-  if (view?.app === 'mail') {
-    return h(Subview, { title: t('Mailbox'), onBack: back, rootRef }, banner,
-      h('div', { className: 'bt-set-card bt-connectors-card' },
-        accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
-        (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
-        h(MailCatalogRow, { mail, actions, readOnly }),
-        h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
+  const mailCard = () => h('div', { className: 'bt-set-card bt-connectors-card' },
+    accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
+    (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
+    h(MailCatalogRow, { mail, actions, readOnly }),
+    h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly }))
+  if (only !== null && (view?.kind ?? view) !== 'custom') {
+    const app = apps.find(entry => entry.id === only)
+    if (!app) return null
+    return h('div', { ref: rootRef, className: 'bt-app-only' }, banner, only === 'mail' ? mailCard() : h('div', { className: 'bt-set-card bt-connectors-card' },
+      h(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: 'custom', name, url }) })))
   }
+  if (view?.app === 'mail') return h(Subview, { title: t('Mailbox'), onBack: back, rootRef }, banner, mailCard())
   const shown = view?.app ? apps.find(app => app.id === view.app) : null
   if (shown) {
     return h(Subview, { title: shown.name, onBack: back, rootRef },
@@ -264,49 +266,39 @@ export function ConnectorsPage({ roster, actions }) {
   }
 
   const inCategory = id => apps.filter(app => app.category === id)
-  const searching = query.trim() !== ''
-  const found = apps.filter(app => (category === '' || app.category === category) && matches(query.trim(), app.name, app.about ?? ''))
   let body
-  if (searching || category !== '') {
-    body = found.length === 0
-      ? h('p', { className: 'bt-app-empty' }, t('Nothing matches'))
-      : h(Grid, { apps: found, actions, open, signInPlaces, readOnly })
+  if (category !== '') {
+    body = h(Grid, { apps: inCategory(category), actions, open, signInPlaces, readOnly })
   } else {
     const featured = FEATURED.map(id => apps.find(app => app.id === id)).filter(Boolean)
+    // A recommended app is not listed a second time under its category.
+    const rest = id => inCategory(id).filter(app => !featured.includes(app))
     body = [
       h(Section, { key: 'featured', place: 'featured', signInPlaces, readOnly, title: t('Recommended'), apps: featured, actions, open, tour: 'conn-grid' }),
-      ...CATEGORIES.map(([id, label]) => h(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: inCategory(id), actions, open, onAll: () => selectCategory(id) })),
+      ...CATEGORIES.map(([id, label]) => h(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: rest(id), actions, open, onAll: () => selectCategory(id) })),
       // An added server has no catalog category. Without its own section a new OAuth
       // entry, which stays off until its sign-in finishes, would be on neither the
-      // default page nor Connected, leaving Connect and Remove reachable by search only.
+      // default page nor Connected, leaving Connect and Remove out of reach.
       h(Section, { key: 'custom', place: 'custom', signInPlaces, readOnly, title: t('Other MCP server'), apps: inCategory('custom'), actions, open, onAll: () => selectCategory('custom') }),
     ]
   }
   return h('div', { ref: rootRef, className: 'bt-apps' },
     banner,
-    h('div', { className: 'bt-app-bar', 'data-tour': 'conn-search' },
-      h('label', { className: 'bt-app-search' },
-        h(SearchIcon),
-        h('input', { type: 'search', 'aria-label': t('Search connectors'), placeholder: t('Search connectors'), value: query, onChange: e => setQuery(e.target.value) })),
-      h('button', { type: 'button', className: 'bt-app-pill', disabled: readOnly, onClick: () => { if (!readOnly) enterView('custom') } }, h(PlusIcon), t('Custom')),
-      h(ConnectedSummary, { apps: marks, count, onClick: () => enterView('connected') })),
-    h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
-      [['', 'All'], ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => selectCategory(id) }, t(label)))),
+    h('div', { className: 'bt-app-bar' },
+      h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
+        [['', 'All'], ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => selectCategory(id) }, t(label)))),
+      h('div', { className: 'bt-app-bar-end' },
+        h(ConnectedSummary, { apps: marks, count, onClick: () => enterView('connected') }),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'conn-custom', disabled: readOnly, onClick: () => { if (!readOnly) enterView('custom') } }, h(PlusIcon), t('Custom')))),
     body)
 }
 
 export const CONNECTORS_PAGE_CSS = `
 .bt-apps{display:flex;flex-direction:column;gap:14px;container-type:inline-size}
-.bt-app-bar{display:flex;align-items:center;gap:8px}
-.bt-app-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-3);cursor:text}
-.bt-app-search:focus-within{border-color:var(--bt-line-2)}
-.bt-app-search svg{flex:none;width:15px;height:15px}
-.bt-app-search input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px}
-.bt-app-search input::-webkit-search-cancel-button{display:none}
-.bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
-.bt-app-pill:hover,.bt-app-summary:hover{background:var(--bt-hover)}
-.bt-app-pill svg{width:14px;height:14px}
-.bt-app-summary{padding:0 10px 0 6px;border-color:transparent;background:none;color:var(--bt-ink-2)}
+.bt-app-bar{display:flex;align-items:center;gap:8px 16px}
+.bt-app-bar-end{flex:none;display:flex;align-items:center;gap:8px;margin-left:auto}
+.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
+.bt-app-summary:hover{background:var(--bt-hover)}
 .bt-app-summary svg{width:12px;height:12px}
 .bt-app-stack{display:inline-flex}
 .bt-app-stack .bt-app-icon{border-radius:6px;box-shadow:0 0 0 1.5px var(--bt-main)}
