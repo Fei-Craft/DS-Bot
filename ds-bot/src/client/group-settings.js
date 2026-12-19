@@ -3,7 +3,7 @@ import { isMainOf } from './sources.js'
 import { PlusIcon, ChevronRightIcon, PencilIcon } from './icons.js'
 import { AdminStar, BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { AvatarEditor, Card, Row, InlineText, SwitchRow } from './bot-settings.js'
-import { Segmented, useLinger } from './motion.js'
+import { SPRING_POP, SPRING_SHAPE, SPRING_TAP, Segmented, spring, useLinger } from './motion.js'
 import { WorkingFolders } from './folder-menu.js'
 import { PermissionPicker } from './permission-picker.js'
 import { ChatBackgroundSection } from './appearance-page.js'
@@ -204,15 +204,15 @@ export function NewGroupForm({ roster, actions, run, onCreated, onCancel }) {
 }
 
 export const GROUP_SETTINGS_CSS = `
-.bt-ng{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-ng{animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
 .bt-ng-step{animation:bt-veil-in .22s ease-out}
 .bt-ng-label{display:inline-flex;align-items:center;gap:6px}
 .bt-ng-picks{display:flex;flex-wrap:wrap;gap:6px}
-.bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,scale .3s cubic-bezier(.34,1.56,.64,1)}
+.bt-ng-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-ng-chip:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ng-chip:active{scale:.96}
 .bt-ng-chip[aria-checked=true]{background:var(--bt-active);border-color:var(--bt-line-2);color:var(--bt-ink)}
-.bt-ng-chip .bt-admin-star{animation:bt-check-pop .4s cubic-bezier(.34,1.56,.64,1)}
+.bt-ng-chip .bt-admin-star{animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 .bt-ng-name{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.bt-ng,.bt-ng-step,.bt-ng-chip .bt-admin-star{animation:none}}
 .bt-gs-member{gap:8px}

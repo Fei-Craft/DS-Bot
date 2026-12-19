@@ -256,10 +256,10 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   background:var(--bt-card,var(--bt-main));
   color:var(--bt-ink);
   box-shadow:var(--bt-dialog-shadow,0 24px 72px rgba(0,0,0,.32));
-  animation:bt-dialog-rise .22s cubic-bezier(.22,1,.36,1),bt-veil-in .18s ease-out;
+  animation:bt-dialog-rise var(--bt-spring-shape),bt-veil-in .18s ease-out;
 }
 .bt-ui-dialog-mask[data-leaving]>.dsb-fb-dialog{
-  animation:bt-dialog-sink .16s cubic-bezier(.4,0,1,1) forwards;
+  animation:bt-dialog-sink .16s ease forwards;
 }
 .dsb-fb-head{
   display:flex;
