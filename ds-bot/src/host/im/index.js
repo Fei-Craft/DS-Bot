@@ -88,6 +88,15 @@ const secretField = key => key.replace(/[A-Z]/g, char => `_${char}`).toUpperCase
 export function install(rt) {
   const { ctx, state } = rt
   const imDir = join(rt.home, 'im')
+  const platformLoginStores = new Map()
+  const loginStoreFor = (platformId) => {
+    let store = platformLoginStores.get(platformId)
+    if (store === undefined) {
+      store = new Map()
+      platformLoginStores.set(platformId, store)
+    }
+    return store
+  }
   const langKey = () => {
     const label = String(rt.uiLanguage?.() ?? '')
     if (label.startsWith('Traditional Chinese')) return 'zh-TW'
@@ -4335,6 +4344,7 @@ export function install(rt) {
       const bot = rt.botOf(String(body.botId ?? ''))
       if (bot === undefined) throw new Error('Choose a Bot first')
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
+      env.logins = loginStoreFor(platform.id)
       const login = await adapter.loginStart(env)
       return { loginId: login.loginId, qr: login.qr, expiresAt: login.expiresAt, botId: bot.id }
     },
@@ -4345,6 +4355,7 @@ export function install(rt) {
       const bot = rt.botOf(String(body.botId ?? ''))
       if (bot === undefined) throw new Error('Choose a Bot first')
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
+      env.logins = loginStoreFor(platform.id)
       const login = await adapter.loginWait(String(body.loginId ?? ''), env)
       if (login.status !== 'done') return { status: login.status }
       // Confirmed: create the connection with the platform credentials the
@@ -4969,6 +4980,8 @@ export function install(rt) {
       taintedCoordWorks.clear()
       withheldQuestions.clear()
       sentQuestions.clear()
+      for (const store of platformLoginStores.values()) store.clear()
+      platformLoginStores.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         await drainOutboundBounded()
         runtimeWritesClosed = true

@@ -214,7 +214,7 @@ export interface HostRuntime {
   canBackgroundView: any
   /** @owner src/host/approvals.js */
   cancelApprovalReviews: any
-  /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
+  /** @owner src/host/approvals.js */
   cancelApprovals: any
   /** @owner src/host/models.js */
   cancelEffortReplay: any
@@ -1144,6 +1144,14 @@ export interface HostRuntime {
   onApproval: any
   /** @owner src/host/roster.js */
   onBotDelete: any
+  /** @owner src/host/approvals.js */
+  onCancelApprovals: any
+  /** @owner src/host/store.js */
+  onCardClosed: any
+  /** @owner src/host/store.js */
+  onGroupSessionDropped: any
+  /** @owner src/host/store.js */
+  onGroupSessionRetired: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
@@ -1160,6 +1168,8 @@ export interface HostRuntime {
   onLocalFeedLost: any
   /** @owner src/host/feed.js */
   onLocalFeedReconnected: any
+  /** @owner src/host/store.js */
+  onLockTakeover: any
   /** @owner src/host/plugins/index.js */
   onPluginsStoreSync: any
   /** @owner src/host/roster.js */
@@ -1170,11 +1180,17 @@ export interface HostRuntime {
   onSaved: any
   /** @owner src/host/secrets.js */
   onSecretPrefsChanged: any
+  /** @owner src/host/store.js */
+  onSessionCleanup: any
   /** @owner src/host/session-lifecycle.js */
   onSessionReleased: any
+  /** @owner src/host/store.js */
+  onSessionsIndexed: any
   /** @owner src/host/session-lifecycle.js */
   onSessionUnarchiving: any
-  /** @owner src/host/secrets.js */
+  /** @owner src/host/store.js */
+  onStop: any
+  /** @owner src/host/store.js */
   onStoreSync: any
   /** @owner src/host/bot-tasks.js */
   onTaskEvent: any
@@ -1248,6 +1264,8 @@ export interface HostRuntime {
   postRoomStep: any
   /** @owner src/host/groups.js */
   postToRoom: any
+  /** @owner index.js */
+  prefixTracker: any
   /** @owner src/host/store.js */
   preloadSegmentNotes: any
   /** @owner src/host/api/runs.js */
@@ -1404,8 +1422,16 @@ export interface HostRuntime {
   refreshToolScopeForSession: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
+  /** @owner src/host/store.js */
+  registerGroupLineMigrator: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/store.js */
+  registerRoomHooks: any
+  /** @owner src/host/store.js */
+  registerScheduleHooks: any
+  /** @owner src/host/store.js */
+  registerStorageMigration: any
   /** @owner src/host/privacy.js */
   releaseArchive: any
   /** @owner src/host/turns.js */

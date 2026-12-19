@@ -383,12 +383,13 @@ export function install(rt) {
   async function runStorageMigrations() {
     if (stopped || stuck !== undefined || readOnly() !== undefined) return false
     let changed = false
-    if (typeof rt.migrateLegacyExchanges === 'function') {
-      const movedExchanges = await rt.migrateLegacyExchanges().catch((error) => {
-        warn('ds-bot: migrating legacy exchanges failed: %s', error)
+    for (const migrate of storageMigrations) {
+      if (stopped || stuck !== undefined || readOnly() !== undefined) return changed
+      const moved = await Promise.resolve().then(() => migrate()).catch((error) => {
+        warn('ds-bot: storage migration failed: %s', error)
         return false
       })
-      if (movedExchanges) changed = true
+      if (moved) changed = true
     }
     if (stopped || stuck !== undefined || readOnly() !== undefined) return changed
     const movedNotes = await migrateSegmentNotes().catch((error) => {
@@ -416,10 +417,52 @@ export function install(rt) {
   // under one ownership never becomes valid again after the lock is lost and retaken.
   let lockLeaseSerial = 0
   let lockOwned = false
-  const adoptListeners = new Set()
-  const onAdopted = (listener) => {
-    adoptListeners.add(listener)
-    return () => adoptListeners.delete(listener)
+  const emitListeners = (listeners, label, ...args) => {
+    for (const listener of listeners) {
+      try { listener(...args) } catch (error) { warn(`ds-bot: ${label} listener failed: %s`, error) }
+    }
+  }
+  const makeRegistry = () => {
+    const listeners = new Set()
+    const subscribe = (listener) => {
+      if (typeof listener !== 'function') return () => {}
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    }
+    return { listeners, subscribe }
+  }
+  const { listeners: adoptListeners, subscribe: onAdopted } = makeRegistry()
+  const { listeners: storeSyncListeners, subscribe: onStoreSync } = makeRegistry()
+  const { listeners: cardClosedListeners, subscribe: onCardClosed } = makeRegistry()
+  const { listeners: sessionCleanupListeners, subscribe: onSessionCleanup } = makeRegistry()
+  const { listeners: groupSessionDroppedListeners, subscribe: onGroupSessionDropped } = makeRegistry()
+  const { listeners: groupSessionRetiredListeners, subscribe: onGroupSessionRetired } = makeRegistry()
+  const { listeners: sessionsIndexedListeners, subscribe: onSessionsIndexed } = makeRegistry()
+  const { listeners: lockTakeoverListeners, subscribe: onLockTakeover } = makeRegistry()
+  const { listeners: stopListeners, subscribe: onStop } = makeRegistry()
+  const storageMigrations = new Set()
+  const registerStorageMigration = (migration) => {
+    if (typeof migration !== 'function') return () => {}
+    storageMigrations.add(migration)
+    return () => { storageMigrations.delete(migration) }
+  }
+  let groupLineMigrator
+  const registerGroupLineMigrator = (migrator) => {
+    if (typeof migrator !== 'function') return () => {}
+    groupLineMigrator = migrator
+    return () => { if (groupLineMigrator === migrator) groupLineMigrator = undefined }
+  }
+  let roomHooks
+  const registerRoomHooks = (hooks) => {
+    if (hooks === null || typeof hooks !== 'object') return () => {}
+    roomHooks = hooks
+    return () => { if (roomHooks === hooks) roomHooks = undefined }
+  }
+  let scheduleHooks
+  const registerScheduleHooks = (hooks) => {
+    if (hooks === null || typeof hooks !== 'object') return () => {}
+    scheduleHooks = hooks
+    return () => { if (scheduleHooks === hooks) scheduleHooks = undefined }
   }
   // The stamp is the file IDENTITY, not just its content shape: dev:ino pin the
   // inode, so a same-length, same-mtime replacement written by an outside actor
@@ -960,7 +1003,7 @@ export function install(rt) {
     // every save. When the pair ledger migration is installed, keep the full text intact
     // so `migrateLegacyExchanges()` preserves it whole in `bot/ledger/pair-*.jsonl`; only
     // standalone store runs without delivery truncate inline.
-    if (typeof rt.migrateLegacyExchanges !== 'function') {
+    if (storageMigrations.size === 0) {
       for (const entry of state.exchanges) {
         if (typeof entry.text !== 'string' || entry.text.length <= TEXT_KEPT || entry.length !== undefined) continue
         entry.length = entry.text.length
@@ -968,32 +1011,31 @@ export function install(rt) {
         migrated = true
       }
     }
-    for (const room of writer ? Object.values(state.rooms) : []) {
-      if (!Array.isArray(room.log)) continue
-      const log = room.log.map(line => (typeof line.text === 'string' && line.length === undefined && typeof line.seq === 'number' ? rt.keepGroupLine(room.id, line, line.text) : line))
-      if (log.some((line, index) => line !== room.log[index])) {
-        room.log = log
-        migrated = true
+    if (typeof groupLineMigrator === 'function') {
+      for (const room of writer ? Object.values(state.rooms) : []) {
+        if (!Array.isArray(room.log)) continue
+        const log = room.log.map(line => (typeof line.text === 'string' && line.length === undefined && typeof line.seq === 'number' ? groupLineMigrator(room.id, line, line.text) : line))
+        if (log.some((line, index) => line !== room.log[index])) {
+          room.log = log
+          migrated = true
+        }
       }
     }
     // Unnamed groups from before names followed their members may still list old names.
-    const stale = Object.values(state.rooms).filter(room => !room.named && room.name !== rt.autoRoomName(room.members))
-    for (const room of stale) room.name = rt.autoRoomName(room.members)
+    const autoRoomName = roomHooks?.autoRoomName
+    const stale = typeof autoRoomName === 'function'
+      ? Object.values(state.rooms).filter(room => !room.named && room.name !== autoRoomName(room.members))
+      : []
+    for (const room of stale) room.name = autoRoomName(room.members)
     indexSessions()
-    for (const listener of adoptListeners) {
-      try { listener() } catch (error) { warn('ds-bot: adopted listener failed: %s', error) }
-    }
+    emitListeners(adoptListeners, 'adopted')
     return { migrated: migrated || stale.length > 0, stale, foldedOpenParts }
   }
 
   const hasLoaded = () => storeReady
   const hasExistingTeamData = () => hadPersistedTeam
   const notifyStoreSync = () => {
-    rt.refreshCoordDb?.()
-    rt.onStoreSync?.()
-    rt.syncDeepseekTools?.()
-    rt.onApiStoreSync?.()
-    void rt.onPluginsStoreSync?.()
+    emitListeners(storeSyncListeners, 'store-sync')
   }
   const syncReadOnly = () => {
     if (storeReady && adopting === undefined && (stuck !== undefined || holder !== undefined) && stamp() !== seen) {
@@ -1019,7 +1061,7 @@ export function install(rt) {
       // The schedule service attaches after the store loads.
       await new Promise(resolve => setImmediate(resolve))
       if (stopped || readOnly() !== undefined || lockEpoch !== epoch || !Array.isArray(state.retiredParts) || state.retiredParts.length === 0) return
-      if (rt.schedulesPending?.() === true && Date.now() < scheduleDeadline) {
+      if (scheduleHooks?.schedulesPending?.() === true && Date.now() < scheduleDeadline) {
         waitingForSchedules ??= setTimeout(() => { waitingForSchedules = undefined; void retireParts() }, scheduleDeadline - Date.now())
         waitingForSchedules.unref?.()
         return
@@ -1045,9 +1087,10 @@ export function install(rt) {
             }
             const target = botOf(entry.botId) === undefined ? undefined : chatOf(entry.botId)
             const registry = ctx.workspaceRegistry
-            if (typeof rt.moveSchedules !== 'function' || typeof registry?.archiveSession !== 'function') continue
+            const moveSchedules = scheduleHooks?.moveSchedules
+            if (typeof moveSchedules !== 'function' || typeof registry?.archiveSession !== 'function') continue
             const finishMove = target === undefined || target === sessionId ? undefined
-              : await rt.moveSchedules(sessionId, target, { stopActivity: true })
+              : await moveSchedules(sessionId, target, { stopActivity: true })
             if (stopped || readOnly() !== undefined || lockEpoch !== epoch) return
             try {
               await registry.archiveSession(sessionId, { stopActivity: true })
@@ -1114,7 +1157,9 @@ export function install(rt) {
     // Warm externalized segment notes concurrently in the background without blocking startup.
     if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
     // Not awaited: renaming a session must not hold up the first roster read.
-    for (const room of stale) void rt.retitleRoom(room)
+    if (typeof roomHooks?.retitleRoom === 'function') {
+      for (const room of stale) void roomHooks.retitleRoom(room)
+    }
   })()
 
   // An outside edit of state.json while this host held the lock, found at a
@@ -1185,13 +1230,11 @@ export function install(rt) {
         if ((foldedOpenParts || storageMigrated) && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped) {
           void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
         }
-        if (teamWriteAccess() === 'locked') {
+        const locked = teamWriteAccess() === 'locked'
+        if (locked) {
           warn('ds-bot: the other dsh has closed; this one now saves the Bot team')
-          rt.publishLocalFeed?.('team-lock-takeover', {})
         }
-        if (!stopped && stuck === undefined) {
-          void rt.adoptLiveWork?.({ lazy: true }).catch(error => warn('ds-bot: adopting work after lock takeover failed: %s', error))
-        }
+        emitListeners(lockTakeoverListeners, 'lock-takeover', { locked, stopped, stuck })
         return
       }
     } else if (!lockBroken && !ownsLock()) {
@@ -1461,10 +1504,7 @@ export function install(rt) {
         } catch (error) {
           flushError = error
         }
-        rt.capabilitiesStateSaved?.()
-        for (const listener of savedListeners) {
-          try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
-        }
+        emitListeners(savedListeners, 'saved')
         if (flushError !== undefined) {
           if (requireDurable === true) {
             const error = Object.assign(
@@ -1550,9 +1590,27 @@ export function install(rt) {
   ctx.effect(() => () => {
     stopped = true
     clearTimeout(waitingForSchedules)
-    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
+    const stopTasks = []
+    for (const listener of stopListeners) {
+      try { stopTasks.push(listener()) } catch (error) { warn('ds-bot: stop listener failed: %s', error) }
+    }
+    return Promise.allSettled([writing, retiring, sweeping, ...stopTasks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
       lockOwned = false
       lock.release()
+      adoptListeners.clear()
+      savedListeners.clear()
+      storeSyncListeners.clear()
+      cardClosedListeners.clear()
+      sessionCleanupListeners.clear()
+      groupSessionDroppedListeners.clear()
+      groupSessionRetiredListeners.clear()
+      sessionsIndexedListeners.clear()
+      lockTakeoverListeners.clear()
+      stopListeners.clear()
+      storageMigrations.clear()
+      groupLineMigrator = undefined
+      roomHooks = undefined
+      scheduleHooks = undefined
     })
   }, 'ds-bot: state lock')
 
@@ -1631,12 +1689,12 @@ export function install(rt) {
     // and the next save takes the Sessions back out for the retry.
     const isSessionRestorable = (sessionId) => {
       if (!chatOwners.has(sessionId) && !groupOwners.has(sessionId) && !roomOwners.has(sessionId)) return false
-      const deletingRooms = rt.deletingRooms
-      if (deletingRooms instanceof Set && deletingRooms.size > 0) {
+      const isDeletingRoom = roomHooks?.isDeletingRoom
+      if (typeof isDeletingRoom === 'function') {
         const direct = roomOwners.get(sessionId)
-        if (direct !== undefined && deletingRooms.has(direct)) return false
+        if (direct !== undefined && isDeletingRoom(direct)) return false
         const owner = groupOwners.get(sessionId)
-        if (owner?.roomId !== undefined && deletingRooms.has(owner.roomId)) return false
+        if (owner?.roomId !== undefined && isDeletingRoom(owner.roomId)) return false
       }
       return true
     }
@@ -1716,11 +1774,8 @@ export function install(rt) {
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
     }
-    // The agents module owns the DSH Agent session index, and tools.js re-syncs
-    // the scoped tools with this ownership (drops Sessions that left, scopes
-    // live Agents that joined); both install after this.
-    rt.indexAgents?.()
-    rt.syncScopedTools?.()
+    // Subscribers (agents, tools) re-index DSH Agent ownership and re-sync scoped tools.
+    emitListeners(sessionsIndexedListeners, 'sessions-indexed')
     restoreCurrent()
   }
   // The Bot a Session speaks for: its own chat, one of its group Sessions, or an
@@ -1745,65 +1800,56 @@ export function install(rt) {
     || Object.values(state.rooms).some(room => room.segments?.[botId]?.length > 0)
     || (botOf(botId)?.tasks ?? []).some(task => typeof task?.roomId === 'string' && task.roomId !== ''
       && (sessionIdOf(task.sessionId) !== undefined || task.segments?.some(segment => sessionIdOf(segment?.sessionId) !== undefined)))
+  const cleanupSession = (sessionId) => {
+    emitListeners(sessionCleanupListeners, 'session-cleanup', sessionId)
+  }
   const dropGroupSession = (room, botId) => {
-    rt.clearGroupPresented?.(room.id, botId)
-    if (room.memberDirs !== undefined) delete room.memberDirs[botId]
     const sessionId = room.sessions?.[botId]
-    if (sessionId !== undefined) {
-      // Resolve live round waiters before removing groupOwners so waitersOf matches by (botId, roomId) too.
-      rt.abortRoomWaiters?.(sessionId, { left: true })
-      delete room.sessions[botId]
-    }
     const segments = room.segments?.[botId] ?? []
     const segIds = segments.map(segment => segment?.sessionId).filter(Boolean)
-    rt.cancelGroupSecretRequests?.(room.id, botId, sessionId === undefined ? segIds : [...segIds, sessionId])
+    const allSessionIds = sessionId === undefined ? segIds : [...segIds, sessionId]
+    // Notify pre-drop subscribers (group presentation, round waiters, secret requests)
+    // before removing `groupOwners` so waiters still match by `(botId, roomId)`.
+    emitListeners(groupSessionDroppedListeners, 'group-session-dropped', { phase: 'before', room, botId, sessionId, segIds, allSessionIds })
+    if (room.memberDirs !== undefined) delete room.memberDirs[botId]
+    if (sessionId !== undefined) delete room.sessions[botId]
     for (const segId of segIds) {
       delete state.switching[segId]
-      rt.renewMemory?.(segId)
-      rt.forgetSessionParts?.(segId)
-      rt.forgetSessionTurn?.(segId)
-      rt.forgetHeldSteps?.(segId)
-      rt.forgetSessionModel?.(segId)
+      cleanupSession(segId)
       void ctx.workspaceRegistry.archiveSession(segId, { stopActivity: true }).catch(() => {})
     }
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
-    const cleanup = () => {
-      void rt.purgeGroupTombstones?.(botId)?.catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
-      return notesDeleted
+    if (sessionId !== undefined) {
+      delete state.switching[sessionId]
+      if (state.questions !== undefined) delete state.questions[sessionId]
+      if (state.views !== undefined) delete state.views[sessionId]
+      if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
+      if (state.closedCards !== undefined) delete state.closedCards[sessionId]
+      if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
+      groupOwners.delete(sessionId)
+      cleanupSession(sessionId)
+      // A plain archive refuses a running Session, which would go on working for a group
+      // that no longer has it.
+      void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
     }
-    if (sessionId === undefined) return cleanup()
-    delete state.switching[sessionId]
-    if (state.questions !== undefined) delete state.questions[sessionId]
-    if (state.views !== undefined) delete state.views[sessionId]
-    if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
-    if (state.closedCards !== undefined) delete state.closedCards[sessionId]
-    if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
-    groupOwners.delete(sessionId)
-    rt.cancelApprovals?.(sessionId)
-    rt.renewMemory?.(sessionId)
-    rt.forgetSessionParts?.(sessionId)
-    rt.forgetSessionTurn?.(sessionId)
-    rt.forgetHeldSteps?.(sessionId)
-    rt.forgetSessionModel?.(sessionId)
-    // A plain archive refuses a running Session, which would go on working for a group
-    // that no longer has it.
-    void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
-    return cleanup()
+    emitListeners(groupSessionDroppedListeners, 'group-session-dropped', { phase: 'after', room, botId, sessionId, segIds, allSessionIds })
+    return notesDeleted
   }
   // A group Session DSH can no longer open is set aside; the member's earlier parts in
   // the group stay, and its next turn there starts a new Session.
   const retireGroupSession = (room, botId) => {
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
-    rt.cancelGroupSecretRequests?.(room.id, botId, [sessionId, ...(room.segments?.[botId] ?? []).map(part => part.sessionId)])
+    const segIds = (room.segments?.[botId] ?? []).map(part => part.sessionId)
+    const allSessionIds = [sessionId, ...segIds]
     delete room.sessions[botId]
     if (room.seen) delete room.seen[botId]
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
-    rt.cancelApprovals?.(sessionId)
+    emitListeners(groupSessionRetiredListeners, 'group-session-retired', { room, botId, sessionId, segIds, allSessionIds })
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
   }
   const findBot = (ref) => {
@@ -1834,14 +1880,7 @@ export function install(rt) {
   // was asked, its call id and how it closed. A card answered on the card shows
   // on its reply message.
   const closeCard = (sessionId, card, outcome, input) => {
-    rt.resolveUserQuestionWait?.({
-      sessionId,
-      kind: card?.view !== undefined ? 'view' : 'question',
-      cardId: card?.id,
-      status: outcome === 'replied' ? 'resolved' : 'cancelled',
-      resolution: { outcome },
-    })
-    rt.onApiCardClosed?.(sessionId, card, input)
+    emitListeners(cardClosedListeners, 'card-closed', sessionId, card, outcome, input)
     if (typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
@@ -1852,7 +1891,9 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onSaved, onAdopted, closeCard,
+    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
+    onSaved, onAdopted, onStoreSync, onCardClosed, onSessionCleanup, onGroupSessionDropped, onGroupSessionRetired, onSessionsIndexed, onLockTakeover, onStop,
+    registerStorageMigration, registerGroupLineMigrator, registerRoomHooks, registerScheduleHooks, closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

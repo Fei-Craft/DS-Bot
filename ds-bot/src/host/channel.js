@@ -3338,6 +3338,16 @@ export function install(rt) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.((sessionId, card, outcome) => {
+    resolveUserQuestionWait({
+      sessionId,
+      kind: card?.view !== undefined ? 'view' : 'question',
+      cardId: card?.id,
+      status: outcome === 'replied' ? 'resolved' : 'cancelled',
+      resolution: { outcome },
+    })
+  })
+  ctx.effect?.(() => () => { offCardClosed?.() }, 'ds-bot: channel card closed')
   Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait })
 
   async function handleBinaryUpload(request) {

@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { serviceOf } from './services.js'
-import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
+import { defaultPrefixTracker } from './cache-prefix.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -572,6 +572,7 @@ export function install(rt) {
   }
   const TRACKED_SESSION_IDS_MAX = 512
   const sendOwner = Symbol('ds-bot:usage-sends')
+  const prefixTracker = rt.prefixTracker ?? defaultPrefixTracker
   const idleUnloadedSessions = new Set()
   const trackBounded = (set, id) => {
     if (set.has(id)) return
@@ -611,7 +612,8 @@ export function install(rt) {
       journaled.clear()
       unreadable.clear()
       corruptRevisions.clear()
-      clearPendingSentRequestsByOwner(sendOwner)
+      prefixTracker.clearPendingSentRequestsByOwner(sendOwner)
+      if (rt.prefixTracker !== undefined) rt.prefixTracker.dispose()
       idleUnloadedSessions.clear()
       return pending?.then(() => {
         ledger?.close()
@@ -1348,7 +1350,7 @@ export function install(rt) {
       noteSession(logicalSessionId)
       idleUnloadedSessions.delete(logicalSessionId)
       const liveSeq = serviceOf(ctx, 'sessions')?.get?.(logicalSessionId)?.seq
-      noteSentRequest(
+      prefixTracker.noteSentRequest(
         logicalSessionId,
         options,
         liveSeq !== undefined ? { atSeq: liveSeq, owner: sendOwner } : { owner: sendOwner },
@@ -1443,7 +1445,7 @@ export function install(rt) {
     // follows the causal step lifecycle, not the wall clock, so a stepped-back
     // clock cannot strand a send stamped in the future.
     if (event?.type === 'step/end' || event?.type === 'turn/end') {
-      settleSentRequests(session.id, event.time)
+      prefixTracker.settleSentRequests(session.id, event.time)
     }
     if (event?.type !== 'turn/end') return
     if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
@@ -1459,23 +1461,23 @@ export function install(rt) {
   rt.onSessionReleased?.((sessionId, { reason } = {}) => {
     if (reason === 'idle-unload') {
       trackBounded(idleUnloadedSessions, sessionId)
-      clearPendingSentRequests(sessionId)
+      prefixTracker.clearPendingSentRequests(sessionId)
     } else {
       idleUnloadedSessions.delete(sessionId)
-      releaseSentRequests(sessionId)
+      prefixTracker.releaseSentRequests(sessionId)
     }
   })
   ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
     idleUnloadedSessions.delete(sessionId)
-    releaseSentRequests(sessionId)
+    prefixTracker.releaseSentRequests(sessionId)
   })
   ctx.on?.('session/disposed', (session) => {
     const id = session?.id
     if (typeof id !== 'string' || id === '') return
     if (idleUnloadedSessions.delete(id)) {
-      clearPendingSentRequests(id)
+      prefixTracker.clearPendingSentRequests(id)
     } else {
-      releaseSentRequests(id)
+      prefixTracker.releaseSentRequests(id)
     }
   })
   ctx.on?.('agent/disposed', ({ agent } = {}) => {
@@ -1483,9 +1485,9 @@ export function install(rt) {
     if (typeof id !== 'string' || id === '') return
     const liveSession = serviceOf(ctx, 'sessions')?.get?.(id) !== undefined
     if (idleUnloadedSessions.has(id) || liveSession) {
-      clearPendingSentRequests(id)
+      prefixTracker.clearPendingSentRequests(id)
     } else {
-      releaseSentRequests(id)
+      prefixTracker.releaseSentRequests(id)
     }
   })
 

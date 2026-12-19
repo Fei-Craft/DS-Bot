@@ -252,6 +252,10 @@ export function install(rt) {
   rt.publishLocalFeed = (event, data) => {
     publishLocal(event, data)
   }
+  const offLockTakeover = rt.onLockTakeover?.(({ locked }) => {
+    if (locked) publishLocal('team-lock-takeover', {})
+  })
+  ctx.effect?.(() => () => { offLockTakeover?.() }, 'ds-bot: feed lock takeover')
   rt.localFeedClientCount = () => clients.size
   rt.onLocalFeedClients = (listener) => {
     localListeners.add(listener)

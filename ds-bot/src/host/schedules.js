@@ -1116,6 +1116,9 @@ export function install(rt) {
     return blocked
   }
 
+  const offScheduleHooks = rt.registerScheduleHooks?.({ schedulesPending, moveSchedules })
+  ctx.effect?.(() => () => { offScheduleHooks?.() }, 'ds-bot: schedules store hooks')
+
   Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
     blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

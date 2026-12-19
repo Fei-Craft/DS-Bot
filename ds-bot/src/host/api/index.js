@@ -40,8 +40,8 @@ export function install(rt, deps = {}) {
   // with a warning instead.
   const sseLeases = createSseLeaseManager({ maxSseConnections: deps.maxSseConnections, warn: rt.warn })
   const routes = createApiRoutes(rt, { auth, runs, sseClients, sseLeases })
-  const mcp = createMcpHandler({ auth, service: routes.service })
-  const openai = createOpenAiHandler({ auth, service: routes.service, runs, sseClients, sseLeases, onStateChange: rt.onSaved })
+  const mcp = createMcpHandler({ auth, service: routes.service, bodyBudget: routes.bodyBudget })
+  const openai = createOpenAiHandler({ auth, service: routes.service, runs, sseClients, sseLeases, onStateChange: rt.onSaved, bodyBudget: routes.bodyBudget })
 
   let server = null
   let boundHost = null
@@ -355,7 +355,9 @@ export function install(rt, deps = {}) {
   }
 
   // Reconcile on startup and whenever state.lock ownership changes (read-only takeover).
-  rt.onApiStoreSync = () => { void reconcile() }
+  const onApiStoreSync = () => { void reconcile() }
+  rt.onApiStoreSync = onApiStoreSync
+  const offStoreSync = rt.onStoreSync?.(onApiStoreSync)
   rt.apiView = apiView
   rt.apiViaView = () => runs.apiViaView()
   rt.apiEndpoint = apiEndpoint
@@ -367,6 +369,7 @@ export function install(rt, deps = {}) {
   ctx.effect(() => {
     void rt.load().then(() => reconcile(), () => {})
     return async () => {
+      offStoreSync?.()
       process.removeListener('exit', onProcessExit)
       runs.dispose()
       // Stop accepting/serving first so closing SSE streams emit their final

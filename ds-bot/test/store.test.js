@@ -533,7 +533,7 @@ test('a read error keeps the existing state read-only', async (t) => {
 test('refresh adopts a fixed state file and clears read-only mode', async (t) => {
   const { rt, statePath } = runtime(t, { version: 999, revision: 77 })
   const notices = []
-  rt.publishLocalFeed = event => notices.push(event)
+  rt.onLockTakeover(({ locked } = {}) => { if (locked) notices.push('team-lock-takeover') })
   await rt.load()
   assert.match(rt.readOnly(), /could not be read/)
   const fixed = { version: 1, revision: 78, recoveryMarker: 'fixed file' }
@@ -803,7 +803,7 @@ test('a changed file is adopted when another host left its lock behind', async (
 test('a reading host takes over the team once the dsh that held it is gone', async (t) => {
   const { rt, home, statePath, warnings } = runtime(t, { version: 1, revision: 4, prefs: { marker: 'first write' } })
   const notices = []
-  rt.publishLocalFeed = event => notices.push(event)
+  rt.onLockTakeover(({ locked } = {}) => { if (locked) notices.push('team-lock-takeover') })
   fs.writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-host', since: Date.now() }))
   await rt.load()
   assert.match(rt.readOnly(), /another dsh/)
@@ -829,7 +829,7 @@ test('a failed lock claim does not announce a takeover', async t => {
   const lockPath = join(home, 'state.lock')
   fs.writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'holder' }))
   const notices = []
-  rt.publishLocalFeed = event => notices.push(event)
+  rt.onLockTakeover(({ locked } = {}) => { if (locked) notices.push('team-lock-takeover') })
   await rt.load()
   assert.match(rt.readOnly(), /another dsh/)
   fs.rmSync(lockPath)

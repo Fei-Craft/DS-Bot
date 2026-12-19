@@ -1,9 +1,5 @@
 {
   "overwrites": {
-    "cancelApprovals": [
-      "src/host/approvals.js",
-      "src/host/computer/index.js"
-    ],
     "capabilityDelete": [
       "src/host/capabilities.js",
       "src/host/learning.js"

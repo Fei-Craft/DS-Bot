@@ -2609,6 +2609,7 @@ export function install(rt) {
   }
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
+    ...(rt.prefixTracker !== undefined ? { prefixTracker: rt.prefixTracker } : {}),
   })
   ctx.effect(() => () => {
     disposed = true
@@ -4552,6 +4553,8 @@ export function install(rt) {
     }
     return projected
   }
+  const offSessionsIndexed = rt.onSessionsIndexed?.(() => { syncScopedTools() })
+  ctx.effect?.(() => () => { offSessionsIndexed?.() }, 'ds-bot: tools sessions indexed')
   Object.assign(rt, {
     pickRoom,
     hideBotUnusedTools,

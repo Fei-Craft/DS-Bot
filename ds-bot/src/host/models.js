@@ -2009,8 +2009,10 @@ export function install(rt) {
     selectedSessions.delete(id)
   })
   rt.onSessionReleased?.(forgetSessionModelRuntime)
+  const offSessionCleanup = rt.onSessionCleanup?.(forgetSessionModel)
 
   ctx.effect?.(() => () => {
+    offSessionCleanup?.()
     closing = true
     lifetime.abort()
     for (const replay of effortReplays.values()) finishEffortReplay(replay)

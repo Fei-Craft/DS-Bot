@@ -4534,4 +4534,6 @@ function oversizedConsentMessage(hashError) {
   rt.isPluginToolBlockedForBot = isPluginToolBlockedForBot
   rt.reconcilePlugins = reconcileAll
   rt.onPluginsStoreSync = onPluginsStoreSync
+  const offStoreSync = rt.onStoreSync?.(() => { void rt.onPluginsStoreSync?.() })
+  rt.ctx?.effect?.(() => () => { offStoreSync?.() }, 'ds-bot: plugins store sync')
 }

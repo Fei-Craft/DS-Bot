@@ -1378,8 +1378,6 @@ function clampDim(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(n)))
 }
 
-let activeOfficeConversions = 0
-
 /**
  * Classifies LibreOffice / Office-to-PDF conversion failures into actionable categories.
  * @returns {'busy' | 'timeout' | 'encrypted' | 'missing-font' | 'unavailable'}
@@ -1394,9 +1392,9 @@ export function classifyOfficeError(error) {
   return 'unavailable'
 }
 
-async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null) {
+async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null, officeConversionState = { active: 0 }) {
   if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
-  if (activeOfficeConversions >= MAX_OFFICE_CONVERSIONS) {
+  if (officeConversionState.active >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
   }
   let kit
@@ -1406,7 +1404,7 @@ async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes =
     return { status: 'unavailable', reason: 'unavailable' }
   }
   if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
-  activeOfficeConversions += 1
+  officeConversionState.active += 1
   let workDir = null
   let converter = null
   try {
@@ -1439,7 +1437,7 @@ async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes =
     if (truncated) return { status: 'too-large', size: info.size, maxBytes: MAX_OFFICE_OUTPUT_BYTES }
     return { status: 'ok', bytes }
   } finally {
-    activeOfficeConversions = Math.max(0, activeOfficeConversions - 1)
+    officeConversionState.active = Math.max(0, officeConversionState.active - 1)
     await converter?.dispose?.().catch(() => {})
     if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
   }
@@ -1683,6 +1681,7 @@ export function install(rt, hooks = {}) {
   let reservedSlots = 0
   let disposed = false
   let orphanWatchTimer = null
+  const officeConversionState = { active: 0 }
 
   const rootKeyOf = (root) => {
     const plat = typeof rt.watchPlatform === 'string' ? rt.watchPlatform : process.platform
@@ -3708,7 +3707,7 @@ export function install(rt, hooks = {}) {
             }
             const converted = typeof rt.convertOfficeToPdf === 'function'
               ? await rt.convertOfficeToPdf(target, ext, signal, bytes)
-              : await convertOfficeToPdf(target, ext, signal, bytes)
+              : await convertOfficeToPdf(target, ext, signal, bytes, officeConversionState)
             if (converted.status === 'ok') {
               return withRoot({
                 kind: 'pdf',
