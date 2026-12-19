@@ -103658,18 +103658,28 @@ function TourBanner({ onStart, onDismiss }) {
     )
   );
 }
-function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onStartTour }) {
+function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onStartTour, tourSeen, onDismissTourBanner }) {
   const [view, setView, loaded] = useProviders(actions);
-  const [showTourBanner, setShowTourBanner] = (0, import_react103.useState)(() => canAutoStartTour());
-  const tourBannerVisible = showTourBanner && typeof onStartTour === "function" && canAutoStartTour();
+  const [localTourSeen, setLocalTourSeen] = (0, import_react103.useState)(() => tourSeen === void 0 ? !canAutoStartTour() : false);
+  const tourBannerVisible = typeof onStartTour === "function" && (tourSeen !== void 0 ? !tourSeen : !localTourSeen);
   const startQuickTour = () => {
-    markTourSeen();
-    setShowTourBanner(false);
+    if (tourSeen === void 0) {
+      markTourSeen();
+      setLocalTourSeen(true);
+    }
     onStartTour();
   };
-  const dismissTourBanner = () => {
-    markTourSeen();
-    setShowTourBanner(false);
+  const dismissTourBanner = (event) => {
+    const banner = event?.currentTarget?.closest?.(".bt-ov-tour");
+    if (typeof document !== "undefined" && banner?.contains?.(document.activeElement)) {
+      const nextFocus = banner.nextElementSibling?.querySelector?.('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? banner.closest?.(".bt-settings-main")?.querySelector?.(".bt-tour-trigger, button:not(:disabled)");
+      nextFocus?.focus?.({ preventScroll: true });
+    }
+    if (typeof onDismissTourBanner === "function") onDismissTourBanner();
+    else {
+      markTourSeen();
+      setLocalTourSeen(true);
+    }
   };
   return [
     (0, import_react103.createElement)(Attention, { key: "attention", roster, actions, run: run2, view, setView, loaded, needsModel, keyMissing, onNavigate }),
@@ -107293,6 +107303,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setSearchSpot(null);
   }, []);
   const [tour, setTour] = (0, import_react109.useState)(null);
+  const [tourSeen, setTourSeen] = (0, import_react109.useState)(() => !canAutoStartTour());
   const scrollRef = (0, import_react109.useRef)(null);
   const pluginsView = (0, import_react109.useRef)(null);
   const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
@@ -107334,17 +107345,21 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (leaving) transition.cancel();
   }, [leaving, transition]);
   const update = useUpdate?.((value) => value) ?? {};
+  const markFullTourSeen = (0, import_react109.useCallback)(() => {
+    markTourSeen();
+    setTourSeen(true);
+  }, []);
   const startTour = (0, import_react109.useCallback)((mode) => {
     closeActiveQuotaPopover();
     clearSearchHighlight();
-    if (mode === "full") markTourSeen();
+    if (mode === "full") markFullTourSeen();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
-  }, [clearSearchHighlight]);
+  }, [clearSearchHighlight, markFullTourSeen]);
   const dismissTour = (0, import_react109.useCallback)(() => {
-    if (tourRef.current?.mode === "full") markTourSeen();
+    if (tourRef.current?.mode === "full") markFullTourSeen();
     setTour(null);
-  }, []);
+  }, [markFullTourSeen]);
   const close = (0, import_react109.useCallback)(() => {
     connectorStateRef.current.nav = null;
     connectorStateRef.current.scrollTop = null;
@@ -107990,6 +108005,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           onHomeOpen: (item) => item.page === "dsh" ? goUser("dsh", item.id) : goUser(item.page),
           onNavigate: goUser,
           onStartTour: () => startTour("full"),
+          tourSeen,
+          onDismissTourBanner: markFullTourSeen,
           narrow: narrowNav,
           keyMissing
         }) : null,

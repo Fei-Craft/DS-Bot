@@ -7,7 +7,7 @@ import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
-import { SettingsTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
+import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
 import { isLocalRoute } from './agent-routes.js'
 import { t } from './i18n.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
@@ -145,6 +145,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     setSearchSpot(null)
   }, [])
   const [tour, setTour] = useState(null)
+  const [tourSeen, setTourSeen] = useState(() => !canAutoStartTour())
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
@@ -192,17 +193,21 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   )
   useLayoutEffect(() => { if (leaving) transition.cancel() }, [leaving, transition])
   const update = useUpdate?.(value => value) ?? {}
+  const markFullTourSeen = useCallback(() => {
+    markTourSeen()
+    setTourSeen(true)
+  }, [])
   const startTour = useCallback((mode) => {
     closeActiveQuotaPopover()
     clearSearchHighlight()
-    if (mode === 'full') markTourSeen()
+    if (mode === 'full') markFullTourSeen()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
-  }, [clearSearchHighlight])
+  }, [clearSearchHighlight, markFullTourSeen])
   const dismissTour = useCallback(() => {
-    if (tourRef.current?.mode === 'full') markTourSeen()
+    if (tourRef.current?.mode === 'full') markFullTourSeen()
     setTour(null)
-  }, [])
+  }, [markFullTourSeen])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
     connectorStateRef.current.nav = null
@@ -841,6 +846,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
           onHomeOpen: item => (item.page === 'dsh' ? goUser('dsh', item.id) : goUser(item.page)),
           onNavigate: goUser,
           onStartTour: () => startTour('full'),
+          tourSeen,
+          onDismissTourBanner: markFullTourSeen,
           narrow: narrowNav,
           keyMissing,
         }) : null,

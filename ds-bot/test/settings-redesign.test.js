@@ -822,14 +822,19 @@ test('SettingsTour stays opt-in on first open, offers a dismissible Overview ban
     tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
 
-    // Header Guide button on Overview starts the full 5-step walkthrough on demand.
+    // Header Guide button on Overview starts the full 5-step walkthrough on demand,
+    // and when TOUR_SEEN_KEY is unset it also persists TOUR_SEEN_KEY and hides the banner.
+    store.clear()
     harness.unmount()
     currentPage = 'overview'
     tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 1, 'tour banner renders on Overview before clicking Guide when TOUR_SEEN_KEY is unset')
     const overviewGuide = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
     assert.ok(overviewGuide, 'Overview page should have header Guide button')
     overviewGuide.props.onClick()
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'Overview Guide button persists seen flag when TOUR_SEEN_KEY was unset')
     tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'Overview Guide button hides the first-visit tour banner')
     tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.ok(tourLayer, 'Overview Guide button starts the full walkthrough')
     assert.equal(tourLayer.props['data-tour-mode'], 'full')

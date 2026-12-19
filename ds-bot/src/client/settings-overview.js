@@ -235,18 +235,29 @@ function TourBanner({ onStart, onDismiss }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-ov-tour-dismiss', onClick: onDismiss }, t('Dismiss'))))
 }
 
-export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onStartTour }) {
+export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onStartTour, tourSeen, onDismissTourBanner }) {
   const [view, setView, loaded] = useProviders(actions)
-  const [showTourBanner, setShowTourBanner] = useState(() => canAutoStartTour())
-  const tourBannerVisible = showTourBanner && typeof onStartTour === 'function' && canAutoStartTour()
+  const [localTourSeen, setLocalTourSeen] = useState(() => (tourSeen === undefined ? !canAutoStartTour() : false))
+  const tourBannerVisible = typeof onStartTour === 'function' && (tourSeen !== undefined ? !tourSeen : !localTourSeen)
   const startQuickTour = () => {
-    markTourSeen()
-    setShowTourBanner(false)
+    if (tourSeen === undefined) {
+      markTourSeen()
+      setLocalTourSeen(true)
+    }
     onStartTour()
   }
-  const dismissTourBanner = () => {
-    markTourSeen()
-    setShowTourBanner(false)
+  const dismissTourBanner = (event) => {
+    const banner = event?.currentTarget?.closest?.('.bt-ov-tour')
+    if (typeof document !== 'undefined' && banner?.contains?.(document.activeElement)) {
+      const nextFocus = banner.nextElementSibling?.querySelector?.('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        ?? banner.closest?.('.bt-settings-main')?.querySelector?.('.bt-tour-trigger, button:not(:disabled)')
+      nextFocus?.focus?.({ preventScroll: true })
+    }
+    if (typeof onDismissTourBanner === 'function') onDismissTourBanner()
+    else {
+      markTourSeen()
+      setLocalTourSeen(true)
+    }
   }
   return [
     h(Attention, { key: 'attention', roster, actions, run, view, setView, loaded, needsModel, keyMissing, onNavigate }),

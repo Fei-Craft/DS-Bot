@@ -315,7 +315,7 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
   const { createRoot } = await import('react-dom/client')
   const { SettingsDialog, ESCAPE_PRIORITY, useEscape } = loadSettingsModule()
   const container = dom.window.document.getElementById('root')
-  const root = createRoot(container)
+  let root = createRoot(container)
 
   try {
     // 1. Plugin-mode Escape layering against DSH's real `useModalLayer` (bubble listener on `document`).
@@ -424,6 +424,23 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
     renderTour(false)
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour restores isolation after foreground modal closes')
+
+    // Dismissing the Overview tour banner while focused hands focus off to the next section control (not document.body).
+    dom.window.localStorage.clear()
+    act(() => { root.unmount() })
+    root = createRoot(container)
+    renderTour(false)
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    const dismissBannerBtn = dom.window.document.querySelector('.bt-ov-tour-dismiss')
+    assert.ok(dismissBannerBtn, 'Overview tour banner renders Dismiss button when TOUR_SEEN_KEY is unset')
+    act(() => { dismissBannerBtn.focus() })
+    assert.equal(dom.window.document.activeElement, dismissBannerBtn)
+    act(() => { dismissBannerBtn.click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.equal(dom.window.document.querySelector('.bt-ov-tour'), null, 'Dismiss unmounts the tour banner')
+    assert.notEqual(dom.window.document.activeElement, dom.window.document.body, 'Dismiss must not drop keyboard focus to document.body')
+    assert.ok(dom.window.document.querySelector('.bt-ov-section')?.contains(dom.window.document.activeElement), 'Dismiss hands focus to the next Overview section control')
     sibling.remove()
   } finally {
     act(() => { root.unmount() })
