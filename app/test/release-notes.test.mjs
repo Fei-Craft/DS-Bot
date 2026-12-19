@@ -302,11 +302,30 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   assert.match(runs(x64Attach), /node scripts\/release-upload\.mjs /u)
   assert.doesNotMatch(runs(x64Attach), /--latest/u)
 
-  // Top-level permissions stay read-only; contents:write is scoped to publishing jobs only.
+  // Top-level permissions stay read-only; contents:write, id-token:write, and attestations:write are scoped to publishing jobs only.
   assert.equal(workflow.permissions.contents, 'read')
-  assert.equal(workflow.jobs.publish.permissions?.contents, 'write')
-  assert.equal(workflow.jobs.downloads.permissions?.contents, 'write')
-  assert.equal(workflow.jobs['downloads-macos-x64'].permissions?.contents, 'write')
+  for (const pubJobName of ['publish', 'downloads', 'downloads-macos-x64']) {
+    const pubJob = workflow.jobs[pubJobName]
+    assert.equal(pubJob.permissions?.contents, 'write', `${pubJobName} must grant contents: write`)
+    assert.equal(pubJob.permissions?.['id-token'], 'write', `${pubJobName} must grant id-token: write`)
+    assert.equal(pubJob.permissions?.attestations, 'write', `${pubJobName} must grant attestations: write`)
+    const attestStep = (pubJob.steps ?? []).find(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(attestStep, `${pubJobName} must call actions/attest-build-provenance`)
+    assert.match(String(attestStep.if || ''), /github\.event_name == 'release'/u, `${pubJobName} attestation must only run on release events`)
+  }
+  for (const buildJobName of ['app-windows', 'app-macos-arm64', 'app-macos-x64', 'app-linux', 'app-android']) {
+    const buildJob = workflow.jobs[buildJobName]
+    assert.equal(buildJob.permissions?.attestations, undefined, `${buildJobName} must not grant attestations: write`)
+    assert.equal(buildJob.permissions?.['id-token'], undefined, `${buildJobName} must not grant id-token: write`)
+  }
+  const publishAttest = workflow.jobs.publish.steps.find(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+  assert.equal(publishAttest?.with?.['subject-path'], 'ds-bot/ds-bot-*.tgz')
+  const downloadsAttestIdx = job.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+  assert.ok(downloadsAttestIdx >= 0 && downloadsAttestIdx < job.steps.length - 1, 'downloads attestation must run before marking Latest')
+  assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*\.exe/u)
+  assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
+  const x64Attest = x64Attach.steps.find(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+  assert.match(String(x64Attest?.with?.['subject-path'] || ''), /DS-Bot-\*-mac-x64\.zip/u)
 
   // validate checks Milestone (with hotfix trailer scoped to current release commits only, never HEAD^1),
   // streams filtered release JSON via stdin (avoiding Linux 128 KiB MAX_ARG_STRLEN), verifies ancestor tags,

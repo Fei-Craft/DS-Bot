@@ -237,6 +237,7 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -296,6 +297,11 @@ jobs:
         run: |
           npm pack
           gh release upload "$TAG" "ds-bot-$(node -p "require('./package.json').version").tgz" --clobber
+      - name: Attest plugin tarball provenance
+        if: github.event_name == 'release'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ds-bot/ds-bot-*.tgz
 
   app-windows:
     name: Desktop app installer (Windows)
@@ -759,6 +765,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -828,6 +836,16 @@ jobs:
             "$RUNNER_TEMP/packages/DS-Bot-$version-mac-arm64.zip" \
             "$RUNNER_TEMP/packages/DS-Bot-$version-linux-amd64.deb"
           node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/*
+      - name: Attest primary release binaries provenance
+        if: github.event_name == 'release'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/packages/DS-Bot-*.exe
+            ${{ runner.temp }}/packages/DS-Bot-*.zip
+            ${{ runner.temp }}/packages/DS-Bot-*.AppImage
+            ${{ runner.temp }}/packages/DS-Bot-*.deb
+            ${{ runner.temp }}/packages/DS-Bot-*.apk
       - name: Put the download table on top of the notes
         if: github.event_name == 'release'
         run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"
@@ -844,6 +862,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -889,6 +909,11 @@ jobs:
           # early downloaders never observe an archive missing from the checksum file.
           node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/attach/*
           node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/packages/*
+      - name: Attest macOS x64 archive provenance
+        if: github.event_name == 'release'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/packages/DS-Bot-*-mac-x64.zip
       - name: Refresh the download table on the release
         if: github.event_name == 'release'
         run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"
