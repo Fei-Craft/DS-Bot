@@ -10,7 +10,6 @@
 //   2. PR merge guard (--mode pr-guard):
 //      node scripts/check-release-milestone.mjs --mode pr-guard --pr <num> --current-version 0.4.1
 //        [--repo Fei-Craft/DS-Bot] [--allow-missing-token] [--json]
-import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,7 +148,6 @@ export function extractClosingIssueNumbers(text, repo = DEFAULT_REPO) {
   return numbers
 }
 
-const REVERT_COMMIT_RE = /^\s*(?:This\s+)?reverts?\s+commit\s+([0-9a-f]{7,40})\b/gimu
 const REVERT_PREFIX_RE = /^(?:Revert|Reapply)\s+"/u
 const THIS_REVERTS_LINE_RE = /^\s*(?:This\s+)?reverts?\s+commit\s+[^\r\n]*$/iu
 const BLOCKQUOTE_LINE_RE = /^\s*>/u
@@ -501,19 +499,6 @@ function scanMarkdownCodeLines(text, { stripBlockquotes, sentinel }) {
   return { cleanedLines, masked }
 }
 
-function readGitCommitSubject(refSha, cwd = process.cwd(), cache = null) {
-  if (!refSha || !/^[0-9a-f]{7,40}$/iu.test(refSha)) return ''
-  const key = refSha.toLowerCase()
-  if (cache?.has(key)) return cache.get(key)
-  const subjectRes = spawnSync('git', ['show', '-s', '--format=%s', key], {
-    cwd,
-    encoding: 'utf8',
-  })
-  const subject = subjectRes.status === 0 ? (subjectRes.stdout || '').trim() : ''
-  cache?.set(key, subject)
-  return subject
-}
-
 /**
  * Strip the leading quoted original-subject span from a Git-generated `Revert "..."` /
  * `Reapply "..."` subject line (including nested reverts, subjects containing unescaped
@@ -569,22 +554,6 @@ function stripRevertSubjectSpan(line, targetSubjects = []) {
 }
 
 /**
- * Strip auto-generated `Revert "<original subject>"` / `Reapply "<original subject>"` spans
- * (including edited subjects with trailing explanations, GitHub squash PR suffixes ` (#N)`,
- * bulleted squash lists, and merge-commit PR title lines), `This reverts commit <sha>.`
- * lines, and Markdown `>` blockquote lines so quoted original subjects or PR descriptions
- * never leak reverted closing keywords while author-written `Fixes #N` outside the quoted
- * span or in commit bodies still count.
- *
- * Stripped lines are replaced with a non-whitespace boundary sentinel (`\x1f`) rather than
- * deleted so surrounding lines (e.g. `## Follow-up fix` above a blockquote and `#123` below)
- * can never be joined across a removed line into a spurious closing directive.
- */
-function stripRevertBoilerplate(body, targetSubjects = []) {
-  return sanitizeClosingText(body, targetSubjects)
-}
-
-/**
  * Strip Markdown code blocks (fenced, unclosed fenced, long fenced, 4-space/tab indented),
  * inline code spans, HTML comments, Markdown blockquotes, negated closing phrases
  * (`does not close #N`, `暂不 close #N`), `This reverts commit` / `Reverts commit` trailers,
@@ -627,132 +596,6 @@ export function sanitizeClosingText(text, targetSubjects = []) {
 
 export function extractEffectiveClosingIssueNumbers(text, repo = DEFAULT_REPO, targetSubjects = []) {
   return extractClosingIssueNumbers(sanitizeClosingText(text, targetSubjects), repo)
-}
-
-/**
- * Inspect `baseRef..headRef` chronologically (`git log --reverse`) to collect effective closing
- * issue numbers and effective reverted commit SHAs (respecting revert and re-revert chains).
- * Never throws when git history or refs are unavailable.
- */
-export function collectGitRangeState({
-  baseRef = 'origin/main',
-  headRef = 'HEAD',
-  repo = DEFAULT_REPO,
-  cwd = process.cwd(),
-} = {}) {
-  const empty = { closingIssues: new Set(), revertedShas: new Set() }
-  if (!headRef || !baseRef) return empty
-  // --topo-order guarantees parents are listed before their children once reversed, so a
-  // revert is always processed strictly after its target even across skewed committer clocks
-  // (the default date order can emit a parent after its child inside merge topologies).
-  const res = spawnSync('git', ['log', '--reverse', '--topo-order', '--format=%H%x1f%B%x1e', `${baseRef}..${headRef}`], {
-    cwd,
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  })
-  if (res.status !== 0 || !res.stdout) return empty
-
-  const commits = []
-  const bySha = new Map()
-  const externalReverts = new Map()
-
-  const findCommit = (refSha) => {
-    const exact = bySha.get(refSha)
-    if (exact) return exact
-    let matched = null
-    for (const c of commits) {
-      if (c.sha.startsWith(refSha)) {
-        if (matched !== null) return null
-        matched = c
-      }
-    }
-    return matched
-  }
-
-  for (const record of res.stdout.split('\x1e')) {
-    if (!record) continue
-    const sep = record.indexOf('\x1f')
-    if (sep <= 0) continue
-    const sha = record.slice(0, sep).trim().toLowerCase()
-    const body = record.slice(sep + 1)
-    if (!/^[0-9a-f]{7,40}$/u.test(sha)) continue
-    const revertedTargets = []
-    for (const match of body.matchAll(REVERT_COMMIT_RE)) {
-      revertedTargets.push(match[1].toLowerCase())
-    }
-    const entry = {
-      sha,
-      subject: body.split(/\r?\n/u, 1)[0] || '',
-      body,
-      revertedTargets,
-      active: true,
-      reverters: [],
-    }
-    const seenTargets = new Set()
-    for (const refSha of revertedTargets) {
-      if (sha.startsWith(refSha)) continue
-      const target = findCommit(refSha)
-      const key = target ? target.sha : refSha
-      if (seenTargets.has(key)) continue
-      seenTargets.add(key)
-      if (target) {
-        target.reverters.push(entry)
-      } else {
-        if (!externalReverts.has(key)) externalReverts.set(key, [])
-        externalReverts.get(key).push(entry)
-      }
-    }
-    commits.push(entry)
-    bySha.set(sha, entry)
-  }
-
-  // Effective-revert graph (no parity toggles): a commit stays reverted while any effective
-  // revert points at it; a revert stops counting once it is effectively reverted itself.
-  for (let idx = commits.length - 1; idx >= 0; idx -= 1) {
-    commits[idx].active = !commits[idx].reverters.some((r) => r.active)
-  }
-
-  const externalSubjectCache = new Map()
-
-  const closingIssues = new Set()
-  const revertedShas = new Set()
-  for (const c of commits) {
-    if (!c.active) {
-      revertedShas.add(c.sha)
-    } else {
-      // Strip auto-quoted Revert/Reapply subject lines (including GitHub squash/merge
-      // revert PR titles), `This reverts commit` trailers, and Markdown quote lines
-      // while keeping author-written closing keywords in commit bodies intact.
-      const targetSubjects = []
-      for (const refSha of c.revertedTargets) {
-        const target = findCommit(refSha)
-        const subject = target?.subject || readGitCommitSubject(refSha, cwd, externalSubjectCache)
-        if (subject) targetSubjects.push(subject)
-      }
-      const text = stripRevertBoilerplate(c.body, targetSubjects)
-      for (const num of extractClosingIssueNumbers(text, repo)) {
-        closingIssues.add(num)
-      }
-    }
-  }
-  for (const [sha, reverters] of externalReverts.entries()) {
-    if (reverters.some((r) => r.active)) revertedShas.add(sha)
-  }
-  return { closingIssues, revertedShas }
-}
-
-/**
- * Collect effective issue numbers closed by commits in `baseRef..headRef` in a local git checkout
- * (excluding commits reverted later in the same range).
- * Never throws when git history or refs are unavailable (returns an empty Set).
- */
-export function collectClosingIssuesFromGit({
-  baseRef = 'origin/main',
-  headRef = 'HEAD',
-  repo = DEFAULT_REPO,
-  cwd = process.cwd(),
-} = {}) {
-  return collectGitRangeState({ baseRef, headRef, repo, cwd }).closingIssues
 }
 
 /**
