@@ -365,6 +365,11 @@ function fillBlock(name) {
   if (name === 'missing') missing(el)
   if (name === 'recommend' || name === 'rejected') recommend(el)
   if (name === 'import') importCard(el)
+  if (name === 'importSpace') {
+    const canPick = s.card?.canPick !== false
+    el.querySelector('[data-act=pick]').hidden = !canPick
+    el.querySelector('[data-detail=skip]').dataset.look = canPick ? 'soft' : 'primary'
+  }
   if (name === 'failed') failed(el)
   if (name === 'moveFailed') el.querySelector('[data-old]').dataset.look = s.card?.why === 'copy' ? 'soft' : 'primary'
 }

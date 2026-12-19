@@ -70,6 +70,11 @@ test('Settings Locations import status, confirmation cancel, and full backup + I
   assert.equal(startState().card.bots, 2)
   assert.equal(startState().card.groups, 1)
 
+  // Pick is disabled during Settings import and must not trigger a restart or leave the import card.
+  await startAct('pick')
+  assert.equal(startState().card.kind, 'import')
+  assert.equal(state.relaunches.length, 0)
+
   await startAct('answer', 'copy')
   await waitFor(() => state.relaunches.length === 1, 'relaunch after copying team')
   assert.equal(await importRun, true)

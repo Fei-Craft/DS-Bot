@@ -86,6 +86,7 @@ export function etaMinutes(shown, { done, total, elapsedMs }) {
  *   progress?: (fraction: number) => void,
  *   now?: () => number,
  *   lang?: string,
+ *   allowPick?: boolean,
  *   signal: AbortSignal,
  * }} ImportIo
  */
@@ -162,7 +163,7 @@ export class ImportFlow {
       if (answer !== 'copy') return { outcome: answer === 'skip' ? 'skipped' : answer === 'pick' ? 'pick' : 'gone' }
       const short = this.#short()
       if (short !== undefined) {
-        const next = await io.ask({ kind: 'importSpace', ...short })
+        const next = await io.ask({ kind: 'importSpace', ...short, ...(io.allowPick === false ? { canPick: false } : {}) })
         return { outcome: next === 'skip' ? 'skipped' : next === 'pick' ? 'pick' : 'gone' }
       }
       return await this.#copyLoop()

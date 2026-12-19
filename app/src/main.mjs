@@ -459,6 +459,8 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
     onPick: () => {
       // The question about a shadowing plugin copy has to be answered first.
       if (asked === 'shadowed') return
+      // Settings import imports into the current data folder; ignore pick actions on its cards.
+      if (startWindow.kind === 'moving' && ['import', 'importSpace'].includes(asked)) return
       // On the import card and the cards of its own picker, the import picks the place itself.
       if (answering !== undefined && ['import', 'importSpace', 'rejected', 'picked'].includes(asked)) { answering('pick'); return }
       (startWindow.kind === 'later' ? moveFromStart() : changePlace()).catch(fail)
@@ -2086,6 +2088,7 @@ async function runImportFromSettings(offer, workspace) {
       reasonOf: copyReason,
       progress: setProgress,
       lang: lang(),
+      allowPick: false,
       signal,
     })
     importFlow = flow
@@ -2100,8 +2103,10 @@ async function runImportFromSettings(offer, workspace) {
       startWindow.done('import')
       const { summary } = result
       console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}${summary.backup ? ` (backed up previous bot folder to ${summary.backup})` : ''}`)
+      relaunchSelf()
+    } else if (result.outcome === 'skipped') {
+      relaunchSelf()
     }
-    relaunchSelf()
   })()
   await copying
   copying = undefined

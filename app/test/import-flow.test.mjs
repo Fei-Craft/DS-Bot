@@ -131,6 +131,18 @@ test('a drive without room for the copy and 500 MB says how much is missing', as
   assert.deepEqual(await run, { outcome: 'pick' })
 })
 
+test('allowPick: false marks importSpace card with canPick: false for Settings import', async () => {
+  const { io, cards, answer } = harness({ free: 4 * GB })
+  const run = new ImportFlow({ ...io, allowPick: false }).run()
+  await tick()
+  answer('copy')
+  await tick()
+  assert.equal(cards[1].kind, 'importSpace')
+  assert.equal(cards[1].canPick, false)
+  answer('skip')
+  assert.deepEqual(await run, { outcome: 'skipped' })
+})
+
 test('「换个位置…」 on the import card picks another place for the import', async () => {
   const { io, answer } = harness()
   const run = new ImportFlow(io).run()

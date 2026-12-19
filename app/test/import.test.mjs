@@ -1336,7 +1336,7 @@ describe('finding the team', () => {
     assert.equal(readFileSync(join(from, 'bot', 'state.json'), 'utf8').includes('Imported'), true, 'source DSH untouched')
   })
 
-  test('replace: true leaves existing bot data intact on abort and restores backup if final swap fails', async (t) => {
+  test('replace: true leaves existing bot data and cordis.patch.yml intact on abort and restores backup if final swap or model write fails', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-rollback-'))
     t.after(() => {
       t.mock.restoreAll()
@@ -1346,25 +1346,77 @@ describe('finding the team', () => {
     const from = join(root, 'dsh')
     const to = join(root, 'data')
     const workspace = join(root, 'workspace')
-    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's-dsh' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's-dsh', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
     write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
 
-    // Aborted copy never touches target bot directory.
-    const abort = new AbortController()
-    abort.abort(new Error('cancelled'))
-    await assert.rejects(() => importTeam({ from, to, workspace, replace: true, signal: abort.signal }))
+    // Mid-import abort (after sessions move starts, before swap) never mutates target bot or cordis.patch.yml.
+    const movedSession = join(to, 'sessions', 'g', 's-dsh')
+    let abortedMid = false
+    const midAbort = {
+      get aborted() { return abortedMid },
+      throwIfAborted() {
+        if (existsSync(movedSession)) abortedMid = true
+        if (abortedMid) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      },
+    }
+    await assert.rejects(() => importTeam({ from, to, workspace, profile: 'desktop', replace: true, signal: midAbort }), { name: 'AbortError' })
     assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
     assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
 
-    // Failure during the second rename restores the backed-up bot directory.
+    // Failure during the second rename restores the backed-up bot directory and leaves cordis.patch.yml untouched.
     const realRename = disk.promises.rename
     t.mock.method(disk.promises, 'rename', async (src, dst) => {
       if (src.includes('.import-') && dst === join(to, 'bot')) throw new Error('simulated swap failure')
       return realRename(src, dst)
     })
-    const { importTeam: importWithMock } = await import('../src/import.mjs?replace-rollback')
-    await assert.rejects(() => importWithMock({ from, to, workspace, replace: true }), /simulated swap failure/)
+    const { importTeam: importWithSwapFailure } = await import('../src/import.mjs?replace-rollback')
+    await assert.rejects(() => importWithSwapFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated swap failure/)
     assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
     assert.deepEqual(staged(to), [])
+
+    // Failure while committing cordis.patch.yml rolls back bot/ from backup and preserves original cordis.patch.yml.
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) throw new Error('simulated patch commit failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithPatchFailure } = await import('../src/import.mjs?replace-patch-rollback')
+    await assert.rejects(() => importWithPatchFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated patch commit failure/)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(staged(to), [])
+
+    // Double failure (swap fails AND restoring backup fails) surfaces backupPath in the thrown error message.
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    let seenBackupPath
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (src === join(to, 'bot') && dst.includes('bot-backup-')) {
+        seenBackupPath = dst
+        return realRename(src, dst)
+      }
+      if (src.includes('.import-') && dst === join(to, 'bot')) throw new Error('simulated swap failure')
+      if (src === seenBackupPath && dst === join(to, 'bot')) throw new Error('simulated restore failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithDoubleFailure } = await import('../src/import.mjs?replace-double-failure')
+    await assert.rejects(
+      () => importWithDoubleFailure({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => {
+        assert.ok(seenBackupPath, 'backup path was created')
+        assert.match(error.message, /simulated swap failure/u)
+        assert.match(error.message, /simulated restore failure/u)
+        assert.ok(error.message.includes(seenBackupPath), 'error message includes backupPath')
+        return true
+      },
+    )
   })
 })

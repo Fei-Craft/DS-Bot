@@ -595,13 +595,25 @@ async function copyKey(from, to, name) {
   return 'copied'
 }
 
-async function writeModelRows(to, rows) {
-  const file = join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')
+async function prepareModelRows(to, rows) {
+  const dir = join(to, 'profiles', 'ds-bot')
+  const file = join(dir, 'cordis.patch.yml')
   const current = existsSync(file) ? load(await readFile(file, 'utf8'), { schema: entryListSchema }) : undefined
   const ids = new Set(rows.map(row => row.id))
   const kept = Array.isArray(current) ? current.filter(row => !ids.has(row?.id)) : []
-  await mkdir(join(to, 'profiles', 'ds-bot'), { recursive: true })
-  await writeFile(file, dump([...kept, ...rows], { schema: entryListSchema }))
+  return { dir, file, content: dump([...kept, ...rows], { schema: entryListSchema }) }
+}
+
+async function writeModelPatch({ dir, file, content }) {
+  await mkdir(dir, { recursive: true })
+  const temp = join(dir, `.cordis.patch.yml.import-${String(Date.now())}`)
+  await writeFile(temp, content)
+  try {
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 function uniqueBackupPath(to) {
@@ -686,7 +698,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   }
   if (keptKeys.length > 0) console.warn(`DS Bot: the import kept the ${keptKeys.join(' and ')} that the data location has`)
   const rows = found.profiles.find(entry => entry.name === profile)?.rows ?? []
-  if (rows.length > 0) await writeModelRows(to, rows)
+  const modelPatch = rows.length > 0 ? await prepareModelRows(to, rows) : undefined
 
   await moveSessionDirs(stage, to, sessions, signal)
   signal?.throwIfAborted()
@@ -705,16 +717,28 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   // Until this rename the data has no new Bot team, so a copy that stopped can run again.
   if (backupPath !== undefined) {
     await rename(targetBot, backupPath)
+    let swapped = false
     try {
       await rename(join(stage, 'bot'), targetBot)
+      swapped = true
+      if (modelPatch !== undefined) await writeModelPatch(modelPatch)
     } catch (error) {
-      // Restore the prior bot folder if moving the staged import into place fails.
-      await rename(backupPath, targetBot).catch((restoreError) => { console.error(restoreError) })
+      // Restore the prior bot folder if moving the staged import into place or committing model settings fails.
+      try {
+        if (swapped) await rename(targetBot, join(stage, 'bot'))
+        await rename(backupPath, targetBot)
+      } catch (restoreError) {
+        console.error(restoreError)
+        const message = error instanceof Error ? error.message : String(error)
+        const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        throw new Error(`${message} (failed to restore backup from ${backupPath}: ${restoreMessage})`, { cause: error })
+      }
       throw error
     }
   } else {
     await rm(targetBot, { recursive: true, force: true })
     await rename(join(stage, 'bot'), targetBot)
+    if (modelPatch !== undefined) await writeModelPatch(modelPatch)
   }
   return summary
 }
