@@ -184,6 +184,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
     '--bt-user': tokens.user, '--bt-user-ink': tokens.userInk,
     '--bt-tag-bg': tokens.tagBg, '--bt-tag-ink': tokens.tagInk,
     '--bt-warn': tokens.warn,
+    '--bt-danger-ink': tokens.dangerInk,
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
