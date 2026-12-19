@@ -895,8 +895,9 @@ export const offline = () => Object.assign(new Error(t('Not connected to the com
 
 // Host errors arrive in the plugin's English; screens show error.message as is.
 function localized(failure: unknown): unknown {
-  // The link dropping mid-call is the same state as being offline.
-  if ((failure as { code?: unknown })?.code === 'TRANSPORT_CLOSED') return offline()
+  // The link or client closing mid-call is the same state as being offline.
+  const code = (failure as { code?: unknown })?.code
+  if (code === 'TRANSPORT_CLOSED' || code === 'CLIENT_CLOSED') return offline()
   if (failure instanceof Error) failure.message = t(failure.message)
   return failure
 }

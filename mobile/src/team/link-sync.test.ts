@@ -2047,3 +2047,23 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
 })
+
+test('useTeamLink normalizes CLIENT_CLOSED mid-call errors to link/offline', async (t) => {
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} }
+    },
+    async onCallBotState() {
+      throw Object.assign(new Error('RPC bot ended because the client closed'), { code: 'CLIENT_CLOSED' })
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().online, true)
+
+  await assert.rejects(
+    h.render().call('chat', { botId: 'b1' }),
+    (err: unknown) => (err as { code?: unknown })?.code === 'link/offline',
+  )
+})
