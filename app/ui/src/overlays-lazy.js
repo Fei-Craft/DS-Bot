@@ -1,26 +1,16 @@
 // Desktop-only retryable lazy Overlays host: keeps every closed modal, panel, drawer,
 // and overlay out of the cold-start JS bundle while preserving exact plugin behavior,
 // linger animations, error boundaries, and lazy stylesheet installation.
-import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, Suspense, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
-import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
-import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
-import { settingsOwnsKeyboard } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { useOverlayState } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { SettingsDialog, preloadSettingsDialog } from './settings-entry-lazy.js'
 import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from './retryable-lazy.js'
 
 // Matches browser-pane.js PANEL_LINGER_MS (kept inline so browser-pane.js stays lazy).
 const PANEL_LINGER_MS = 300
-const DIALOG_EXIT_MS = 160
-const MENU_EXIT_MS = 120
 const NO_TABS = []
-
-const useDefaultFrame = () => ({ viewport: typeof window === 'undefined' ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 })
-const useDefaultSidebarPref = () => 'open'
-const useDefaultFalse = () => false
-const useDefaultNull = () => null
 
 export const coversConversation = ui => Boolean(ui.newChat) || ui.inbox === true
 
@@ -109,27 +99,44 @@ const LazyOpeningCover = lazyOverlay(
 )
 
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, dshBridgeProps, actions, workspace }) {
-  const roster = useRoster(value => value)
-  const ui = useUi(value => value)
-  const groupActivity = ui.groupActivity
-  const activityRoom = roster.roomsById[groupActivity?.roomId]
-  const activityBot = roster.byId[groupActivity?.botId]
-  useRegistry(value => value)
-  const useReadFrame = useFrame ?? useDefaultFrame
-  const useReadSidebarPref = useSidebarPref ?? useDefaultSidebarPref
-  const useReadSettingsShellHeld = useSettingsShellHeld ?? useDefaultFalse
-  const useReadUpdate = useUpdate ?? useDefaultNull
-  const frameSnap = useReadFrame(value => value)
-  const pref = useReadSidebarPref(value => value)
-  const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
-  const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
-
-  const previous = useRef(current)
-  useEffect(() => {
-    if (previous.current === current) return
-    previous.current = current
-    if (current) actions.followPanel?.(current)
-  }, [current])
+  const {
+    roster,
+    ui,
+    groupActivity,
+    activityRoom,
+    activityBot,
+    updateNotesUrl,
+    layout,
+    shown,
+    pane,
+    settings,
+    settingsLeaving,
+    owner,
+    memoryLeaving,
+    menu,
+    menuLeaving,
+    opening,
+    rnCurrent,
+    releaseNotesOpen,
+    releaseNotesLeaving,
+    closeReleaseNotes,
+    noticeOpen,
+    noticeLeaving,
+    dismissNotice,
+    paletteToken,
+    groupSearchToken,
+  } = useOverlayState({
+    useRoster,
+    useUi,
+    useSessions,
+    useRegistry,
+    useUpdate,
+    useFrame,
+    useSidebarPref,
+    useSettingsShellHeld,
+    actions,
+    panelLingerMs: PANEL_LINGER_MS,
+  })
 
   // Keep cold start minimal, then warm high-frequency overlays both on pointer/focus intent
   // (80-200ms ahead of click) and in staggered idle slices after the first chat is ready so
@@ -221,150 +228,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     }
   }, [rosterReady])
 
-  const open = ui.details ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab } : null
-  const layout = frameLayout({
-    viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
-    pref, drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
-  })
-  const shown = open !== null && layout.panel !== 'folded' ? open : null
-  const [kept, setKept] = useState(shown)
-  useEffect(() => {
-    if (shown) { setKept(shown); return undefined }
-    const timer = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS)
-    return () => clearTimeout(timer)
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, shown === null])
-  const pane = shown ?? kept
-
-  const shellHeld = useReadSettingsShellHeld(value => value)
-  const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS)
-  const memoryOwner = (id) => {
-    const bot = roster.byId[id]
-    if (bot) return { id: bot.id, name: bot.name }
-    const room = roster.roomsById[id]
-    return room ? { id: room.id, name: room.name, group: true } : null
-  }
-  const [memory, memoryLeaving] = useLinger(ui.memory && memoryOwner(ui.memory) ? ui.memory : null, DIALOG_EXIT_MS)
-  const owner = memory ? memoryOwner(memory) : null
-  const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS)
-  const [pageVisible, setPageVisible] = useState(() => (typeof document === 'undefined' ? true : !document.hidden))
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
-    const sync = () => setPageVisible(!document.hidden)
-    document.addEventListener('visibilitychange', sync)
-    return () => document.removeEventListener('visibilitychange', sync)
-  }, [])
-  const opening = openingModel({ pending: ui.pendingOpen ?? null, current, roster })
-  const [autoReleaseNotes, setAutoReleaseNotes] = useState(null)
-  const [settledClaimVersion, setSettledClaimVersion] = useState(null)
-  const claimedVersionRef = useRef(null)
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-  const rnState = roster.releaseNotes
-  const rnCurrent = typeof rnState?.current === 'string' ? rnState.current : null
-  const rnPending = Array.isArray(rnState?.pending) ? rnState.pending : []
-  const manualReleaseNotes = shellHeld ? null : ui.releaseNotes
-  const releaseNotesTarget = manualReleaseNotes ?? autoReleaseNotes
-  const [releaseNotesOpen, releaseNotesLeaving] = useLinger(releaseNotesTarget, DIALOG_EXIT_MS)
-  const closeReleaseNotes = () => {
-    if (manualReleaseNotes) actions.closeReleaseNotes?.()
-    else setAutoReleaseNotes(null)
-  }
-
-  const [noticeDismissed, setNoticeDismissed] = useState(false)
-  const releaseNotesPendingHere = roster.ready === true
-    && !roster.readOnly
-    && rnCurrent !== null
-    && rnPending.length > 0
-    && settledClaimVersion !== rnCurrent
-    && typeof actions.claimReleaseNotes === 'function'
-  const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
-    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
-    && !ui.groupActivity && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
-  const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
-
-  const canAutoRelease = roster.ready === true
-    && !roster.readOnly
-    && pageVisible
-    && rnCurrent !== null
-    && rnPending.length > 0
-    && !settings
-    && !ui.settings
-    && !ui.signIn
-    && !owner
-    && !ui.newChat
-    && !ui.inbox
-    && !ui.palette
-    && !ui.groupSearch
-    && !ui.exchange
-    && !ui.groupActivity
-    && !ui.voice
-    && !ui.shortcuts
-    && !opening
-    && !noticeOpen
-    && !ui.releaseNotes
-    && autoReleaseNotes === null
-    && claimedVersionRef.current !== rnCurrent
-    && typeof actions.claimReleaseNotes === 'function'
-  useEffect(() => {
-    if (!canAutoRelease) return undefined
-    const version = rnCurrent
-    const delayMs = globalThis.dsBotApp ? 650 : 0
-    let cancelled = false
-    let timer = null
-    let observer = null
-    const stopWait = () => {
-      if (timer !== null) { clearTimeout(timer); timer = null }
-      if (observer !== null) { observer.disconnect(); observer = null }
-    }
-    const run = () => {
-      if (cancelled || !mountedRef.current || claimedVersionRef.current === version) return
-      if (!settingsOwnsKeyboard(null)) {
-        if (observer === null && typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.body) {
-          observer = new MutationObserver(() => {
-            if (!cancelled && settingsOwnsKeyboard(null)) {
-              stopWait()
-              run()
-            }
-          })
-          observer.observe(document.body, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['aria-modal', 'role', 'data-leaving'],
-          })
-        } else if (observer === null && timer === null) {
-          timer = setTimeout(() => { timer = null; run() }, 250)
-        }
-        return
-      }
-      stopWait()
-      claimedVersionRef.current = version
-      void Promise.resolve(actions.claimReleaseNotes(version))
-        .then((result) => {
-          if (!mountedRef.current) return
-          setSettledClaimVersion(version)
-          if (result?.claimed === true) {
-            setAutoReleaseNotes({ mode: 'auto', current: version })
-          }
-        })
-        .catch(() => {
-          if (mountedRef.current) setSettledClaimVersion(version)
-        })
-    }
-    if (delayMs === 0) run()
-    else timer = setTimeout(() => { timer = null; run() }, delayMs)
-    return () => {
-      cancelled = true
-      stopWait()
-    }
-  }, [canAutoRelease, rnCurrent, actions])
-
-  const paletteToken = ui.palette?.token
-  const groupSearchToken = ui.groupSearch?.token
   const wrap = node => h(Suspense, { fallback: null }, node)
 
   const hasSideAppOpens = roster.sideAppOpens !== undefined && roster.sideAppOpens !== null && Object.keys(roster.sideAppOpens).length > 0
@@ -428,8 +291,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     }, createPortal(wrap(h(LazyMemoryDialog, { key: owner.id, owner, actions, leaving: memoryLeaving })), document.body)) : null,
     noticeOpen ? h(OverlayBoundary, {
       name: 'telemetry-notice', active: !noticeLeaving, notify: false,
-      onDismiss: () => setNoticeDismissed(true), actions,
-    }, createPortal(wrap(h(LazyTelemetryNotice, { actions, leaving: noticeLeaving, onDone: () => setNoticeDismissed(true) })), document.body)) : null,
+      onDismiss: dismissNotice, actions,
+    }, createPortal(wrap(h(LazyTelemetryNotice, { actions, leaving: noticeLeaving, onDone: dismissNotice })), document.body)) : null,
     releaseNotesOpen ? h(OverlayBoundary, {
       name: 'release-notes', active: !releaseNotesLeaving, notify: !releaseNotesLeaving,
       reset: `${releaseNotesOpen.mode ?? 'manual'}:${releaseNotesOpen.current ?? rnCurrent ?? ''}`,

@@ -47587,6 +47587,28 @@ function ownedPopups(roots) {
   return allowed2.slice(roots.length);
 }
 
+// src/client/opening-model.js
+function openingModel({ pending, current: current2, roster }) {
+  if (!pending || pending.target === void 0) return null;
+  if (current2 === pending.target) return null;
+  const bot = roster?.byId?.[pending.id];
+  const room2 = roster?.roomsById?.[pending.id];
+  if (pending.failed !== true && current2 !== null && current2 !== void 0) {
+    if (bot !== void 0 && roster?.byId?.[current2]?.id === bot.id) return null;
+    if (room2 !== void 0 && roster?.roomsById?.[current2]?.id === room2.id) return null;
+  }
+  return {
+    id: pending.id,
+    target: pending.target,
+    name: bot?.name ?? room2?.name ?? pending.name ?? "",
+    bot,
+    group: room2 !== void 0,
+    slow: pending.slow === true,
+    failed: pending.failed === true,
+    reason: pending.failed === true ? pending.reason ?? "missing" : void 0
+  };
+}
+
 // src/client/overlay-hooks.js
 var import_react6 = require("react");
 var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react6.useLayoutEffect === "function" ? import_react6.useLayoutEffect : import_react6.useEffect;
@@ -47933,6 +47955,204 @@ function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
     };
   }, [active, priority]);
 }
+var DIALOG_EXIT_MS = 160;
+var MENU_EXIT_MS = 120;
+var DEFAULT_PANEL_LINGER_MS = 300;
+var useDefaultFrame = () => ({ viewport: typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 });
+var useDefaultSidebarPref = () => "open";
+var useDefaultFalse = () => false;
+var useDefaultNull = () => null;
+function useOverlayState({
+  useRoster,
+  useUi,
+  useSessions,
+  useRegistry,
+  useUpdate,
+  useFrame,
+  useSidebarPref,
+  useSettingsShellHeld,
+  actions,
+  panelLingerMs = DEFAULT_PANEL_LINGER_MS
+}) {
+  const roster = useRoster((value) => value);
+  const ui = useUi((value) => value);
+  const groupActivity = ui.groupActivity;
+  const activityRoom = roster.roomsById[groupActivity?.roomId];
+  const activityBot = roster.byId[groupActivity?.botId];
+  useRegistry((value) => value);
+  const useReadFrame = useFrame ?? useDefaultFrame;
+  const useReadSidebarPref = useSidebarPref ?? useDefaultSidebarPref;
+  const useReadSettingsShellHeld = useSettingsShellHeld ?? useDefaultFalse;
+  const useReadUpdate = useUpdate ?? useDefaultNull;
+  const frameSnap = useReadFrame((value) => value);
+  const pref = useReadSidebarPref((value) => value);
+  const updateNotesUrl = useReadUpdate((value) => value?.notesUrl ?? null);
+  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const previous = (0, import_react6.useRef)(current2);
+  (0, import_react6.useEffect)(() => {
+    if (previous.current === current2) return;
+    previous.current = current2;
+    if (current2) actions.followPanel?.(current2);
+  }, [current2]);
+  const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab } : null;
+  const layout = frameLayout({
+    viewport: frameSnap.viewport,
+    sidebarWidth: frameSnap.sidebarWidth,
+    pref,
+    drawer: ui.leftDrawer === true,
+    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
+  });
+  const shown = open !== null && layout.panel !== "folded" ? open : null;
+  const [kept, setKept] = (0, import_react6.useState)(shown);
+  (0, import_react6.useEffect)(() => {
+    if (shown) {
+      setKept(shown);
+      return void 0;
+    }
+    const timer3 = setTimeout(() => setKept(null), reducedMotion() ? 0 : panelLingerMs);
+    return () => clearTimeout(timer3);
+  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, shown === null, panelLingerMs]);
+  const pane = shown ?? kept;
+  const shellHeld = useReadSettingsShellHeld((value) => value);
+  const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS);
+  const memoryOwner = (id) => {
+    const bot = roster.byId[id];
+    if (bot) return { id: bot.id, name: bot.name };
+    const room2 = roster.roomsById[id];
+    return room2 ? { id: room2.id, name: room2.name, group: true } : null;
+  };
+  const [memory, memoryLeaving] = useLinger(ui.memory && memoryOwner(ui.memory) ? ui.memory : null, DIALOG_EXIT_MS);
+  const owner = memory ? memoryOwner(memory) : null;
+  const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS);
+  const [pageVisible, setPageVisible] = (0, import_react6.useState)(() => typeof document === "undefined" ? true : !document.hidden);
+  (0, import_react6.useEffect)(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
+    const sync2 = () => setPageVisible(!document.hidden);
+    document.addEventListener("visibilitychange", sync2);
+    return () => document.removeEventListener("visibilitychange", sync2);
+  }, []);
+  const opening = openingModel({ pending: ui.pendingOpen ?? null, current: current2, roster });
+  const [autoReleaseNotes, setAutoReleaseNotes] = (0, import_react6.useState)(null);
+  const [settledClaimVersion, setSettledClaimVersion] = (0, import_react6.useState)(null);
+  const claimedVersionRef = (0, import_react6.useRef)(null);
+  const mountedRef = (0, import_react6.useRef)(true);
+  (0, import_react6.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const rnState = roster.releaseNotes;
+  const rnCurrent = typeof rnState?.current === "string" ? rnState.current : null;
+  const rnPending = Array.isArray(rnState?.pending) ? rnState.pending : [];
+  const manualReleaseNotes = shellHeld ? null : ui.releaseNotes;
+  const releaseNotesTarget = manualReleaseNotes ?? autoReleaseNotes;
+  const [releaseNotesOpen, releaseNotesLeaving] = useLinger(releaseNotesTarget, DIALOG_EXIT_MS);
+  const closeReleaseNotes = () => {
+    if (manualReleaseNotes) actions.closeReleaseNotes?.();
+    else setAutoReleaseNotes(null);
+  };
+  const [noticeDismissed, setNoticeDismissed] = (0, import_react6.useState)(false);
+  const releaseNotesPendingHere = roster.ready === true && !roster.readOnly && rnCurrent !== null && rnPending.length > 0 && settledClaimVersion !== rnCurrent && typeof actions.claimReleaseNotes === "function";
+  const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening && !ui.groupActivity && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere;
+  const [noticeOpen, noticeLeaving] = useLinger(showNotice ? "notice" : null, DIALOG_EXIT_MS);
+  const canAutoRelease = roster.ready === true && !roster.readOnly && pageVisible && rnCurrent !== null && rnPending.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.groupActivity && !ui.voice && !ui.shortcuts && !opening && !noticeOpen && !ui.releaseNotes && autoReleaseNotes === null && claimedVersionRef.current !== rnCurrent && typeof actions.claimReleaseNotes === "function";
+  (0, import_react6.useEffect)(() => {
+    if (!canAutoRelease) return void 0;
+    const version2 = rnCurrent;
+    const delayMs = globalThis.dsBotApp ? 650 : 0;
+    let cancelled = false;
+    let timer3 = null;
+    let observer2 = null;
+    const stopWait = () => {
+      if (timer3 !== null) {
+        clearTimeout(timer3);
+        timer3 = null;
+      }
+      if (observer2 !== null) {
+        observer2.disconnect();
+        observer2 = null;
+      }
+    };
+    const run2 = () => {
+      if (cancelled || !mountedRef.current || claimedVersionRef.current === version2) return;
+      if (!settingsOwnsKeyboard(null)) {
+        if (observer2 === null && typeof MutationObserver === "function" && typeof document !== "undefined" && document.body) {
+          observer2 = new MutationObserver(() => {
+            if (!cancelled && settingsOwnsKeyboard(null)) {
+              stopWait();
+              run2();
+            }
+          });
+          observer2.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["aria-modal", "role", "data-leaving"]
+          });
+        } else if (observer2 === null && timer3 === null) {
+          timer3 = setTimeout(() => {
+            timer3 = null;
+            run2();
+          }, 250);
+        }
+        return;
+      }
+      stopWait();
+      claimedVersionRef.current = version2;
+      void Promise.resolve(actions.claimReleaseNotes(version2)).then((result) => {
+        if (!mountedRef.current) return;
+        setSettledClaimVersion(version2);
+        if (result?.claimed === true) {
+          setAutoReleaseNotes({ mode: "auto", current: version2 });
+        }
+      }).catch(() => {
+        if (mountedRef.current) setSettledClaimVersion(version2);
+      });
+    };
+    if (delayMs === 0) {
+      run2();
+    } else {
+      timer3 = setTimeout(() => {
+        timer3 = null;
+        run2();
+      }, delayMs);
+    }
+    return () => {
+      cancelled = true;
+      stopWait();
+    };
+  }, [canAutoRelease, rnCurrent, actions]);
+  const paletteToken = ui.palette?.token;
+  const groupSearchToken = ui.groupSearch?.token;
+  return {
+    roster,
+    ui,
+    groupActivity,
+    activityRoom,
+    activityBot,
+    updateNotesUrl,
+    layout,
+    shown,
+    pane,
+    settings,
+    settingsLeaving,
+    owner,
+    memoryLeaving,
+    menu,
+    menuLeaving,
+    opening,
+    rnCurrent,
+    releaseNotesOpen,
+    releaseNotesLeaving,
+    closeReleaseNotes,
+    noticeOpen,
+    noticeLeaving,
+    dismissNotice: () => setNoticeDismissed(true),
+    paletteToken,
+    groupSearchToken
+  };
+}
 
 // src/client/ui/scroll-fade.js
 var import_react7 = require("react");
@@ -47999,7 +48219,7 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
 // src/client/select-menu.js
 var import_react8 = require("react");
 var import_react_dom2 = require("react-dom");
-var MENU_EXIT_MS = 120;
+var MENU_EXIT_MS2 = 120;
 var TYPEAHEAD_RESET_MS = 500;
 var VIEW_MARGIN = 8;
 var POPUP_GAP = 4;
@@ -48194,7 +48414,7 @@ function SelectMenu({
   const openIntent = (0, import_react8.useRef)(null);
   const typeahead = (0, import_react8.useRef)({ query: "", at: 0 });
   const [place, setPlace] = (0, import_react8.useState)(null);
-  const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS);
+  const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS2);
   const isOpen = place !== null;
   useScrollFade(list, { axis: "y", active: isOpen });
   const tick = useViewport(isOpen);
@@ -50474,11 +50694,11 @@ function HoverTip({
 // src/client/ui/popover.js
 var import_react15 = require("react");
 var import_react_dom5 = require("react-dom");
-var MENU_EXIT_MS2 = 120;
+var MENU_EXIT_MS3 = 120;
 function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const [anchor, setAnchor] = (0, import_react15.useState)(null);
   const [place, setPlace] = (0, import_react15.useState)(null);
-  const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS2);
+  const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS3);
   const button = (0, import_react15.useRef)(null);
   const menu = (0, import_react15.useRef)(null);
   const dismissRef = (0, import_react15.useRef)(onDismiss);
@@ -73484,7 +73704,7 @@ var import_react51 = require("react");
 init_i18n();
 init_text();
 var POLL_MS2 = 1500;
-var MENU_EXIT_MS3 = 120;
+var MENU_EXIT_MS4 = 120;
 var MOVE_MENU_GAP = 12;
 var MAX_COUNTS = 200;
 var counts = /* @__PURE__ */ new Map();
@@ -73901,10 +74121,10 @@ function MemoryDialog({ owner, actions, leaving = false }) {
   const { view, error, load, show: show2 } = useMemoryView(owner.id, actions);
   const [page, setPage] = (0, import_react51.useState)("summary");
   const [menu, setMenu] = (0, import_react51.useState)(false);
-  const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS3);
+  const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS4);
   const [moving, setMoving] = (0, import_react51.useState)(null);
   const [moveOpen, setMoveOpen] = (0, import_react51.useState)(false);
-  const [moveShown, moveLeaving] = useLinger(moveOpen, MENU_EXIT_MS3);
+  const [moveShown, moveLeaving] = useLinger(moveOpen, MENU_EXIT_MS4);
   const moveRef = (0, import_react51.useRef)(null);
   const moveAnchor = (0, import_react51.useRef)(null);
   const [text, setText] = (0, import_react51.useState)("");
@@ -109981,7 +110201,7 @@ var SETTINGS_CHILDREN = {
   ...Object.fromEntries(GENERAL_ITEM_SLOTS.map((name) => [name, { kind: "list", scope: "root" }]))
 };
 var SKIPPED_STEPS = /* @__PURE__ */ new Set(["welcome-notice"]);
-var DIALOG_EXIT_MS = 160;
+var DIALOG_EXIT_MS2 = 160;
 var BUSY_PHASES = /* @__PURE__ */ new Set(["checking", "downloading", "verifying", "installing"]);
 function snapshotStore(initial) {
   let value = initial;
@@ -110196,8 +110416,8 @@ function SettingsShell(props) {
   };
   const indicator = useConnectionView(connection);
   const installing = update.presentation?.phase === "installing";
-  const [kept, leaving] = useLinger(settings, DIALOG_EXIT_MS);
-  const [rnKept, rnLeaving] = useLinger(releaseNotes, DIALOG_EXIT_MS);
+  const [kept, leaving] = useLinger(settings, DIALOG_EXIT_MS2);
+  const [rnKept, rnLeaving] = useLinger(releaseNotes, DIALOG_EXIT_MS2);
   const showing = Boolean(kept || rnKept);
   (0, import_react111.useEffect)(() => showing ? actions.holdSettingsLook?.() : void 0, [showing]);
   (0, import_react111.useLayoutEffect)(() => holdSeat?.(), []);
@@ -123627,28 +123847,6 @@ var BROWSER_CSS = `
 @media (prefers-reduced-motion:reduce){.bt-ptabs,.bt-panel-view,.bt-bcard,.bt-ptab-name,.bt-browser-progress::after{animation:none}}
 `;
 
-// src/client/opening-model.js
-function openingModel({ pending, current: current2, roster }) {
-  if (!pending || pending.target === void 0) return null;
-  if (current2 === pending.target) return null;
-  const bot = roster?.byId?.[pending.id];
-  const room2 = roster?.roomsById?.[pending.id];
-  if (pending.failed !== true && current2 !== null && current2 !== void 0) {
-    if (bot !== void 0 && roster?.byId?.[current2]?.id === bot.id) return null;
-    if (room2 !== void 0 && roster?.roomsById?.[current2]?.id === room2.id) return null;
-  }
-  return {
-    id: pending.id,
-    target: pending.target,
-    name: bot?.name ?? room2?.name ?? pending.name ?? "",
-    bot,
-    group: room2 !== void 0,
-    slow: pending.slow === true,
-    failed: pending.failed === true,
-    reason: pending.failed === true ? pending.reason ?? "missing" : void 0
-  };
-}
-
 // src/client/opening.js
 var import_react142 = require("react");
 init_i18n();
@@ -123827,166 +124025,47 @@ function SideAppOpens({ useRoster, useSessions, actions }) {
 // src/client/overlays.js
 var import_react144 = require("react");
 var import_react_dom25 = require("react-dom");
-var DIALOG_EXIT_MS2 = 160;
-var MENU_EXIT_MS4 = 120;
-var useDefaultFrame = () => ({ viewport: typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 });
 var NO_TABS = [];
-var useDefaultSidebarPref = () => "open";
-var useDefaultFalse = () => false;
-var useDefaultNull = () => null;
 var coversConversation = (ui) => Boolean(ui.newChat) || ui.inbox === true;
 function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
-  const roster = useRoster((value) => value);
-  const ui = useUi((value) => value);
-  const groupActivity = ui.groupActivity;
-  const activityRoom = roster.roomsById[groupActivity?.roomId];
-  const activityBot = roster.byId[groupActivity?.botId];
-  useRegistry((value) => value);
-  const useReadFrame = useFrame ?? useDefaultFrame;
-  const useReadSidebarPref = useSidebarPref ?? useDefaultSidebarPref;
-  const useReadSettingsShellHeld = useSettingsShellHeld ?? useDefaultFalse;
-  const useReadUpdate = useUpdate ?? useDefaultNull;
-  const frameSnap = useReadFrame((value) => value);
-  const pref = useReadSidebarPref((value) => value);
-  const updateNotesUrl = useReadUpdate((value) => value?.notesUrl ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
-  const previous = (0, import_react144.useRef)(current2);
-  (0, import_react144.useEffect)(() => {
-    if (previous.current === current2) return;
-    previous.current = current2;
-    if (current2) actions.followPanel?.(current2);
-  }, [current2]);
-  const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab } : null;
-  const layout = frameLayout({
-    viewport: frameSnap.viewport,
-    sidebarWidth: frameSnap.sidebarWidth,
-    pref,
-    drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
+  const {
+    roster,
+    ui,
+    groupActivity,
+    activityRoom,
+    activityBot,
+    updateNotesUrl,
+    layout,
+    shown,
+    pane,
+    settings,
+    settingsLeaving,
+    owner,
+    memoryLeaving,
+    menu,
+    menuLeaving,
+    opening,
+    rnCurrent,
+    releaseNotesOpen,
+    releaseNotesLeaving,
+    closeReleaseNotes,
+    noticeOpen,
+    noticeLeaving,
+    dismissNotice,
+    paletteToken,
+    groupSearchToken
+  } = useOverlayState({
+    useRoster,
+    useUi,
+    useSessions,
+    useRegistry,
+    useUpdate,
+    useFrame,
+    useSidebarPref,
+    useSettingsShellHeld,
+    actions,
+    panelLingerMs: PANEL_LINGER_MS
   });
-  const shown = open !== null && layout.panel !== "folded" ? open : null;
-  const [kept, setKept] = (0, import_react144.useState)(shown);
-  (0, import_react144.useEffect)(() => {
-    if (shown) {
-      setKept(shown);
-      return void 0;
-    }
-    const timer3 = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS);
-    return () => clearTimeout(timer3);
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.fileTab, shown === null]);
-  const pane = shown ?? kept;
-  const shellHeld = useReadSettingsShellHeld((value) => value);
-  const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS2);
-  const memoryOwner = (id) => {
-    const bot = roster.byId[id];
-    if (bot) return { id: bot.id, name: bot.name };
-    const room2 = roster.roomsById[id];
-    return room2 ? { id: room2.id, name: room2.name, group: true } : null;
-  };
-  const [memory, memoryLeaving] = useLinger(ui.memory && memoryOwner(ui.memory) ? ui.memory : null, DIALOG_EXIT_MS2);
-  const owner = memory ? memoryOwner(memory) : null;
-  const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS4);
-  const [pageVisible, setPageVisible] = (0, import_react144.useState)(() => typeof document === "undefined" ? true : !document.hidden);
-  (0, import_react144.useEffect)(() => {
-    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
-    const sync2 = () => setPageVisible(!document.hidden);
-    document.addEventListener("visibilitychange", sync2);
-    return () => document.removeEventListener("visibilitychange", sync2);
-  }, []);
-  const opening = openingModel({ pending: ui.pendingOpen ?? null, current: current2, roster });
-  const [autoReleaseNotes, setAutoReleaseNotes] = (0, import_react144.useState)(null);
-  const [settledClaimVersion, setSettledClaimVersion] = (0, import_react144.useState)(null);
-  const claimedVersionRef = (0, import_react144.useRef)(null);
-  const mountedRef = (0, import_react144.useRef)(true);
-  (0, import_react144.useEffect)(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const rnState = roster.releaseNotes;
-  const rnCurrent = typeof rnState?.current === "string" ? rnState.current : null;
-  const rnPending = Array.isArray(rnState?.pending) ? rnState.pending : [];
-  const manualReleaseNotes = shellHeld ? null : ui.releaseNotes;
-  const releaseNotesTarget = manualReleaseNotes ?? autoReleaseNotes;
-  const [releaseNotesOpen, releaseNotesLeaving] = useLinger(releaseNotesTarget, DIALOG_EXIT_MS2);
-  const closeReleaseNotes = () => {
-    if (manualReleaseNotes) actions.closeReleaseNotes?.();
-    else setAutoReleaseNotes(null);
-  };
-  const [noticeDismissed, setNoticeDismissed] = (0, import_react144.useState)(false);
-  const releaseNotesPendingHere = roster.ready === true && !roster.readOnly && rnCurrent !== null && rnPending.length > 0 && settledClaimVersion !== rnCurrent && typeof actions.claimReleaseNotes === "function";
-  const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere;
-  const [noticeOpen, noticeLeaving] = useLinger(showNotice ? "notice" : null, DIALOG_EXIT_MS2);
-  const canAutoRelease = roster.ready === true && !roster.readOnly && pageVisible && rnCurrent !== null && rnPending.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.voice && !ui.shortcuts && !opening && !noticeOpen && !ui.releaseNotes && autoReleaseNotes === null && claimedVersionRef.current !== rnCurrent && typeof actions.claimReleaseNotes === "function";
-  (0, import_react144.useEffect)(() => {
-    if (!canAutoRelease) return void 0;
-    const version2 = rnCurrent;
-    const delayMs = globalThis.dsBotApp ? 650 : 0;
-    let cancelled = false;
-    let timer3 = null;
-    let observer2 = null;
-    const stopWait = () => {
-      if (timer3 !== null) {
-        clearTimeout(timer3);
-        timer3 = null;
-      }
-      if (observer2 !== null) {
-        observer2.disconnect();
-        observer2 = null;
-      }
-    };
-    const run2 = () => {
-      if (cancelled || !mountedRef.current || claimedVersionRef.current === version2) return;
-      if (!settingsOwnsKeyboard(null)) {
-        if (observer2 === null && typeof MutationObserver === "function" && typeof document !== "undefined" && document.body) {
-          observer2 = new MutationObserver(() => {
-            if (!cancelled && settingsOwnsKeyboard(null)) {
-              stopWait();
-              run2();
-            }
-          });
-          observer2.observe(document.body, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ["aria-modal", "role", "data-leaving"]
-          });
-        } else if (observer2 === null && timer3 === null) {
-          timer3 = setTimeout(() => {
-            timer3 = null;
-            run2();
-          }, 250);
-        }
-        return;
-      }
-      stopWait();
-      claimedVersionRef.current = version2;
-      void Promise.resolve(actions.claimReleaseNotes(version2)).then((result) => {
-        if (!mountedRef.current) return;
-        setSettledClaimVersion(version2);
-        if (result?.claimed === true) {
-          setAutoReleaseNotes({ mode: "auto", current: version2 });
-        }
-      }).catch(() => {
-        if (mountedRef.current) setSettledClaimVersion(version2);
-      });
-    };
-    if (delayMs === 0) {
-      run2();
-    } else {
-      timer3 = setTimeout(() => {
-        timer3 = null;
-        run2();
-      }, delayMs);
-    }
-    return () => {
-      cancelled = true;
-      stopWait();
-    };
-  }, [canAutoRelease, rnCurrent, actions]);
-  const paletteToken = ui.palette?.token;
-  const groupSearchToken = ui.groupSearch?.token;
   return (0, import_react144.createElement)(
     import_react144.Fragment,
     null,
@@ -124083,9 +124162,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       name: "telemetry-notice",
       active: !noticeLeaving,
       notify: false,
-      onDismiss: () => setNoticeDismissed(true),
+      onDismiss: dismissNotice,
       actions
-    }, (0, import_react_dom25.createPortal)((0, import_react144.createElement)(TelemetryNotice, { actions, leaving: noticeLeaving, onDone: () => setNoticeDismissed(true) }), document.body)) : null,
+    }, (0, import_react_dom25.createPortal)((0, import_react144.createElement)(TelemetryNotice, { actions, leaving: noticeLeaving, onDone: dismissNotice }), document.body)) : null,
     releaseNotesOpen ? (0, import_react144.createElement)(OverlayBoundary, {
       name: "release-notes",
       active: !releaseNotesLeaving,
