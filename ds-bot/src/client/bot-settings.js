@@ -272,7 +272,9 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
       h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) })),
-      h(SettingRow, { label: t('Work style'), stack: drawer, className: 'bt-bs-row' },
+      h('div', { className: 'bt-set-row bt-bs-row' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-bs-label' }, t('Work style'))),
         h(WorkStyleSelect, {
           value: bot.workStyle,
           prefs: roster?.prefs,
