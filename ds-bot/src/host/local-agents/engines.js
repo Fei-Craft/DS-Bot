@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, win32 } from 'node:path'
+import { parseBadgeLabel } from '../../shared/agent-routes.js'
 import { bareToolName, metaToolName, metaToolTextName } from '../../shared/meta-tools.js'
 import { probeAntigravityQuota, probeClaudeQuota, probeCodexQuota, probeGrokQuota } from './quota.js'
 import { isInjectedGitConfigEnvKey } from '../git-config-env.js'
@@ -848,12 +849,17 @@ export const isLocalAgentRoute = route => typeof route === 'string' && (ENGINES[
 
 // A custom agent the user typed: a bare command name, an absolute path or
 // ~/path; args without NUL or newlines (they would smuggle extra arguments).
-export function validateCustom({ name, command, args, supportsSecretEnv: secretEnvFlag }) {
+export function validateCustom({ name, command, args, badgeLabel, supportsSecretEnv: secretEnvFlag }) {
   const clean = {
     name: String(name ?? '').trim().slice(0, 40),
     command: String(command ?? '').trim(),
     args: (Array.isArray(args) ? args : String(args ?? '').split(' ')).map(arg => String(arg).trim()).filter(Boolean),
     ...(secretEnvFlag === false ? { supportsSecretEnv: false } : {}),
+  }
+  if (typeof badgeLabel === 'string') {
+    const parsed = parseBadgeLabel(badgeLabel)
+    if (parsed.reason === 'length') throw new Error('Badge label is too long.')
+    clean.badgeLabel = parsed.label
   }
   if (clean.name === '') throw new Error('Name is required')
   if (clean.command === '' || /[\s]/.test(clean.command) || !(clean.command.startsWith('/') || clean.command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(clean.command) || /^[\w.-]+$/.test(clean.command))) {

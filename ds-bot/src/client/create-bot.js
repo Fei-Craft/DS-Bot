@@ -55,6 +55,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const local = mode === 'local'
   const chosen = local ? agentModel : model
   const chosenEffort = local ? agentEffort : effort
+  const chosenBadgeLabel = local ? localAgents.agents.find(agent => agent.route === routeOf(chosen))?.badgeLabel : undefined
   useEscape(onBack)
   useCloseLayer(onBack)
   const fallbackName = freshBotName(roster, t('New Bot'))
@@ -159,7 +160,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
       !local || chosen !== '' ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
-        h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
+        h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort, badgeLabel: chosenBadgeLabel }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
           : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,

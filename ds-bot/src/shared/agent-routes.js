@@ -10,6 +10,37 @@ import { AGENT_LOGOS } from './agent-logos.js'
 const PREFIX = 'local-'
 const CUSTOM_PREFIX = `${PREFIX}acp-`
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+export const AGENT_BADGE_LABEL_LIMIT = 3
+const BADGE_LABEL_STORAGE_LIMIT = 64
+const badgeLabelSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+export const badgeLabelGraphemes = text => badgeLabelSegmenter.segment(text)
+
+// Format characters other than ZWJ (needed by emoji sequences) are invisible;
+// a label with only marks or separators would render as an empty capsule.
+const BADGE_LABEL_IGNORED_RE = /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]|(?!\u200d)\p{Cf}/gu
+const BADGE_LABEL_INVISIBLE_RE = /^[\p{Cf}\p{Mn}\p{Me}\s]*$/u
+
+export function parseBadgeLabel(value) {
+  let text = value.replace(BADGE_LABEL_IGNORED_RE, '').trim()
+  if (BADGE_LABEL_INVISIBLE_RE.test(text)) text = ''
+  const segments = Array.from(badgeLabelGraphemes(text))
+  let end = 0
+  let tooLong = false
+  for (const { index, segment } of segments.slice(0, AGENT_BADGE_LABEL_LIMIT)) {
+    const next = index + segment.length
+    if (next > BADGE_LABEL_STORAGE_LIMIT) {
+      tooLong = true
+      break
+    }
+    end = next
+  }
+  const tooManyGraphemes = segments.length > AGENT_BADGE_LABEL_LIMIT
+  return {
+    label: text.slice(0, end).trimEnd(),
+    fits: !tooManyGraphemes && !tooLong,
+    reason: tooLong ? 'length' : tooManyGraphemes ? 'graphemes' : null,
+  }
+}
 
 export function splitProfileRoute(route) {
   if (typeof route !== 'string') return null

@@ -77,6 +77,17 @@ test('the page unifies batch toolbar and Bot list in one Section, hiding local-a
   assert.equal(hasText(cloudTree, 'Bots on a local agent keep their own model.'), false, 'omits local-agent hint when no Bot uses a local agent')
 })
 
+test('a custom Bot model tag keeps the badge and its local-agent text separate', () => {
+  const bot = { id: 'custom', name: 'Custom', model: 'local-acp-custom/default', badgeLabel: 'DEV' }
+  const tree = BotModelsPage({ roster: { ...roster, bots: [bot] }, actions, run: promise => promise, Section })
+  const tag = walk(tree).find(node => node.props?.className === 'bt-tag bt-bm-agent')
+  const [badge, text] = tag.props.children
+  assert.equal(badge.props.badgeLabel, 'DEV')
+  assert.equal(badge.props.className, 'bt-bm-agent-badge')
+  assert.equal(text.type, 'span')
+  assert.ok(hasText(text, 'Local agent'))
+})
+
 test('a Bot with no model shows the team default, one whose model is gone says so', () => {
   assert.equal(modelLine({ id: 'n', name: 'N' }, roster), 'No model picked yet')
   assert.equal(modelLine({ id: 'g', name: 'G', model: 'official/gone' }, roster), 'gone (not available)')

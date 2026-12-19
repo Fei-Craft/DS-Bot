@@ -985,3 +985,44 @@ test('Local agents page renders flat peer account rows with a single header Add 
   assert.match(textOf(tree), /Command/, 'Add agent directly opens the Custom agents command form')
   harness.unmount()
 })
+
+test('Custom agent editing loads, saves, and clears its short badge label', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const agent = { id: 'mine', route: 'local-acp-mine', name: 'My CLI', command: 'my-agent', args: [], badgeLabel: 'CLI' }
+  const calls = installFetch(t, (endpoint, body) => {
+    if (endpoint === 'local-agents') return { available: true, detected: [], profiles: [], custom: [{ ...agent }] }
+    if (endpoint === 'local-agent-accounts') return { accounts: [] }
+    if (endpoint === 'local-agent-update') return Object.assign(agent, body)
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  const labelInput = tree => find(find(tree, node => node.type === 'label' && textOf(node) === 'Badge label'), node => node.type === 'input')
+  render()
+  await flush(8)
+  buttonByText(render(), 'Edit').props.onClick()
+  assert.equal(labelInput(render()).props.value, 'CLI')
+  labelInput(render()).props.onChange({ target: { value: 'LONG' } })
+  buttonByText(render(), 'Save').props.onClick()
+  assert.match(textOf(render()), /Use at most 3 characters/)
+  assert.equal(calls.some(call => call.endpoint === 'local-agent-update'), false)
+
+  labelInput(render()).props.onChange({ target: { value: 'A' + 'B' + 'C' + '\u0301'.repeat(63) } })
+  buttonByText(render(), 'Save').props.onClick()
+  assert.match(textOf(render()), /Badge label is too long/)
+  assert.equal(calls.some(call => call.endpoint === 'local-agent-update'), false)
+
+  labelInput(render()).props.onChange({ target: { value: '  代码🛠️  ' } })
+  buttonByText(render(), 'Save').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(textOf(find(render(), node => node.type === 'svg' && node.props['aria-label'] === '代码🛠️')), '代码🛠️')
+  buttonByText(render(), 'Edit').props.onClick()
+  labelInput(render()).props.onChange({ target: { value: '\u200b' } })
+  buttonByText(render(), 'Save').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls.filter(call => call.endpoint === 'local-agent-update').map(({ payload }) => payload.badgeLabel), ['代码🛠️', ''])
+  assert.equal(find(render(), node => node.type === 'svg' && node.props['aria-label'] === '代码🛠️'), undefined)
+  harness.unmount()
+})
