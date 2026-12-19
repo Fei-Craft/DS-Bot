@@ -943,6 +943,15 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.docker, 'false')
   })
 
+  it('wires plugins changes to the cross-platform plugins job without triggering unrelated suites', () => {
+    const fast = runClassifier('test.yml', ['plugins/grok-bot-bridge/server.js'])
+    assert.equal(fast.plugins, 'true')
+    assert.equal(fast.ds_bot, 'false')
+    assert.equal(fast.app_unit, 'false')
+    assert.equal(fast.mobile, 'false')
+    assert.equal(fast.docker, 'false')
+  })
+
   it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
     for (const file of [
       '.github/workflows/package.yml',
@@ -984,6 +993,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.plugins, 'true')
       assert.equal(fast.docker, 'true')
     }
 
