@@ -346,8 +346,8 @@ test('Issue #2299: host restart Failed to fetch lands in FailedSendBar with deli
     ta().props.onChange({ target: { value: 'check production logs', selectionStart: 21 } })
     tree = inst.render()
 
-    // Trigger Cmd+Enter (steer mode while running) during host outage.
-    ta().props.onKeyDown({ key: 'Enter', metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, preventDefault() {} })
+    // Trigger plain Enter (default steer mode while running) during host outage.
+    ta().props.onKeyDown({ key: 'Enter', metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, preventDefault() {} })
     await tick()
     await tick()
     tree = inst.render()

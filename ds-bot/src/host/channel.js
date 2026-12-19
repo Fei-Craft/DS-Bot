@@ -947,8 +947,8 @@ export function install(rt) {
       else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
     }
     if (body.runningEnter !== undefined) {
-      if (body.runningEnter === 'steer') state.prefs.runningEnter = 'steer'
-      else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
+      if (body.runningEnter === 'queue') state.prefs.runningEnter = 'queue'
+      else if (body.runningEnter === 'steer' || body.runningEnter === null) delete state.prefs.runningEnter
     }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec

@@ -99,7 +99,7 @@ const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
 export { clearFailedSends, pruneFailedSends }
 
 let failedSendSeq = 0
-const SUBMIT_STEER_GUARD_MS = 250
+const SUBMIT_STEER_GUARD_MS = 120
 const liveWithdrawByChat = new Map()
 const liveDraftsByChat = new Map()
 // Per-chat revision tracking ownership of the saved draft slot so a late unmounted send
@@ -2974,6 +2974,7 @@ export const Composer = memo(function Composer({
       },
     }))
 
+  const modShortcut = isMacPlatform ? '⌘Enter' : 'Ctrl+Enter'
   const sendLabel = hasUploadingAttachment
     ? t('Still uploading…')
     : hasErrorAttachment
@@ -2981,6 +2982,11 @@ export const Composer = memo(function Composer({
       : running
         ? (runningEnter === 'steer' ? t('Send now') : t('Queue for next turn'))
         : t('Send message')
+  const sendTitle = !hasUploadingAttachment && !hasErrorAttachment && running && enterToSend
+    ? (runningEnter === 'steer'
+      ? t('Send now ({shortcut} to queue)', { shortcut: modShortcut })
+      : t('Queue for next turn ({shortcut} to steer)', { shortcut: modShortcut }))
+    : sendLabel
 
   const showContinueButton = !running
     && !disabled
@@ -3040,8 +3046,9 @@ export const Composer = memo(function Composer({
       className: 'dsb-send',
       disabled: !canSend,
       'data-blocked': sendBlocked ? '' : undefined,
+      'data-send-mode': running ? runningEnter : undefined,
       'aria-label': sendLabel,
-      title: sendLabel,
+      title: sendTitle,
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
