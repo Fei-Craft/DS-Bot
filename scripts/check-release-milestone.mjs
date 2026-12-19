@@ -19,6 +19,18 @@ export const DEFAULT_REPO = 'Fei-Craft/DS-Bot'
 export const DEFAULT_API_BASE = 'https://api.github.com'
 export const PRODUCT_OK_LABEL = 'needs-product-ok'
 export const UI_SLOT_APPROVED_LABEL = 'ui-slot-approved'
+export const REVIEW_APPROVED_LABEL = 'review/approved'
+export const REVIEW_CHANGES_REQUESTED_LABEL = 'review/changes-requested'
+export const REVIEW_RE_REVIEW_LABEL = 'review/re-review'
+export const REVIEW_NEEDS_DECISION_LABEL = 'review/needs-decision'
+export const REVIEW_OVERRIDE_LABEL = 'review/override'
+export const REVIEW_STATE_LABELS = Object.freeze([
+  REVIEW_APPROVED_LABEL,
+  REVIEW_CHANGES_REQUESTED_LABEL,
+  REVIEW_RE_REVIEW_LABEL,
+  REVIEW_NEEDS_DECISION_LABEL,
+])
+export const REVIEW_GATED_BASE_REFS = Object.freeze(['dev', 'main'])
 export const COMPOSER_SLOT_ALLOWLIST_FILE = 'ds-bot/test/composer-slot-allowlist.json'
 export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
 export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
@@ -1302,8 +1314,10 @@ export function evaluateUiGuardChanges({
 /**
  * Pure PR merge-guard evaluation:
  *   1. Blocks any PR carrying the `needs-product-ok` label.
- *   2. Blocks any PR targeting `dev` whose Milestone is ahead of the active `dev` release Milestone.
- *   3. Blocks any PR expanding the composer-slot allowlist, raising UI architecture debt,
+ *   2. Blocks any PR targeting `dev` or `main` unless `review/approved` is the sole
+ *      `review/*` state label or a maintainer-verified `review/override` label is present.
+ *   3. Blocks any PR targeting `dev` whose Milestone is ahead of the active `dev` release Milestone.
+ *   4. Blocks any PR expanding the composer-slot allowlist, raising UI architecture debt,
  *      or editing composer-slot-guard alongside composer mount files without `ui-slot-approved`.
  */
 export function evaluatePrMergeGuard({
@@ -1313,16 +1327,76 @@ export function evaluatePrMergeGuard({
   currentVersion,
   milestones = [],
   uiGuard = null,
+  reviewOverrideVerified = false,
 }) {
-  const normalizedLabels = labels.map(l => (typeof l === 'string' ? l : String(l?.name ?? ''))).filter(Boolean)
+  const normalizedLabels = labels.map(l => (typeof l === 'string' ? l : String(l?.name ?? '')).trim()).filter(Boolean)
+  const lowerLabels = new Set(normalizedLabels.map(name => name.toLowerCase()))
   const reasons = []
 
-  const hasNeedsProductOk = normalizedLabels.some(name => name.toLowerCase() === PRODUCT_OK_LABEL)
+  const hasNeedsProductOk = lowerLabels.has(PRODUCT_OK_LABEL)
   if (hasNeedsProductOk) {
     reasons.push({
       code: 'needs-product-ok',
       message: `PR has the "${PRODUCT_OK_LABEL}" label and requires maintainer product sign-off before merging.`,
     })
+  }
+
+  const isReviewGatedBase = REVIEW_GATED_BASE_REFS.includes(baseRef)
+  const hasReviewOverrideLabel = lowerLabels.has(REVIEW_OVERRIDE_LABEL)
+  const hasVerifiedReviewOverride = isReviewGatedBase && hasReviewOverrideLabel && reviewOverrideVerified === true
+  const reviewReasons = []
+  if (isReviewGatedBase && !hasVerifiedReviewOverride) {
+    const presentReviewStates = REVIEW_STATE_LABELS.filter(label => lowerLabels.has(label))
+    const hasReviewApproved = lowerLabels.has(REVIEW_APPROVED_LABEL)
+    const hasReviewChangesRequested = lowerLabels.has(REVIEW_CHANGES_REQUESTED_LABEL)
+    const hasReviewReReview = lowerLabels.has(REVIEW_RE_REVIEW_LABEL)
+    const hasReviewNeedsDecision = lowerLabels.has(REVIEW_NEEDS_DECISION_LABEL)
+
+    if (presentReviewStates.length > 1) {
+      reviewReasons.push({
+        code: 'review-labels-conflict',
+        message: `PR has mutually conflicting review labels (${presentReviewStates.join(', ')}); keep only one review/* status label.`,
+      })
+    } else if (hasReviewChangesRequested) {
+      reviewReasons.push({
+        code: 'review-changes-requested',
+        message: `PR has "${REVIEW_CHANGES_REQUESTED_LABEL}"; address review feedback and obtain "${REVIEW_APPROVED_LABEL}" before merging.`,
+      })
+    } else if (hasReviewReReview) {
+      reviewReasons.push({
+        code: 'review-re-review',
+        message: `PR has "${REVIEW_RE_REVIEW_LABEL}" and requires a fresh "${REVIEW_APPROVED_LABEL}" review for the current head commit.`,
+      })
+    } else if (hasReviewNeedsDecision) {
+      reviewReasons.push({
+        code: 'review-needs-decision',
+        message: `PR has "${REVIEW_NEEDS_DECISION_LABEL}" and requires a maintainer decision and "${REVIEW_APPROVED_LABEL}" before merging.`,
+      })
+    } else if (!hasReviewApproved) {
+      if (hasReviewOverrideLabel) {
+        reviewReasons.push({
+          code: 'review-override-unverified',
+          message: `PR has "${REVIEW_OVERRIDE_LABEL}", but the label was not verified as applied by a repository admin/maintainer.`,
+        })
+      } else {
+        reviewReasons.push({
+          code: 'review-missing',
+          message: `PR targeting "${baseRef}" requires "${REVIEW_APPROVED_LABEL}" (or maintainer-verified "${REVIEW_OVERRIDE_LABEL}") before merging.`,
+        })
+      }
+    }
+
+    if (
+      reviewReasons.length > 0
+      && hasReviewOverrideLabel
+      && !reviewReasons.some(r => r.code === 'review-override-unverified')
+    ) {
+      reviewReasons.push({
+        code: 'review-override-unverified',
+        message: `PR has "${REVIEW_OVERRIDE_LABEL}", but the label was not verified as applied by a repository admin/maintainer.`,
+      })
+    }
+    reasons.push(...reviewReasons)
   }
 
   const uiGuardVerdict = uiGuard ? evaluateUiGuardChanges({ ...uiGuard, labels: normalizedLabels }) : null
@@ -1361,6 +1435,8 @@ export function evaluatePrMergeGuard({
     return {
       ok: false,
       blockedByProductOk: hasNeedsProductOk,
+      blockedByReview: reviewReasons.length > 0,
+      reviewOverrideApplied: hasVerifiedReviewOverride,
       blockedByFutureMilestone: reasons.some(r => r.code === 'future-milestone'),
       blockedByUiGuard: Boolean(uiGuardVerdict && !uiGuardVerdict.ok),
       uiGuard: uiGuardVerdict,
@@ -1371,18 +1447,27 @@ export function evaluatePrMergeGuard({
     }
   }
 
+  let passSummary = 'PR merge guard passed.'
+  if (hasVerifiedReviewOverride) {
+    passSummary = activeMilestone
+      ? `PR merge guard passed via maintainer-verified ${REVIEW_OVERRIDE_LABEL} (active dev milestone: ${activeMilestone}).`
+      : `PR merge guard passed via maintainer-verified ${REVIEW_OVERRIDE_LABEL}.`
+  } else if (activeMilestone) {
+    passSummary = `PR merge guard passed (active dev milestone: ${activeMilestone}).`
+  }
+
   return {
     ok: true,
     blockedByProductOk: false,
+    blockedByReview: false,
+    reviewOverrideApplied: hasVerifiedReviewOverride,
     blockedByFutureMilestone: false,
     blockedByUiGuard: false,
     uiGuard: uiGuardVerdict,
     activeMilestone,
     prMilestone: prMilestoneParsed?.tag ?? prMilestoneTitle ?? null,
     reasons: [],
-    summary: activeMilestone
-      ? `PR merge guard passed (active dev milestone: ${activeMilestone}).`
-      : 'PR merge guard passed.',
+    summary: passSummary,
   }
 }
 
@@ -1647,6 +1732,45 @@ async function fetchRepoJsonContent({ base, repoSlug, filePath, ref, token, allo
   }
 }
 
+async function verifyMaintainerLabelViaApi({
+  base,
+  repo,
+  prNumber,
+  prLabels,
+  targetLabel,
+  token,
+  allowedOrigin,
+  fetchImpl,
+}) {
+  const hasLabel = (Array.isArray(prLabels) ? prLabels : []).some(
+    l => (typeof l === 'string' ? l : String(l?.name ?? '')).trim().toLowerCase() === targetLabel,
+  )
+  if (!hasLabel) return false
+  try {
+    const events = await paginateGitHub(
+      `${base}/repos/${repo}/issues/${String(prNumber)}/events?per_page=100`,
+      { token, fetchImpl },
+    )
+    let lastActor = null
+    for (const ev of events) {
+      if (ev?.event === 'labeled' && String(ev.label?.name ?? '').trim().toLowerCase() === targetLabel) {
+        lastActor = ev.actor?.login || null
+      }
+    }
+    if (!lastActor) return false
+    const repoOwner = String(repo.split('/')[0] || '')
+    if (repoOwner && lastActor.toLowerCase() === repoOwner.toLowerCase()) return true
+    const { data: perm } = await fetchJson(
+      `${base}/repos/${repo}/collaborators/${encodeURIComponent(lastActor)}/permission`,
+      { token, allowedOrigin, fetchImpl },
+    )
+    const role = String(perm?.role_name || '').toLowerCase()
+    return perm?.permission === 'admin' || role === 'admin' || role === 'maintain'
+  } catch {
+    return false
+  }
+}
+
 export async function runPrMergeGuard({
   prNumber,
   currentVersion,
@@ -1670,6 +1794,17 @@ export async function runPrMergeGuard({
     const debtTouched = changedFiles.includes(UI_ARCH_DEBT_FILE)
     const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE)
     const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some(f => changedFiles.includes(f))
+    const prLabels = Array.isArray(pr?.labels) ? pr.labels : []
+    const reviewOverrideVerified = await verifyMaintainerLabelViaApi({
+      base,
+      repo,
+      prNumber,
+      prLabels,
+      targetLabel: REVIEW_OVERRIDE_LABEL,
+      token,
+      allowedOrigin,
+      fetchImpl,
+    })
 
     let uiGuard = null
     if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || enforcementTouched) {
@@ -1715,11 +1850,12 @@ export async function runPrMergeGuard({
     return {
       ...evaluatePrMergeGuard({
         baseRef: String(pr?.base?.ref || ''),
-        labels: Array.isArray(pr?.labels) ? pr.labels : [],
+        labels: prLabels,
         prMilestoneTitle: pr?.milestone?.title ?? null,
         currentVersion,
         milestones,
         uiGuard,
+        reviewOverrideVerified,
       }),
       headSha: String(pr?.head?.sha || ''),
       baseRef: String(pr?.base?.ref || ''),

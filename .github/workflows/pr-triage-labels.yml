@@ -61,14 +61,11 @@ jobs:
               'review/needs-decision',
               'review/re-review',
             ];
-            const REVIEWED_BY_LABELS = [
-              'reviewed-by/antigravity',
-              'reviewed-by/claude-code',
-              'reviewed-by/codex',
-              'reviewed-by/devin',
-              'reviewed-by/dsbot',
-              'reviewed-by/other',
-            ];
+            const REVIEWED_BY_PREFIX = 'reviewed-by/';
+
+            function getReviewedByLabels(current) {
+              return [...current].filter((label) => String(label || '').toLowerCase().startsWith(REVIEWED_BY_PREFIX));
+            }
             const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
             function stripNonProse(text) {
@@ -275,7 +272,7 @@ jobs:
                     const toRemove = [
                       'review/approved',
                       'review/changes-requested',
-                      ...REVIEWED_BY_LABELS,
+                      ...getReviewedByLabels(current),
                     ];
                     await applyLabelDiff(owner, repo, issueNumber, current, toRemove, ['review/re-review']);
                     core.info(`PR #${issueNumber}: marked review/re-review after base branch retarget.`);
@@ -558,7 +555,7 @@ jobs:
                 const toRemove = [
                   'review/approved',
                   'review/changes-requested',
-                  ...REVIEWED_BY_LABELS,
+                  ...getReviewedByLabels(current),
                 ];
                 await applyLabelDiff(owner, repo, issueNumber, current, toRemove, ['review/re-review']);
                 core.info(`PR #${issueNumber}: marked review/re-review after new commits.`);
@@ -650,7 +647,7 @@ jobs:
               const toRemove = REVIEW_STATUS_LABELS.filter((l) => l !== parsed.status);
               const toAdd = [parsed.status];
               if (parsed.status === 'review/re-review') {
-                toRemove.push(...REVIEWED_BY_LABELS);
+                toRemove.push(...getReviewedByLabels(current));
               } else if (parsed.reviewedBy) {
                 toAdd.push(parsed.reviewedBy);
               }

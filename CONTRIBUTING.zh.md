@@ -55,7 +55,7 @@
 | 流程 | `maintainer` 等维护者 · `needs-info` 等报告人 · `upstream` 原因在 DSH 或其他插件 · `duplicate` · `auto-found` 自动测试发现 · `good first issue` · `do-not-close` 免自动关闭 |
 | 发版与门禁 | `needs-product-ok` 用户可见改动待产品验收 · `ui-slot-approved` UI 门禁变更维护者签字 · `ci/full-package` 按需触发全量打包 CI · `release/hotfix` · `release-blocker` |
 | PR 制作 Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other`（哪个 AI Agent 开的 PR） |
-| PR 审查状态 | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review`（互斥）· `reviewed-by/<agent>`（哪个 AI Agent 做的独立审查） |
+| PR 审查状态 | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review`（互斥）· `review/override`（维护者权限校验通过的 `PR merge guard` 紧急绕过标签）· `reviewed-by/<agent>`（哪个 AI Agent 做的独立审查；失效时自动按前缀清空） |
 
 跨多个领域或不属于任何领域的 Issue，不打领域标签。
 
@@ -63,7 +63,7 @@
 
 1. 向 `dev` 提 Pull Request，按模板填写。用 `Fixes #<号>` 关联 Issue；修 bug 的 PR 一定要写明修的是哪个 bug。从 fork 提 Pull Request 时，请保持勾选 **Allow edits from maintainers**，方便维护者在合并前解决冲突或做小调整。
 2. 在模板的 **Changelog** 一栏写一句用户能看到的变化，没有就写「无」。不要改 `CHANGELOG.md`：维护者发版时根据这些句子统一写。
-3. CI 通过且独立审查通过（带有 `review/approved` 标签）后，用 **Create a merge commit** 合并到 `dev`，然后删除分支。
+3. **Test result** 与 **PR merge guard**（合向 `dev` 或 `main` 的 PR 强制要求 `review/approved`，或由维护者加上的已校验 `review/override`）均通过后，用 **Create a merge commit** 合并到 `dev`，然后删除分支。
 4. 合进 `dev` 的修复不会关闭对应的 Issue：`Fixes #<号>` 只在合入默认分支时生效。Issue 会一直开着，直到发版，意思是「已在 `dev` 修复，尚未发版」。
 
 一个 Pull Request 只对应一个 Issue。大改动拆成多个 Pull Request。
@@ -191,7 +191,7 @@ CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bo
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
-「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则只要求一项检查 **Test result**，所有检查都通过它才通过。
+「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。`dev` 与 `main` 分支规则要求 **Test result**（所有 CI 检查都通过才通过）与 **PR merge guard**（`.github/workflows/pr-merge-guard.yml`，强制校验 `review/approved` 或经维护者验证的 `review/override`、`needs-product-ok`、UI 门禁基线与活跃 `dev` Milestone）。
 
 改服务端（`index.js`、`src/host/`）时，还要跑冒烟测试。它启动模拟模型和一个链接到你本地插件的 DSH Web，走一遍主要流程（Bot、群聊、对话分段、压缩、设置）。`CONTEXT_WINDOW` 和 `CHECK_RATIO` 让模拟模型的上下文窗口变小，几条长回复就能到达检查线：
 

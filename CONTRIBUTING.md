@@ -55,7 +55,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 | Flow | `maintainer` waits for the maintainer · `needs-info` waits for the reporter · `upstream` the cause is in DSH or another plugin · `duplicate` · `auto-found` found by automated testing · `good first issue` · `do-not-close` exempt from auto-close |
 | Release & Guard | `needs-product-ok` holds user-visible PR for product sign-off · `ui-slot-approved` maintainer sign-off for UI guard changes · `ci/full-package` opt-in packaging CI · `release/hotfix` · `release-blocker` |
 | PR Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other` (which AI agent opened the PR) |
-| PR Review | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review` (mutually exclusive) · `reviewed-by/<agent>` (which AI agent reviewed the PR) |
+| PR Review | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review` (mutually exclusive) · `review/override` (maintainer-verified emergency override for `PR merge guard`) · `reviewed-by/<agent>` (which AI agent reviewed the PR; cleared dynamically on invalidation) |
 
 An issue that spans several areas, or none, gets no area label.
 
@@ -63,7 +63,7 @@ An issue that spans several areas, or none, gets no area label.
 
 1. Open the pull request into `dev` and fill in the template. Link the issue with `Fixes #<number>`; a bug fix always names the bug it fixes. When opening a pull request from a fork, keep **Allow edits from maintainers** turned on so that the maintainer can resolve conflicts or make small adjustments before merging.
 2. Write one sentence about what users will notice in the **Changelog** field of the template, or "none". Do not edit `CHANGELOG.md`: the maintainer writes it from these sentences at release time.
-3. When CI passes and independent review is approved (`review/approved`), merge into `dev` with **Create a merge commit**, then delete the branch.
+3. When **Test result** and **PR merge guard** pass—requiring `review/approved` (or a maintainer-verified `review/override`) on PRs targeting `dev` or `main`—merge into `dev` with **Create a merge commit**, then delete the branch.
 4. A fix that is merged into `dev` does not close its issue: `Fixes #<number>` acts only on the default branch. The issue stays open until the release, which means "fixed in `dev`, not released yet".
 
 Keep one pull request to one issue. Split a large change into several pull requests.
@@ -191,7 +191,7 @@ CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (shard
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
-A "must fix" finding fails CI; "can stay" findings are for reading. The branch rules require the single check **Test result**, which passes only when all the checks pass.
+A "must fix" finding fails CI; "can stay" findings are for reading. Branch rules on `dev` and `main` require **Test result** (which passes only when all CI checks pass) and **PR merge guard** (`.github/workflows/pr-merge-guard.yml`, which enforces `review/approved` or a maintainer-verified `review/override`, `needs-product-ok`, UI guard baselines, and active `dev` Milestones).
 
 For a change to the server side (`index.js`, `src/host/`), also run the smoke test. It starts the mock model and a DSH Web with the plugin linked from your checkout, and walks through the main flows (Bots, group chats, conversation parts, condensing, settings). `CONTEXT_WINDOW` and `CHECK_RATIO` give the mock models a small window, so a few long replies reach the check line:
 
