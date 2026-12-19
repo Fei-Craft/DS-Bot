@@ -23,8 +23,11 @@ import {
 } from '../../scripts/check-release-milestone.mjs'
 import {
   discoverTopLevelTests,
+  parseCliArgs,
+  parseFailedTestFiles,
   parseShardSpec,
   partitionTestFiles,
+  runShardFiles,
   selectShardFiles,
 } from '../scripts/run-tests-shard.mjs'
 
@@ -1980,27 +1983,130 @@ describe('Windows test shard runner', () => {
     assert.deepEqual(selectShardFiles(entries, 2, 4), forward[1])
   })
 
-  it('lists all ds-bot top-level tests across 4 CLI shards with zero drops or duplicates', () => {
+  it('lists all ds-bot top-level tests across 6 CLI shards with zero drops or duplicates', () => {
     const all = discoverTopLevelTests().map(e => e.file).sort()
     assert.ok(all.length > 50, `expected >50 top-level tests, got ${String(all.length)}`)
 
     const seen = new Set()
     const collected = []
-    for (let shard = 1; shard <= 4; shard += 1) {
-      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/4`, '--list'], {
+    for (let shard = 1; shard <= 6; shard += 1) {
+      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/6`, '--list'], {
         cwd: PLUGIN_ROOT,
         encoding: 'utf8',
       })
       assert.equal(run.status, 0, run.stderr)
       const files = run.stdout.trim().split(/\r?\n/).filter(Boolean)
-      assert.ok(files.length > 0, `shard ${String(shard)}/4 must not be empty`)
+      assert.ok(files.length > 0, `shard ${String(shard)}/6 must not be empty`)
       for (const file of files) {
-        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/4`)
+        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/6`)
         seen.add(file)
         collected.push(file)
       }
     }
     assert.deepEqual(collected.sort(), all)
+  })
+
+  it('parses retry and timeout CLI options and rejects invalid values', () => {
+    const defaults = parseCliArgs(['--shard', '1/6'], {})
+    assert.equal(defaults.index, 1)
+    assert.equal(defaults.total, 6)
+    assert.equal(defaults.concurrency, 2)
+    assert.equal(defaults.timeoutMs, 120_000)
+    assert.equal(defaults.retries, 0)
+
+    const custom = parseCliArgs(['--shard=2/6', '--timeout', '240000', '--retries=1'], {})
+    assert.equal(custom.timeoutMs, 240_000)
+    assert.equal(custom.retries, 1)
+
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', '-1'], {}), /Invalid retries/u)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', 'abc'], {}), /Invalid retries/u)
+  })
+
+  it('parses failing test files from TAP output across POSIX and Windows paths', () => {
+    const selected = ['test/alpha.test.js', 'test/beta.test.js', 'test/gamma.test.js']
+    const tap = [
+      'TAP version 13',
+      'ok 1 - passes',
+      '  ---',
+      "  location: '/repo/ds-bot/test/alpha.test.js:3:1'",
+      '  ...',
+      'not ok 2 - fails on windows',
+      '  ---',
+      "  location: 'C:\\a\\DS-Bot\\ds-bot\\test\\beta.test.js:12:5'",
+      '  ...',
+      'not ok 3 - test/gamma.test.js',
+      '  ---',
+      "  failureType: 'testTimeoutFailure'",
+      '  ...',
+    ].join('\n')
+    assert.deepEqual(parseFailedTestFiles(tap, selected, '/repo/ds-bot'), ['test/beta.test.js', 'test/gamma.test.js'])
+  })
+
+  it('recovers a flaky test file on retry with a warning and still fails on persistent failures', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-retry-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+
+    const childEnv = { ...process.env }
+    delete childEnv.NODE_TEST_CONTEXT
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }))
+    const marker = join(dir, 'flaky-seen.txt')
+    writeFileSync(join(dir, 'stable.test.js'), "import { test } from 'node:test'\ntest('stable', () => {})\n")
+    writeFileSync(
+      join(dir, 'flaky.test.js'),
+      [
+        "import assert from 'node:assert/strict'",
+        "import { existsSync, writeFileSync } from 'node:fs'",
+        "import { test } from 'node:test'",
+        `const marker = ${JSON.stringify(marker)}`,
+        "test('fails once then passes', () => {",
+        '  if (!existsSync(marker)) {',
+        "    writeFileSync(marker, '1')",
+        "    assert.fail('transient first-attempt flake')",
+        '  }',
+        '})',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(dir, 'broken.test.js'),
+      "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\ntest('always fails', () => { assert.equal(1, 2) })\n",
+    )
+
+    const logs = []
+    const recovered = runShardFiles(['stable.test.js', 'flaky.test.js'], {
+      index: 1,
+      total: 6,
+      concurrency: 2,
+      timeoutMs: 30_000,
+      retries: 1,
+      cwd: dir,
+      importModule: null,
+      stdio: 'pipe',
+      env: childEnv,
+      log: (msg) => logs.push(msg),
+    })
+    assert.equal(recovered.status, 0, `flaky test should pass on retry; logs:\n${logs.join('\n')}`)
+    assert.deepEqual(recovered.retriedFiles, ['flaky.test.js'])
+    assert.deepEqual(recovered.recoveredFiles, ['flaky.test.js'])
+    assert.deepEqual(recovered.failedFiles, [])
+    assert.ok(recovered.warnings.some(w => /FLAKY.*flaky\.test\.js/u.test(w)), 'must emit a clear flake warning')
+
+    const failLogs = []
+    const persistent = runShardFiles(['stable.test.js', 'broken.test.js'], {
+      index: 1,
+      total: 6,
+      concurrency: 2,
+      timeoutMs: 30_000,
+      retries: 1,
+      cwd: dir,
+      importModule: null,
+      stdio: 'pipe',
+      env: childEnv,
+      log: (msg) => failLogs.push(msg),
+    })
+    assert.notEqual(persistent.status, 0, 'persistent failure must still exit non-zero after retries')
+    assert.deepEqual(persistent.retriedFiles, ['broken.test.js'])
+    assert.deepEqual(persistent.recoveredFiles, [])
+    assert.deepEqual(persistent.failedFiles, ['broken.test.js'])
   })
 })
 

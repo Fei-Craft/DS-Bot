@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -628,28 +628,34 @@ try {
 })
 
 test('room-chat durability checks do not rescan the long ledger for every native user message (#4083)', async (t) => {
-  const { rt } = await startHost(t)
+  const { rt, home } = await startHost(t)
   const { room, admin } = installRoom(rt, 'r-rpc', { sessionId: 'room-s1' })
   const book = `group-${room.id}`
   const base = 1_733_400_000_000
   const turns = 120
   const rpcIds = []
+  const records = []
   let seq = 0
   for (let turn = 0; turn < turns; turn += 1) {
     const rpcId = `rpc-chat-${turn}`
     rpcIds.push(rpcId)
     const at = base + turn * 1000
     seq += 1
-    rt.ledger.append(book, {
+    records.push({
       seq, who: 'User', text: `User ${turn}`, rpcId, messageId: `msg-chat-${turn}`, time: at,
     })
     seq += 1
-    rt.ledger.append(book, { seq, who: 'Chief', botId: admin.id, text: `Answer ${turn}`, time: at + 20 })
+    records.push({ seq, who: 'Chief', botId: admin.id, text: `Answer ${turn}`, time: at + 20 })
     for (let filler = 0; filler < 20; filler += 1) {
       seq += 1
-      rt.ledger.append(book, { event: 'note', id: `note-${turn}-${filler}`, time: at + 30 + filler })
+      records.push({ event: 'note', id: `note-${turn}-${filler}`, time: at + 30 + filler })
     }
   }
+  // Batch-write the 2,640-record ledger file before opening the book so Windows NTFS does not
+  // pay 2,640 sequential open/fsync cycles during setup while preserving full disk durability.
+  const ledgerDir = join(home, 'ledger')
+  mkdirSync(ledgerDir, { recursive: true })
+  writeFileSync(join(ledgerDir, `${book}.jsonl`), `${records.map(record => JSON.stringify(record)).join('\n')}\n`, 'utf8')
   room.seq = seq
   rt.roomOwners.set('room-s1', room.id)
   await rt.ledger.written(book)
