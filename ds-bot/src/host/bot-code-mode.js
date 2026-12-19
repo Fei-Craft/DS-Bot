@@ -6,6 +6,7 @@ import { ScriptRunManager } from './code-mode/manager.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
+import { serviceOf } from './services.js'
 
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
@@ -332,12 +333,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     ?? rt.ctx?.get?.('sessions')?.get?.(sessionId)
   )
 
-  const resolveLlm = () => (
-    scopeCtx.get?.('llm')
-    ?? rt.ctx?.get?.('llm')
-    ?? scopeCtx.llm
-    ?? rt.ctx?.llm
-  )
+  const resolveLlm = () => serviceOf(scopeCtx, 'llm') ?? serviceOf(rt.ctx, 'llm')
 
   const projectOffModeRequest = options => {
     const sessionId = options.sessionId
@@ -383,7 +379,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }, { prepend: true })
 
   const sync = () => {
-    for (const agent of scopeCtx.get('agents')?.list() ?? []) {
+    for (const agent of serviceOf(scopeCtx, 'agents')?.list?.() ?? []) {
       try {
         scopeCodeMode(agent)
       } catch (error) {
@@ -413,7 +409,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return tasks.length > 0 ? Promise.all(tasks).then(() => {}) : undefined
   })
   const offUnarchiving = rt.onSessionUnarchiving?.(async (id, { agent } = {}) => {
-    const targetAgent = agent ?? scopeCtx.get?.('agents')?.get?.(id) ?? scopeCtx.agents?.get?.(id)
+    const targetAgent = agent ?? serviceOf(scopeCtx, 'agents')?.get?.(id)
     if (targetAgent === undefined) return
     releasedAgents.delete(targetAgent)
     if (disposedAgents.has(targetAgent) || rt.isBotSession?.(id)) return
