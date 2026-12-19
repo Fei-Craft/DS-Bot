@@ -777,9 +777,9 @@ test('P1-4: Crash between ledger append and routing recovers orphaned events & d
   await h2.rt.load()
   await h2.rt.events.recoverPending({ nowMs: Date.UTC(2026, 11, 15, 10, 0) }) // 10:00 UTC -> quiet hours over!
 
-  // Wait briefly for recovered coalescing timer (~120ms) to fire.
+  // Wait briefly for recovered coalescing timer (~120ms) to fire and settle its pending cleanup.
   const coalDeadline = Date.now() + 2500
-  while (!h2.followups.some(f => f.sessionId === 'b2') && Date.now() < coalDeadline) {
+  while ((!h2.followups.some(f => f.sessionId === 'b2') || h2.rt.events.router.listPendingDeliveries().length > 0) && Date.now() < coalDeadline) {
     await delay(20)
   }
 
@@ -1542,4 +1542,375 @@ test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bo
   assert.equal(targetDeliveries.find(d => d.sessionId === 'b1').opts.idempotencyKey, dKeyBot, 'Bot wake must pass canonical deliveryKey as idempotencyKey')
   assert.equal(roomDelivery.opts.idempotencyKey, dKeyRoom, 'Room wake must pass canonical deliveryKey as idempotencyKey')
   assert.equal(roomDelivery.msg.source.idempotencyKey, dKeyRoom, 'Room wake message.source must carry idempotencyKey for cold queryDeliveryStatus')
+})
+
+// =============================================================================
+// R3-P1-1: One-shot watch separates durable `claimed` from final `completed`
+// so a crash after claim and before target enqueue still recovers and delivers once
+// =============================================================================
+test('R3-P1-1: One-shot watch survives crash between durable claim and target enqueue, delivers once on recovery, and blocks competing events', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-oneshot-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-oneshot-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Process 1: crash (ELOCKLOST) inside resolveAgent right after durable one-shot claim,
+  // BEFORE agent.followup ever executes!
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  const origResolve = h1.ctx.sessionController.resolveAgent
+  let crashBeforeEnqueue = true
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashBeforeEnqueue && sid === 'b1') {
+      const err = new Error('Simulated crash after one-shot claim and before enqueue')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve(sid)
+  }
+  await h1.rt.load()
+
+  const oneShot = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'One-shot crash recovery',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'once-crash' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  assert.equal(oneShot.persistent, false)
+
+  const res1 = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'once-crash', name: 'OnceCrash' },
+    eventType: 'release.ready',
+    summary: 'Unique release notification #1',
+    dedupeKey: 'r3-oneshot-1',
+  })
+  const dKey1 = h1.rt.events.router.deliveryKeyOf(res1.event.id, oneShot.id, 'bot:b1')
+
+  assert.equal(h1.followups.length, 0, 'Process 1 crashed before enqueueing to target')
+  const watchAfterCrash = h1.rt.events.router.getWatch(oneShot.id)
+  assert.equal(watchAfterCrash.status, 'claimed', 'one-shot watch must persist claimed (not completed) before delivery commits')
+  assert.equal(watchAfterCrash.enabled, false, 'claimed one-shot watch must disable competing dispatches')
+  assert.equal(watchAfterCrash.claimedDeliveryKey, dKey1)
+  assert.ok(h1.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey1), 'pending entry must stay on disk for recovery')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKey1), false)
+
+  // Competing event arriving while watch is durably claimed must NOT deliver or overwrite claim.
+  crashBeforeEnqueue = false
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'once-crash', name: 'OnceCrash' },
+    eventType: 'release.ready',
+    summary: 'Competing notification #2',
+    dedupeKey: 'r3-oneshot-2',
+  })
+  assert.equal(h1.followups.length, 0, 'competing event must not fire while one-shot watch is claimed')
+
+  await h1.dispose()
+
+  // Process 2: cold restart + recoverPending must deliver the claimed event exactly once,
+  // transition watch to completed, and clean up pending.
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.followups.length, 1, 'recovered one-shot watch must deliver its claimed event exactly once')
+  assert.match(h2.followups[0].msg.content[0].text, /Unique release notification #1/)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKey1), true)
+  const ev1 = h2.rt.events.ledger.readEvent(res1.event.id)
+  assert.ok(ev1.decisions.some(d => d.deliveryKey === dKey1 && d.outcome === 'delivered'), 'decision must be delivered, not skipped_stale_watch')
+  assert.ok(!ev1.decisions.some(d => d.outcome === 'skipped_stale_watch'), 'must never drop claimed one-shot event as stale')
+
+  const watchAfterRecovery = h2.rt.events.router.getWatch(oneShot.id)
+  assert.equal(watchAfterRecovery.status, 'completed', 'watch must transition to completed after terminal delivery commit')
+  assert.equal(watchAfterRecovery.enabled, false)
+  assert.equal(watchAfterRecovery.claimedDeliveryKey, undefined)
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0)
+
+  // Subsequent recovery pass must be a no-op (strictly at-most-once).
+  await h2.rt.events.recoverPending()
+  assert.equal(h2.followups.length, 1)
+})
+
+// =============================================================================
+// R3-P1-2: Dead-letter replay deletes by stable entry.id across await
+// and guards concurrent duplicate replay of the same dead-letter entry
+// =============================================================================
+test('R3-P1-2: Dead-letter replay removes by stable id when new failures unshift during await and rejects concurrent duplicate replay', async (t) => {
+  const h = createHost(t)
+  const origResolve = h.ctx.sessionController.resolveAgent
+  let failSessions = new Set(['b1', 'b2'])
+  let replayBGate = null
+  const replayBEntered = Promise.withResolvers()
+
+  h.ctx.sessionController.resolveAgent = async (sid) => {
+    if (failSessions.has(sid)) {
+      throw new Error(`Simulated target failure for ${sid}`)
+    }
+    if (sid === 'b1' && replayBGate) {
+      replayBEntered.resolve()
+      await replayBGate.promise
+    }
+    return await origResolve(sid)
+  }
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'DLQ watch b1',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'dlq-b1' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'DLQ watch b2',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'dlq-b2' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })
+
+  // Fail A then B into deadLetters -> array order is [B, A] (unshift puts newest at index 0).
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'dlq-b1', name: 'DlqB1' },
+    eventType: 'job.failed',
+    summary: 'Dead letter A',
+    dedupeKey: 'r3-dlq-A',
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'dlq-b1', name: 'DlqB1' },
+    eventType: 'job.failed',
+    summary: 'Dead letter B',
+    dedupeKey: 'r3-dlq-B',
+  })
+  const initialDlq = h.rt.events.router.listDeadLetters()
+  assert.equal(initialDlq.length, 2)
+  const entryB = initialDlq.find(item => item.summary === 'Dead letter B')
+  const entryA = initialDlq.find(item => item.summary === 'Dead letter A')
+  assert.ok(entryB && entryA)
+  assert.equal(initialDlq[0].id, entryB.id, 'B must start at index 0 before replay')
+
+  // Allow b1 to succeed (gated mid-await) while b2 still fails so C unshifts into index 0!
+  failSessions = new Set(['b2'])
+  replayBGate = Promise.withResolvers()
+
+  const replayPromise = h.rt.events.router.replayDeadLetter(entryB.id)
+  await Promise.race([
+    replayBEntered.promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('replay B did not enter resolveAgent')), 3000)),
+  ])
+
+  // Concurrent replay of the exact same entry B must be deduplicated in-flight!
+  const dupReplayRes = await h.rt.events.router.replayDeadLetter(entryB.id)
+  assert.equal(dupReplayRes.outcome, 'in_flight')
+  assert.equal(dupReplayRes.skipped, true)
+
+  // While B is suspended across await, C fails and unshifts into deadLetters[0] -> [C, B, A].
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'dlq-b2', name: 'DlqB2' },
+    eventType: 'job.failed',
+    summary: 'Dead letter C',
+    dedupeKey: 'r3-dlq-C',
+  })
+  const midDlq = h.rt.events.router.listDeadLetters()
+  assert.equal(midDlq.length, 3)
+  assert.equal(midDlq[0].summary, 'Dead letter C', 'C must now occupy index 0')
+  assert.equal(midDlq[1].id, entryB.id, 'B must have shifted to index 1')
+
+  // Release B's replay -> must delete B (by stable id), preserving C and A!
+  replayBGate.resolve()
+  const replayRes = await replayPromise
+  assert.equal(replayRes.outcome, 'delivered')
+
+  const afterDlq = h.rt.events.router.listDeadLetters()
+  assert.deepEqual(
+    afterDlq.map(item => item.summary),
+    ['Dead letter C', 'Dead letter A'],
+    'replaying B must remove only B and preserve both newly unshifted C and older A',
+  )
+  assert.equal(h.followups.length, 1, 'entry B must be delivered strictly once despite concurrent replay')
+  assert.match(h.followups[0].msg.content[0].text, /Dead letter B/)
+})
+
+// =============================================================================
+// R3-P1-3: Synchronous lease re-check right before enqueue blocks stale host
+// across async resolveAgent for BOTH Group (`agent.followup`) and Bot (`shouldEnqueue`)
+// =============================================================================
+test('R3-P1-3: Lease loss during async resolveAgent blocks enqueue for both Group followup and Bot rt.deliver while preserving pending for takeover', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-lease-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-lease-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  const origResolve = h1.ctx.sessionController.resolveAgent
+  const roomEntered = Promise.withResolvers()
+  const roomRelease = Promise.withResolvers()
+  const botEntered = Promise.withResolvers()
+  const botRelease = Promise.withResolvers()
+  let gateActive = false
+
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (gateActive && sid === 'r1') {
+      roomEntered.resolve()
+      await roomRelease.promise
+    } else if (gateActive && sid === 'b1') {
+      botEntered.resolve()
+      await botRelease.promise
+    }
+    return await origResolve(sid)
+  }
+  await h1.rt.load()
+
+  const origReadOnly = h1.rt.readOnly
+  const origLease = h1.rt.teamWriteLease
+  let leaseRevoked = false
+  h1.rt.readOnly = () => (leaseRevoked ? 'Locked by takeover host' : origReadOnly())
+  h1.rt.teamWriteLease = () => (leaseRevoked ? null : origLease())
+
+  const wRoom = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Room lease fence',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'lease-room' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wBot = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Bot lease fence',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'lease-bot' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  gateActive = true
+  const roomPromise = h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'lease-room', name: 'LeaseRoom' },
+    eventType: 'alert.room',
+    summary: 'Room alert during lease loss',
+    dedupeKey: 'r3-lease-room-1',
+  })
+  const botPromise = h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'lease-bot', name: 'LeaseBot' },
+    eventType: 'alert.bot',
+    summary: 'Bot alert during lease loss',
+    dedupeKey: 'r3-lease-bot-1',
+  })
+
+  await Promise.race([
+    Promise.all([roomEntered.promise, botEntered.promise]),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('resolveAgent gates did not enter')), 3000)),
+  ])
+
+  // Revoke write lease WHILE both Group and Bot deliveries are suspended inside resolveAgent!
+  leaseRevoked = true
+  roomRelease.resolve()
+  botRelease.resolve()
+
+  const [roomRes, botRes] = await Promise.all([roomPromise, botPromise])
+  assert.equal(h1.followups.length, 0, 'stale host must NEVER call agent.followup on Group or Bot after losing lease mid-resolveAgent')
+  assert.equal(roomRes.decisions.find(d => d.watchId === wRoom.id)?.outcome, 'aborted_lease_lost')
+  assert.equal(botRes.decisions.find(d => d.watchId === wBot.id)?.outcome, 'aborted_lease_lost')
+
+  // Pending entries must still be persisted on disk for the new lease holder to recover!
+  const pendingOnDisk = JSON.parse(readFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), 'utf8'))
+  assert.equal(pendingOnDisk.length, 2, 'both aborted deliveries must remain in pending-deliveries.json for takeover recovery')
+  await h1.dispose()
+
+  // New lease holder takes over and recovers both deliveries cleanly once each.
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+  assert.equal(h2.followups.filter(f => f.sessionId === 'r1').length, 1, 'takeover host must deliver room event once')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'takeover host must deliver bot event once')
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// R3-P2-1: Recovered coalescing entry retains dueAt & createdAt across restarts
+// =============================================================================
+test('R3-P2-1: Recovered coalescing window preserves dueAt and createdAt across repeated hits and restarts', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-coal-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-coal-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const t0 = Date.now()
+  const coalesceMs = 60_000
+  const expectedDueAt = t0 + coalesceMs
+
+  // Process 1: first hit opens 60s coalescing window.
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'Long coalesce window',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'coal-src' }, fastPath: { coalesceMs } },
+    },
+  })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'coal-src', name: 'CoalSrc' },
+    eventType: 'pr.updated',
+    entityKey: 'pr-99',
+    summary: 'Update #1',
+    dedupeKey: 'r3-coal-1',
+  }, { nowMs: t0 })
+  await h1.dispose()
+
+  // Process 2: restart before dueAt, receive second hit on same entity -> must preserve dueAt & createdAt!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending({ nowMs: t0 + 5_000 })
+  assert.equal(h2.followups.length, 0, 'window must not flush before dueAt on first restart')
+
+  await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'coal-src', name: 'CoalSrc' },
+    eventType: 'pr.updated',
+    entityKey: 'pr-99',
+    summary: 'Update #2',
+    dedupeKey: 'r3-coal-2',
+  }, { nowMs: t0 + 6_000 })
+  const pendingAfterHit2 = JSON.parse(readFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), 'utf8'))
+  assert.equal(pendingAfterHit2.length, 1)
+  assert.equal(pendingAfterHit2[0].dueAt, expectedDueAt, 're-coalesced recovered entry must preserve original dueAt')
+  assert.equal(pendingAfterHit2[0].createdAt, t0, 're-coalesced recovered entry must preserve original createdAt')
+  await h2.dispose()
+
+  // Process 3: second restart still well before expectedDueAt -> must NOT flush prematurely!
+  const h3 = createHost(t, { home: sharedHome, workRoot })
+  await h3.rt.load()
+  await h3.rt.events.recoverPending({ nowMs: t0 + 10_000 })
+  assert.equal(h3.followups.length, 0, 'window must still NOT flush prematurely on second restart before original dueAt')
+
+  // Once clock passes original dueAt, recovery flushes the merged 2-event batch!
+  await h3.rt.events.recoverPending({ nowMs: expectedDueAt + 1_000 })
+  assert.equal(h3.followups.length, 1)
+  assert.match(h3.followups[0].msg.content[0].text, /Update #2/)
+  assert.match(h3.followups[0].msg.content[0].text, /coalesced: 2 events/)
 })

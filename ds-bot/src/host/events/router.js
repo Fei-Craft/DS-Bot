@@ -35,7 +35,7 @@ export const WATCH_KINDS = Object.freeze([
 ])
 export const WATCH_KIND_SET = new Set(WATCH_KINDS)
 export const WATCH_MODES = new Set(['wake', 'context', 'notify'])
-export const WATCH_STATUSES = new Set(['active', 'paused', 'error', 'disabled', 'completed'])
+export const WATCH_STATUSES = new Set(['active', 'claimed', 'paused', 'error', 'disabled', 'completed'])
 
 const DEFAULT_MAX_PER_HOUR = 20
 const DEFAULT_COALESCE_MS = 0
@@ -162,7 +162,13 @@ function normalizeWatchRecord(raw) {
   const enabled = Boolean(raw.enabled)
   const persistent = raw.persistent !== false
   const mode = raw.mode === 'context' || raw.mode === 'notify' ? raw.mode : 'wake'
+  const claimedDeliveryKey = typeof raw.claimedDeliveryKey === 'string' && raw.claimedDeliveryKey !== ''
+    ? raw.claimedDeliveryKey
+    : null
   let status = WATCH_STATUSES.has(raw.status) ? raw.status : (enabled ? 'active' : 'disabled')
+  if (status === 'claimed' && (enabled || persistent || !claimedDeliveryKey)) {
+    status = enabled ? 'active' : 'disabled'
+  }
   if (enabled && status !== 'active') status = 'active'
   if (!enabled && status === 'active') status = raw.pauseReason ? 'paused' : 'disabled'
   return {
@@ -177,6 +183,7 @@ function normalizeWatchRecord(raw) {
     intervalSec: Number.isFinite(Number(raw.intervalSec)) ? Number(raw.intervalSec) : null,
     createdBy: String(raw.createdBy ?? 'user'),
     status,
+    ...(status === 'claimed' && claimedDeliveryKey ? { claimedDeliveryKey } : {}),
     pauseReason: typeof raw.pauseReason === 'string' && raw.pauseReason !== '' ? raw.pauseReason : null,
     lastCheckedAt: Number.isFinite(Number(raw.lastCheckedAt)) ? Number(raw.lastCheckedAt) : null,
     lastEventAt: Number.isFinite(Number(raw.lastEventAt)) ? Number(raw.lastEventAt) : null,
@@ -297,11 +304,22 @@ export function createEventRouter(rt, eventLedger, {
   const hourHits = new Map()
   const coalesceMap = new Map()
   const deferredQueue = new Map()
-  const claimedOneShot = new Set()
+  const claimedOneShot = new Map()
   const inFlightDeliveries = new Set()
+  const inFlightDeadLetterReplays = new Set()
   let quotaSeq = 0
   let quietTimer = null
   let disposed = false
+
+  function syncClaimedOneShotFromWatches() {
+    claimedOneShot.clear()
+    for (const w of watches) {
+      if (w.persistent === false && w.status === 'claimed' && typeof w.claimedDeliveryKey === 'string' && w.claimedDeliveryKey !== '') {
+        claimedOneShot.set(w.id, w.claimedDeliveryKey)
+      }
+    }
+  }
+  syncClaimedOneShotFromWatches()
 
   const clampBound = (raw, fallback, min, max) => {
     const n = Number(raw)
@@ -335,6 +353,15 @@ export function createEventRouter(rt, eventLedger, {
     if (disposed || !writes()) return false
     if (leaseFence) return token ? leaseFence.isCurrent(token) : leaseFence.isWritable()
     return true
+  }
+  const assertLeaseCurrent = (token, context = 'events') => {
+    if (!isTokenValid(token)) {
+      throw Object.assign(new Error(`ds-bot lost the state lock (${context})`), { code: 'ELOCKLOST' })
+    }
+    if (typeof rt.assertTeamWriteLease === 'function') {
+      const lease = token?.lease ?? rt.teamWriteLease?.()
+      rt.assertTeamWriteLease(lease, context)
+    }
   }
 
   const writeFenced = (path, data, token) => {
@@ -409,7 +436,9 @@ export function createEventRouter(rt, eventLedger, {
         })
         deferredQueue.set(item.watchId, list)
       } else if (item.kind === 'coalescing' && item.coalesceKey) {
-        const delayMs = Math.max(1, (item.dueAt ?? nowMs) - nowMs)
+        const createdAt = Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : nowMs
+        const dueAt = Number.isFinite(Number(item.dueAt)) ? Number(item.dueAt) : nowMs
+        const delayMs = Math.max(1, dueAt - nowMs)
         const key = item.coalesceKey
         const entry = {
           watchId: item.watchId,
@@ -419,6 +448,8 @@ export function createEventRouter(rt, eventLedger, {
           latestEvent: item.event,
           privateBotId: item.privateBotId ?? undefined,
           count: Math.max(1, Number(item.coalescedCount) || 1),
+          dueAt,
+          createdAt,
           token,
           timer: setTimeout(() => {
             if (!isTokenValid(token)) return
@@ -436,7 +467,9 @@ export function createEventRouter(rt, eventLedger, {
     clearRuntimeTimers()
     claimedOneShot.clear()
     inFlightDeliveries.clear()
+    inFlightDeadLetterReplays.clear()
     watches = loadInitialWatches()
+    syncClaimedOneShotFromWatches()
     const d = readJson(dlqPath, [])
     deadLetters = Array.isArray(d) ? d : []
     const cq = loadKeyedQueue(contextQueuePath)
@@ -456,6 +489,7 @@ export function createEventRouter(rt, eventLedger, {
     clearRuntimeTimers()
     claimedOneShot.clear()
     inFlightDeliveries.clear()
+    inFlightDeadLetterReplays.clear()
   }
 
   function upsertPending(item, token) {
@@ -804,6 +838,7 @@ export function createEventRouter(rt, eventLedger, {
       claimedOneShot.delete(record.id)
       if (existing && !existing.enabled) hourHits.delete(record.id)
     } else {
+      claimedOneShot.delete(record.id)
       clearPendingForWatch(record.id, { token })
     }
     saveWatches(token)
@@ -826,12 +861,13 @@ export function createEventRouter(rt, eventLedger, {
     watch.enabled = nextEnabled
     watch.version = (watch.version ?? 1) + 1
     watch.updatedAt = Date.now()
+    delete watch.claimedDeliveryKey
+    claimedOneShot.delete(watch.id)
     if (nextEnabled) {
       watch.status = 'active'
       watch.pauseReason = null
       watch.lastError = null
       hourHits.delete(watch.id)
-      claimedOneShot.delete(watch.id)
     } else {
       watch.status = 'disabled'
       watch.pauseReason = null
@@ -855,6 +891,7 @@ export function createEventRouter(rt, eventLedger, {
     }
     watch.enabled = true
     watch.status = 'active'
+    delete watch.claimedDeliveryKey
     watch.pauseReason = null
     watch.lastError = null
     watch.version = (watch.version ?? 1) + 1
@@ -872,8 +909,10 @@ export function createEventRouter(rt, eventLedger, {
     if (token === undefined || (leaseFence && !token)) return undefined
     const watch = watches.find(w => w.id === id)
     if (!watch) return undefined
+    claimedOneShot.delete(watch.id)
     watch.enabled = false
     watch.status = status === 'error' ? 'error' : 'paused'
+    delete watch.claimedDeliveryKey
     watch.pauseReason = String(pauseReason || 'paused').slice(0, 120)
     if (lastError !== undefined) watch.lastError = lastError ? String(lastError).slice(0, 300) : null
     watch.version = (watch.version ?? 1) + 1
@@ -884,21 +923,60 @@ export function createEventRouter(rt, eventLedger, {
     return { ...watch }
   }
 
+  function isClaimedForDelivery(watch, deliveryKey) {
+    return Boolean(
+      watch
+      && watch.persistent === false
+      && watch.status === 'claimed'
+      && typeof deliveryKey === 'string'
+      && deliveryKey !== ''
+      && watch.claimedDeliveryKey === deliveryKey,
+    )
+  }
+
+  function claimOneShotWatch(id, deliveryKey, { nowMs = Date.now(), token: explicitToken } = {}) {
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token)) return undefined
+    const watch = watches.find(w => w.id === id)
+    if (!watch) return undefined
+    assertLeaseCurrent(token, 'events:claim-one-shot')
+    claimedOneShot.set(watch.id, deliveryKey)
+    watch.enabled = false
+    watch.status = 'claimed'
+    watch.claimedDeliveryKey = deliveryKey
+    watch.pauseReason = null
+    watch.updatedAt = nowMs
+    clearPendingForWatch(watch.id, { keepDeliveryKey: deliveryKey, promoteKeptToImmediate: true, nowMs, token })
+    saveWatches(token)
+    onWatchChanged?.(watch, 'claimed')
+    return { ...watch }
+  }
+
   function completeWatch(id, { nowMs = Date.now(), keepDeliveryKey, token: explicitToken } = {}) {
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token)) return undefined
     const watch = watches.find(w => w.id === id)
     if (!watch) return undefined
-    claimedOneShot.add(watch.id)
+    claimedOneShot.delete(watch.id)
     watch.enabled = false
     watch.status = 'completed'
+    delete watch.claimedDeliveryKey
     watch.pauseReason = null
     watch.version = (watch.version ?? 1) + 1
     watch.updatedAt = nowMs
-    clearPendingForWatch(watch.id, { keepDeliveryKey, token })
+    // Persist terminal watch state BEFORE pruning pending so a crash between the two
+    // writes never leaves a claimed watch without its pending recovery entry.
     saveWatches(token)
+    clearPendingForWatch(watch.id, { keepDeliveryKey, token })
     onWatchChanged?.(watch, 'completed')
     return { ...watch }
+  }
+
+  function finalizeClaimedOneShotIfMatches(watchId, deliveryKey, { nowMs = Date.now(), token } = {}) {
+    const live = watches.find(w => w.id === watchId)
+    if (isClaimedForDelivery(live, deliveryKey)) {
+      completeWatch(live.id, { nowMs, token })
+    }
   }
 
   function recordWatchCheck(id, { nowMs = Date.now(), lastError, expectedVersion, token: explicitToken } = {}) {
@@ -927,18 +1005,37 @@ export function createEventRouter(rt, eventLedger, {
     return { ...watch }
   }
 
-  function clearPendingForWatch(id, { keepDeliveryKey, token } = {}) {
+  function clearPendingForWatch(id, { keepDeliveryKey, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
     deferredQueue.delete(id)
     for (const [key, entry] of coalesceMap.entries()) {
-      if (entry.watchId === id && (!keepDeliveryKey || entry.deliveryKey !== keepDeliveryKey)) {
+      if (entry.watchId === id && (promoteKeptToImmediate || !keepDeliveryKey || entry.deliveryKey !== keepDeliveryKey)) {
         clearTimeout(entry.timer)
         coalesceMap.delete(key)
       }
     }
-    const before = pendingDeliveries.length
-    pendingDeliveries = pendingDeliveries.filter(item => item.watchId !== id || (keepDeliveryKey && item.deliveryKey === keepDeliveryKey))
-    if (pendingDeliveries.length !== before && isTokenValid(token)) {
-      savePendingDeliveries(token)
+    let changed = false
+    const next = []
+    for (const item of pendingDeliveries) {
+      if (item.watchId !== id) {
+        next.push(item)
+        continue
+      }
+      if (keepDeliveryKey && item.deliveryKey === keepDeliveryKey) {
+        if (promoteKeptToImmediate && item.kind !== 'immediate') {
+          const promoted = { ...item, kind: 'immediate', dueAt: nowMs, updatedAt: nowMs }
+          delete promoted.coalesceKey
+          next.push(promoted)
+          changed = true
+        } else {
+          next.push(item)
+        }
+      } else {
+        changed = true
+      }
+    }
+    if (changed) {
+      pendingDeliveries = next
+      if (isTokenValid(token)) savePendingDeliveries(token)
     }
   }
 
@@ -969,9 +1066,11 @@ export function createEventRouter(rt, eventLedger, {
         || (kind === 'room' && w.target?.kind === 'room' && w.target.roomId === id)
       const sourceGone = (kind === 'bot' && (w.kind === 'session' || w.kind === 'watchdog') && w.config?.botId === id)
         || (kind === 'room' && w.kind === 'room' && w.config?.roomId === id)
-      if ((targetGone || sourceGone) && w.enabled) {
+      if ((targetGone || sourceGone) && (w.enabled || w.status === 'claimed')) {
+        claimedOneShot.delete(w.id)
         w.enabled = false
         w.status = 'disabled'
+        delete w.claimedDeliveryKey
         w.pauseReason = `${kind}_deleted`
         w.version = (w.version ?? 1) + 1
         w.updatedAt = now
@@ -1279,6 +1378,7 @@ export function createEventRouter(rt, eventLedger, {
       ? deliveryKey
       : deliveryKeyOf(event.id, watch.id, tKey)
     const envelope = await formatEventEnvelope(rt, event, watch, { coalescedCount })
+    assertLeaseCurrent(token, 'events:deliverToTarget')
     const sourceMeta = eventSourceMeta(event, watch, { causalChain, deliveryKey: idemKey })
     const mode = watch.mode === 'drive' ? 'wake' : (watch.mode ?? 'wake')
 
@@ -1318,6 +1418,9 @@ export function createEventRouter(rt, eventLedger, {
         },
       })
       const agent = await rt.resolveAgent(sessionId)
+      // Re-verify write lease synchronously right before enqueueing so a stale host
+      // can never invoke `agent.followup` after losing ownership during async awaits.
+      assertLeaseCurrent(token, 'events:room-followup')
       agent.followup(message, { idempotencyKey: idemKey })
       await rt.ctx.sessions.flush(agent.session)
       return { outcome: 'delivered', sessionId, deduplicated: false }
@@ -1327,6 +1430,7 @@ export function createEventRouter(rt, eventLedger, {
     if (!bot) throw new Error(`Bot ${watch.target.botId} no longer exists`)
     const sessionId = rt.chatOf(bot.id)
     recordPendingAttemptedSession(idemKey, sessionId, token)
+    let leaseAbortedBeforeEnqueue = false
     await rt.deliver({
       toId: bot.id,
       sessionId,
@@ -1341,7 +1445,19 @@ export function createEventRouter(rt, eventLedger, {
       recordExchange: false,
       wake: true,
       eventMeta: sourceMeta,
+      shouldEnqueue: () => {
+        try {
+          assertLeaseCurrent(token, 'events:bot-enqueue')
+          return true
+        } catch {
+          leaseAbortedBeforeEnqueue = true
+          return false
+        }
+      },
     })
+    if (leaseAbortedBeforeEnqueue) {
+      throw Object.assign(new Error('ds-bot lost the state lock (events:bot-enqueue)'), { code: 'ELOCKLOST' })
+    }
     return { outcome: 'delivered', sessionId, deduplicated: false }
   }
 
@@ -1379,6 +1495,7 @@ export function createEventRouter(rt, eventLedger, {
       privateBotId: decisionPrivateBotId,
       nowMs,
     })) {
+      if (!isVirtual) finalizeClaimedOneShotIfMatches(watch.id, dKey, { nowMs, token: activeToken })
       removePending(dKey, activeToken)
       return { ok: true, outcome: 'already_delivered', skipped: true, deduplicated: true, targetKey: tKey, privateTarget: targetPrivate }
     }
@@ -1388,7 +1505,7 @@ export function createEventRouter(rt, eventLedger, {
     inFlightDeliveries.add(dKey)
 
     let quotaSlot = null
-    let claimedThisOneShot = false
+    let resumedClaimedOneShot = false
     let liveWatch = watch
 
     try {
@@ -1432,6 +1549,7 @@ export function createEventRouter(rt, eventLedger, {
             ...(alreadyAccepted.sessionId ? { sessionId: alreadyAccepted.sessionId } : {}),
             ...(coalescedCount > 1 ? { coalescedCount } : {}),
           }, { privateBotId: decisionPrivateBotId, nowMs })
+          if (!isVirtual) finalizeClaimedOneShotIfMatches(watch.id, dKey, { nowMs, token: activeToken })
           removePending(dKey, activeToken)
           return {
             ok: true,
@@ -1443,11 +1561,20 @@ export function createEventRouter(rt, eventLedger, {
           }
         }
       }
-      // 1. Live watch + monotonic version enforcement (P1-5)
+      // 1. Live watch + monotonic version enforcement + recoverable one-shot claim match (P1-5)
       if (!isVirtual) {
         const live = watches.find(w => w.id === watch.id)
         const versionMismatch = expectedVersion !== undefined && expectedVersion !== null && live?.version !== expectedVersion
-        if (!live || !live.enabled || live.status !== 'active' || versionMismatch || claimedOneShot.has(live.id)) {
+        const claimedForThisKey = isClaimedForDelivery(live, dKey)
+        const claimedByOther = Boolean(live && (
+          (claimedOneShot.has(live.id) && claimedOneShot.get(live.id) !== dKey)
+          || (live.status === 'claimed' && !claimedForThisKey)
+        ))
+        const eligible = Boolean(live && !versionMismatch && !claimedByOther && (
+          (live.enabled && live.status === 'active')
+          || claimedForThisKey
+        ))
+        if (!eligible) {
           const reason = !live
             ? 'Watch was deleted before delivery'
             : (versionMismatch ? 'Watch was modified before delivery' : `Watch is ${live.status} (not active)`)
@@ -1464,6 +1591,7 @@ export function createEventRouter(rt, eventLedger, {
           return { outcome: 'skipped_stale_watch', skipped: true, reason, targetKey: tKey, privateTarget: targetPrivate }
         }
         liveWatch = live
+        resumedClaimedOneShot = claimedForThisKey
       }
 
       // 2. Live sourceScope permission re-verification (P1-2)
@@ -1478,6 +1606,9 @@ export function createEventRouter(rt, eventLedger, {
           reason: access.reason,
           target: liveWatch.target,
         }, { privateBotId: decisionPrivateBotId, nowMs })
+        if (resumedClaimedOneShot) {
+          completeWatch(liveWatch.id, { nowMs, token: activeToken })
+        }
         removePending(dKey, activeToken)
         return { outcome: 'denied_source_scope', denied: true, reason: access.reason, targetKey: tKey, privateTarget: targetPrivate }
       }
@@ -1561,17 +1692,30 @@ export function createEventRouter(rt, eventLedger, {
       hits.push(quotaSlot)
       hourHits.set(liveWatch.id, hits)
 
-      // 5. Atomic synchronous one-shot claim BEFORE async delivery (P1-5)
+      // 5. Atomic synchronous durable one-shot claim BEFORE async delivery:
+      // persist `status: 'claimed'` + `claimedDeliveryKey: dKey` (without marking completed
+      // yet) so competing events are fenced out while crash/lease-loss recovery can still
+      // finish delivering `dKey` and only mark `completed` once a terminal outcome commits.
       if (!isVirtual && liveWatch.persistent === false) {
-        claimedOneShot.add(liveWatch.id)
-        claimedThisOneShot = true
-        completeWatch(liveWatch.id, { nowMs, keepDeliveryKey: dKey, token: activeToken })
+        try {
+          if (!isClaimedForDelivery(liveWatch, dKey)) {
+            claimOneShotWatch(liveWatch.id, dKey, { nowMs, token: activeToken })
+          } else {
+            assertLeaseCurrent(activeToken, 'events:one-shot-resume')
+            claimedOneShot.set(liveWatch.id, dKey)
+          }
+        } catch (claimErr) {
+          if (claimErr?.code === 'ELOCKLOST' || claimErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+            rollbackQuotaSlot(liveWatch.id, quotaSlot)
+            return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+          }
+          throw claimErr
+        }
       }
 
       // 6. Final pre-dispatch lease verification
       if (!isTokenValid(activeToken)) {
         rollbackQuotaSlot(liveWatch.id, quotaSlot)
-        if (claimedThisOneShot) claimedOneShot.delete(liveWatch.id)
         return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
       }
 
@@ -1603,6 +1747,9 @@ export function createEventRouter(rt, eventLedger, {
           ...(coalescedCount > 1 ? { coalescedCount } : {}),
           ...(deduplicated ? { deduplicated: true } : {}),
         }, { privateBotId: decisionPrivateBotId, nowMs })
+        if (!isVirtual && liveWatch.persistent === false) {
+          completeWatch(liveWatch.id, { nowMs, token: activeToken })
+        }
         removePending(dKey, activeToken)
         return {
           ok: true,
@@ -1614,6 +1761,7 @@ export function createEventRouter(rt, eventLedger, {
         }
       } catch (error) {
         if (error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+          rollbackQuotaSlot(liveWatch.id, quotaSlot)
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
         const reason = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
@@ -1645,6 +1793,9 @@ export function createEventRouter(rt, eventLedger, {
           reason,
           target: liveWatch.target,
         }, { privateBotId: decisionPrivateBotId, nowMs })
+        if (!isVirtual && liveWatch.persistent === false) {
+          completeWatch(liveWatch.id, { nowMs, token: activeToken })
+        }
         removePending(dKey, activeToken)
         return { outcome: 'failed_dlq', reason, privateTarget: targetPrivate }
       }
@@ -1720,8 +1871,11 @@ export function createEventRouter(rt, eventLedger, {
     const token = tryCaptureToken(explicitToken ?? entry.token)
     if (token === undefined || (leaseFence && !token)) return null
     const liveWatch = watches.find(w => w.id === entry.watchId)
-    if (!liveWatch || !liveWatch.enabled || liveWatch.status !== 'active'
-      || (entry.watchVersion != null && liveWatch.version !== entry.watchVersion)) {
+    const eligible = liveWatch && (
+      (liveWatch.enabled && liveWatch.status === 'active')
+      || isClaimedForDelivery(liveWatch, entry.deliveryKey)
+    )
+    if (!eligible || (entry.watchVersion != null && liveWatch.version !== entry.watchVersion)) {
       await eventLedger.recordDecision({
         eventId: entry.latestEvent.id,
         deliveryKey: entry.deliveryKey,
@@ -1862,6 +2016,10 @@ export function createEventRouter(rt, eventLedger, {
         existing.deliveryKey = dKey
         existing.count += 1
         existing.privateBotId = decisionPrivateBotId
+        const preservedCreatedAt = Number.isFinite(Number(existing.createdAt)) ? existing.createdAt : nowMs
+        const preservedDueAt = Number.isFinite(Number(existing.dueAt)) ? existing.dueAt : (nowMs + coalesceMs)
+        existing.createdAt = preservedCreatedAt
+        existing.dueAt = preservedDueAt
         upsertPending({
           deliveryKey: dKey,
           kind: 'coalescing',
@@ -1870,12 +2028,14 @@ export function createEventRouter(rt, eventLedger, {
           event,
           watchId: watch.id,
           watchVersion: existing.watchVersion,
+          mode: watch.mode,
+          target: watch.target,
           isVirtual: false,
           targetKey: tKey,
           privateBotId: decisionPrivateBotId ?? null,
           coalescedCount: existing.count,
-          dueAt: existing.dueAt,
-          createdAt: existing.createdAt,
+          dueAt: preservedDueAt,
+          createdAt: preservedCreatedAt,
           updatedAt: nowMs,
         }, activeToken)
         await eventLedger.recordDecision({
@@ -2158,6 +2318,9 @@ export function createEventRouter(rt, eventLedger, {
         privateBotId: item.privateBotId ?? undefined,
         nowMs,
       })) {
+        if (!item.isVirtual) {
+          finalizeClaimedOneShotIfMatches(item.watchId, item.deliveryKey, { nowMs, token: activeToken })
+        }
         removePending(item.deliveryKey, activeToken)
         pruned += 1
         continue
@@ -2222,47 +2385,81 @@ export function createEventRouter(rt, eventLedger, {
       recovered += await drainDeferred(nowMs, { token: activeToken })
     }
 
+    // Reconcile any claimed one-shot watch whose terminal decision already landed in
+    // the ledger even if its pending entry was already pruned before crash.
+    for (const w of watches.slice()) {
+      if (!isTokenValid(activeToken)) break
+      if (w.persistent === false && w.status === 'claimed' && w.claimedDeliveryKey) {
+        if (inFlightDeliveries.has(w.claimedDeliveryKey)) continue
+        if (pendingDeliveries.some(p => p.deliveryKey === w.claimedDeliveryKey)) continue
+        const tKey = targetKey(w.target)
+        const privId = isTargetPrivate(w.target) ? w.target.botId : undefined
+        if (eventLedger.hasTerminalDecision?.(w.claimedDeliveryKey, {
+          watchId: w.id,
+          targetKey: tKey,
+          privateBotId: privId,
+          nowMs,
+        })) {
+          completeWatch(w.id, { nowMs, token: activeToken })
+          pruned += 1
+        }
+      }
+    }
+
     return { recovered, pruned }
   }
 
   async function replayDeadLetter(dlqId, { token: explicitToken } = {}) {
     const activeToken = captureToken(explicitToken)
-    const idx = deadLetters.findIndex(item => item.id === dlqId)
-    if (idx === -1) throw invalid('Unknown dead-letter entry')
-    const entry = deadLetters[idx]
+    const entry = deadLetters.find(item => item.id === dlqId)
+    if (!entry) throw invalid('Unknown dead-letter entry')
+    if (inFlightDeadLetterReplays.has(dlqId)) {
+      return { outcome: 'in_flight', skipped: true }
+    }
     const event = eventLedger.readEvent(entry.eventId, {
       privateBotId: entry.privateBotId ?? undefined,
       includeShared: entry.privateBotId == null,
     })
     if (!event) throw invalid('Original event no longer exists in ledger')
-    const liveWatch = watches.find(w => w.id === (entry.watchId || entry.subId))
-    const replayWatch = {
-      id: entry.watchId || entry.subId || 'replay',
-      name: entry.watchName || entry.subName || 'Replay',
-      kind: liveWatch?.kind ?? entry.watchKind ?? 'replay',
-      enabled: true,
-      persistent: true,
-      createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user',
-      target: entry.target,
-      mode: entry.mode === 'drive' ? 'wake' : (entry.mode || 'wake'),
-      config: {
-        fastPath: { maxPerHour: 100, coalesceMs: 0 },
-        mandate: { scope: '', createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user' },
-      },
+    inFlightDeadLetterReplays.add(dlqId)
+    try {
+      const liveWatch = watches.find(w => w.id === (entry.watchId || entry.subId))
+      const replayWatch = {
+        id: entry.watchId || entry.subId || 'replay',
+        name: entry.watchName || entry.subName || 'Replay',
+        kind: liveWatch?.kind ?? entry.watchKind ?? 'replay',
+        enabled: true,
+        persistent: true,
+        createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user',
+        target: entry.target,
+        mode: entry.mode === 'drive' ? 'wake' : (entry.mode || 'wake'),
+        config: {
+          fastPath: { maxPerHour: 100, coalesceMs: 0 },
+          mandate: { scope: '', createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user' },
+        },
+      }
+      hourHits.delete(replayWatch.id)
+      const res = await deliverNow(event, replayWatch, {
+        privateBotId: entry.privateBotId ?? undefined,
+        isVirtual: true,
+        deliveryKey: `replay:${entry.id}:${Date.now()}:${randomBytes(2).toString('hex')}`,
+        skipIdempotencyCheck: true,
+        token: activeToken,
+      })
+      if (!isTokenValid(activeToken)) {
+        return { outcome: 'aborted_lease_lost', skipped: true }
+      }
+      if (res.outcome === 'delivered' || res.outcome === 'context_queued' || res.outcome === 'notified') {
+        const currentIdx = deadLetters.findIndex(item => item.id === entry.id)
+        if (currentIdx !== -1) {
+          deadLetters.splice(currentIdx, 1)
+          saveDlq(activeToken)
+        }
+      }
+      return res
+    } finally {
+      inFlightDeadLetterReplays.delete(dlqId)
     }
-    hourHits.delete(replayWatch.id)
-    const res = await deliverNow(event, replayWatch, {
-      privateBotId: entry.privateBotId ?? undefined,
-      isVirtual: true,
-      deliveryKey: `replay:${entry.id}:${Date.now()}`,
-      skipIdempotencyCheck: true,
-      token: activeToken,
-    })
-    if (res.outcome === 'delivered' || res.outcome === 'context_queued' || res.outcome === 'notified') {
-      deadLetters.splice(idx, 1)
-      saveDlq(activeToken)
-    }
-    return res
   }
 
   function dispose() {
@@ -2270,6 +2467,7 @@ export function createEventRouter(rt, eventLedger, {
     clearRuntimeTimers()
     claimedOneShot.clear()
     inFlightDeliveries.clear()
+    inFlightDeadLetterReplays.clear()
   }
 
   return {
