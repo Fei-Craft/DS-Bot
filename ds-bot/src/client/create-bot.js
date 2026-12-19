@@ -3,14 +3,14 @@ import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { DEFAULT_SHAPES, DEFAULT_COLORS } from './characters.js'
-import { ChevronLeftIcon, CloseIcon } from './icons.js'
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { createPayload, freshBotName, startModel } from './bot-draft.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
-import { ModelMenu, useAgentModels } from './model-menu.js'
+import { ModelMenu, manageModels, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
 import { agentAvatar, modelsFor, routeOf } from './agent-routes.js'
 import { hostText, t } from './i18n.js'
@@ -29,6 +29,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [look, setLook] = useState(() => randomLook())
   const [image, setImage] = useState(null)
   const [library, setLibrary] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const [name, setName] = useState(start?.name ?? '')
   const [mode, setMode] = useState('model')
   const [model, setModel] = useState(() => startModel(roster))
@@ -103,70 +104,119 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         : null
   const worn = local && chosen !== '' && !ownLook ? agentAvatar(routeOf(chosen))?.image : undefined
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look
+  const hasApiModels = modelsFor(roster.models).length > 0
+  const openModels = manageModels(actions)
+  const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels)
+  const presetSummary = pickedPreset === undefined && inheritedPreset.pending
+    ? t('Loading…')
+    : presetState(agentPreset, presets, dsBotDefault).name
+  const selectedAgent = local && chosen !== ''
+    ? (localAgents.agents.find(agent => agent.route === routeOf(chosen))?.name
+      ?? (roster.models ?? []).find(item => routeOf(item.ref) === routeOf(chosen))?.providerName)
+    : undefined
+  const moreSummary = local
+    ? (selectedAgent ? `${t('Local agent')} · ${selectedAgent}` : t('Local agent'))
+    : `${t('Model API')} · ${presetSummary}`
+  const modelMenu = h(ModelMenu, {
+    bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort },
+    roster,
+    actions,
+    wide: true,
+    portalRef,
+    onPick: (ref) => {
+      if (local) {
+        if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) }
+        return
+      }
+      if (ref !== model) { setModel(ref); setEffort(undefined) }
+    },
+    onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)),
+  })
   const card = h('div', { className: 'bt-create-card' },
     h('div', { className: 'bt-create-preview' },
       // The key remounts the mark, so every new pick plays the pop.
       h('span', { key: `${look.shape}:${look.color}:${previewLook.image ? 'photo' : ''}`, className: 'bt-create-pop' },
         h(BotMark, { look: previewLook, bot: { id: 'new-bot' }, size: 88, live: true, gaze: true, pokeable: true })),
-      h('span', { className: 'bt-create-name' }, finalName)),
-    h('div', { className: 'bt-create-looks' },
-      h(CharacterGrid, {
-        look, hasPhoto: Boolean(image),
-        onShape: (shape) => { setImage(null); setOwnLook(true); setLook(current => ({ ...current, shape })) },
-        onColor: (color) => { setImage(null); setOwnLook(true); setLook(current => ({ ...current, color })) },
-      }),
-      h('div', { className: 'bt-actions bt-create-lookbar' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setImage(null); setOwnLook(true); setLook(current => randomLook(current)) } }, t('Shuffle')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => fileRef.current?.click() }, image ? t('Replace photo') : t('Upload photo')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': library, onClick: () => setLibrary(value => !value) }, t('Library')),
-        image ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImage(null) }, t('Remove photo')) : null,
-        h('input', { ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; upload(file) } }))),
-    // The library is a block of its own under the look, not a part of the button row.
-    library ? h(AvatarLibraryPanel, { actions, onPick: entry => { setImage(entry.image); setLibrary(false) } }) : null,
+      h('div', { className: 'bt-create-preview-row' },
+        h('span', { className: 'bt-create-name' }, finalName),
+        h('button', {
+          type: 'button',
+          className: 'bt-soft bt-soft-sm bt-create-shuffle',
+          onClick: () => { setImage(null); setOwnLook(true); setLook(current => randomLook(current)) },
+        }, t('Shuffle')))),
     h('div', { className: 'bt-create-section' },
-      h('div', { className: 'bt-create-row' },
-        h('label', { className: 'bt-field' },
-          h('span', { className: 'bt-field-label' }, t('Name')),
-          h('input', {
-            className: 'bt-input', autoFocus: !inline, value: name, placeholder: fallbackName, maxLength: 40, 'aria-label': t('Name'),
-            onChange: event => setName(event.target.value),
-            onKeyDown: createOnEnter,
-          }),
-          problem ? h('span', { className: 'bt-note bt-danger' }, hostText(problem))
-            : clash ? h('span', { className: 'bt-note bt-danger' }, t('A Bot named {name} already exists', { name: finalName })) : null),
-        h('label', { className: 'bt-field' },
-          h('span', { className: 'bt-field-label' }, t('Label')),
-          h('input', { className: 'bt-input', value: role, placeholder: t('Research, admin…'), maxLength: 24, 'aria-label': t('Label'), onChange: event => setRole(event.target.value), onKeyDown: createOnEnter }))),
+      h('label', { className: 'bt-field' },
+        h('span', { className: 'bt-field-label' }, t('Name')),
+        h('input', {
+          className: 'bt-input', autoFocus: !inline, value: name, placeholder: fallbackName, maxLength: 40, 'aria-label': t('Name'),
+          onChange: event => setName(event.target.value),
+          onKeyDown: createOnEnter,
+        }),
+        problem ? h('span', { className: 'bt-note bt-danger' }, hostText(problem))
+          : clash ? h('span', { className: 'bt-note bt-danger' }, t('A Bot named {name} already exists', { name: finalName })) : null),
       h('label', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Instructions')),
         h('textarea', { className: 'bt-input bt-input-area bt-create-instructions', value: instructions, placeholder: t('What this Bot is responsible for…'), 'aria-label': t('Instructions'), onChange: event => setInstructions(event.target.value) })),
-      h('div', { className: 'bt-field' },
-        h('span', { className: 'bt-field-label' }, t('Working folder')),
-        h(FolderMenu, {
-          value: workDir || undefined,
-          extraDirs,
-          multiple: true,
-          wide: true,
-          portalRef,
-          actions,
-          run: runFolder,
-          onCommit: ({ workDir: nextDir = '', extraDirs: nextExtras = [] }) => { setWorkDir(nextDir); setExtraDirs(nextExtras) },
-        }))),
-    h('div', { className: 'bt-create-section' },
-      h(RunModeSwitch, { mode, setMode }),
-      local ? h('div', { className: 'bt-field' },
-        h('span', { className: 'bt-field-label' }, t('Local agent')),
-        h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
       !local || chosen !== '' ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
-        h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
-        !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
+        showConfigureModel
+          ? h('div', { className: 'bt-create-model-row' },
+              modelMenu,
+              h('button', { type: 'button', className: 'bt-soft bt-create-model-configure', onClick: () => openModels() }, t('Configure a model')))
+          : modelMenu,
+        !chosen ? h('span', { className: 'bt-note' }, hasApiModels
           ? t('Pick a model here, or the Bot asks for one in its chat.')
-          : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
-      !local ? h('div', { className: 'bt-field' },
-        h('span', { className: 'bt-field-label' }, t('Agent preset')),
-        h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-        createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null),
+          : openModels
+            ? t('Or pick a model in chat later.')
+            : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null),
+    h('div', { className: 'bt-create-more' },
+      h('button', {
+        type: 'button',
+        className: 'bt-create-more-toggle',
+        'aria-expanded': moreOpen,
+        onClick: () => setMoreOpen(open => !open),
+      },
+      h('span', { className: 'bt-create-more-lead' },
+        h('span', { className: 'bt-create-more-chevron', 'data-open': moreOpen || undefined, 'aria-hidden': true }, h(ChevronRightIcon)),
+        h('span', { className: 'bt-create-more-title' }, t('More options'))),
+      !moreOpen ? h('span', { className: 'bt-create-more-summary' }, moreSummary) : null),
+      moreOpen ? h('div', { className: 'bt-create-more-body' },
+        h('div', { className: 'bt-create-looks' },
+          h(CharacterGrid, {
+            look, hasPhoto: Boolean(image),
+            onShape: (shape) => { setImage(null); setOwnLook(true); setLook(current => ({ ...current, shape })) },
+            onColor: (color) => { setImage(null); setOwnLook(true); setLook(current => ({ ...current, color })) },
+          }),
+          h('div', { className: 'bt-actions bt-create-lookbar' },
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => fileRef.current?.click() }, image ? t('Replace photo') : t('Upload photo')),
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': library, onClick: () => setLibrary(value => !value) }, t('Library')),
+            image ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImage(null) }, t('Remove photo')) : null,
+            h('input', { ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; upload(file) } }))),
+        // The library is a block of its own under the look, not a part of the button row.
+        library ? h(AvatarLibraryPanel, { actions, onPick: entry => { setImage(entry.image); setLibrary(false) } }) : null,
+        h('label', { className: 'bt-field' },
+          h('span', { className: 'bt-field-label' }, t('Label')),
+          h('input', { className: 'bt-input', value: role, placeholder: t('Research, admin…'), maxLength: 24, 'aria-label': t('Label'), onChange: event => setRole(event.target.value), onKeyDown: createOnEnter })),
+        h('div', { className: 'bt-field' },
+          h('span', { className: 'bt-field-label' }, t('Working folder')),
+          h(FolderMenu, {
+            value: workDir || undefined,
+            extraDirs,
+            multiple: true,
+            wide: true,
+            portalRef,
+            actions,
+            run: runFolder,
+            onCommit: ({ workDir: nextDir = '', extraDirs: nextExtras = [] }) => { setWorkDir(nextDir); setExtraDirs(nextExtras) },
+          })),
+        h(RunModeSwitch, { mode, setMode }),
+        local ? h('div', { className: 'bt-field' },
+          h('span', { className: 'bt-field-label' }, t('Local agent')),
+          h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
+        !local ? h('div', { className: 'bt-field' },
+          h('span', { className: 'bt-field-label' }, t('Agent preset')),
+          h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
+          createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null) : null),
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),

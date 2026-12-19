@@ -17,18 +17,32 @@ const { outputFiles } = await build({
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
-const slots = []
+const slots = new Map()
+let hookPath = 'root'
 let idx = 0
 let concrete = null
 let props = {}
-const expand = (node) => {
+const expand = (node, path = 'root') => {
   if (node === null || node === undefined || node === false || node === true) return node
-  if (Array.isArray(node)) return node.map(expand)
+  if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}[${i}]`))
   if (typeof node !== 'object') return node
-  if (typeof node.type === 'function') return expand(node.type(node.props))
-  return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
+  if (typeof node.type === 'function') {
+    const prevPath = hookPath
+    const prevIdx = idx
+    hookPath = `${path}/${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+    idx = 0
+    const out = expand(node.type(node.props), hookPath)
+    hookPath = prevPath
+    idx = prevIdx
+    return out
+  }
+  return { ...node, props: { ...node.props, children: expand(node.props?.children, path) } }
 }
-const rerender = () => { idx = 0; concrete = expand(module.exports.CreateBot(props)) }
+const rerender = () => {
+  hookPath = 'root/CreateBot'
+  idx = 0
+  concrete = expand(module.exports.CreateBot(props), hookPath)
+}
 // The props of the last ModelMenu and CliList elements the form created, caught at
 // element creation time: expand() inlines function components, so the elements
 // themselves never survive into the tree a test can search. Their callbacks close
@@ -52,14 +66,14 @@ const react = {
   useMemo: make => make(),
   useEffect() {}, useLayoutEffect() {},
   useState: (init) => {
-    const i = idx++
-    if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init
-    return [slots[i], (value) => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; rerender() }]
+    const key = `${hookPath}#${idx++}`
+    if (!slots.has(key)) slots.set(key, typeof init === 'function' ? init() : init)
+    return [slots.get(key), (value) => { slots.set(key, typeof value === 'function' ? value(slots.get(key)) : value); rerender() }]
   },
   useRef: (current) => {
-    const i = idx++
-    if (!(i in slots)) slots[i] = { current }
-    return slots[i]
+    const key = `${hookPath}#${idx++}`
+    if (!slots.has(key)) slots.set(key, { current })
+    return slots.get(key)
   },
 }
 const dom = new JSDOM('<!doctype html><body></body>')
@@ -91,8 +105,18 @@ const collect = (match) => {
   return out
 }
 const button = text => collect(n => n.type === 'button' && flatten(n).join('') === text)[0]
+const moreButton = () => collect(n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-create-more-toggle'))[0]
+const expandMore = () => {
+  const toggle = moreButton()
+  assert.ok(toggle, 'expected More options toggle')
+  if (!toggle.props['aria-expanded']) toggle.props.onClick()
+}
 const render = (roster, extra = {}) => {
-  slots.length = 0
+  slots.clear()
+  modelMenuProps = null
+  presetMenuProps = null
+  folderMenuProps = null
+  cliListProps = null
   props = { roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions: {}, onBack() {}, onCreated() {}, ...extra }
   rerender()
 }
@@ -102,37 +126,77 @@ const MODELS = [
   { ref: 'local-codex-cli/default', provider: 'local-codex-cli', id: 'default', name: 'CLI default', providerName: 'Codex CLI' },
 ]
 
-test('the form opens on Model API and can create at once', () => {
+test('the form opens collapsed on Model API with Name, Instructions, Model, Shuffle, and active defaults summary', () => {
   render({ models: MODELS })
+  assert.equal(button('Create').props.disabled, false)
+  assert.ok(button('Shuffle'))
+  const toggle = moreButton()
+  assert.equal(toggle.props['aria-expanded'], false)
+  assert.match(flatten(toggle).join(' '), /More options/)
+  assert.match(flatten(toggle).join(' '), /Model API/)
+  assert.match(flatten(toggle).join(' '), /Default/)
+  const collapsedFields = collect(n => n.type === 'span' && n.props.className === 'bt-field-label').map(n => flatten(n).join(''))
+  assert.deepEqual(collapsedFields, ['Name', 'Instructions', 'Model'])
+  assert.equal(button('Upload photo'), undefined)
+  assert.equal(button('Library'), undefined)
+  assert.equal(button('Model API'), undefined)
+
+  expandMore()
+  assert.equal(moreButton().props['aria-expanded'], true)
+  assert.ok(button('Upload photo'))
+  assert.ok(button('Library'))
   assert.equal(button('Model API').props['aria-pressed'], true)
   assert.equal(button('Local agent').props['aria-pressed'], false)
-  assert.equal(button('Create').props.disabled, false)
 })
 
 test('the full-column form owns all picker portals but the inline form leaves them to Settings', () => {
   render({ models: MODELS })
   assert.equal(concrete.props['aria-modal'], true)
   assert.ok(concrete.props.ref)
-  assert.equal(folderMenuProps.portalRef, concrete.props.ref)
   assert.equal(modelMenuProps.portalRef, concrete.props.ref)
+  expandMore()
+  assert.equal(folderMenuProps.portalRef, concrete.props.ref)
   assert.equal(presetMenuProps.portalRef, concrete.props.ref)
 
   render({ models: MODELS }, { inline: true })
-  assert.equal(folderMenuProps.portalRef, undefined)
   assert.equal(modelMenuProps.portalRef, undefined)
+  expandMore()
+  assert.equal(folderMenuProps.portalRef, undefined)
   assert.equal(presetMenuProps.portalRef, undefined)
 })
 
-test('Runs on switch sits below Working folder and right above Model / Local agent', () => {
+test('expanding More options reveals Label, Working folder, Engine, and Agent preset / Local agent', () => {
   render({ models: MODELS })
+  expandMore()
   const order = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(order, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Agent preset'])
+  assert.deepEqual(order, ['Name', 'Instructions', 'Model', 'Label', 'Working folder', 'Engine', 'Agent preset'])
 
   button('Local agent').props.onClick()
   const localOrder = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(localOrder, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent'])
+  assert.deepEqual(localOrder, ['Name', 'Instructions', 'Label', 'Working folder', 'Engine', 'Local agent'])
+})
+
+test('empty model catalog renders inline Configure a model button that opens Providers settings', () => {
+  let openedModels = 0
+  render({ models: [] }, { actions: { openModels: () => { openedModels += 1 } } })
+  const configure = button('Configure a model')
+  assert.ok(configure)
+  configure.props.onClick()
+  assert.equal(openedModels, 1)
+  assert.match(flatten(concrete).join(' '), /Or pick a model in chat later\./)
+
+  const settingsOpened = []
+  render({ models: [] }, { actions: { openSettings: page => settingsOpened.push(page) } })
+  const viaSettings = button('Configure a model')
+  assert.ok(viaSettings)
+  viaSettings.props.onClick()
+  assert.deepEqual(settingsOpened, ['models'])
+
+  // When a model is already configured, Configure a model is not shown.
+  render({ models: MODELS }, { actions: { openSettings: page => settingsOpened.push(page) } })
+  assert.equal(button('Configure a model'), undefined)
 })
 
 test('a name another Bot has blocks Create on both sides', () => {
@@ -140,12 +204,14 @@ test('a name another Bot has blocks Create on both sides', () => {
   collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.onChange({ target: { value: 'Ada' } })
   assert.match(flatten(concrete).join(' '), /A Bot named Ada already exists/)
   assert.equal(button('Create').props.disabled, true)
+  expandMore()
   button('Local agent').props.onClick()
   assert.equal(button('Create').props.disabled, true)
 })
 
 test('on Local agent, Create waits for a CLI', () => {
   render({ models: MODELS })
+  expandMore()
   const presetPickers = () => collect(n => String(n.props?.className ?? '').includes('bt-preset-trigger'))
   assert.equal(presetPickers().length, 1)
   button('Local agent').props.onClick()
@@ -164,6 +230,7 @@ test('a thinking level picked for a local agent reaches the creation payload', a
   render({ models: MODELS })
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } }, agentModels: route => reading.push(route) }
   rerender()
+  expandMore()
   button('Local agent').props.onClick()
   // The CLI list is empty in tests (effects never run), so pick through the same
   // onPick the list rows call: the agent ref resets the level and asks for models.
@@ -187,6 +254,7 @@ test('picking the CLI default level on a local agent clears the effort to null',
   rerender()
   // The DS Bot model side keeps its own level and never leaks into the agent pick.
   modelMenuProps.onPickEffort('low')
+  expandMore()
   button('Local agent').props.onClick()
   cliListProps.onPick({ route: 'local-grok-cli' })
   modelMenuProps.onPick('local-grok-cli/grok-4.7')
@@ -227,6 +295,7 @@ test('re-picking the current model keeps the selected thinking level on both mod
   assert.equal(modelMenuProps.bot.effort, undefined)
 
   // Local agent mode: re-picking the same agent card or same model ref preserves effort.
+  expandMore()
   button('Local agent').props.onClick()
   cliListProps.onPick({ route: 'local-grok-cli' })
   modelMenuProps.onPickEffort('high')
@@ -245,15 +314,17 @@ test('inline Settings subpage does not autoFocus Name below the avatar picker', 
   assert.equal(collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.autoFocus, true)
 })
 
-test('the Settings form shows Label, Instructions, and Working folder directly without helper notes and sends them on Create', async () => {
+test('the Settings form exposes Label and Working folder inside More options and sends them with Instructions on Create', async () => {
   const created = []
   render({ models: MODELS }, { inline: true })
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } } }
   rerender()
   const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
   assert.equal(button('What does it do?'), undefined)
-  assert.equal(field('Label').props.maxLength, 24)
   assert.ok(field('Instructions'))
+  assert.equal(field('Label'), undefined)
+  expandMore()
+  assert.equal(field('Label').props.maxLength, 24)
   assert.equal(folderMenuProps.multiple, true)
   assert.equal(folderMenuProps.wide, true)
   const notes = collect(n => n.type === 'span' && n.props.className === 'bt-note').map(n => (n.props.children ?? []).join(''))
@@ -282,8 +353,9 @@ test('the New chat form also lets the user set Label, Instructions, and Working 
   rerender()
   const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
   assert.equal(button('What does it do?'), undefined)
-  assert.equal(field('Label').props.maxLength, 24)
   assert.ok(field('Instructions'))
+  expandMore()
+  assert.equal(field('Label').props.maxLength, 24)
   assert.equal(folderMenuProps.multiple, true)
   field('Label').props.onChange({ target: { value: ' Frontend ' } })
   field('Instructions').props.onChange({ target: { value: 'Own UI polish.' } })
