@@ -326,8 +326,10 @@ export const CONNECTORS_PAGE_CSS = `
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
-.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:60px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0}
+.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
+.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
+.bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
+.bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:12px}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}

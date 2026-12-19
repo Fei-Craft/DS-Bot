@@ -63,16 +63,21 @@ function statusText(connector) {
 function BrowserPanel({ connector, actions, run }) {
   const [pasting, setPasting] = useState(false)
   const [input, setInput] = useState('')
+  const controls = h('span', { className: 'bt-connector-form-actions' },
+    h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(connector.pending.url) }, t('Open again')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel')))
   return h('div', { className: 'bt-connector-form' },
-    h('div', { className: 'bt-connector-form-row' },
-      h('span', { className: 'bt-connector-wait' }, t('Finish signing in in your browser.')),
-      h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(connector.pending.url) }, t('Open again')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel'))),
+    h('span', { className: 'bt-connector-wait' }, t('Finish signing in in your browser.')),
     pasting
-      ? h('div', { className: 'bt-connector-form-row' },
-        h('input', { className: 'bt-input', 'aria-label': t('Paste the address you land on'), placeholder: t('Paste the address you land on'), value: input, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: e => setInput(e.target.value) }),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: input.trim() === '', onClick: () => void run(actions.connectorSignInCode(connector.id, input.trim())) }, t('Finish sign-in')))
-      : h('button', { type: 'button', className: 'bt-connector-link bt-connector-aside', onClick: () => setPasting(true) }, t('Did not come back here?')))
+      ? [
+        h('div', { key: 'paste', className: 'bt-connector-form-row' },
+          h('input', { className: 'bt-input', 'aria-label': t('Paste the address you land on'), placeholder: t('Paste the address you land on'), value: input, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: e => setInput(e.target.value) }),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: input.trim() === '', onClick: () => void run(actions.connectorSignInCode(connector.id, input.trim())) }, t('Finish sign-in'))),
+        h('div', { key: 'actions', className: 'bt-connector-form-row bt-connector-form-end' }, controls),
+      ]
+      : h('div', { className: 'bt-connector-form-row' },
+        h('button', { type: 'button', className: 'bt-connector-link', onClick: () => setPasting(true) }, t('Did not come back here?')),
+        controls))
 }
 
 // The copy has to start before the sign-in page takes the focus, and the host's

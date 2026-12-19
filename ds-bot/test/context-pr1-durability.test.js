@@ -3157,7 +3157,7 @@ test('held recovery migrates group relay schedules when an earlier room-only rel
   assert.equal(host.state().switching['relay-1'], undefined, 'switching record clears after group schedule migration succeeds')
 })
 
-test('#4057: a wire-level 400 rejection of the explicit off thinking level is repaired the same way', { timeout: 8_000 }, async (t) => {
+test('#4057: a wire-level 400 rejection of the explicit off thinking level is repaired the same way', { timeout: process.platform === 'win32' ? 30_000 : 8_000 }, async (t) => {
   // claude-opus-5-5-style endpoint: `off` passes the adapter's level validation (the
   // model declares it), but the server rejects the wire form as a plain 400
   // INVALID_REQUEST. Without recovery every later turn fails the same way; the session

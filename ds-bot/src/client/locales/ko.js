@@ -3257,7 +3257,7 @@ export const KO = {
   "Search fonts…": "글꼴 검색…",
   "No matching fonts": "일치하는 글꼴 없음",
   "Use \"{font}\"": "\"{font}\" 사용",
-  "Built-in engine": "내장 엔진",
+  "Model API": "모델 API",
   "No newline at end of file": "파일 끝에 줄바꿈이 없습니다",
   "Binary": "바이너리",
   "Large": "대용량",

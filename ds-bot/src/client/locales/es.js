@@ -3257,7 +3257,7 @@ export const ES = {
   "Search fonts…": "Buscar fuentes…",
   "No matching fonts": "No hay fuentes coincidentes",
   "Use \"{font}\"": "Usar «{font}»",
-  "Built-in engine": "Motor integrado",
+  "Model API": "API de modelo",
   "No newline at end of file": "Sin salto de línea al final del archivo",
   "Binary": "Binario",
   "Large": "Grande",
