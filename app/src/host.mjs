@@ -4,6 +4,7 @@
 // of Session ids, it boots the first-run check's profile instead and reports which of them it cannot read.
 // Follows DeepSeek Harness apps/desktop-host/src/index.ts (MIT); see NOTICE.
 import './install-socket-tos-guard.mjs'
+import './install-h2-idle-guard.mjs'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
