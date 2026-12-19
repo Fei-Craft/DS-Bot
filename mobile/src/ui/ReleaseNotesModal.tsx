@@ -9,19 +9,13 @@ import {
 } from '../../../ds-bot/src/shared/release-notes.js'
 import { currentAppVersion } from '../team/app-version.ts'
 import { closeMobileReleaseNotes, useMobileReleaseNotes, type MobileReleaseNotesEntry, type MobileReleaseSponsorNote } from '../team/release-notes.ts'
-import { getLang, t } from './i18n.ts'
+import { resolvedLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
 const RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
 
 function activeLocale(): string {
-  const pref = getLang()
-  if (pref === 'zh' || pref === 'en') return pref
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().locale || 'en'
-  } catch {
-    return 'en'
-  }
+  return resolvedLang()
 }
 
 export function ReleaseNotesModal({

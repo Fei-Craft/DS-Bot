@@ -3,16 +3,13 @@
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
 // pre-register every pack synchronously.
 
+import { DATE_LOCALES, LOCALE_CATALOG, NON_ENGLISH_LOCALES, resolveLocale } from '../shared/locales.js'
+
 export const NAMESPACE = 'ds-bot'
 
-export const LANGUAGES = [
-  { id: 'zh-TW', label: '繁體中文', fallback: 'zh' },
-  { id: 'ja', label: '日本語', fallback: 'en' },
-  { id: 'ko', label: '한국어', fallback: 'en' },
-  { id: 'es', label: 'Español', fallback: 'en' },
-  { id: 'fr', label: 'Français', fallback: 'en' },
-  { id: 'de', label: 'Deutsch', fallback: 'en' },
-]
+export const LANGUAGES = LOCALE_CATALOG
+  .filter(entry => entry.id !== 'en' && entry.id !== 'zh')
+  .map(({ id, label, fallback }) => ({ id, label, fallback }))
 
 export const DICTIONARY = {}
 
@@ -20,18 +17,7 @@ const HOST_ERROR_TABLE = {}
 const LOCAL_AGENT_HOST_ERROR_TABLE = {}
 const DSH_LOCALE_PACKS = {}
 
-const SUPPORTED_LOCALES = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
-
-const DATE_LOCALES = {
-  zh: 'zh-CN',
-  'zh-TW': 'zh-TW',
-  ja: 'ja-JP',
-  ko: 'ko-KR',
-  es: 'es-ES',
-  fr: 'fr-FR',
-  de: 'de-DE',
-  en: 'en-US',
-}
+const SUPPORTED_LOCALES = new Set(NON_ENGLISH_LOCALES)
 
 const DEFAULT_LOCALE_RETRIES = 2
 const DEFAULT_LOCALE_RETRY_DELAY_MS = 150
@@ -93,37 +79,40 @@ const LOCALE_LOADERS = {
     return { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS }
   },
   'zh-TW': async (attempt = 0) => {
-    const [{ ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS }, { convertDict, convertHostErrors, toTraditional }] = await Promise.all([
-      importLocaleChunk('zh', () => import('./locales/zh.js'), attempt),
-      importLocaleChunk('zh-tw', () => import('./locales/zh-tw.js'), attempt),
-    ])
+    const {
+      ZH_TW,
+      HOST_ERRORS_TW,
+      LOCAL_AGENT_HOST_ERRORS_TW,
+      convertDict,
+      toTraditional,
+    } = await importLocaleChunk('zh-tw', () => import('./locales/zh-tw.js'), attempt)
     return {
-      dict: convertDict(ZH),
-      hostErrors: convertHostErrors(HOST_ERRORS),
-      localAgentHostErrors: convertHostErrors(LOCAL_AGENT_HOST_ERRORS),
+      dict: ZH_TW,
+      hostErrors: HOST_ERRORS_TW,
+      localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_TW,
       convertDict,
       toTraditional,
     }
   },
   ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
-    return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA }
+    const { DSH_JA, HOST_ERRORS_JA, LOCAL_AGENT_HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
+    return { dict: JA, hostErrors: HOST_ERRORS_JA, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_JA, dsh: DSH_JA }
   },
   ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
-    return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO }
+    const { DSH_KO, HOST_ERRORS_KO, LOCAL_AGENT_HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
+    return { dict: KO, hostErrors: HOST_ERRORS_KO, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_KO, dsh: DSH_KO }
   },
   es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
-    return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES }
+    const { DSH_ES, HOST_ERRORS_ES, LOCAL_AGENT_HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
+    return { dict: ES, hostErrors: HOST_ERRORS_ES, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_ES, dsh: DSH_ES }
   },
   fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
-    return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR }
+    const { DSH_FR, HOST_ERRORS_FR, LOCAL_AGENT_HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
+    return { dict: FR, hostErrors: HOST_ERRORS_FR, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_FR, dsh: DSH_FR }
   },
   de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
-    return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE }
+    const { DSH_DE, HOST_ERRORS_DE, LOCAL_AGENT_HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
+    return { dict: DE, hostErrors: HOST_ERRORS_DE, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_DE, dsh: DSH_DE }
   },
 }
 
@@ -148,11 +137,7 @@ export function setLocaleTestHooks(hooks) {
 }
 
 function resolveLangKey(tag) {
-  const lower = String(tag ?? '').toLowerCase()
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return 'zh-TW'
-  if (lower.startsWith('zh')) return 'zh'
-  const primary = lower.split('-')[0]
-  return SUPPORTED_LOCALES.has(primary) ? primary : 'en'
+  return resolveLocale(tag)
 }
 
 export function isLocaleLoaded(tag) {
@@ -372,13 +357,13 @@ export function hostText(message) {
   return message
 }
 
-// Normalizes only the seam where a localized template appends guidance ("。请" / "。請")
-// right after a captured detail that already ends in "." or "。", leaving punctuation
-// inside verbatim stderr or provider text untouched.
+// Normalizes only the seam where a localized template appends guidance right after
+// a captured detail that already ends in "." or "。", leaving punctuation inside
+// verbatim stderr or provider text untouched.
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
     const captures = args.slice(1, -2)
-    return template.replace(/\$(\d+)(。(?=[请請]))?/g, (_match, idx, seam) => {
+    return template.replace(/\$(\d+)([.。](?=\s|\S))?/g, (_match, idx, seam) => {
       const value = captures[Number(idx) - 1] ?? ''
       if (!seam) return value
       return `${value.replace(/[.。]+$/, '')}${seam}`

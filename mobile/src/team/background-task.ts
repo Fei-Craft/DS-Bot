@@ -2,7 +2,7 @@ import { AppState, Platform } from 'react-native'
 import { openPushEnvelope, parsePushEnvelope } from '../../../link/src/index.ts'
 import { callBot, openLink, type TeamState } from '../connection.ts'
 import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
-import { resolvedLang, setLang, t } from '../ui/i18n.ts'
+import { ensureLang, normalizeMobileLangPref, resolvedLang, setLang, t, type LangPref } from '../ui/i18n.ts'
 import {
   emptyLiveActivitySnapshot,
   reduceLiveActivity,
@@ -36,8 +36,9 @@ export interface BackgroundTaskParams {
 
 async function applyStoredLanguage(): Promise<void> {
   const prefs = await readPrefs().catch(() => ({} as Record<string, string>))
-  const lang = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
+  const lang = normalizeMobileLangPref(prefs.lang) as LangPref
   setLang(lang)
+  await ensureLang(lang).catch(() => {})
 }
 
 async function handlePushWakeup(rawPayload?: string): Promise<void> {

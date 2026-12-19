@@ -81,6 +81,7 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const getLang = () => 'en'
+            export const resolvedLang = () => 'en'
             export const t = (key, vars = {}) => key.replace(/\\{(\\w+)\\}/g, (_, k) => String(vars[k] ?? ''))
           `,
         }

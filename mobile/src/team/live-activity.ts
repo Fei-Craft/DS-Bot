@@ -7,7 +7,7 @@ import { GRADIENTS, INKS, inkName, isHex } from '../../../ds-bot/src/shared/inks
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { pendingItemsOf, type PendingItem } from '../nav/pending.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
-import { getLang, setLang, t } from '../ui/i18n.ts'
+import { getLang, setLang, t, type LocaleId } from '../ui/i18n.ts'
 import { roomTitle, workPhrase, workStage, type WorkDetail, type WorkStage } from '../ui/phrases.ts'
 import { buildOpenChatUrl, type NotifyPrefs } from './notifications.ts'
 
@@ -33,7 +33,7 @@ export interface LiveActivityPayload {
   preview?: boolean
   deepLink?: string
   eventId?: string
-  locale?: 'zh' | 'en'
+  locale?: LocaleId
   staleLabel?: string
   isForeground?: boolean
   forceRefresh?: boolean
@@ -107,7 +107,7 @@ export interface LiveActivitySnapshot {
 export interface ReduceLiveActivityOptions {
   hostId?: string
   prefs: Pick<NotifyPrefs, 'enabled' | 'liveActivity' | 'preview'>
-  locale: 'zh' | 'en'
+  locale: LocaleId
   isForeground: boolean
   activeChat?: ChatTarget | null
   prevSnapshot?: LiveActivitySnapshot | null
@@ -142,7 +142,7 @@ export function emptyLiveActivitySnapshot(): LiveActivitySnapshot {
   return { tracked: [], settle: null }
 }
 
-function withLocale<T>(locale: 'zh' | 'en', fn: () => T): T {
+function withLocale<T>(locale: LocaleId, fn: () => T): T {
   const prev = getLang()
   if (prev === locale) return fn()
   setLang(locale)
@@ -164,7 +164,7 @@ function validEpochMs(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : undefined
 }
 
-function chipFor(kind: LiveActivityKind, locale: 'zh' | 'en'): string {
+function chipFor(kind: LiveActivityKind, locale: LocaleId): string {
   if (locale === 'zh') {
     switch (kind) {
       case 'running': return '工作中'
@@ -182,7 +182,7 @@ function chipFor(kind: LiveActivityKind, locale: 'zh' | 'en'): string {
 }
 
 // Xiaomi HyperOS bigIslandArea displays ultra-short 2-6 character chips.
-function focusChipFor(kind: LiveActivityKind, locale: 'zh' | 'en'): string {
+function focusChipFor(kind: LiveActivityKind, locale: LocaleId): string {
   if (locale === 'zh') {
     switch (kind) {
       case 'running': return '工作'
@@ -199,7 +199,7 @@ function focusChipFor(kind: LiveActivityKind, locale: 'zh' | 'en'): string {
   }
 }
 
-function staleLabelFor(locale: 'zh' | 'en'): string {
+function staleLabelFor(locale: LocaleId): string {
   return locale === 'zh' ? '后台已暂停' : 'Paused in background'
 }
 
@@ -673,7 +673,7 @@ function detectFailureForTracked(
 
 function buildSettlePayload(
   settle: LiveSettleState,
-  opts: { preview: boolean; locale: 'zh' | 'en'; isForeground: boolean },
+  opts: { preview: boolean; locale: LocaleId; isForeground: boolean },
 ): LiveActivityPayload {
   return {
     enabled: true,
@@ -966,7 +966,7 @@ export function reduceLiveActivity(
 }
 
 export function buildLiveActivityPreviewPayload(
-  locale: 'zh' | 'en',
+  locale: LocaleId,
   nowMs = Date.now(),
 ): LiveActivityPayload {
   return withLocale(locale, () => ({

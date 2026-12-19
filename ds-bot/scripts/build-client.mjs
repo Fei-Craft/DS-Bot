@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { generateReleaseNotesModule, RELEASE_NOTES_OUTPUT } from './build-release-notes.mjs'
+import { generateZhTwModule, ZH_TW_OUTPUT } from './build-zh-tw.mjs'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const OUTPUT = join(PLUGIN, 'client.js')
@@ -133,21 +134,24 @@ function writeIfChanged(path, content) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const releaseNotes = bundleReleaseNotes()
+  const zhTw = generateZhTwModule()
   if (process.argv.includes('--check')) {
-    let currentNotes = null, current = null, currentRich = null, currentOffice = null
+    let currentNotes = null, currentZhTw = null, current = null, currentRich = null, currentOffice = null
     try { currentNotes = readFileSync(RELEASE_NOTES_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+    try { currentZhTw = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     const next = await bundleClient()
     const rich = await bundleDeepViewRich()
     const office = await bundleOffice()
     try { current = readFileSync(OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     try { currentRich = readFileSync(DEEP_VIEW_RICH_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     try { currentOffice = readFileSync(OFFICE_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    if (currentNotes !== releaseNotes || current !== next || currentRich !== rich || currentOffice !== office) {
-      console.error('release-notes-generated.js, client.js, assets/deep-view-rich.js or office.js is stale: run `npm run build` in ds-bot and commit the result')
+    if (currentNotes !== releaseNotes || currentZhTw !== zhTw || current !== next || currentRich !== rich || currentOffice !== office) {
+      console.error('release-notes-generated.js, locales/zh-tw.js, client.js, assets/deep-view-rich.js or office.js is stale: run `npm run build` in ds-bot and commit the result')
       process.exit(1)
     }
   } else {
     writeIfChanged(RELEASE_NOTES_OUTPUT, releaseNotes)
+    writeIfChanged(ZH_TW_OUTPUT, zhTw)
     const next = await bundleClient()
     const rich = await bundleDeepViewRich()
     const office = await bundleOffice()
