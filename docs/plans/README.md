@@ -77,6 +77,7 @@
 | [代码模式检查脚本定时任务](2026-12-09-code-mode-schedules.md) | 结合代码模式沙箱的低成本定时检查脚本调度（英文） |
 | [ChatGPT 套餐登录](2026-11-22-chatgpt-sign-in.md) | 桌面端 OAuth 登录 ChatGPT 套餐并经系统安全存储持久化（英文） |
 | [xAI 套餐 OAuth 登录（`xai-plan`）](2026-12-09-xai-subscription.md) | SpaceXSI / xAI 套餐 OAuth 接入、本机回调中继与 `0600` 凭据存储（英文） |
+| [MCP 调用日志](2026-12-18-mcp-call-log.md) | 团队 Bot 的 MCP 工具调用只读元数据日志与 `mcp-calls` 端点：只记形状与大小，不记参数值、返回内容与错误文本 |
 | [密钥的静态加密](2026-11-12-encrypted-secrets.md) | `secrets.json` 可选 scrypt + AES-256-GCM 口令加密与无人值守解锁 |
 | [搜索来源摘要](2026-11-14-search-summaries.md) | `auto` 联网搜索接入同源官方 Search API 与来源 summary 透传 |
 | [DeepSeek 文档识别](2026-11-14-read-document.md) | 独立 DeepSeek API Key 驱动的只读 `read_document` OCR 与凭据隔离 |

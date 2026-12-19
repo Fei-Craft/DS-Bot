@@ -51,7 +51,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'schedule_create', 'schedule_edit', 'schedule_delete', 'schedule_list', 'schedule_view',
   'group_schedule_create', 'schedule_script',
   'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'note_bot',
-  'create_group', 'update_group', 'delete_group', 'group_relay',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_relay',
   'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message',
   'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'prepare_ds_bot_issue',
   'request_secret', 'request_connector', 'retry_connector',
