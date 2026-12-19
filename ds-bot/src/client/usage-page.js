@@ -1202,19 +1202,19 @@ export function UsagePage({ roster, actions, focusId }) {
     h('button', {
       type: 'button',
       className: 'bt-us-card-btn',
-      title: t('Model pricing'),
-      'aria-label': t('Model pricing'),
-      'aria-pressed': editingPricing,
-      onClick: () => setEditingPricing(open => !open),
-    }, h(SlidersIcon)),
-    h('button', {
-      type: 'button',
-      className: 'bt-us-card-btn',
       title: t('Model colors'),
       'aria-label': t('Model colors'),
       'aria-pressed': showColorEditor,
       onClick: () => setEditingColors(open => !open),
-    }, h(PaletteIcon))) : null)
+    }, h(PaletteIcon)),
+    h('button', {
+      type: 'button',
+      className: 'bt-us-card-btn',
+      title: t('Model pricing'),
+      'aria-label': t('Model pricing'),
+      'aria-pressed': editingPricing,
+      onClick: () => setEditingPricing(open => !open),
+    }, h(SlidersIcon))) : null)
   const nothing = h('div', { className: 'bt-us-none' }, t('Nothing in this range.'))
 
   let body

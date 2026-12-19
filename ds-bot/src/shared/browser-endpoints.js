@@ -6,7 +6,7 @@
 export const BROWSER_ALLOWED = new Set([
   // Team state, metadata, diagnostics, and read-only views
   'hello', 'state', 'notices', 'avatar', 'models', 'efforts', 'providers',
-  'usage', 'usage-summary', 'run-stats', 'update-check',
+  'usage', 'usage-session', 'usage-summary', 'run-stats', 'update-check',
   'diagnostics', 'diagnostics-log', 'diagnostics-clear',
   // Chat, group chat, attachments, cards, and safe pending-request cancellations
   'chat', 'room-chat', 'send', 'stage-image', 'stage-file',

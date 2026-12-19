@@ -107035,19 +107035,19 @@ function UsagePage({ roster, actions, focusId }) {
     (0, import_react106.createElement)("button", {
       type: "button",
       className: "bt-us-card-btn",
-      title: t("Model pricing"),
-      "aria-label": t("Model pricing"),
-      "aria-pressed": editingPricing,
-      onClick: () => setEditingPricing((open) => !open)
-    }, (0, import_react106.createElement)(SlidersIcon)),
-    (0, import_react106.createElement)("button", {
-      type: "button",
-      className: "bt-us-card-btn",
       title: t("Model colors"),
       "aria-label": t("Model colors"),
       "aria-pressed": showColorEditor,
       onClick: () => setEditingColors((open) => !open)
-    }, (0, import_react106.createElement)(PaletteIcon))
+    }, (0, import_react106.createElement)(PaletteIcon)),
+    (0, import_react106.createElement)("button", {
+      type: "button",
+      className: "bt-us-card-btn",
+      title: t("Model pricing"),
+      "aria-label": t("Model pricing"),
+      "aria-pressed": editingPricing,
+      onClick: () => setEditingPricing((open) => !open)
+    }, (0, import_react106.createElement)(SlidersIcon))
   ) : null;
   const nothing = (0, import_react106.createElement)("div", { className: "bt-us-none" }, t("Nothing in this range."));
   let body;
