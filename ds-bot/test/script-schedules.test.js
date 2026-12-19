@@ -37,7 +37,7 @@ const TEAM = {
   questions: {},
 }
 
-async function createRealPtcRuntime(t) {
+async function createRealPtcRuntime(t, executionMode = 'per-call') {
   const [
     { PtcRuntime },
     { mountAgentLoopTestDependencies },
@@ -61,7 +61,7 @@ async function createRealPtcRuntime(t) {
   await host.plugin(SubprocessLocal)
   await host.plugin(SandboxLocal)
   await host.plugin(SandboxPolicy, { defaultMode: 'workspace-write' })
-  await host.plugin(NodePtcRuntime, { executionMode: 'per-call', timeoutMs: 30000 })
+  await host.plugin(NodePtcRuntime, { executionMode, timeoutMs: 30000 })
   const runtime = host.get('ptcRuntime')
   assert.ok(runtime instanceof PtcRuntime, 'expected real @deepseek-ai/dsh-ptc-runtime-node instance')
   t.after(async () => { await host.fiber.dispose() })
@@ -194,6 +194,35 @@ test('interpretCheckResult maps empty/false to 0-token noop and strings/objects 
     summary: 'PR #42 updated',
   })
 })
+
+for (const programFormat of ['repl', 'scoped-repl', undefined]) {
+  test(`check scripts preserve results and errors with ${programFormat ?? 'no explicit format'} (#3807)`, async (t) => {
+    // The pinned runtime calls its REPL format "repl". Exercise both labels
+    // with the same real evaluator, and the legacy default with a function body.
+    const runtime = await createRealPtcRuntime(t, programFormat ? 'persistent-in-memory' : 'per-call')
+    const ptcRuntime = {
+      programFormat,
+      resolve: spec => runtime.resolve(spec),
+      run: spec => runtime.run(spec),
+    }
+    const { call, sentMessages } = setupHost(t, { ptcRuntime })
+    const check = async script => {
+      const reply = await call('schedule-test', { target: 'm1', title: 'Check', script })
+      assert.equal(reply.ok, true)
+      return reply.value.result
+    }
+
+    const silent = await check('return null;')
+    assert.equal(silent.outcome, 'noop', silent.error)
+    const wake = await check("return 'ready';")
+    assert.equal(wake.outcome, 'triggered', wake.error)
+    assert.equal(wake.prompt, 'ready')
+    const failure = await check("throw new Error('check failed');")
+    assert.equal(failure.outcome, 'error')
+    assert.match(failure.error, /check failed/)
+    assert.equal(sentMessages.length, 0)
+  })
+}
 
 test('real @deepseek-ai/dsh-ptc-runtime-node: 0-token noop, stateful cursor dedup, and [SCHEDULE REMINDER] wake', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)

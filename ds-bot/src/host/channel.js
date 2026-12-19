@@ -3359,10 +3359,27 @@ export function install(rt) {
         .trim()
         .toLowerCase()
       const rawSessionId = String(request.headers.get('x-session-id') ?? '').trim()
+      const rawIdempotencyKey = String(request.headers.get('x-upload-idempotency-key') ?? '').trim()
+      const idempotencyKey = /^[\w-]{1,128}$/.test(rawIdempotencyKey) ? rawIdempotencyKey : ''
+      const findIdempotentStaged = (map, expectedSessionId) => {
+        if (idempotencyKey === '') return undefined
+        sweepStaged(Date.now())
+        for (const [existingId, entry] of map) {
+          if (entry.ownerId !== 'local' || entry.idempotencyKey !== idempotencyKey) continue
+          if (expectedSessionId !== undefined && (entry.targetSessionId ?? null) !== expectedSessionId) continue
+          return existingId
+        }
+        return undefined
+      }
 
       if (kind === 'image') {
         if (!STAGED_TYPES.has(rawMediaType)) {
           return jsonRes(fail('This is not a photo DS Bot can send', 'bot/invalid'), 200)
+        }
+        const existingId = findIdempotentStaged(staged)
+        if (existingId !== undefined) {
+          void request.body?.cancel?.().catch(() => {})
+          return jsonRes(ok({ id: existingId }), 200)
         }
         const hostImageMax = ctx.get?.('attachments')?.imageLimits?.maxImageBytes
         const maxBytes = Number.isFinite(hostImageMax) && hostImageMax > 0
@@ -3378,12 +3395,24 @@ export function install(rt) {
         if (!read.bytes || read.bytes.length === 0) {
           return jsonRes(fail('This is not a photo DS Bot can send', 'bot/invalid'), 200)
         }
+        const existingAfterRead = findIdempotentStaged(staged)
+        if (existingAfterRead !== undefined) {
+          return jsonRes(ok({ id: existingAfterRead }), 200)
+        }
         const data = read.bytes.toString('base64')
         const now = Date.now()
         const byteLength = data.length
         pruneStaged(staged, byteLength, now)
         const id = randomUUID()
-        staged.set(id, { mediaType: rawMediaType, data, byteLength, ...(name ? { name } : {}), at: now, ownerId: 'local' })
+        staged.set(id, {
+          mediaType: rawMediaType,
+          data,
+          byteLength,
+          ...(name ? { name } : {}),
+          ...(idempotencyKey !== '' ? { idempotencyKey } : {}),
+          at: now,
+          ownerId: 'local',
+        })
         return jsonRes(ok({ id }), 200)
       }
 
@@ -3412,6 +3441,12 @@ export function install(rt) {
           || rt.roomOf?.(resolved) !== undefined
           || rt.botOf?.(resolved) !== undefined
         if (isOwned) targetSessionId = resolved
+      }
+
+      const existingFileId = findIdempotentStaged(stagedFiles, targetSessionId)
+      if (existingFileId !== undefined) {
+        void request.body?.cancel?.().catch(() => {})
+        return jsonRes(ok({ id: existingFileId }), 200)
       }
 
       if (targetSessionId !== null && request.body) {
@@ -3444,10 +3479,21 @@ export function install(rt) {
             data: streamChunks(),
             signal: request.signal ?? AbortSignal.timeout(120_000),
           })
+          const existingAfterStream = findIdempotentStaged(stagedFiles, targetSessionId)
+          if (existingAfterStream !== undefined) return jsonRes(ok({ id: existingAfterStream }), 200)
           const now = Date.now()
           pruneStaged(stagedFiles, 0, now)
           const id = randomUUID()
-          stagedFiles.set(id, { name, receiptId: receipt.receiptId, targetSessionId, byteLength: 0, fileSize: totalBytes, at: now, ownerId: 'local' })
+          stagedFiles.set(id, {
+            name,
+            receiptId: receipt.receiptId,
+            targetSessionId,
+            byteLength: 0,
+            fileSize: totalBytes,
+            ...(idempotencyKey !== '' ? { idempotencyKey } : {}),
+            at: now,
+            ownerId: 'local',
+          })
           return jsonRes(ok({ id }), 200)
         } catch (error) {
           if (tooLarge || error?.code === 'bot/refused') {
@@ -3465,7 +3511,14 @@ export function install(rt) {
       const now = Date.now()
       pruneStaged(stagedFiles, read.bytes.length, now)
       const id = randomUUID()
-      stagedFiles.set(id, { name, bytes: read.bytes, byteLength: read.bytes.length, at: now, ownerId: 'local' })
+      stagedFiles.set(id, {
+        name,
+        bytes: read.bytes,
+        byteLength: read.bytes.length,
+        ...(idempotencyKey !== '' ? { idempotencyKey } : {}),
+        at: now,
+        ownerId: 'local',
+      })
       return jsonRes(ok({ id }), 200)
     } catch (error) {
       if (request.signal?.aborted) return jsonRes(fail('Upload aborted', 'bot/aborted'), 200)
