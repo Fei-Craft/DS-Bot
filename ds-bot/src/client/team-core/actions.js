@@ -448,7 +448,40 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
     },
     setTeamWorkspace: path => after(call('team-workspace', { path })),
-    deleteBot: id => after(call('delete-bot', { id })),
+    deleteBot: async (id) => {
+      const botName = roster.getSnapshot().byId?.[id]?.name ?? t('Bot')
+      const result = await after(call('delete-bot', { id }))
+      ui.set(state => ({
+        ...state,
+        toast: {
+          text: t('{name} moved to Recently deleted', { name: botName }),
+          tone: 'info',
+          action: {
+            label: t('Undo'),
+            run: () => {
+              void after(call('restore-bot', { id })).then(() => {
+                ui.set(cur => ({
+                  ...cur,
+                  toast: {
+                    text: t('{name} restored. Re-attach secrets and group chats if needed.', { name: botName }),
+                    tone: 'info',
+                    token: Date.now(),
+                  },
+                }))
+              }, (error) => {
+                noteClientError('restore-bot', error)
+                ui.set(cur => ({ ...cur, toast: { text: error?.message ?? String(error), token: Date.now() } }))
+              })
+            },
+          },
+          token: Date.now(),
+        },
+      }))
+      return result
+    },
+    restoreBot: id => after(call('restore-bot', { id })),
+    purgeDeletedBot: id => after(call('purge-deleted-bot', { id })),
+    emptyDeletedBots: () => after(call('empty-deleted-bots')),
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),

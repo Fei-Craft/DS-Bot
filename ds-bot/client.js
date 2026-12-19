@@ -2319,6 +2319,25 @@ var init_zh = __esm({
       "Choose a working folder of its own first.": "先选择一个独立的工作文件夹。",
       "A private Bot cannot be a Main Bot.": "隐私 Bot 不能设为主 Bot。",
       "Closed after deletion · {count}": "删除后仍受保护 · {count}",
+      "Recently deleted": "最近删除",
+      "Recently deleted · {count}": "最近删除 · {count}",
+      "No recently deleted Bots.": "暂无最近删除的 Bot。",
+      "Retention period": "保留时长",
+      "Keep {days} days": "保留 {days} 天",
+      "Empty bin": "清空回收站",
+      "Confirm empty?": "确认清空？",
+      "Delete forever": "永久删除",
+      "Confirm delete?": "确认删除？",
+      "Deleted recently": "最近删除",
+      "Deleted just now": "刚刚删除",
+      "Deleted {count}h ago": "{count} 小时前删除",
+      "Deleted {count}d ago": "{count} 天前删除",
+      "1 day left": "剩余 1 天",
+      "{count} days left": "剩余 {count} 天",
+      "Folder stays closed until restored": "恢复前文件夹保持封闭",
+      "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
+      "{name} moved to Recently deleted": "已将 {name} 移至最近删除",
+      "{name} restored. Re-attach secrets and group chats if needed.": "已恢复 {name}。如需使用，请重新关联密钥并加入群聊。",
       "Remove protection": "解除保护",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "再点一次解除。其他 Bot 之后可以读取它的文件夹、记忆和对话。",
       "Nothing kept closed for this Bot": "这个 Bot 没有保留的保护",
@@ -6458,6 +6477,25 @@ var init_ja = __esm({
       "Choose a working folder of its own first.": "先にこの Bot 専用の作業フォルダを選択してください。",
       "A private Bot cannot be a Main Bot.": "プライベート Bot はメイン Bot に設定できません。",
       "Closed after deletion · {count}": "削除後も保護を維持 · {count}",
+      "Recently deleted": "最近削除した項目",
+      "Recently deleted · {count}": "最近削除した項目 · {count}",
+      "No recently deleted Bots.": "最近削除した Bot はありません。",
+      "Retention period": "保存期間",
+      "Keep {days} days": "{days} 日間保存",
+      "Empty bin": "ゴミ箱を空にする",
+      "Confirm empty?": "本当に空にしますか？",
+      "Delete forever": "完全に削除",
+      "Confirm delete?": "本当に削除しますか？",
+      "Deleted recently": "最近削除",
+      "Deleted just now": "たった今削除",
+      "Deleted {count}h ago": "{count}時間前に削除",
+      "Deleted {count}d ago": "{count}日前に削除",
+      "1 day left": "残り 1 日",
+      "{count} days left": "残り {count} 日",
+      "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
+      "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
+      "{name} moved to Recently deleted": "{name} を最近削除した項目に移動しました",
+      "{name} restored. Re-attach secrets and group chats if needed.": "{name} を復元しました。必要に応じてシークレットとグループチャットを再設定してください。",
       "Remove protection": "保護を解除",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "もう一度クリックすると解除します。解除後は他の Bot がそのフォルダ、メモリ、チャットを読み取れるようになります。",
       "Nothing kept closed for this Bot": "この Bot に保持されている保護はありません",
@@ -11152,6 +11190,25 @@ var init_ko = __esm({
       "Choose a working folder of its own first.": "먼저 전용 작업 폴더를 선택하세요.",
       "A private Bot cannot be a Main Bot.": "비공개 Bot은 메인 Bot으로 설정할 수 없습니다.",
       "Closed after deletion · {count}": "삭제 후에도 보호 유지 중 · {count}",
+      "Recently deleted": "최근 삭제됨",
+      "Recently deleted · {count}": "최근 삭제됨 · {count}",
+      "No recently deleted Bots.": "최근 삭제된 Bot이 없습니다.",
+      "Retention period": "보관 기간",
+      "Keep {days} days": "{days}일 보관",
+      "Empty bin": "휴지통 비우기",
+      "Confirm empty?": "비우시겠습니까?",
+      "Delete forever": "영구 삭제",
+      "Confirm delete?": "영구 삭제할까요?",
+      "Deleted recently": "최근 삭제됨",
+      "Deleted just now": "방금 삭제됨",
+      "Deleted {count}h ago": "{count}시간 전 삭제됨",
+      "Deleted {count}d ago": "{count}일 전 삭제됨",
+      "1 day left": "1일 남음",
+      "{count} days left": "{count}일 남음",
+      "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
+      "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
+      "{name} moved to Recently deleted": "{name}을(를) 최근 삭제됨으로 이동했습니다",
+      "{name} restored. Re-attach secrets and group chats if needed.": "{name}을(를) 복원했습니다. 필요 시 시크릿과 그룹 채팅을 다시 연결하세요.",
       "Remove protection": "보호 해제",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "해제하려면 한 번 더 클릭하세요. 이후 다른 Bot이 해당 폴더, 메모리, 대화를 읽을 수 있습니다.",
       "Nothing kept closed for this Bot": "이 Bot에 대해 유지 중인 보호 항목이 없습니다",
@@ -15849,6 +15906,25 @@ var init_es = __esm({
       "Choose a working folder of its own first.": "Elige primero una carpeta de trabajo propia.",
       "A private Bot cannot be a Main Bot.": "Un Bot privado no puede ser Bot principal.",
       "Closed after deletion · {count}": "Protegido tras su eliminación · {count}",
+      "Recently deleted": "Eliminados recientemente",
+      "Recently deleted · {count}": "Eliminados recientemente · {count}",
+      "No recently deleted Bots.": "No hay Bots eliminados recientemente.",
+      "Retention period": "Período de retención",
+      "Keep {days} days": "Conservar {days} días",
+      "Empty bin": "Vaciar papelera",
+      "Confirm empty?": "¿Confirmar vaciado?",
+      "Delete forever": "Eliminar para siempre",
+      "Confirm delete?": "¿Confirmar eliminación?",
+      "Deleted recently": "Eliminado recientemente",
+      "Deleted just now": "Eliminado ahora mismo",
+      "Deleted {count}h ago": "Eliminado hace {count} h",
+      "Deleted {count}d ago": "Eliminado hace {count} d",
+      "1 day left": "Queda 1 día",
+      "{count} days left": "Quedan {count} días",
+      "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
+      "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
+      "{name} moved to Recently deleted": "{name} se movió a Eliminados recientemente",
+      "{name} restored. Re-attach secrets and group chats if needed.": "{name} restaurado. Vuelve a vincular secretos y chats grupales si es necesario.",
       "Remove protection": "Quitar protección",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Haz clic de nuevo para quitarla. Otros Bots podrán entonces leer su carpeta, memoria y chats.",
       "Nothing kept closed for this Bot": "No se mantiene nada protegido para este Bot",
@@ -20504,6 +20580,25 @@ var init_fr = __esm({
       "Choose a working folder of its own first.": "Choisissez-lui d’abord un dossier de travail dédié.",
       "A private Bot cannot be a Main Bot.": "Un Bot privé ne peut pas être Bot principal.",
       "Closed after deletion · {count}": "Protégé après suppression · {count}",
+      "Recently deleted": "Supprimés récemment",
+      "Recently deleted · {count}": "Supprimés récemment · {count}",
+      "No recently deleted Bots.": "Aucun Bot supprimé récemment.",
+      "Retention period": "Durée de conservation",
+      "Keep {days} days": "Conserver {days} jours",
+      "Empty bin": "Vider la corbeille",
+      "Confirm empty?": "Confirmer le vidage ?",
+      "Delete forever": "Supprimer définitivement",
+      "Confirm delete?": "Confirmer la suppression ?",
+      "Deleted recently": "Supprimé récemment",
+      "Deleted just now": "Supprimé à l’instant",
+      "Deleted {count}h ago": "Supprimé il y a {count} h",
+      "Deleted {count}d ago": "Supprimé il y a {count} j",
+      "1 day left": "1 jour restant",
+      "{count} days left": "{count} jours restants",
+      "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
+      "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
+      "{name} moved to Recently deleted": "{name} déplacé dans Supprimés récemment",
+      "{name} restored. Re-attach secrets and group chats if needed.": "{name} restauré. Rattachez les secrets et discussions de groupe si nécessaire.",
       "Remove protection": "Lever la protection",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Cliquez à nouveau pour lever la protection. Les autres Bots pourront alors lire son dossier, sa mémoire et ses discussions.",
       "Nothing kept closed for this Bot": "Aucune protection conservée pour ce Bot",
@@ -25198,6 +25293,25 @@ var init_de = __esm({
       "Choose a working folder of its own first.": "Wähle zuerst einen eigenen Arbeitsordner für ihn aus.",
       "A private Bot cannot be a Main Bot.": "Ein privater Bot kann kein Haupt-Bot sein.",
       "Closed after deletion · {count}": "Nach dem Löschen weiterhin geschützt · {count}",
+      "Recently deleted": "Zuletzt gelöscht",
+      "Recently deleted · {count}": "Zuletzt gelöscht · {count}",
+      "No recently deleted Bots.": "Keine zuletzt gelöschten Bots.",
+      "Retention period": "Aufbewahrungsdauer",
+      "Keep {days} days": "{days} Tage behalten",
+      "Empty bin": "Papierkorb leeren",
+      "Confirm empty?": "Wirklich leeren?",
+      "Delete forever": "Endgültig löschen",
+      "Confirm delete?": "Endgültig löschen?",
+      "Deleted recently": "Kürzlich gelöscht",
+      "Deleted just now": "Gerade gelöscht",
+      "Deleted {count}h ago": "Vor {count} Std. gelöscht",
+      "Deleted {count}d ago": "Vor {count} Tagen gelöscht",
+      "1 day left": "Noch 1 Tag",
+      "{count} days left": "Noch {count} Tage",
+      "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
+      "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
+      "{name} moved to Recently deleted": "{name} in „Zuletzt gelöscht“ verschoben",
+      "{name} restored. Re-attach secrets and group chats if needed.": "{name} wiederhergestellt. Secrets und Gruppenchats bei Bedarf neu verknüpfen.",
       "Remove protection": "Schutz aufheben",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Zum Aufheben erneut klicken. Andere Bots können danach seinen Ordner, sein Gedächtnis und seine Chats lesen.",
       "Nothing kept closed for this Bot": "Kein verbleibender Schutz für diesen Bot",
@@ -40763,7 +40877,40 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       }
     },
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
-    deleteBot: (id) => after(call2("delete-bot", { id })),
+    deleteBot: async (id) => {
+      const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
+      const result = await after(call2("delete-bot", { id }));
+      ui.set((state) => ({
+        ...state,
+        toast: {
+          text: t("{name} moved to Recently deleted", { name: botName }),
+          tone: "info",
+          action: {
+            label: t("Undo"),
+            run: () => {
+              void after(call2("restore-bot", { id })).then(() => {
+                ui.set((cur) => ({
+                  ...cur,
+                  toast: {
+                    text: t("{name} restored. Re-attach secrets and group chats if needed.", { name: botName }),
+                    tone: "info",
+                    token: Date.now()
+                  }
+                }));
+              }, (error) => {
+                noteClientError("restore-bot", error);
+                ui.set((cur) => ({ ...cur, toast: { text: error?.message ?? String(error), token: Date.now() } }));
+              });
+            }
+          },
+          token: Date.now()
+        }
+      }));
+      return result;
+    },
+    restoreBot: (id) => after(call2("restore-bot", { id })),
+    purgeDeletedBot: (id) => after(call2("purge-deleted-bot", { id })),
+    emptyDeletedBots: () => after(call2("empty-deleted-bots")),
     releasePrivate: (id) => after(call2("private-release", { id })),
     duplicateBot: (id) => after(call2("duplicate-bot", { id })),
     setPrefs: (prefs) => after(call2("set-prefs", prefs)),
@@ -45394,7 +45541,17 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-detail-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-plg-confirm{display:inline-flex;align-items:center;gap:6px}
 .bt-danger-btn{color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-danger-btn:hover{background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
+.bt-danger-btn:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
+.bt-la-sec-actions.bt-trash-head-actions{flex-wrap:nowrap;gap:8px;flex:none}
+.bt-la-sec-actions.bt-trash-head-actions .bt-sel{min-width:0;height:28px;font-size:12px;padding:0 8px 0 10px;flex:none}
+.bt-trash-row{align-items:center}
+.bt-trash-title{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-trash-meta{font-variant-numeric:tabular-nums}
+.bt-trash-actions{display:inline-flex;align-items:center;gap:8px;flex:none}
+.bt-trash-restore{background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-trash-restore:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 88%,var(--bt-ink))}
+.bt-trash-purge{background:transparent}
+.bt-trash-purge:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-plg-form>.bt-set-row>.bt-set-control{flex:0 1 72%;min-width:0;justify-content:flex-end}
 .bt-plg-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
 .bt-plg-field{width:min(360px,100%)}
@@ -106669,6 +106826,145 @@ function MainBotsSection({ roster, actions, run: run2 }) {
     ) : null
   );
 }
+var RECYCLE_BIN_DAY_MS = 24 * 60 * 60 * 1e3;
+var RECYCLE_BIN_RETENTION_CHOICES = [30, 14, 7];
+function deletedAgoText(deletedAt, now3) {
+  if (!Number.isFinite(deletedAt)) return t("Deleted recently");
+  const elapsedMs = Math.max(0, now3 - deletedAt);
+  const hours = Math.floor(elapsedMs / (60 * 60 * 1e3));
+  if (hours < 1) return t("Deleted just now");
+  if (hours < 24) return t("Deleted {count}h ago", { count: hours });
+  const days = Math.floor(hours / 24);
+  return t("Deleted {count}d ago", { count: days });
+}
+function daysLeftText(deletedAt, retentionDays, now3) {
+  if (!Number.isFinite(deletedAt)) return t("{count} days left", { count: retentionDays });
+  const remainingMs = Math.max(0, deletedAt + retentionDays * RECYCLE_BIN_DAY_MS - now3);
+  const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS);
+  if (days <= 1) return t("1 day left");
+  return t("{count} days left", { count: days });
+}
+function RecentlyDeletedSection({ roster, actions, run: run2 }) {
+  const readOnly = Boolean(roster?.readOnly);
+  const deleted = roster.deletedBots ?? [];
+  const rawDays = roster.prefs?.deletedBotRetentionDays;
+  const retentionDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 30;
+  const [confirmPurge, setConfirmPurge] = (0, import_react106.useState)(null);
+  const [confirmEmpty, setConfirmEmpty] = (0, import_react106.useState)(false);
+  const [busy, setBusy] = (0, import_react106.useState)(null);
+  (0, import_react106.useEffect)(() => {
+    if (confirmPurge === null) return void 0;
+    const timer3 = setTimeout(() => setConfirmPurge(null), 4e3);
+    return () => clearTimeout(timer3);
+  }, [confirmPurge]);
+  (0, import_react106.useEffect)(() => {
+    if (!confirmEmpty) return void 0;
+    const timer3 = setTimeout(() => setConfirmEmpty(false), 4e3);
+    return () => clearTimeout(timer3);
+  }, [confirmEmpty]);
+  const retentionOptions = (0, import_react106.useMemo)(() => {
+    const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays) ? RECYCLE_BIN_RETENTION_CHOICES : [retentionDays, ...RECYCLE_BIN_RETENTION_CHOICES];
+    return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
+  }, [retentionDays]);
+  const now3 = Date.now();
+  const handleRestore = (entry) => {
+    if (readOnly || busy !== null) return;
+    setConfirmPurge(null);
+    setConfirmEmpty(false);
+    setBusy(`restore:${entry.id}`);
+    void Promise.resolve(run2(actions.restoreBot(entry.id).then(() => {
+      actions.notice?.(t("{name} restored. Re-attach secrets and group chats if needed.", { name: entry.name }), { tone: "info" });
+    }))).finally(() => setBusy(null));
+  };
+  const handlePurge = (entry) => {
+    if (readOnly || busy !== null) return;
+    if (confirmPurge !== entry.id) {
+      setConfirmPurge(entry.id);
+      setConfirmEmpty(false);
+      return;
+    }
+    setConfirmPurge(null);
+    setBusy(`purge:${entry.id}`);
+    void Promise.resolve(run2(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null));
+  };
+  const handleEmpty = () => {
+    if (readOnly || busy !== null || deleted.length === 0) return;
+    if (!confirmEmpty) {
+      setConfirmEmpty(true);
+      setConfirmPurge(null);
+      return;
+    }
+    setConfirmEmpty(false);
+    setBusy("empty");
+    void Promise.resolve(run2(actions.emptyDeletedBots())).finally(() => setBusy(null));
+  };
+  const headerActions = (0, import_react106.createElement)(
+    "div",
+    { className: "bt-la-sec-actions bt-trash-head-actions" },
+    (0, import_react106.createElement)(SelectMenu, {
+      "aria-label": t("Retention period"),
+      value: String(retentionDays),
+      disabled: readOnly || busy !== null,
+      options: retentionOptions,
+      onChange: (value) => {
+        const nextDays = Number(value);
+        if (!readOnly && Number.isInteger(nextDays) && nextDays !== retentionDays) {
+          void run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }));
+        }
+      }
+    }),
+    (0, import_react106.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm bt-danger-btn",
+      disabled: readOnly || deleted.length === 0 || busy !== null,
+      onClick: handleEmpty
+    }, confirmEmpty ? t("Confirm empty?") : t("Empty bin"))
+  );
+  const title = deleted.length > 0 ? t("Recently deleted · {count}", { count: deleted.length }) : t("Recently deleted");
+  return (0, import_react106.createElement)(
+    SettingSection,
+    { title, action: headerActions, settingId: "recently-deleted-bots" },
+    deleted.length === 0 ? (0, import_react106.createElement)("div", { className: "bt-set-row" }, (0, import_react106.createElement)("span", { className: "bt-set-hint" }, t("No recently deleted Bots."))) : deleted.map((entry) => {
+      const isPrivate = entry.private === true;
+      const detail = [
+        deletedAgoText(entry.deletedAt, now3),
+        daysLeftText(entry.deletedAt, retentionDays, now3),
+        isPrivate ? t("Folder stays closed until restored") : t("Instructions, memory, and chats saved")
+      ].join(" · ");
+      return (0, import_react106.createElement)(
+        "div",
+        { key: entry.id, className: "bt-set-row bt-trash-row" },
+        (0, import_react106.createElement)(
+          "div",
+          { className: "bt-set-copy" },
+          (0, import_react106.createElement)(
+            "div",
+            { className: "bt-trash-title" },
+            (0, import_react106.createElement)("span", { className: "bt-row-title" }, entry.name),
+            isPrivate ? (0, import_react106.createElement)("span", { className: "bt-tag" }, t("Private")) : null
+          ),
+          (0, import_react106.createElement)("span", { className: "bt-set-hint bt-trash-meta" }, detail)
+        ),
+        (0, import_react106.createElement)(
+          "div",
+          { className: "bt-set-control bt-trash-actions" },
+          (0, import_react106.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm bt-trash-restore",
+            disabled: readOnly || busy !== null,
+            onClick: () => handleRestore(entry)
+          }, t("Restore")),
+          (0, import_react106.createElement)("button", {
+            type: "button",
+            className: `bt-soft bt-soft-sm bt-trash-purge${confirmPurge === entry.id ? " bt-danger-btn" : " bt-danger"}`,
+            disabled: readOnly || busy !== null,
+            onClick: () => handlePurge(entry)
+          }, confirmPurge === entry.id ? t("Confirm delete?") : t("Delete forever"))
+        )
+      );
+    })
+  );
+}
 function BotsPage({ roster, actions, run: run2 }) {
   const readOnly = Boolean(roster?.readOnly);
   const newBotBtn = (0, import_react106.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-bot", disabled: readOnly, onClick: () => actions.openSettings("bots", "new") }, (0, import_react106.createElement)(PlusIcon), t("New Bot"));
@@ -106696,6 +106992,7 @@ function BotsPage({ roster, actions, run: run2 }) {
         (0, import_react106.createElement)("span", { className: "bt-chevron" }, (0, import_react106.createElement)(ChevronRightIcon))
       ))
     ),
+    (0, import_react106.createElement)(RecentlyDeletedSection, { key: "deleted", roster, actions, run: run2 }),
     (0, import_react106.createElement)(KeptPrivateSection, { key: "kept", roster, actions, run: run2, Section: SettingSection, Row: SettingRow })
   ];
 }

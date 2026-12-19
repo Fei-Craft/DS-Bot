@@ -966,7 +966,17 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-detail-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-plg-confirm{display:inline-flex;align-items:center;gap:6px}
 .bt-danger-btn{color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-danger-btn:hover{background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
+.bt-danger-btn:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
+.bt-la-sec-actions.bt-trash-head-actions{flex-wrap:nowrap;gap:8px;flex:none}
+.bt-la-sec-actions.bt-trash-head-actions .bt-sel{min-width:0;height:28px;font-size:12px;padding:0 8px 0 10px;flex:none}
+.bt-trash-row{align-items:center}
+.bt-trash-title{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-trash-meta{font-variant-numeric:tabular-nums}
+.bt-trash-actions{display:inline-flex;align-items:center;gap:8px;flex:none}
+.bt-trash-restore{background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-trash-restore:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 88%,var(--bt-ink))}
+.bt-trash-purge{background:transparent}
+.bt-trash-purge:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-plg-form>.bt-set-row>.bt-set-control{flex:0 1 72%;min-width:0;justify-content:flex-end}
 .bt-plg-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
 .bt-plg-field{width:min(360px,100%)}
