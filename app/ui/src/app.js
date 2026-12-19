@@ -108,7 +108,7 @@ const CLASSIC_BROWSER_OWNER = 'classic'
 // and light or dark here; in DSH those are DSH's settings (docs/plans/2026-11-21-appearance.md).
 // Reuses one persistent `<style>` element and diffs every body attribute/custom property
 // so roster ticks and chat switches with unchanged theme settings cause 0 style recalcs.
-function useTheme(prefs, chat, actions, registryVersion) {
+export function useTheme(prefs, chat, actions, registryVersion) {
   const [loaded, setLoaded] = useState(0)
   const [safe, setSafe] = useState(safeAppearance)
   const pictureOwnerRef = useRef(null)
@@ -192,6 +192,9 @@ function useTheme(prefs, chat, actions, registryVersion) {
     return () => setPinnedPicture(owner, undefined)
   }, [pinnedPicture])
   const mode = readAppearance(prefs?.appearance).mode
+  // Keep the dependency on the resolved scalar: an appearance object would
+  // re-run the effect for every unrelated appearance change and clear a plugin
+  // theme override with a same-mode setMode call.
   useEffect(() => paintMode(mode), [mode])
 }
 
