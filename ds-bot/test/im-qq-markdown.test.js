@@ -21,6 +21,20 @@ test('an image QQ cannot fetch becomes a caption, a public URL stays', () => {
   assert.equal(toQqMarkdown(hosted), hosted)
 })
 
+test('a hosted image survives whatever case its scheme is written in', () => {
+  for (const source of [
+    '![图](HTTPS://cdn.example.com/a.png)',
+    '![图](Http://cdn.example.com/a.png)',
+    '![图](QQBOT-MEDIA://abc/def)',
+  ]) assert.equal(toQqMarkdown(source), source)
+  const lower = '![图](https://cdn.example.com/a.png)'
+  assert.equal(toQqMarkdown(lower), lower)
+})
+
+test('a local image after a space still becomes a caption', () => {
+  assert.equal(toQqMarkdown('看图 ![架构图]( /tmp/a.png) 结束'), '看图 ［图片：架构图］ 结束')
+})
+
 test('HTML line breaks become newlines and other tags are dropped', () => {
   assert.equal(toQqMarkdown('第一行<br>第二行'), '第一行\n第二行')
   assert.equal(toQqMarkdown('<b>加粗</b>文本'), '加粗文本')
