@@ -1181,6 +1181,8 @@ export const JA = {
   "Settings pages": "設定ページ",
   "Advanced settings": "詳細設定",
   "Back to models": "モデルに戻る",
+  "Back to Connectors": "コネクターに戻る",
+  "Not connected": "未接続",
   "Open Plugins": "プラグインを開く",
   "Open settings": "設定を開く",
   "Open settings file": "設定ファイルを開く",

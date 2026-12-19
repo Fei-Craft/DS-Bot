@@ -747,6 +747,15 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const section = resolvedPage === 'dsh' ? extra.find(row => row.id === sectionId) : undefined
   // One model provider's page, or the page that adds one, one level into Models.
   const providerRoute = resolvedPage === 'models' && hasProviders && typeof id === 'string' && (id === 'add' || id === 'custom' || /^(?:provider|new):./.test(id)) ? id : null
+  // One connector's detail page, the connected list, or the custom MCP server form, one level into Connectors.
+  const rawConnectorRoute = resolvedPage === 'connectors' && typeof id === 'string' && (id === 'connected' || id === 'custom' || /^app:./.test(id)) ? id : null
+  const connectorAppId = rawConnectorRoute?.startsWith('app:') ? rawConnectorRoute.slice(4) : null
+  const connectorEntry = connectorAppId && connectorAppId !== 'mail'
+    ? (roster?.connectors?.connectors ?? []).find(entry => entry.id === connectorAppId)
+    : null
+  const connectorRoute = rawConnectorRoute && (!connectorAppId || connectorAppId === 'mail' || connectorEntry)
+    ? rawConnectorRoute
+    : null
   // DSH's Plugins page (engine bundles, custom profile plugins, experimental toggles), one level into Plugins.
   const enginePlugins = (legacyEnginePlugins || (resolvedPage === 'plugins' && rawSectionId === 'dsh' && !legacyDiag)) && hasSection(dsh, 'plugins')
   const validPage = groups.some(group => group.pages.some(([key]) => key === resolvedPage))
@@ -757,11 +766,18 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
   const activeGroup = section ? null : groups.find(group => group.pages.some(([key]) => key === shown)) ?? groups[0]
   const usageFocus = shown === 'usage' && id ? id : null
-  const depth = bot || creatingBot || room || enginePlugins || providerRoute ? 1 : 0
+  const depth = bot || creatingBot || room || enginePlugins || providerRoute || connectorRoute ? 1 : 0
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const connectorLabel = connectorRoute === 'connected'
+    ? t('Connected')
+    : connectorRoute === 'custom'
+      ? t('Other MCP server')
+      : connectorAppId === 'mail'
+        ? t('Mailbox')
+        : connectorEntry?.name ?? null
+  const label = section ? section.label : creatingBot ? t('New Bot') : connectorLabel ?? (enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label))
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
-  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
+  const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : connectorRoute ? t('Back to Connectors') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => {
     pendingSettingRef.current = null
     clearSearchHighlight()
@@ -821,7 +837,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   // its own entrance and its data across its own levels, so they share one page.
   const pageKey = parts
     ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
   // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
   const anchored = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
@@ -1401,9 +1417,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         section ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, openModels: () => actions.openSettings('models') }, { only: section.id })) : null,
         creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
+        connectorRoute ? h(ConnectorsPage, { key: connectorRoute, route: connectorRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
-        !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
+        !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !connectorRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
   return h(Dialog, {
@@ -1437,7 +1454,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       h('div', { className: 'bt-settings-main' },
         h('div', { className: 'bt-settings-head', 'data-parts': domainPages ? '' : undefined },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
-          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
+          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
             dsh ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {

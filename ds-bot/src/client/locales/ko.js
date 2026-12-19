@@ -1176,6 +1176,8 @@ export const KO = {
   'Settings pages': '설정 페이지',
   'Advanced settings': '고급 설정',
   'Back to models': '모델로 돌아가기',
+  'Back to Connectors': '커넥터로 돌아가기',
+  'Not connected': '연결되지 않음',
   'Open Plugins': '플러그인 열기',
   'Open settings': '설정 열기',
   'Open settings file': '설정 파일 열기',

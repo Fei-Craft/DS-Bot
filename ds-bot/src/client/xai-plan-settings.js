@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CheckIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { openPage, reserveWindow } from './open-window.js'
+import { writeClipboardText } from './connectors.js'
 
 const STATE_TEXT = {
   'signed-out': 'Sign in to use your SpaceXSI plan',
@@ -111,6 +112,9 @@ export function XaiPlanSettings({ actions, apply, provider }) {
             : next?.pending?.kind === 'browser'
               ? next.pending.url
               : ''
+          if (next?.pending?.kind === 'device' && next.pending.userCode) {
+            await writeClipboardText(next.pending.userCode).catch(() => false)
+          }
           if (target) win.go(target)
           else win.close()
         }
@@ -178,6 +182,8 @@ export function XaiPlanControls({ status, pending = null, error = '', notice = '
   const working = pending !== null
   const isBrowserSigningIn = state === 'signing-in' && flow?.kind === 'browser'
 
+  const autoCopiedRef = useRef('')
+
   useEffect(() => {
     if (!isBrowserSigningIn) {
       setPasting(false)
@@ -185,9 +191,16 @@ export function XaiPlanControls({ status, pending = null, error = '', notice = '
     }
   }, [isBrowserSigningIn])
 
+  useEffect(() => {
+    const code = state === 'signing-in' && flow?.kind === 'device' ? flow.userCode : ''
+    if (!code || autoCopiedRef.current === code) return
+    autoCopiedRef.current = code
+    void writeClipboardText(code).then((ok) => { if (ok) setCopiedCode(code) })
+  }, [state, flow?.kind, flow?.userCode])
+
   const copyUserCode = (code) => {
     if (!code) return
-    void navigator?.clipboard?.writeText?.(code).then(() => setCopiedCode(code), () => {})
+    void writeClipboardText(code).then((ok) => { if (ok) setCopiedCode(code) })
   }
 
   const button = (label, kind, body, disabled = working, extraClass = '') => h('button', {

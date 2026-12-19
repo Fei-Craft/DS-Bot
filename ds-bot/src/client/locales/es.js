@@ -1176,6 +1176,8 @@ export const ES = {
   'Settings pages': 'Páginas de ajustes',
   'Advanced settings': 'Ajustes avanzados',
   'Back to models': 'Volver a modelos',
+  'Back to Connectors': 'Volver a conectores',
+  'Not connected': 'No conectado',
   'Open Plugins': 'Abrir Plugins',
   'Open settings': 'Abrir ajustes',
   'Open settings file': 'Abrir archivo de ajustes',

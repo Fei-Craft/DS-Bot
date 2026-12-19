@@ -2446,3 +2446,56 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
     }
   })
 })
+
+test('SettingsDialog opens connector detail as a clean depth-1 subpage without sibling Connect sections', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, dep => (
+      dep === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : dep === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const nav = []
+    const roster = {
+      ...baseRoster,
+      connectors: {
+        connectors: [{
+          id: 'github', name: 'GitHub', category: 'dev',
+          about: 'Repositories, issues, and pull requests',
+          state: 'ready', account: 'Fei2411', readOnly: false, tools: 4, offFor: [],
+        }],
+        mail: { accounts: [] },
+      },
+      im: { connections: [], platforms: ['telegram', 'wechat'] },
+    }
+    const actions = {
+      openSettings: (page, id) => nav.push([page, id ?? null]),
+      closeSettings: () => {},
+      connectorSet: () => Promise.resolve(),
+      connectorDisconnect: () => Promise.resolve(),
+    }
+    try {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+        page: 'connectors', id: 'app:github', roster, actions, useUpdate: sel => sel({}),
+      }))
+      const h2 = findAll(tree, n => n.type === 'h2')[0]
+      assert.equal(textOf(h2), 'GitHub')
+      const backBtn = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back to Connectors')[0]
+      assert.ok(backBtn, 'Back to Connectors button rendered in Settings header')
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-settings-anchors').length, 0, 'anchor bar hidden in connector detail')
+      assert.equal(findAll(tree, n => n.props?.['data-part'] === 'im').length, 0, 'IM section must not bleed below connector detail')
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-conn-hero').length, 1, 'connector detail hero rendered')
+      backBtn.props.onClick()
+      assert.deepEqual(nav.at(-1), ['connectors', null])
+
+      // Removing a custom connector while viewing its route falls back cleanly to the Connect domain.
+      const missingTree = harness.render(harness.React.createElement(SettingsDialog, {
+        page: 'connectors', id: 'app:removed-custom', roster, actions, useUpdate: sel => sel({}),
+      }))
+      assert.equal(findAll(missingTree, n => n.props?.['data-part'] === 'connectors').length, 1)
+    } finally {
+      harness.unmount()
+    }
+  })
+})
