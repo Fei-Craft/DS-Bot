@@ -130,6 +130,8 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 
 由于使用 CLI 自己的工具，DS Bot 里的共享能力和连接器不会传给它，切换运行方式会新开一段对话；只有完全拒绝 MCP 服务的 CLI 才拿不到团队工具。注意 Cursor CLI 会把最后一次选中的模型存为全局默认（`~/.cursor`），不想改终端默认时保持「CLI 默认」即可。
 
+实验性的 WorkBuddy 和 WorkBuddy AI 路由使用单独安装的腾讯 Agent Harness。运行 `npm install --prefix "<目录>" @tencent-ai/agent-harness@0.2.0-beta.16` 安装已测试的版本，并在启动 DS Bot 前将 `DSH_WORKBUDDY_HARNESS` 设为该目录。Harness 需要 Node 22.15–24.x；若宿主版本不符合要求，可将 `DSH_WORKBUDDY_NODE` 设为支持的 Node 可执行文件绝对路径。DS Bot 会从 Windows 的标准桌面安装中读取产品设置，也可通过 `DSH_WORKBUDDY_CN_OVERLAY` 或 `DSH_WORKBUDDY_AI_OVERLAY` 指定 DS Bot overlay 文件的绝对路径。检测仅检查安装配置；DS Bot 目前不共享桌面端的登录态，也不提供 WorkBuddy 交互登录流程。
+
 ### 浏览器
 
 每个 Bot 有独立的浏览器和登录态，桌面应用支持从文件或本机浏览器（Chrome/Edge、Safari、Brave、Arc、Firefox、Zen 等）导入 Cookie 及受支持的 `localStorage`。**Bot Browser** 已内置并默认启用；可在 **设置 → 插件** 关闭其开关（回退为只读侧边栏 `read_browser` / `open_browser`）或接入其他浏览器插件，并在 **设置 → 工具 → 浏览器** 管理按站点操作授权。发帖、上传、下载、删除默认需要你批准；登录、验证码和付款会交还由你操作。

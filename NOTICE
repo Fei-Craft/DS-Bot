@@ -309,6 +309,10 @@ GitHub Copilot (GitHub), Kimi (Moonshot AI), MiniMax (MiniMax), Mistral AI (Mist
 OpenAI (OpenAI). DS Bot is not affiliated with or endorsed by these owners.
 Vector marks from Simple Icons (https://simpleicons.org), CC0-1.0.
 Devin, OpenAI and Antigravity marks from the vendors' application icons.
+WorkBuddy and WorkBuddy AI (Tencent) are named as agent products a Bot can run
+on, reached through the official @tencent-ai/agent-harness npm package. Their
+routes show a two-letter badge instead of a logo. DS Bot is not affiliated with
+or endorsed by Tencent.
 
 Provider and model logos (ds-bot/src/client/provider-logo-data.js)
 The marks identify third-party model providers and model families in Settings -> Providers
