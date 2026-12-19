@@ -1512,6 +1512,7 @@ var init_zh = __esm({
       "{count} images": "{count} 张图片",
       "Replies from": "群聊回复：",
       "Reply from": "收到回复：",
+      "New reply from {name}": "收到来自 {name} 的新回复",
       "Message from": "收到消息：",
       "Stopped by": "叫停者：",
       "{count} messages with": "{count} 条消息，来自",
@@ -5673,6 +5674,7 @@ var init_ja = __esm({
       "{count} images": "画像 {count} 枚",
       "Replies from": "グループ返信:",
       "Reply from": "返信元:",
+      "New reply from {name}": "{name} からの新しい返信",
       "Message from": "メッセージ送信元:",
       "Stopped by": "停止者:",
       "{count} messages with": "{count} 件のやり取り:",
@@ -10354,6 +10356,7 @@ var init_ko = __esm({
       "{count} images": "이미지 {count}장",
       "Replies from": "그룹 답장:",
       "Reply from": "답장:",
+      "New reply from {name}": "{name}의 새 답장",
       "Message from": "메시지 발신:",
       "Stopped by": "중지한 주체:",
       "{count} messages with": "메시지 {count}개 · 상대:",
@@ -15051,6 +15054,7 @@ var init_es = __esm({
       "{count} images": "{count} imágenes",
       "Replies from": "Respuestas de",
       "Reply from": "Respuesta de",
+      "New reply from {name}": "Nueva respuesta de {name}",
       "Message from": "Mensaje de",
       "Stopped by": "Detenido por",
       "{count} messages with": "{count} mensajes con",
@@ -19719,6 +19723,7 @@ var init_fr = __esm({
       "{count} images": "{count} images",
       "Replies from": "Réponses de",
       "Reply from": "Réponse de",
+      "New reply from {name}": "Nouvelle réponse de {name}",
       "Message from": "Message de",
       "Stopped by": "Arrêté par",
       "{count} messages with": "{count} messages avec",
@@ -24400,6 +24405,7 @@ var init_de = __esm({
       "{count} images": "{count} Bilder",
       "Replies from": "Antworten von",
       "Reply from": "Antwort von",
+      "New reply from {name}": "Neue Antwort von {name}",
       "Message from": "Nachricht von",
       "Stopped by": "Gestoppt von",
       "{count} messages with": "{count} Nachrichten mit",
@@ -46278,6 +46284,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-typing>.bt-mark,.bt-typing>.bt-cluster,.bt-typing>.bt-typing-mark>.bt-mark,.bt-typing>.bt-typing-mark>.bt-cluster{flex-shrink:0}
 .bt-typing .bt-mark-live{will-change:transform}
 .bt-typing-text{display:flex;align-items:center;flex:0 1 auto;min-width:0;animation:bt-typing-label .22s ease-out .2s backwards}
+.bt-typing-status{display:inline-flex;align-items:center;min-width:0}
 .bt-typing-label{display:inline-flex;align-items:center;gap:6px;min-width:0;animation:bt-typing-label .22s ease-out backwards}
 .bt-typing-label>.bt-shimmer{font-size:14px;line-height:22px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-typing-time{flex-shrink:0;margin-left:6px;font-size:12px;line-height:22px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -49632,25 +49639,36 @@ var DIALOG_CSS = `
 // src/client/ui/island.js
 var import_react12 = require("react");
 init_i18n();
-function IslandNotice({ shown, icon: icon4 = null, label, className = "" }) {
+function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", className = "" }) {
   const inner = (0, import_react12.useRef)(null);
   const [width, setWidth] = (0, import_react12.useState)(0);
   (0, import_react12.useLayoutEffect)(() => {
     if (shown) setWidth(inner.current?.scrollWidth ?? 0);
   }, [label, shown]);
+  const liveRole = live2 === "assertive" ? "alert" : live2 === "polite" ? "status" : void 0;
   return (0, import_react12.createElement)(
-    "span",
-    {
-      className: className ? `bt-pill-mem ${className}` : "bt-pill-mem",
-      "aria-hidden": true,
-      style: { "--bt-mem-w": `${width}px` }
-    },
+    import_react12.Fragment,
+    null,
     (0, import_react12.createElement)(
       "span",
-      { className: "bt-pill-mem-in", ref: inner },
-      icon4 ? (0, import_react12.createElement)("span", { className: "bt-pill-mem-ico" }, icon4) : null,
-      label
-    )
+      {
+        className: className ? `bt-pill-mem ${className}` : "bt-pill-mem",
+        "aria-hidden": shown ? void 0 : true,
+        style: { "--bt-mem-w": `${width}px` }
+      },
+      (0, import_react12.createElement)(
+        "span",
+        { className: "bt-pill-mem-in", ref: inner },
+        icon4 ? (0, import_react12.createElement)("span", { className: "bt-pill-mem-ico", "aria-hidden": true }, icon4) : null,
+        label
+      )
+    ),
+    liveRole ? (0, import_react12.createElement)("span", {
+      className: "bt-sr",
+      role: liveRole,
+      "aria-live": live2,
+      "aria-atomic": "true"
+    }, shown ? label : "") : null
   );
 }
 var ISLAND_EXIT_MS = 230;
@@ -49718,6 +49736,8 @@ function IslandPod({
   open = false,
   expandable = true,
   onClick = null,
+  live: live2 = "off",
+  announcement = null,
   className = "",
   barClassName = "",
   barAttrs = null,
@@ -49742,8 +49762,16 @@ function IslandPod({
     onClick,
     ...barAttrs
   }, ...content) : (0, import_react12.createElement)("div", { className: barClasses, ...barAttrs }, ...content);
+  const liveRole = live2 === "assertive" ? "alert" : live2 === "polite" ? "status" : void 0;
+  const liveText = announcement !== null && announcement !== void 0 ? String(announcement) : typeof label === "string" || typeof label === "number" ? String(label) : "";
+  const liveRegion = liveRole ? (0, import_react12.createElement)("span", {
+    className: "bt-sr",
+    role: liveRole,
+    "aria-live": live2,
+    "aria-atomic": "true"
+  }, liveText) : null;
   const panelSlot = useIslandExit(open, panel);
-  return (0, import_react12.createElement)(import_react12.Fragment, null, bar, panelSlot);
+  return (0, import_react12.createElement)(import_react12.Fragment, null, bar, liveRegion, panelSlot);
 }
 function IslandPanel({ label, className = "", footer = null, children }) {
   return (0, import_react12.createElement)(
@@ -49835,18 +49863,25 @@ function DynamicIsland({
 }) {
   const island = (0, import_react12.useRef)(null);
   const leaveTimer = (0, import_react12.useRef)(null);
+  const blurTimer = (0, import_react12.useRef)(null);
   const [hovered, setHovered] = (0, import_react12.useState)(false);
+  const [focused, setFocused] = (0, import_react12.useState)(false);
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const hasPods = visiblePods.length > 0;
   const anyOpen = expanded || visiblePods.some((entry) => entry.open === true);
-  const compact2 = hoverReveal && hasPods && !anyOpen && !hovered;
+  const revealed = hovered || focused;
+  const compact2 = hoverReveal && hasPods && !anyOpen && !revealed;
   const resolvedMorphKey = compact2 ? `compact:${morphKey}` : morphKey;
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE });
   (0, import_react12.useEffect)(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
+    if (blurTimer.current) clearTimeout(blurTimer.current);
   }, []);
   (0, import_react12.useEffect)(() => {
-    if (!hoverReveal || !hasPods) setHovered(false);
+    if (!hoverReveal || !hasPods) {
+      setHovered(false);
+      setFocused(false);
+    }
   }, [hoverReveal, hasPods]);
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) {
@@ -49862,7 +49897,51 @@ function DynamicIsland({
       setHovered(false);
     }, 180);
   } : void 0;
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === "function";
+  const onFocus = hoverReveal ? () => {
+    if (blurTimer.current) {
+      clearTimeout(blurTimer.current);
+      blurTimer.current = null;
+    }
+    if (leaveTimer.current) {
+      clearTimeout(leaveTimer.current);
+      leaveTimer.current = null;
+    }
+    setFocused(true);
+  } : void 0;
+  const onBlur = hoverReveal ? (event) => {
+    const next = event?.relatedTarget;
+    if (next && island.current?.contains?.(next)) {
+      if (blurTimer.current) {
+        clearTimeout(blurTimer.current);
+        blurTimer.current = null;
+      }
+      return;
+    }
+    if (blurTimer.current) clearTimeout(blurTimer.current);
+    blurTimer.current = setTimeout(() => {
+      blurTimer.current = null;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && island.current?.contains?.(active)) return;
+      setFocused(false);
+    }, 180);
+  } : void 0;
+  const dismissHoverReveal = () => {
+    if (leaveTimer.current) {
+      clearTimeout(leaveTimer.current);
+      leaveTimer.current = null;
+    }
+    if (blurTimer.current) {
+      clearTimeout(blurTimer.current);
+      blurTimer.current = null;
+    }
+    setHovered(false);
+    setFocused(false);
+  };
+  const handleDismiss = () => {
+    if ((anyOpen || dismissible) && typeof onClose === "function") onClose();
+    if (hoverReveal) dismissHoverReveal();
+  };
+  const canDismiss = (anyOpen || dismissible) && typeof onClose === "function" || hoverReveal && hasPods && revealed;
   const hasTop = pill !== null && pill !== void 0 || Boolean(compact2 && compactBadge);
   return (0, import_react12.createElement)(
     "div",
@@ -49874,9 +49953,11 @@ function DynamicIsland({
       "data-no-pill": hasTop ? void 0 : "",
       onMouseEnter: onEnter,
       onMouseLeave: onLeave,
+      onFocus,
+      onBlur,
       ...dataAttrs
     },
-    canDismiss ? (0, import_react12.createElement)(IslandDismiss, { island, close: onClose }) : null,
+    canDismiss ? (0, import_react12.createElement)(IslandDismiss, { island, close: handleDismiss }) : null,
     hasTop ? (0, import_react12.createElement)("div", { className: "bt-island-top" }, pill, compact2 ? compactBadge : null) : null,
     compact2 || !hasPods ? null : (0, import_react12.createElement)(
       "div",
@@ -53774,6 +53855,8 @@ function ComputerIslandPod({ useComputer, useRoster, actions, open = false, onTo
     faces,
     open,
     onClick: onToggle,
+    live: "polite",
+    announcement: entries3.length > 1 ? `${label} (${entries3.length})` : label,
     barClassName: "bt-cuse-island-bar",
     panel
   });
@@ -82673,7 +82756,7 @@ function TurnTailCell({ turn: location2, sessionId, useTurnClock, useUi, actions
 function Shimmer({ children }) {
   return (0, import_react65.createElement)("span", { className: "bt-shimmer" }, children);
 }
-function Elapsed({ at: at3, className, dot: dot2 = true }) {
+function Elapsed({ at: at3, className, dot: dot2 = true, ariaHidden = false }) {
   const [now3, setNow] = (0, import_react65.useState)(Date.now);
   (0, import_react65.useEffect)(() => {
     let timer3 = 0;
@@ -82686,7 +82769,7 @@ function Elapsed({ at: at3, className, dot: dot2 = true }) {
     return () => clearTimeout(timer3);
   }, [at3]);
   const label = elapsedLabel(Math.max(1e3, now3 - at3));
-  return (0, import_react65.createElement)("span", { className }, dot2 ? `· ${label}` : label);
+  return (0, import_react65.createElement)("span", { className, "aria-hidden": ariaHidden || void 0 }, dot2 ? `· ${label}` : label);
 }
 var PHRASES2 = {
   thinking: ["Thinking about it", "Weighing the options", "Working out a plan", "Sorting out the details"],
@@ -83388,8 +83471,14 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const exiting = phase === "out";
   const elapsedAt = moveAt !== 0 ? moveAt : preparing ? dmPrep.since || turnAt || runAt.current : Math.max(turnAt ?? runAt.current, inputAt);
   const textContent = [
-    (0, import_react66.createElement)("span", { key: `${shown.key}:${shown.at}`, className: "bt-typing-label" }, (0, import_react66.createElement)(Shimmer, null, `${shown.text}…`)),
-    elapsedAt > 0 ? (0, import_react66.createElement)(Elapsed, { key: "time", at: elapsedAt, className: "bt-typing-time" }) : null
+    (0, import_react66.createElement)("span", {
+      key: "status",
+      className: "bt-typing-status",
+      role: "status",
+      "aria-live": "polite",
+      "aria-atomic": "true"
+    }, (0, import_react66.createElement)("span", { key: `${shown.key}:${shown.at}`, className: "bt-typing-label" }, (0, import_react66.createElement)(Shimmer, null, `${shown.text}…`))),
+    elapsedAt > 0 ? (0, import_react66.createElement)(Elapsed, { key: "time", at: elapsedAt, className: "bt-typing-time", ariaHidden: true }) : null
   ];
   return (0, import_react_dom14.createPortal)((0, import_react66.createElement)(
     "div",
@@ -83402,7 +83491,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
       { className: "bt-typing-mark", "aria-hidden": true },
       bot ? (0, import_react66.createElement)(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : (0, import_react66.createElement)(RoomAvatar, { room: room2, roster, size: 28 })
     ),
-    (0, import_react66.createElement)("span", { className: "bt-typing-text", "aria-hidden": true }, ...textContent)
+    (0, import_react66.createElement)("span", { className: "bt-typing-text" }, ...textContent)
   ), host);
 }
 
@@ -111533,12 +111622,15 @@ init_text();
 init_i18n();
 function LearningIslandPod({ proposals, open, onToggle, actions, onFailure = recordFailedAnswer, onResolved = clearFailedAnswer }) {
   if (!proposals || proposals.length === 0) return null;
+  const label = t("Awaiting approval");
   return (0, import_react114.createElement)(IslandPod, {
     dotTone: "star",
-    label: t("Awaiting approval"),
+    label,
     count: proposals.length,
     open,
     onClick: onToggle,
+    live: "polite",
+    announcement: `${label} · ${proposals.length}`,
     barClassName: "bt-learning-island-bar",
     panel: (0, import_react114.createElement)(
       IslandPanel,
@@ -112184,6 +112276,8 @@ function MemberWorkIslandPod({
     open: model.expandable && open,
     expandable: model.expandable,
     onClick: onBarClick,
+    live: "polite",
+    announcement: model.ariaLabel,
     barClassName: "bt-mw-island-bar",
     barAttrs: {
       "aria-label": model.ariaLabel,
@@ -112428,6 +112522,8 @@ function TodoIslandPod({ todos, open = false, onToggle }) {
     count: `${doneCount}/${items.length}`,
     open,
     onClick: onToggle,
+    live: "polite",
+    announcement: `${summary} (${doneCount}/${items.length})`,
     barClassName: "bt-todo-island-bar",
     barAttrs: {
       "data-todo-island": "",
@@ -112485,13 +112581,14 @@ function MemoryNotice({ shown }) {
 function ConnectionIslandPod({ status, onReconnect }) {
   if (!status || status === "connected") return null;
   const isError = status === "error";
+  const label = isError ? t("Live updates paused: message too large") : t("Reconnecting…");
   return (0, import_react118.createElement)(IslandPod, {
     dotTone: isError ? "danger" : "warn",
-    label: isError ? t("Live updates paused: message too large") : t("Reconnecting…"),
+    label,
     expandable: false,
+    live: isError ? "assertive" : "polite",
+    announcement: label,
     barAttrs: {
-      role: isError ? "alert" : "status",
-      "aria-live": isError ? "assertive" : "polite",
       "data-tone": isError ? "error" : "warn"
     },
     action: isError && typeof onReconnect === "function" ? (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-island-conn-btn", onClick: onReconnect }, t("Reconnect")) : null
@@ -112949,7 +113046,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     { ref: headRef, className: "bt-head" },
     showIsland ? (0, import_react118.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? (0, import_react118.createElement)(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
-    (0, import_react118.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
     room2 !== void 0 && !away ? (0, import_react118.createElement)("button", {
       type: "button",
       className: "bt-icon-btn bt-head-search",

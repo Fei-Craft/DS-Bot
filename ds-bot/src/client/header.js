@@ -51,13 +51,14 @@ function MemoryNotice({ shown }) {
 export function ConnectionIslandPod({ status, onReconnect }) {
   if (!status || status === 'connected') return null
   const isError = status === 'error'
+  const label = isError ? t('Live updates paused: message too large') : t('Reconnecting…')
   return h(IslandPod, {
     dotTone: isError ? 'danger' : 'warn',
-    label: isError ? t('Live updates paused: message too large') : t('Reconnecting…'),
+    label,
     expandable: false,
+    live: isError ? 'assertive' : 'polite',
+    announcement: label,
     barAttrs: {
-      role: isError ? 'alert' : 'status',
-      'aria-live': isError ? 'assertive' : 'polite',
       'data-tone': isError ? 'error' : 'warn',
     },
     action: isError && typeof onReconnect === 'function'
@@ -546,7 +547,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   return h('div', { ref: headRef, className: 'bt-head' },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
-    h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {
         type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),

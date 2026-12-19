@@ -379,8 +379,14 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const exiting = phase === 'out'
   const elapsedAt = moveAt !== 0 ? moveAt : preparing ? (dmPrep.since || turnAt || runAt.current) : Math.max(turnAt ?? runAt.current, inputAt)
   const textContent = [
-    h('span', { key: `${shown.key}:${shown.at}`, className: 'bt-typing-label' }, h(Shimmer, null, `${shown.text}…`)),
-    elapsedAt > 0 ? h(Elapsed, { key: 'time', at: elapsedAt, className: 'bt-typing-time' }) : null,
+    h('span', {
+      key: 'status',
+      className: 'bt-typing-status',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-atomic': 'true',
+    }, h('span', { key: `${shown.key}:${shown.at}`, className: 'bt-typing-label' }, h(Shimmer, null, `${shown.text}…`))),
+    elapsedAt > 0 ? h(Elapsed, { key: 'time', at: elapsedAt, className: 'bt-typing-time', ariaHidden: true }) : null,
   ]
   return createPortal(h('div', {
     className: 'bt-typing',
@@ -388,5 +394,5 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   },
     h('span', { className: 'bt-typing-mark', 'aria-hidden': true },
       bot ? h(BotMark, { bot, size: 28, state: markState.current, live: true, pokeable: true }) : h(RoomAvatar, { room, roster, size: 28 })),
-    h('span', { className: 'bt-typing-text', 'aria-hidden': true }, ...textContent)), host)
+    h('span', { className: 'bt-typing-text' }, ...textContent)), host)
 }

@@ -1189,6 +1189,76 @@ export const Transcript = memo(function Transcript({
 
   const roomMatches = Boolean(room?.id) && roomChat.view.sessionId === room.id
   const dmMatches = dmChat.displaySessionId === viewedSessionId
+  const [replyAnnouncement, setReplyAnnouncement] = useState('')
+  const replyAnnounceTickRef = useRef(0)
+  const dmWritingTurn = dmWriting ? (dmChat.log.writing?.turn ?? null) : null
+  const dmAssistantCount = useMemo(() => {
+    if (isRoom || !Array.isArray(dmChat.log?.events)) return 0
+    let count = 0
+    for (const ev of dmChat.log.events) {
+      if (ev?.type === 'assistant/message') count += 1
+    }
+    return count
+  }, [isRoom, dmChat.log?.events])
+  const dmReplyRef = useRef({ sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, assistantCount: dmAssistantCount })
+  useEffect(() => {
+    if (isRoom) {
+      dmReplyRef.current = { sessionId: null, writing: false, turn: null, assistantCount: 0 }
+      return
+    }
+    const prev = dmReplyRef.current
+    if (prev.sessionId !== viewedSessionId) {
+      dmReplyRef.current = { sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, assistantCount: dmAssistantCount }
+      setReplyAnnouncement('')
+      return
+    }
+    if (dmWriting && !prev.writing) {
+      setReplyAnnouncement('')
+    } else if (prev.writing && !dmWriting && !dmChat.loading && !dmChat.terminalError) {
+      const hasCompletedReply = dmAssistantCount > prev.assistantCount
+        || (prev.turn !== null
+          && Array.isArray(dmChat.log?.events)
+          && dmChat.log.events.some(ev => ev?.type === 'assistant/message' && ev.data?.turn === prev.turn))
+      if (hasCompletedReply) {
+        const sender = bot?.name || name || t('a Bot')
+        const pad = (++replyAnnounceTickRef.current % 2) === 1 ? '\u200B' : ''
+        setReplyAnnouncement(`${t('New reply from {name}', { name: sender })}${pad}`)
+      }
+    }
+    dmReplyRef.current = { sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, assistantCount: dmAssistantCount }
+  }, [isRoom, viewedSessionId, dmWriting, dmWritingTurn, dmAssistantCount, dmChat.loading, dmChat.terminalError, dmChat.log?.events, bot?.name, name])
+
+  const roomReplyRef = useRef({ roomId: null, seeded: false, seen: new Set() })
+  useEffect(() => {
+    if (!isRoom) {
+      roomReplyRef.current = { roomId: null, seeded: false, seen: new Set() }
+      return
+    }
+    const roomKey = room?.id ?? sessionId ?? null
+    if (roomReplyRef.current.roomId !== roomKey) {
+      roomReplyRef.current = { roomId: roomKey, seeded: false, seen: new Set() }
+      setReplyAnnouncement('')
+    }
+    if (!roomMatches || roomChat.view.loading) return
+    const items = Array.isArray(roomChat.view.items) ? roomChat.view.items : []
+    const posts = items.filter(item => item?.kind === 'post')
+    const keyOf = item => `${item.sessionId ?? ''}:${item.id ?? item.seq ?? ''}:${item.time ?? ''}`
+    if (!roomReplyRef.current.seeded) {
+      for (const post of posts) roomReplyRef.current.seen.add(keyOf(post))
+      roomReplyRef.current.seeded = true
+      return
+    }
+    const lastPost = posts.at(-1)
+    if (lastPost) {
+      const lastKey = keyOf(lastPost)
+      if (!roomReplyRef.current.seen.has(lastKey)) {
+        const sender = lastPost.name || roster?.byId?.[lastPost.botId]?.name || name || t('a Bot')
+        const pad = (++replyAnnounceTickRef.current % 2) === 1 ? '\u200B' : ''
+        setReplyAnnouncement(`${t('New reply from {name}', { name: sender })}${pad}`)
+      }
+    }
+    for (const post of posts) roomReplyRef.current.seen.add(keyOf(post))
+  }, [isRoom, room?.id, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roster, name])
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.view.failed)
@@ -1672,7 +1742,14 @@ export const Transcript = memo(function Transcript({
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
           tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
-          !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),
+          !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null),
+        h('div', {
+          className: 'bt-sr',
+          'data-bt-reply-live': '',
+          role: 'status',
+          'aria-live': 'polite',
+          'aria-atomic': 'true',
+        }, replyAnnouncement))),
     !following ? h('button', {
       type: 'button',
       className: 'bt-to-bottom',

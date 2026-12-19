@@ -1448,6 +1448,7 @@ export const ZH = {
   '{count} images': '{count} 张图片',
   'Replies from': '群聊回复：',
   'Reply from': '收到回复：',
+  'New reply from {name}': '收到来自 {name} 的新回复',
   'Message from': '收到消息：',
   'Stopped by': '叫停者：',
   '{count} messages with': '{count} 条消息，来自',

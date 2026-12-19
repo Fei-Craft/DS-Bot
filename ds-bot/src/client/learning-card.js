@@ -15,12 +15,15 @@ export { usePendingLearning }
 // Learning proposals rendered as a native pod + panel inside DynamicIsland.
 export function LearningIslandPod({ proposals, open, onToggle, actions, onFailure = recordFailedAnswer, onResolved = clearFailedAnswer }) {
   if (!proposals || proposals.length === 0) return null
+  const label = t('Awaiting approval')
   return h(IslandPod, {
     dotTone: 'star',
-    label: t('Awaiting approval'),
+    label,
     count: proposals.length,
     open,
     onClick: onToggle,
+    live: 'polite',
+    announcement: `${label} · ${proposals.length}`,
     barClassName: 'bt-learning-island-bar',
     panel: h(IslandPanel, { label: t('Awaiting approval'), className: 'bt-learning-island-panel' },
       proposals.map(proposal => h(ProposalCard, {

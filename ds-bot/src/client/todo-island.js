@@ -38,6 +38,8 @@ export function TodoIslandPod({ todos, open = false, onToggle }) {
     count: `${doneCount}/${items.length}`,
     open,
     onClick: onToggle,
+    live: 'polite',
+    announcement: `${summary} (${doneCount}/${items.length})`,
     barClassName: 'bt-todo-island-bar',
     barAttrs: {
       'data-todo-island': '',

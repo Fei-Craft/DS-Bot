@@ -2818,3 +2818,91 @@ test('room chat renders pendingInbox separately from paginated items so rolled-o
     sandbox.__testCall = origCall
   }
 })
+
+test('ChatTranscript keeps role="feed" on .dsb-flow and announces completed DM replies via sibling polite live region without streaming spam', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const flowNode = (t) => all(t, n => n.props?.className === 'dsb-flow')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({ type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false })
+    await tick()
+    const initial = tree()
+    const flow = flowNode(initial)
+    assert.equal(flow.props.role, 'feed')
+    assert.equal(flow.props['aria-live'], undefined, '.dsb-flow must not carry aria-live directly')
+    const live = liveNode(initial)
+    assert.ok(live, 'sibling polite live region is pre-mounted')
+    assert.equal(live.props.role, 'status')
+    assert.equal(live.props['aria-live'], 'polite')
+    assert.equal(live.props['aria-atomic'], 'true')
+    assert.equal(liveText(initial), '', 'no announcement on initial load')
+
+    // Stream token chunks: live region must stay silent during active streaming.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', revision: 2, index: 0, time: 110, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', revision: 3, index: 1, time: 111, chunk: { type: 'text-delta', index: 0, text: 'Hello ' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', revision: 4, index: 2, time: 112, chunk: { type: 'text-delta', index: 0, text: 'world' } } })
+    await tick()
+    await tick()
+    assert.equal(liveText(tree()), '', 'streaming chunks must not announce')
+
+    // Finish turn: stream ends and assistant/message commits -> polite turn-completion announcement fires.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a1', revision: 5, index: 3 } })
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 2, time: 120, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Hello world' }] } } } })
+    await tick()
+    tree()
+    await tick()
+    assert.equal(liveText(tree()), 'New reply from Bot')
+  } finally {
+    unmount()
+  }
+})
+
+test('ChatTranscript announces newly arrived room bot replies without announcing initial history or prepended earlier pages', async () => {
+  let pageItems = [
+    { id: '2', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Initial message', time: 2000 },
+  ]
+  const olderItems = [
+    { id: '1', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Older message', time: 1000 },
+  ]
+  const room = mountRoom(async (endpoint, body) => {
+    if (endpoint === 'room-chat') {
+      if (body?.cursor) return { roomId: 'r1', items: olderItems, cursor: null }
+      return { roomId: 'r1', items: pageItems, cursor: { part: 0, beforeSeq: 2 } }
+    }
+    return {}
+  })
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'initial room history must not announce')
+
+    // Loading earlier history prepends older items without announcing them.
+    const loadEarlierBtn = all(room.rowsOf().tree, n => n.type === 'button' && n.props?.children?.[0] === 'Load earlier')[0]
+    assert.ok(loadEarlierBtn, 'Load earlier button renders')
+    loadEarlierBtn.props.onClick()
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'prepended earlier room history must not announce')
+
+    // A new bot reply arrives at the tail -> announces sender.
+    pageItems = [
+      ...pageItems,
+      { id: '3', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Fresh reply', time: 3000 },
+    ]
+    room.emit('room', { roomId: 'r1' })
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta')
+  } finally {
+    room.unmount()
+  }
+})
