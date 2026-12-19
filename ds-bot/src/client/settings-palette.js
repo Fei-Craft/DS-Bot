@@ -115,7 +115,7 @@ export const SEARCH_ENTRIES = [
   { id: 'computer', label: 'Computer use', group: 'Tools', page: 'computer', icon: 'computer', isPage: true, keywords: 'screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠' },
   { id: 'computer-enabled', label: 'Let Bots use the computer', group: 'Tools', section: 'Computer use', page: 'computer', icon: 'computer', settingId: 'computer-enabled', keywords: 'enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控' },
   { id: 'browser', label: 'Browser', group: 'Tools', page: 'browser', icon: 'browser', isPage: true, keywords: 'grants site web interactive cookies import login 浏览器 权限 网站 导入 登录' },
-  { id: 'browser-plugin', label: 'Browser plugin', group: 'Tools', section: 'Browser', page: 'browser', icon: 'browser', settingId: 'browser-plugin', keywords: 'browser plugin ego playwright chrome extension 浏览器插件 浏览器引擎' },
+  { id: 'browser-plugin', label: 'Browser plugin', group: 'Tools', section: 'Browser', page: 'browser', icon: 'browser', settingId: 'browser-plugin', keywords: 'browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控' },
   { id: 'browser-cookies', label: 'Import cookies', group: 'Tools', section: 'Browser', page: 'browser', icon: 'browser', settingId: 'browser-cookies', keywords: 'import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录' },
   { id: 'browser-grants', label: 'Allowed actions', group: 'Tools', section: 'Browser', page: 'browser', icon: 'browser', settingId: 'browser-grants', keywords: 'allowed actions site grants permission web 已允许的操作 网站权限 授权' },
   { id: 'web-search', label: 'Web search', group: 'Tools', page: 'web-search', icon: 'web-search', isPage: true, keywords: 'web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据' },
@@ -132,7 +132,7 @@ export const SEARCH_ENTRIES = [
   { id: 'secret-providers', label: 'Shell & external providers', group: 'Tools', section: 'Secrets', page: 'secrets', icon: 'secrets', settingId: 'secret-providers', keywords: '1password op cli env shell external secret provider 外部密钥源 环境变量' },
 
   // Plugins & Usage
-  { id: 'plugins', label: 'Plugins', group: 'Plugins', page: 'plugins', icon: 'plugins', isPage: true, keywords: 'plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行' },
+  { id: 'plugins', label: 'Plugins', group: 'Plugins', page: 'plugins', icon: 'plugins', isPage: true, keywords: 'plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行' },
   { id: 'usage', label: 'Usage', group: 'Usage', page: 'usage', icon: 'usage', isPage: true, keywords: 'tokens cost stats chart spend 用量 统计 消耗 费用' },
 
   // About, Privacy, Feedback

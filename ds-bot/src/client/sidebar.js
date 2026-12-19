@@ -9,7 +9,7 @@ import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
-import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
+import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
@@ -20,7 +20,7 @@ import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
-import { chatRoom, dshCollapsed } from './chat-room.js'
+import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
@@ -55,6 +55,7 @@ const nameIfCut = (event) => {
 }
 
 const useFalse = () => false
+const useEmptyString = () => ''
 const useEmptyArrayJson = () => '[]'
 const useNullJson = () => 'null'
 
@@ -129,9 +130,17 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const asks = waitsOf(roster, { botId: id })
   const alert = asks.any
   const doing = useActivity(map => map[id])
+  const useReadPrep = useWork ?? useEmptyString
+  const dmPrepRaw = useReadPrep((work) => {
+    const entry = dmPreparingOf(work, id)
+    if (!entry) return ''
+    return typeof entry.note === 'string' && entry.note !== '' ? `note:${entry.note}` : '1'
+  })
+  const preparing = dmPrepRaw !== ''
+  const activeRun = running || preparing
   // Work in a group runs in a Session of its own, so the Bot's chat stays idle meanwhile.
   const groups = useGroupWork(useWork, rooms => Object.entries(rooms).flatMap(([roomId, entries]) => entries.filter(entry => entry.botId === id).map(entry => ({ roomId, ...doingOf(entry) }))))
-  const away = !running && groups.length > 0
+  const away = !activeRun && groups.length > 0
   // Group approvals live on the group's row and header island, not on the Bot's
   // own DM avatar (#1623). Blocking DM approvals/questions/handoffs override 'working' so
   // a running turn paused on a card still wears the alert mark; any remaining
@@ -140,7 +149,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const failed = lastTurnFailed(bot, useSessions(list => latestTurnOf(list, part)))
   const dmDoing = asks.blocking ? 'alert' : doing === 'alert' ? undefined : doing
   const markAlert = Boolean(asks.blocking) || (asks.deferred !== undefined && asks.deferred.kind !== 'blocked')
-  const state = botState(running || away, dmDoing, markAlert, {
+  const state = botState(activeRun || away, dmDoing, markAlert, {
     failed,
     background: false,
     replied: finished,
@@ -148,14 +157,17 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const waitLine = waitLineOf(asks.blocking)
   const deferredWaitLine = waitLineOf(asks.deferred)
   // A Bot running in its own chat previews what it is doing, like a group's row.
-  const runningLine = running && !asks.blocking ? doingLine(dmDoing ?? 'working') : null
+  const runningDoing = preparing
+    ? { tool: 'capabilities', ...(dmPrepRaw.startsWith('note:') ? { note: dmPrepRaw.slice(5) } : {}) }
+    : (dmDoing ?? 'working')
+  const runningLine = activeRun && !asks.blocking ? doingLine(runningDoing) : null
   const awayLine = away ? awayText(roster, groups[0], groups.length - 1) : ''
   const useReadWaits = useWork ?? useNullJson
   const waitsRaw = useReadWaits(work => JSON.stringify(work.waiting?.[id] ?? null))
   const waits = useMemo(() => JSON.parse(waitsRaw), [waitsRaw])
   // The hand-off waits show whenever the Bot is idle here and in its groups, whatever
   // its avatar says: an approval or a reply can mark it while it still waits.
-  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running }).filter(fact => fact.kind === 'wait')
+  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running: activeRun }).filter(fact => fact.kind === 'wait')
   const waitsFor = waitText(waitFacts.map(fact => fact.name))
   const waitsAt = Math.min(...waitFacts.map(fact => fact.at ?? Infinity))
   const now = useMinuteNow()
@@ -164,7 +176,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const waitsTime = minutesLabel(waitsAt, now)
   const statusLines = [
     waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : '',
-    runningLine ? `${workPhrase(dmDoing ?? 'working')}…` : '',
+    runningLine ? `${workPhrase(runningDoing)}…` : '',
     awayLine ? withTime(awayLine, awayTime) : '',
     waitsFor ? withTime(waitsFor, waitsTime) : '',
   ].filter(Boolean)
@@ -174,7 +186,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
   const pinned = bot.pinned === true && !tile
-  const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
@@ -202,7 +214,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
   wide ? h('span', { className: 'bt-row-body' },
-    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null),
+    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null, pinned ? h(PinMark) : null),
     waitLine ? previewLine('bt-row-preview bt-row-preview-wait', waitLine, askTime)
       : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
         : awayLine ? previewLine('bt-row-preview', h(Shimmer, null, awayLine), awayTime)
@@ -1427,12 +1439,30 @@ export function TeamSidebar(props) {
   useEffect(() => () => quiet(false), [])
   useLayoutEffect(() => {
     if (typeof document === 'undefined' || typeof actions.toggleSidebar !== 'function') return undefined
+    // Only auto-collapse when the host actually exposes a collapsible desktop
+    // sidebar column: mobile/drawer layouts and absent columns stay null so we
+    // never toggle a mobile drawer open or spin the 300ms retry loop (#3751, #3688).
+    const collapsed = hasHostCollapsedReader()
+      ? dshCollapsed()
+      : (frameSnap.drawerLayout === true || frameSnap.hasDesktopSidebar === false
+          ? null
+          : (props.useFrame
+              ? (typeof frameSnap.collapsed === 'boolean' ? frameSnap.collapsed : null)
+              : (typeof wide === 'boolean' ? !wide : null)))
+    if (collapsed === null) {
+      retryScope.current = { wide, collapsed: frameSnap.collapsed }
+      clearTimeout(requestLapse.current)
+      requested.current = false
+      collapseRetries.current = 0
+      dsh.current = null
+      quiet(false)
+      return undefined
+    }
     const scope = retryScope.current
     if (scope.wide !== wide || scope.collapsed !== frameSnap.collapsed) {
       retryScope.current = { wide, collapsed: frameSnap.collapsed }
       collapseRetries.current = 0
     }
-    const collapsed = dshCollapsed() ?? (props.useFrame ? frameSnap.collapsed : !wide)
     const prev = dsh.current
     const viewport = window.innerWidth
     dsh.current = { collapsed, viewport }
@@ -1457,18 +1487,23 @@ export function TeamSidebar(props) {
     clearTimeout(requestLapse.current)
     requestLapse.current = setTimeout(() => { requested.current = false; quiet(false); setLapsed(value => value + 1) }, 300)
     return undefined
-  }, [wide, frameSnap.viewport, frameSnap.collapsed, lapsed])
+  }, [wide, frameSnap.viewport, frameSnap.collapsed, frameSnap.hasDesktopSidebar, frameSnap.drawerLayout, lapsed])
 
-  // The drawer closes on a row pick, on Escape and on a press outside it.
+  // The drawer closes on a row pick, on Escape and on a primary press outside it.
+  // Exclude drawer triggers and menus/popovers portalled from the drawer to document.body
+  // so tapping Account, Update, or context menu items never unmounts them before click.
   useEscape(() => actions.setLeftDrawer?.(false), mode === 'drawer')
   useEffect(() => {
     if (mode !== 'drawer') return undefined
     const onDown = (event) => {
-      if (event.target instanceof Element && event.target.closest('.bt-leftcol')) return
+      if (event.isPrimary === false || (typeof event.button === 'number' && event.button !== 0)) return
+      const target = event.target
+      const el = target?.nodeType === 1 ? target : target?.parentElement
+      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop')) return
       actions.setLeftDrawer?.(false)
     }
-    window.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('mousedown', onDown) }
+    window.addEventListener('pointerdown', onDown)
+    return () => { window.removeEventListener('pointerdown', onDown) }
   }, [mode])
 
   const leftDrawerRef = useRef(leftDrawer)

@@ -124,21 +124,24 @@ const {
 const h = React.createElement
 
 test('vite resolveDshClientEntry prefers /client subpath on DSH 0.3.0 and maps lazy bridge entries instead of bare slots alias', () => {
+  // Use a POSIX URL-to-path converter for synthetic `file:///app/...` fixtures because
+  // Node's `fileURLToPath` rejects drive-less file URLs on Windows (ERR_INVALID_FILE_URL_PATH).
+  const posixUrlToPath = url => new URL(url).pathname
   const resolve030 = (spec) => {
     if (spec === '@deepseek-ai/dsh-client-ui-primitives/client') return 'file:///app/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js'
     if (spec === '@deepseek-ai/dsh-client-ui-slots/client') return 'file:///app/node_modules/@deepseek-ai/dsh-client-ui-slots/lib/client.js'
     return `file:///app/node_modules/${spec}/lib/index.js`
   }
   assert.equal(
-    resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives', resolve030, fileURLToPath, '/'),
+    resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives', resolve030, posixUrlToPath, '/'),
     '/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js',
   )
   assert.equal(
-    resolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots', resolve030, fileURLToPath, '/'),
+    resolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots', resolve030, posixUrlToPath, '/'),
     '/app/node_modules/@deepseek-ai/dsh-client-ui-slots/lib/client.js',
   )
   assert.equal(
-    tryResolveDshClientSubpath('@deepseek-ai/dsh-client-ui-slots', resolve030, fileURLToPath, '/'),
+    tryResolveDshClientSubpath('@deepseek-ai/dsh-client-ui-slots', resolve030, posixUrlToPath, '/'),
     '/app/node_modules/@deepseek-ai/dsh-client-ui-slots/lib/client.js',
   )
 
@@ -147,19 +150,19 @@ test('vite resolveDshClientEntry prefers /client subpath on DSH 0.3.0 and maps l
     return `file:///app/node_modules/${spec}/dist/index.js`
   }
   assert.equal(
-    resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives', resolve022, fileURLToPath, '/'),
+    resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives', resolve022, posixUrlToPath, '/'),
     '/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/dist/index.js',
   )
   assert.equal(
-    tryResolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots', resolve022, fileURLToPath, '/'),
+    tryResolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots', resolve022, posixUrlToPath, '/'),
     '/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/index.js',
   )
   assert.equal(
-    tryResolveDshClientSubpath('@deepseek-ai/dsh-client-ui-slots', resolve022, fileURLToPath, '/'),
+    tryResolveDshClientSubpath('@deepseek-ai/dsh-client-ui-slots', resolve022, posixUrlToPath, '/'),
     null,
   )
   assert.equal(
-    tryResolveDshClientEntry('@deepseek-ai/nonexistent-pkg', () => { throw new Error('ERR_MODULE_NOT_FOUND') }, fileURLToPath, '/'),
+    tryResolveDshClientEntry('@deepseek-ai/nonexistent-pkg', () => { throw new Error('ERR_MODULE_NOT_FOUND') }, posixUrlToPath, '/'),
     null,
   )
 
