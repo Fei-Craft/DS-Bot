@@ -1252,3 +1252,247 @@ test('wide-mode section toggle does not run stale useListGlide WAAPI jumps, whil
   assert.equal(secB._animations[0].frames[0].transform, 'translateY(90px)')
   assert.equal(botA._animations.length, 0, 'child row inside a gliding section must not double-translate')
 })
+
+// --- delete_section / deleteEmptySection: Main-Bot cleanup of empty sidebar sections ---
+
+const sectionMainExec = { agent: { id: 'chief', session: { id: 'chief' } } }
+const sectionWorkerExec = { agent: { id: 'writer', session: { id: 'writer' } } }
+
+test('delete_section removes an empty section, refuses a non-empty one without moving entries, and answers a stale id without faking success', async (t) => {
+  const { call, tool, stop, home } = start(baseTeam())
+  t.after(stop)
+  const empty = (await call('section-save', { name: 'Empty Bin' })).value
+  const busy = (await call('section-save', { name: 'Busy Lane', items: ['writer'] })).value
+
+  // A non-Main caller is refused up front.
+  assert.equal(
+    await tool('delete_section').execute({ section_id: empty.id }, sectionWorkerExec),
+    'Only a Main Bot can delete sidebar sections.',
+  )
+
+  // A non-empty section is refused with its entry count, and its entries stay put.
+  const refused = await tool('delete_section').execute({ section_id: busy.id }, sectionMainExec)
+  assert.match(refused, /Not deleted: section \[.*\] still has 1 entry\./)
+  let state = (await call('state', {})).value
+  assert.ok(state.sections.find(s => s.id === busy.id), 'non-empty section must survive')
+  assert.equal(state.bots.find(b => b.id === 'writer').sectionId, busy.id, 'delete_section must never move entries out')
+
+  // An empty section is removed and the change is persisted.
+  const removed = await tool('delete_section').execute({ section_id: empty.id }, sectionMainExec)
+  assert.match(removed, /Deleted empty sidebar section "Empty Bin" \[.*\]\./)
+  state = (await call('state', {})).value
+  assert.equal(state.sections.find(s => s.id === empty.id), undefined)
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal((disk.sections ?? []).find(s => s.id === empty.id), undefined)
+
+  // Unknown and already-deleted ids get a plain retry hint and change nothing.
+  assert.match(await tool('delete_section').execute({ section_id: 'sec-missing' }, sectionMainExec), /Unknown section id\. Call list_bots again/)
+  assert.match(await tool('delete_section').execute({ section_id: empty.id }, sectionMainExec), /Unknown section id\. Call list_bots again/)
+  state = (await call('state', {})).value
+  assert.deepEqual(state.sections.map(s => s.id), [busy.id])
+})
+
+test('delete_section counts hidden, private, and DSH Agent entries as occupying the section', async (t) => {
+  const saved = baseTeam()
+  saved.sections = [{ id: 'sec-mix', name: 'Mixed' }]
+  saved.bots.writer.sectionId = 'sec-mix'
+  saved.bots.writer.hidden = true
+  saved.bots.editor.sectionId = 'sec-mix'
+  saved.bots.editor.private = true
+  saved.agents = { 'agent-1': { id: 'agent-1', name: 'Scout Agent', sectionId: 'sec-mix', createdAt: 9 } }
+  const { call, tool, stop } = start(saved)
+  t.after(stop)
+  const out = await tool('delete_section').execute({ section_id: 'sec-mix' }, sectionMainExec)
+  assert.match(out, /Not deleted: section \[sec-mix\] still has 3 entries\./)
+  assert.ok((await call('state', {})).value.sections.find(s => s.id === 'sec-mix'))
+})
+
+test('delete_section keeps counting a group chat whose deletion is still pending', async (t) => {
+  const { call, tool, stop, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Pending Lane' })).value
+  await call('set-flags', { id: 'r1', sectionId: sec.id })
+  rt.deletingRooms.add('r1')
+  try {
+    const out = await tool('delete_section').execute({ section_id: sec.id }, sectionMainExec)
+    assert.match(out, /Not deleted: section .* still has 1 entry\./)
+    assert.ok((await call('state', {})).value.sections.find(s => s.id === sec.id))
+  } finally {
+    rt.deletingRooms.delete('r1')
+  }
+})
+
+test('deleteEmptySection treats an explicit undefined actorId as unauthorized, never as an internal host caller', async (t) => {
+  const { call, stop, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Explicit Undefined' })).value
+  await assert.rejects(rt.deleteEmptySection(sec.id, { actorId: undefined }), err => err.code === 'SECTION_FORBIDDEN')
+  assert.ok((await call('state', {})).value.sections.find(s => s.id === sec.id), 'forbidden delete must leave the section in place')
+})
+
+test('deleteEmptySection answers forbidden before revealing whether a section exists or is occupied', async (t) => {
+  const { call, stop, rt } = start(baseTeam())
+  t.after(stop)
+  const busy = (await call('section-save', { name: 'Occupied Secrets', items: ['writer'] })).value
+  for (const actorId of ['writer', undefined]) {
+    await assert.rejects(rt.deleteEmptySection('sec-missing', { actorId }), err => err.code === 'SECTION_FORBIDDEN')
+    await assert.rejects(rt.deleteEmptySection(busy.id, { actorId }), err => err.code === 'SECTION_FORBIDDEN')
+  }
+  assert.ok((await call('state', {})).value.sections.find(s => s.id === busy.id), 'forbidden delete must leave the occupied section in place')
+})
+
+test('delete_section re-checks Main Bot rights inside the save transaction', async (t) => {
+  const { call, tool, stop, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Guarded Lane' })).value
+
+  // The host path refuses a non-Main actor even though the section is empty.
+  await assert.rejects(rt.deleteEmptySection(sec.id, { actorId: 'writer' }), err => err.code === 'SECTION_FORBIDDEN')
+
+  // A role revoked while the write waits must not carry a stale grant through.
+  const realSave = rt.save
+  let flipped = false
+  rt.save = async (options) => {
+    if (!flipped) { flipped = true; rt.state.mainBotIds = ['writer'] }
+    return realSave(options)
+  }
+  const res = await tool('delete_section').execute({ section_id: sec.id }, sectionMainExec)
+  rt.save = realSave
+  rt.state.mainBotIds = ['chief']
+  assert.equal(res, 'Only a Main Bot can delete sidebar sections.')
+  assert.ok((await call('state', {})).value.sections.find(s => s.id === sec.id), 'reverted after the right loss')
+})
+
+test('delete_section rolls back when the save fails, leaving the section in place', async (t) => {
+  const { call, tool, stop, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Fragile Lane' })).value
+  const realSave = rt.save
+  rt.save = async () => { throw new Error('disk full') }
+  await assert.rejects(tool('delete_section').execute({ section_id: sec.id }, sectionMainExec), /disk full/)
+  rt.save = realSave
+  assert.ok((await call('state', {})).value.sections.find(s => s.id === sec.id), 'failed save must not remove the section')
+})
+
+test('delete_section refuses when an entry arrives between the precheck and the commit', async (t) => {
+  const { call, tool, stop, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Racy Lane' })).value
+  const realSave = rt.save
+  let injected = false
+  rt.save = async (options) => {
+    if (!injected) { injected = true; rt.state.bots.writer.sectionId = sec.id }
+    return realSave(options)
+  }
+  const res = await tool('delete_section').execute({ section_id: sec.id }, sectionMainExec)
+  rt.save = realSave
+  assert.match(res, /Not deleted: section .* still has 1 entry\./)
+  const state = (await call('state', {})).value
+  assert.ok(state.sections.find(s => s.id === sec.id), 'section survives the race')
+  assert.equal(state.bots.find(b => b.id === 'writer').sectionId, sec.id)
+})
+
+test('delete_section on an empty section leaves sibling sections and unrelated pin order untouched', async (t) => {
+  const { call, tool, stop } = start(baseTeam())
+  t.after(stop)
+  const a = (await call('section-save', { name: 'Alpha' })).value
+  const b = (await call('section-save', { name: 'Beta' })).value
+  const c = (await call('section-save', { name: 'Gamma' })).value
+  await call('set-flags', { id: 'writer', pinned: true, sectionId: b.id })
+  await call('pin-order', { ids: ['writer'], sectionId: b.id })
+  const before = (await call('state', {})).value
+  const writerPin = before.bots.find(x => x.id === 'writer').pinOrder
+  await tool('delete_section').execute({ section_id: a.id }, sectionMainExec)
+  const after = (await call('state', {})).value
+  assert.deepEqual(after.sections.map(s => s.id), [b.id, c.id])
+  assert.equal(after.bots.find(x => x.id === 'writer').pinOrder, writerPin)
+  assert.equal(after.bots.find(x => x.id === 'writer').sectionId, b.id)
+})
+
+// The three tests below still call the real `store` transaction: they only wrap
+// rt.save so a condition can be injected after `stage()` has applied the deletion
+// (and the snapshot was taken) and before the write commits. Replacing rt.save
+// outright would skip stage/revert/beforeCommit/rename entirely.
+
+test('delete_section is refused at beforeCommit when Main Bot rights are revoked after staging, and rolls back', async (t) => {
+  const { call, tool, stop, home, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Downgrade Window' })).value
+  const realSave = rt.save
+  rt.save = options => realSave({
+    ...options,
+    stage: () => {
+      const revert = options.stage()
+      // Rights are revoked after the staged delete and its snapshot, so only the
+      // transaction's own beforeCommit re-check can catch it.
+      rt.state.mainBotIds = ['writer']
+      return revert
+    },
+  })
+  let result
+  try {
+    result = await tool('delete_section').execute({ section_id: sec.id }, sectionMainExec)
+  } finally {
+    rt.save = realSave
+    rt.state.mainBotIds = ['chief']
+  }
+  assert.equal(result, 'Only a Main Bot can delete sidebar sections.')
+  const state = (await call('state', {})).value
+  assert.ok(state.sections.find(s => s.id === sec.id), 'memory keeps the section after the refused commit')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.ok((disk.sections ?? []).find(s => s.id === sec.id), 'disk never lost the section')
+})
+
+test('delete_section is refused at beforeCommit when an entry moves in after staging, keeping member and section', async (t) => {
+  const { call, tool, stop, home, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Move-In Window' })).value
+  const realSave = rt.save
+  rt.save = options => realSave({
+    ...options,
+    stage: () => {
+      const revert = options.stage()
+      // A concurrent move lands after the staged delete and its snapshot, so the
+      // beforeCommit emptiness re-check is what has to stop the delete.
+      rt.state.bots.writer.sectionId = sec.id
+      return revert
+    },
+  })
+  let result
+  try {
+    result = await tool('delete_section').execute({ section_id: sec.id }, sectionMainExec)
+  } finally {
+    rt.save = realSave
+  }
+  assert.match(result, /Not deleted: section .* still has 1 entry\./)
+  const state = (await call('state', {})).value
+  assert.ok(state.sections.find(s => s.id === sec.id), 'section survives the race')
+  assert.equal(state.bots.find(b => b.id === 'writer').sectionId, sec.id, 'the moved-in member keeps its section')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.ok((disk.sections ?? []).find(s => s.id === sec.id), 'disk never lost the section')
+})
+
+test('delete_section rolls back when the commit fails after the temp file is written', async (t) => {
+  const { call, tool, stop, home, rt } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'Temp Written' })).value
+  const realSave = rt.save
+  let beforeCommitCalls = 0
+  rt.save = options => realSave({
+    ...options,
+    beforeCommit: () => {
+      options.beforeCommit?.()
+      beforeCommitCalls += 1
+      // The first pass runs before the temp write; the second runs after it, at commit.
+      if (beforeCommitCalls === 2) throw new Error('disk commit failed')
+    },
+  })
+  await assert.rejects(tool('delete_section').execute({ section_id: sec.id }, sectionMainExec), /disk commit failed/)
+  rt.save = realSave
+  assert.equal(beforeCommitCalls, 2, 'the failure must land after the temp write, not before it')
+  const state = (await call('state', {})).value
+  assert.ok(state.sections.find(s => s.id === sec.id), 'memory keeps the section after the aborted commit')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.ok((disk.sections ?? []).find(s => s.id === sec.id), 'disk keeps the section after the aborted commit')
+  assert.equal((disk.sections ?? []).length, state.sections.length, 'memory and disk agree')
+})
