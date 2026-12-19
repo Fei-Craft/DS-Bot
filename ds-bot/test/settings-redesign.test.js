@@ -346,12 +346,15 @@ test('Create Bot shows the inherited preset but only submits an explicit overrid
     const draw = () => harness.render(harness.React.createElement(CreateBot, {
       roster: { ...baseRoster, prefs: { defaultBotPreset: 'research' } }, actions, onCreated: () => {},
     }))
+    const moreToggle = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-create-more-toggle'))[0]
     const presetButton = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-preset-trigger'))[0]
     const create = tree => findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
     const open = async () => {
-      draw()
+      let tree = draw()
       await new Promise(resolve => setImmediate(resolve))
-      const tree = draw()
+      tree = draw()
+      moreToggle(tree).props.onClick()
+      tree = draw()
       assert.equal(presetButton(tree).props['aria-label'], 'Agent preset: Research')
       return tree
     }
@@ -393,10 +396,13 @@ test('Create Bot shows the host default when the inherited preset is unavailable
       const draw = () => harness.render(harness.React.createElement(CreateBot, {
         roster: { ...baseRoster, prefs: { defaultBotPreset: 'research' } }, actions, onCreated: () => {},
       }))
+      const moreToggle = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-create-more-toggle'))[0]
       const presetField = tree => findAll(tree, n => n.props?.className === 'bt-field' && n.children.some(c => c.props?.className === 'bt-field-label' && textOf(c) === 'Agent preset'))[0]
+      let tree = draw()
+      moreToggle(tree).props.onClick()
       assert.match(textOf(presetField(draw())), /Loading…/)
       await new Promise(resolve => setImmediate(resolve))
-      const tree = draw()
+      tree = draw()
       const field = presetField(tree)
       assert.ok(findAll(field, n => n.type === 'button' && n.props['aria-label'] === 'Agent preset: DS Bot default (Standard)').length)
       const hint = findAll(field, n => n.props?.className?.startsWith('bt-note'))[0]

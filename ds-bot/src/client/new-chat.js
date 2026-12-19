@@ -81,12 +81,10 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     setError('')
     setDraft({ name: query.trim() !== '' && !exact ? query.trim() : '', fromList: true, sectionId })
   }
-  // Close first: closing the new-chat pane keeps the details panel, while closing
-  // nothing would clear it.
+  // Close the new-chat sheet and open the new Bot conversation directly.
   const created = (bot) => {
     close()
     actions.openSession(bot.id)
-    actions.showDetails(bot.id, 'settings')
   }
   // The admin and at least one more Bot make a group; a message typed below goes with it,
   // else the admin opens by asking what the group is for.

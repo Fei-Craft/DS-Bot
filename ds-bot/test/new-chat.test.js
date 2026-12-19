@@ -224,3 +224,19 @@ test('recipient hover tracks real pointer movement and ignores stationary coordi
   rows[1].props.onMouseMove({ clientX: 360, clientY: 120 })
   assert.equal(selectedIndex(), 1)
 })
+
+test('creating a Bot from New Chat closes the overlay and opens the new Bot chat without opening settings details', () => {
+  const calls = []
+  const roster = { ready: true, prefs: {}, bots: [], byId: {}, roomsById: {}, agents: [], models: [] }
+  const actions = {
+    closeOverlay: () => calls.push(['close']),
+    openSession: id => calls.push(['openSession', id]),
+    showDetails: (id, tab) => calls.push(['showDetails', id, tab]),
+  }
+  const view = mount({ mode: 'create', roster, actions })
+  const createBotEl = all(view.render(), child => typeof child.type === 'function' && child.type.name === 'CreateBot')[0]
+  assert.ok(createBotEl, 'expected CreateBot in create mode')
+  createBotEl.props.onCreated({ id: 'bot-42', name: 'Helper' })
+  assert.deepEqual(calls, [['close'], ['openSession', 'bot-42']])
+})
+
