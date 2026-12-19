@@ -1179,9 +1179,13 @@ test('telemetry blocks noteError and marks private-member rooms and private arch
 })
 
 async function waitForPing(env, expectedCount, expectedDay) {
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
     if (env.sent.length >= expectedCount && env.rt.telemetry.status().lastPingDay === expectedDay) {
-      await new Promise(r => setTimeout(r, 10))
+      // lastPingDay is visible before that send's persist() finishes, and
+      // maybeSendDaily returns false for the whole persist. A caller that then
+      // advances the clock would drop the next day. An empty update waits for
+      // the persist queue and does not itself send a daily ping.
+      await env.rt.telemetry.update({})
       return
     }
     await new Promise(r => setTimeout(r, 5))

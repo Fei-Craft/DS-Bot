@@ -19,6 +19,7 @@ import {
 } from '../../../ds-bot/src/client/session-history.js'
 import { watchPluginSurface, writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
+  absorbSidebarQuotaChanged,
   assembleTeamActions,
   createBrowserController,
   createDraftFiles,
@@ -32,6 +33,7 @@ import {
   EMPTY_PENDING,
   ownerOfSession,
   pruneRemovedChatDrafts,
+  reconcileSidebarQuotas,
   sectionFoldWrites,
   SETTINGS_PANEL_IDS,
   startComputerBridge,
@@ -1248,6 +1250,7 @@ export function createTeam({ onPluginsChange } = {}) {
       else {
         read()
         startTimer()
+        void reconcileSidebarQuotas().catch(() => {})
       }
     }
     const stopPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
@@ -1267,6 +1270,12 @@ export function createTeam({ onPluginsChange } = {}) {
       if (event === 'team-lock-takeover' && roster.getSnapshot().ready) {
         actions.notice(t('This window now saves changes to the team.'))
       }
+    })
+    // Sidebar quota: live changes are local-only events; a fresh (non-resumed) feed
+    // hello is its first connection after a reconnect and gets one cachedOnly reconcile.
+    const stopQuotaFeed = chat.on((event, data) => {
+      if (event === 'local-agent-quota-changed') absorbSidebarQuotaChanged(data)
+      else if (event === 'hello' && data?.resumed !== true) void reconcileSidebarQuotas().catch(() => {})
     })
     const stopFeed = feed.start()
     const stopApprovalNotices = noticeApprovals({
@@ -1345,6 +1354,7 @@ export function createTeam({ onPluginsChange } = {}) {
       resetPull()
       stopFeed()
       stopTakeoverNotice()
+      stopQuotaFeed()
       stopApprovalNotices()
       stopBrowsers()
       offConnTimer()

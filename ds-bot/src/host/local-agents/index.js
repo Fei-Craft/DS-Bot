@@ -40,7 +40,7 @@ import {
 } from './engines.js'
 import { findEngineExecutable, findExecutable, probeEnv, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
 import { QuotaFailoverPool, baseRouteOf, formatCooldownRemaining } from './failover.js'
-import { QuotaProbes, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupportedQuota } from './quota.js'
+import { QuotaProbes, ANTIGRAVITY_SAFE_USAGE_MIN_VERSION, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupportedQuota } from './quota.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -180,12 +180,40 @@ export function install(rt, {
 
   // Only CLIs found on this machine get a route; the scan result feeds the page.
   const found = new Map()
-  const quotaProbes = new QuotaProbes(now)
   const quotaFailover = new QuotaFailoverPool({ now })
   // Isolated probe state per profile route (`route -> { signedIn, signedInAt, signInProbe, signInEpoch, signInAbort }`).
   const profileProbes = new Map()
   let nextProbeEpoch = 0
   let disposed = false
+
+  // Fans quota cache writes out to computer-local clients only (the sidebar):
+  // short bursts of the same route coalesce into one `local-agent-quota-changed`
+  // event, and the payload never carries paths, account identities or raw CLI output.
+  const QUOTA_EVENT_COALESCE_MS = 120
+  const pendingQuotaEvents = new Map()
+  let quotaFlushTimer
+  const flushQuotaEvents = () => {
+    quotaFlushTimer = undefined
+    if (disposed) {
+      pendingQuotaEvents.clear()
+      return
+    }
+    const entries = [...pendingQuotaEvents.values()]
+    pendingQuotaEvents.clear()
+    if (entries.length === 0) return
+    rt.publishLocalFeed?.('local-agent-quota-changed', {
+      quotas: Object.fromEntries(entries.map(entry => [entry.route, { view: entry.view, generation: entry.generation }])),
+    })
+  }
+  const quotaProbes = new QuotaProbes(now)
+  quotaProbes.onChange((route, view, generation) => {
+    if (disposed) return
+    pendingQuotaEvents.set(route, { route, view, generation })
+    if (quotaFlushTimer === undefined) {
+      quotaFlushTimer = setTimeout(flushQuotaEvents, QUOTA_EVENT_COALESCE_MS)
+      quotaFlushTimer.unref?.()
+    }
+  })
   const clearProfileProbe = (route) => {
     const pState = profileProbes.get(route)
     pState?.signInAbort?.abort()
@@ -312,45 +340,49 @@ export function install(rt, {
     }
   }
 
+  // One base CLI entry's sign-in check, isolated per engine. Also used singly by
+  // the sidebar's controlled warm queue for one explicit route at a time.
+  async function probeEntrySignIn(entry, { force = false } = {}) {
+    if (entry === undefined) return
+    const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
+    if (check === undefined) {
+      entry.signedIn = null
+      return
+    }
+    if (!force) {
+      const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
+      if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
+    }
+    if (force || entry.signInProbe === undefined) {
+      const epoch = ++nextProbeEpoch
+      entry.signInEpoch = epoch
+      entry.signInAbort?.abort()
+      const controller = new AbortController()
+      entry.signInAbort = controller
+      const probe = Promise.resolve()
+        .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
+        .catch(() => null)
+        .then((result) => {
+          if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
+          entry.signedIn = result
+          entry.signedInAt = now()
+        })
+        .finally(() => {
+          if (entry.signInProbe === probe) {
+            delete entry.signInProbe
+            delete entry.signInAbort
+          }
+        })
+      entry.signInProbe = probe
+    }
+    while (entry.signInProbe !== undefined) {
+      await entry.signInProbe
+    }
+  }
   // Asked only when the list of CLIs is about to show, never at start or for a menu.
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
-      ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
-        if (check === undefined) {
-          entry.signedIn = null
-          return
-        }
-        if (!force) {
-          const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
-          if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
-        }
-        if (force || entry.signInProbe === undefined) {
-          const epoch = ++nextProbeEpoch
-          entry.signInEpoch = epoch
-          entry.signInAbort?.abort()
-          const controller = new AbortController()
-          entry.signInAbort = controller
-          const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
-            .catch(() => null)
-            .then((result) => {
-              if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
-              entry.signedIn = result
-              entry.signedInAt = now()
-            })
-            .finally(() => {
-              if (entry.signInProbe === probe) {
-                delete entry.signInProbe
-                delete entry.signInAbort
-              }
-            })
-          entry.signInProbe = probe
-        }
-        while (entry.signInProbe !== undefined) {
-          await entry.signInProbe
-        }
-      }),
+      ...[...found.values()].map(entry => probeEntrySignIn(entry, { force })),
       ...store().profiles.map(profile => probeProfileSignIn(profile, { force })),
     ])
   }
@@ -654,6 +686,9 @@ export function install(rt, {
     }
     profileProbes.clear()
     quotaFailover.clearAll()
+    clearTimeout(quotaFlushTimer)
+    quotaFlushTimer = undefined
+    pendingQuotaEvents.clear()
     registration?.()
     // The manager's verdict decides whether shutdown was clean: a login child
     // or a close-started cleanup that could not be proven finished is a
@@ -926,6 +961,36 @@ export function install(rt, {
     return { route, baseRoute: split.baseRoute, spec, isProfile: true }
   }
 
+  // The probe closure one route's quota read runs: re-checks the minimum CLI
+  // version when the engine demands it (an older CLI may bill a prompt turn for
+  // an unknown slash command), then hands off to the engine's own probe.
+  // In `safe` mode (the unattended sidebar warm queue) Antigravity never falls
+  // back to the legacy `-p /usage` path, which bills a real model turn on CLIs
+  // older than the dedicated `usage --json` subcommand.
+  const probeForRoute = (target, entry, { safe = false } = {}) => async (signal) => {
+    signal.throwIfAborted()
+    const quota = target.spec.quota
+    let detectedVersion = entry.version
+    if (quota.minVersion !== undefined) {
+      const version = await checkVersion(entry.path, target.spec.version ?? ['--version'], probeEnv(target.spec.env ?? {}), { signal })
+      signal.throwIfAborted()
+      if (!version?.ok || !supportsQuota(quota, version.version)) {
+        return { status: 'unsupported', unsupportedReason: 'version' }
+      }
+      detectedVersion = version.version
+    }
+    return quota.probe(entry.path, {
+      signal,
+      env: target.spec.env ?? {},
+      version: detectedVersion,
+      ...(target.spec.id === 'antigravity' ? { requireSafeSubcommand: safe } : {}),
+      ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
+      readLive: target.spec.kind === 'codex'
+        ? (sig) => adapter.readLiveQuota(target.route, { signal: sig })
+        : undefined,
+    })
+  }
+
   async function readRouteQuota(route, { refresh = false } = {}) {
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
@@ -937,34 +1002,44 @@ export function install(rt, {
       quotaProbes.invalidate(route, { dropLastGood: true })
       return unsupportedQuota('not-signed-in')
     }
-    const quota = target.spec.quota
     const view = await quotaProbes.read(route, {
       refresh,
-      async probe(signal) {
-        signal.throwIfAborted()
-        let detectedVersion = entry.version
-        if (quota.minVersion !== undefined) {
-          // An older CLI may treat an unknown slash command as a model prompt.
-          const version = await checkVersion(entry.path, target.spec.version ?? ['--version'], probeEnv(target.spec.env ?? {}), { signal })
-          signal.throwIfAborted()
-          if (!version?.ok || !supportsQuota(quota, version.version)) {
-            return { status: 'unsupported', unsupportedReason: 'version' }
-          }
-          detectedVersion = version.version
-        }
-        return quota.probe(entry.path, {
-          signal,
-          env: target.spec.env ?? {},
-          version: detectedVersion,
-          ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
-          readLive: target.spec.kind === 'codex'
-            ? (sig) => adapter.readLiveQuota(route, { signal: sig })
-            : undefined,
-        })
-      },
+      probe: probeForRoute(target, entry),
     })
     if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
     return view
+  }
+
+  // Passive capability metadata for one route, computed from registered state,
+  // the cached version and the sign-in probe answer only — never spawns a scan,
+  // a version check or a login probe. `warmable` gates the sidebar's controlled
+  // warm queue: unknown versions stay cold because an old CLI can turn a probe
+  // into a billed prompt turn; unknown sign-in state stays out because probing
+  // a signed-out CLI is wasted subprocess work. Antigravity's named profiles
+  // carry no quota capability at all (`spec.quota` deleted in engines.js), so
+  // they never resolve here and can never borrow the global account's reading.
+  const quotaRouteMeta = (route) => {
+    const target = resolveQuotaTarget(route)
+    if (target === null) return { exists: false, warmable: false, reason: 'no-capability' }
+    const entry = found.get(target.baseRoute)
+    if (entry === undefined || !registeredRoutes.has(route)) {
+      return { exists: false, warmable: false, reason: 'unavailable' }
+    }
+    const signedIn = target.isProfile ? profileProbes.get(route)?.signedIn : entry.signedIn
+    if (signedIn === false) return { exists: true, warmable: false, reason: 'not-signed-in' }
+    const versionKnown = entry.version !== undefined
+    // Antigravity's unattended warmer clears a higher bar than its manual probe:
+    // anything below the dedicated `usage --json` subcommand (1.5.22) can bill a
+    // real model turn through the legacy `-p /usage` path, so it stays cold.
+    const warmMinVersion = target.spec.id === 'antigravity'
+      ? ANTIGRAVITY_SAFE_USAGE_MIN_VERSION
+      : target.spec.quota.minVersion
+    if (warmMinVersion !== undefined && (!versionKnown || !satisfies(/\d+\.\d+\.\d+(?:-[\w.-]+)?/.exec(entry.version ?? '')?.[0] ?? '', `>=${warmMinVersion}`))) {
+      return { exists: true, warmable: false, reason: versionKnown ? 'version' : 'unknown-version' }
+    }
+    if (!versionKnown) return { exists: true, warmable: false, reason: 'unknown-version' }
+    if (signedIn !== true) return { exists: true, warmable: false, reason: 'unknown-signin' }
+    return { exists: true, warmable: true, reason: null }
   }
 
   const quotaEligibleRoutes = () => {
@@ -1023,11 +1098,97 @@ export function install(rt, {
       }
       case 'local-agent-quotas': {
         if (body?.cachedOnly === true) {
+          // Pure cache read: no scan, no version probe, no sign-in probe. Routes
+          // the inventory has never seen still answer with `exists: false` meta.
           await initialScan
           const routes = Array.isArray(body?.routes)
             ? [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
             : quotaEligibleRoutes()
-          return { quotas: Object.fromEntries(routes.map(route => [route, quotaProbes.peek(route)])) }
+          const quotas = {}
+          const meta = {}
+          const generations = {}
+          for (const route of routes) {
+            quotas[route] = quotaProbes.peek(route)
+            meta[route] = quotaRouteMeta(route)
+            // The probe counter restarts at 0 with the host. Clients keep the
+            // previous process's generation until this snapshot replaces it.
+            generations[route] = quotaProbes.generationOf(route)
+          }
+          return { quotas, meta, generations }
+        }
+        if (body?.sidebarWarm === true) {
+          // The sidebar's controlled warm queue: explicit routes only, host-wide
+          // one batch at a time, one route after another, never `refresh: true`.
+          // Routes that fail the passive warmable gate are skipped with their
+          // cached reading (usually null) instead of spawning a probe.
+          if (!Array.isArray(body?.routes)) throw invalid('sidebarWarm requires an explicit routes array')
+          await initialScan
+          const routes = [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
+          // A cold start leaves version and sign-in state unknown because the
+          // settings page never opened. The sidebar explicitly names the routes it
+          // tracks, so these two unknown states get one controlled, per-route
+          // version/sign-in probe — the same bounded checks the settings list runs —
+          // before the passive gate decides. `probeEntryVersion` and the sign-in
+          // probes keep their TTL/epoch guards, so a failing CLI costs at most one
+          // attempt per TTL window and a concurrent settings probe is shared.
+          for (const route of routes) {
+            let info = quotaRouteMeta(route)
+            if (!info.exists || (info.reason !== 'unknown-version' && info.reason !== 'unknown-signin')) continue
+            const target = resolveQuotaTarget(route)
+            if (target === null) continue
+            const entry = found.get(target.baseRoute)
+            if (entry === undefined || disposed) continue
+            // A fresh cold start is unknown on both checks: probe the version
+            // first (the gate lists it first), then the sign-in state in the same
+            // pass so one warm cycle fully resolves the route.
+            if (info.reason === 'unknown-version') {
+              await probeEntryVersion(entry)
+              info = quotaRouteMeta(route)
+            }
+            if (info.reason !== 'unknown-signin') continue
+            if (target.isProfile) {
+              const split = splitProfileRoute(route)
+              const profile = split === null ? undefined : store().profiles.find(candidate => candidate?.baseRoute === split.baseRoute && candidate?.id === split.profileId)
+              if (profile !== undefined) await probeProfileSignIn(profile)
+            } else {
+              await probeEntrySignIn(entry)
+            }
+          }
+          const skipped = {}
+          const warmable = []
+          for (const route of routes) {
+            const info = quotaRouteMeta(route)
+            if (!info.exists) {
+              skipped[route] = { ...info, view: null }
+              continue
+            }
+            if (!info.warmable) {
+              skipped[route] = { ...info, view: quotaProbes.peek(route) }
+              continue
+            }
+            warmable.push(route)
+          }
+          const targetByRoute = new Map()
+          for (const route of warmable) {
+            const target = resolveQuotaTarget(route)
+            const entry = target === null ? undefined : found.get(target.baseRoute)
+            if (target !== null && entry !== undefined && !disposed) targetByRoute.set(route, { target, entry })
+          }
+          const quotas = await quotaProbes.readBatch(warmable.filter(route => targetByRoute.has(route)), {
+            probeFor: (route) => {
+              const pair = targetByRoute.get(route)
+              return pair === undefined ? undefined : probeForRoute(pair.target, pair.entry, { safe: true })
+            },
+          })
+          for (const [route, view] of Object.entries(quotas)) {
+            if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
+          }
+          const warmQuotas = Object.fromEntries(warmable.map(route => [route, quotas[route] ?? quotaProbes.peek(route)]))
+          const generations = {}
+          for (const route of new Set([...Object.keys(warmQuotas), ...Object.keys(skipped)])) {
+            generations[route] = quotaProbes.generationOf(route)
+          }
+          return { quotas: warmQuotas, skipped, generations }
         }
         await scan()
         await Promise.all([probeVersions(), probeSignIns()])

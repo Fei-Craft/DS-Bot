@@ -3215,6 +3215,7 @@ export const DE = {
   "Quota rate limited — try again later.": "Kontingentabfrage gedrosselt — später erneut versuchen.",
   "Quota is unavailable.": "Das Kontingent ist nicht verfügbar.",
   "Quota is not supported.": "Die Kontingentabfrage wird nicht unterstützt.",
+  "Quota unavailable": "Kontingent nicht verfügbar",
   "Last checked: {time}": "Zuletzt geprüft: {time}",
   "Refresh quota": "Kontingent aktualisieren",
   "Could not check quota.": "Kontingent konnte nicht geprüft werden.",

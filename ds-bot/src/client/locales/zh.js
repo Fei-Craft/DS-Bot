@@ -2949,6 +2949,7 @@ export const ZH = {
   "Quota rate limited — try again later.": "额度查询受限，请稍后再试。",
   "Quota is unavailable.": "额度暂不可用。",
   "Quota is not supported.": "不支持查询额度。",
+  "Quota unavailable": "额度不可用",
   "Last checked: {time}": "上次查询：{time}",
   "Refresh quota": "刷新额度",
   "Could not check quota.": "无法查询额度。",

@@ -3182,6 +3182,7 @@ export const FR = {
   "Quota rate limited — try again later.": "Vérification du quota limitée — réessayez plus tard.",
   "Quota is unavailable.": "Le quota est indisponible.",
   "Quota is not supported.": "La consultation du quota n’est pas prise en charge.",
+  "Quota unavailable": "Quota indisponible",
   "Last checked: {time}": "Dernière vérification : {time}",
   "Refresh quota": "Actualiser le quota",
   "Could not check quota.": "Impossible de vérifier le quota.",
