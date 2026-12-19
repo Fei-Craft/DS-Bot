@@ -37,7 +37,7 @@ export function whenText(time) {
 function entrySummary(entry) {
   if (entry.source === 'turn') {
     const label = failureLabel(entry.code, entry.text, entry.status)
-    if (shouldShowProviderReason(entry.code, entry.status)) {
+    if (shouldShowProviderReason(entry.code, entry.status, entry.text)) {
       const detail = extractProviderReason(entry.text, entry.code, entry.status)
       if (detail !== '' && detail !== label) return `${label}: ${detail}`
     }

@@ -10,6 +10,7 @@ import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 export { createRetryableLazy }
 import {
+  SETTINGS_GENERAL_GROUP_ITEM_SLOTS,
   SETTINGS_GENERAL_ITEM_SLOT,
   SETTINGS_SECTION_ICON_SLOT,
   SETTINGS_SECTION_SLOT,
@@ -39,10 +40,7 @@ const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'st
 
 function renderSlotComponent(entry, props, slotName, isLazy = true, registry = defaultSlots) {
   const Component = entry.component
-  const needsAdapter = Boolean(entry.inject || entry.locale || entry.store || entry.children)
-  const inner = needsAdapter
-    ? h(SlotComponent, { entry, owner: props, registry })
-    : h(Component, props)
+  const inner = h(SlotComponent, { entry, owner: props, registry })
   const isExternalSection = slotName.startsWith(`${SETTINGS_SECTION_SLOT}:`) && entry.pluginId !== 'ds-bot.engine-settings'
   const child = isExternalSection ? h('div', { className: 'dsb-dsh-plugin-surface' }, inner) : inner
   return h(SlotErrorBoundary, {
@@ -157,6 +155,29 @@ export function OpenDocumentAction({ readOnly = false }) {
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: opening, onClick: () => { void openDocument() } }, t('Open settings file')))
 }
 
+export function applyEngineSettingsPlugin(ctx, { loadEngineSettings = defaultLoadEngineSettings } = {}) {
+  const loadWithRetry = attempt => loadEngineSettings(attempt + (ctx.retryCount ?? 0))
+  const LazyAccountSection = createRetryableLazy(loadWithRetry, mod => mod.AccountSettingsPage)
+  const LazyWebSearchSection = createRetryableLazy(loadWithRetry, mod => mod.WebSearchSettingsPage)
+  const LazyPluginsSection = createRetryableLazy(loadWithRetry, mod => mod.PluginsSettingsPage)
+  const LazyEngineDiagnosticsSection = createRetryableLazy(loadWithRetry, mod => mod.EngineDiagnosticsSection)
+  const LazyAgentPresetsSection = createRetryableLazy(loadWithRetry, mod => mod.AgentPresetsSettingsPage)
+  const LazyArchivedSessionsSection = createRetryableLazy(loadWithRetry, mod => mod.ArchivedSessionsPage)
+  const LazyDefaultPermissionItem = createRetryableLazy(loadWithRetry, mod => mod.DefaultPermissionPresetItem)
+  const LazyNotificationsItem = createRetryableLazy(loadWithRetry, mod => mod.NotificationsRow)
+
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'account', priority: 10, meta: { labelKey: 'Account' } }, LazyAccountSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'plugins', priority: 20, meta: { labelKey: 'Plugins' } }, LazyPluginsSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'engine-diagnostics', priority: 25, meta: { labelKey: 'Engine diagnostics' } }, LazyEngineDiagnosticsSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)
+  ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
+  ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5 }, LazyNotificationsItem)
+  ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'permission', priority: 10 }, LazyDefaultPermissionItem)
+  ctx.slot({ name: SETTINGS_ACTION_SLOT, id: 'open-document', priority: 0, meta: { sync: true } }, OpenDocumentAction)
+}
+
 /**
  * Registers the built-in Engine settings sections and General items as a UI plugin.
  * Heavy settings components are lazy-loaded only when the user opens a section, and
@@ -167,38 +188,20 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
     id: 'ds-bot.engine-settings',
     name: 'Engine settings',
     ...(Array.isArray(pages) ? { pages } : {}),
-  }, (ctx) => {
-    const loadWithRetry = attempt => loadEngineSettings(attempt + (ctx.retryCount ?? 0))
-    const LazyAccountSection = createRetryableLazy(loadWithRetry, mod => mod.AccountSettingsPage)
-    const LazyWebSearchSection = createRetryableLazy(loadWithRetry, mod => mod.WebSearchSettingsPage)
-    const LazyPluginsSection = createRetryableLazy(loadWithRetry, mod => mod.PluginsSettingsPage)
-    const LazyEngineDiagnosticsSection = createRetryableLazy(loadWithRetry, mod => mod.EngineDiagnosticsSection)
-    const LazyAgentPresetsSection = createRetryableLazy(loadWithRetry, mod => mod.AgentPresetsSettingsPage)
-    const LazyArchivedSessionsSection = createRetryableLazy(loadWithRetry, mod => mod.ArchivedSessionsPage)
-    const LazyDefaultPermissionItem = createRetryableLazy(loadWithRetry, mod => mod.DefaultPermissionPresetItem)
-    const LazyNotificationsItem = createRetryableLazy(loadWithRetry, mod => mod.NotificationsRow)
-
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'account', priority: 10, meta: { labelKey: 'Account' } }, LazyAccountSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'plugins', priority: 20, meta: { labelKey: 'Plugins' } }, LazyPluginsSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'engine-diagnostics', priority: 25, meta: { labelKey: 'Engine diagnostics' } }, LazyEngineDiagnosticsSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)
-    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
-    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5 }, LazyNotificationsItem)
-    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'permission', priority: 10 }, LazyDefaultPermissionItem)
-    ctx.slot({ name: SETTINGS_ACTION_SLOT, id: 'open-document', priority: 0, meta: { sync: true } }, OpenDocumentAction)
-  })
+  }, ctx => applyEngineSettingsPlugin(ctx, { loadEngineSettings }))
 }
 
 /**
  * Builds the reactive `dsh` prop consumed by `SettingsDialog`.
  * Sets `ownWindow: true` so `AppearancePage` retains desktop-owned theme/font/material controls.
  */
+const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
+
 export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
-  const itemEntries = useSlotEntries(registry, SETTINGS_GENERAL_ITEM_SLOT)
+  // Fixed 6-slot list: call count and order are constant across every render.
+  const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const runtime = extraProps.runtime ?? pluginRuntime
   const plugins = usePlugins(runtime)
@@ -222,16 +225,20 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
     }
-    const items = itemEntries
-      .filter(entry => typeof entry.id === 'string' && entry.id !== '')
-      .map(entry => ({ id: entry.id }))
-
+    const seenItems = new Map()
     const byName = {
       [SETTINGS_SECTION_SLOT]: visibleSectionEntries,
       [SETTINGS_SECTION_ICON_SLOT]: iconEntries,
-      [SETTINGS_GENERAL_ITEM_SLOT]: itemEntries,
       [SETTINGS_ACTION_SLOT]: actionEntries,
     }
+    ALL_GENERAL_SLOTS.forEach((slot, i) => {
+      const list = groupItemLists[i]
+      byName[slot] = list
+      for (const entry of list) {
+        if (typeof entry.id === 'string' && entry.id !== '') seenItems.set(entry.id, { id: entry.id, slot })
+      }
+    })
+    const items = [...seenItems.values()]
 
     return {
       ownWindow: true,
@@ -242,6 +249,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
       renderSlot(name, props = {}, options = {}) {
         const list = byName[name] ?? []
         const { only, fallback = null } = options
+        const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
         if (only !== undefined) {
           const match = list.find(entry => entry.id === only)
           if (!match) {
@@ -256,13 +264,12 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
             }
             return fallback
           }
-          const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
           return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true, registry)
         }
         if (list.length === 0) return fallback
         return list.map((entry, idx) => h('span', { key: entry.id ?? idx, className: 'dsb-slot-item' },
-          renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
+          renderSlotComponent(entry, merged, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, ...groupItemLists, actionEntries, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
 }

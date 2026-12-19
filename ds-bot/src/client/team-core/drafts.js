@@ -826,6 +826,7 @@ export function reconcileFailedSends(chatKey, freshUsers) {
   const next = Array.isArray(list) ? list.slice() : []
   const removed = []
   const confirmedIds = new Set()
+  const recoveredIds = new Set()
 
   for (const item of freshUsers) {
     if (!item || typeof item !== 'object') continue
@@ -842,10 +843,13 @@ export function reconcileFailedSends(chatKey, freshUsers) {
     const itemRequestId = extractItemRequestId(item)
     if (itemRequestId === '') continue
 
+    const isRecovered = item.recovered === true
     confirmedIds.add(itemRequestId)
+    if (isRecovered) recoveredIds.add(itemRequestId)
     recordConfirmedSend(chatKey, itemRequestId)
     const at = next.findIndex(entry => (
-      entry?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      (entry?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+        || (isRecovered && entry?.phase === DELIVERY_PHASE.NOT_DELIVERED))
       && nonEmptyId(entry.requestId) === itemRequestId
     ))
     if (at >= 0) removed.push(...next.splice(at, 1))
@@ -855,7 +859,7 @@ export function reconcileFailedSends(chatKey, freshUsers) {
   if (confirmedIds.size > 0) {
     for (const reconciler of Array.from(draftConfirmReconcilers)) {
       try {
-        if (reconciler(chatKey, confirmedIds) === true) reconciledDraft = true
+        if (reconciler(chatKey, confirmedIds, { recoveredIds }) === true) reconciledDraft = true
       } catch { /* reconciler failure */ }
     }
   }
