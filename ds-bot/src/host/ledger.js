@@ -23,6 +23,9 @@ const SEARCH_MAX = 20
 const MAX_BOOKS = 32
 const MAX_BYTES = 32 * 1024 * 1024
 const LEDGER_CONCURRENCY = 8
+// Short monotonic freshness window stamped by `openAsync()` on read-only hosts so
+// immediate synchronous facade reads in the same async turn skip redundant `statSync` calls.
+const READ_ONLY_FRESH_MS = 25
 // `bookFile()` hashes non-plain book ids into 32-char lowercase hex stems; directory-scan
 // `preload()` skips those stems so it never caches a file under its hash instead of its real id.
 const HASHED_BOOK_STEM = /^[0-9a-f]{32}$/
@@ -946,6 +949,11 @@ export function install(rt) {
       if (canWrite) setBook(book, fresh)
       return fresh
     }
+    if (known !== undefined && !canWrite && isReadOnlyFresh(known)) {
+      touch(book, known)
+      evict(book)
+      return known
+    }
     const stat = !canWrite ? statOfLive(book) : undefined
     if (known !== undefined && !canWrite) {
       const currentSize = stat?.size ?? -1
@@ -1115,6 +1123,28 @@ export function install(rt) {
   }
 
   const emptyEntry = () => ({ records: [], bySeq: new Map(), size: -1, bytes: 0, ino: 0, dev: 0, readOnly: !writes(), torn: false })
+  const markReadOnlyFresh = (entry) => {
+    if (entry !== undefined && entry.readOnly && !entry.torn && !writes()) {
+      entry.freshUntil = performance.now() + READ_ONLY_FRESH_MS
+    }
+    return entry
+  }
+  const isReadOnlyFresh = (entry) => (
+    entry !== undefined
+    && entry.readOnly
+    && !entry.torn
+    && entry.freshUntil !== undefined
+    && performance.now() < entry.freshUntil
+  )
+
+  async function hasBookAsync(book) {
+    if (books.has(book)) return true
+    try {
+      return await statOfLiveStrictAsync(book) !== undefined
+    } catch {
+      return false
+    }
+  }
 
   // Non-blocking counterpart to `open(book)`: single-flight per book, racing safely
   // with sync `open()`, `append()`, `prepend()`, `mergeRecords()`, and `drop()`.
@@ -1158,6 +1188,7 @@ export function install(rt) {
         const currentSize = fileStat?.size ?? -1
         const sameFile = fileStat !== undefined && fileStat.ino !== 0 && fileStat.ino === currentKnown.ino && fileStat.dev === currentKnown.dev
         if ((fileStat === undefined && currentKnown.size === -1) || (!currentKnown.torn && sameFile && currentSize === currentKnown.size)) {
+          markReadOnlyFresh(currentKnown)
           touch(book, currentKnown)
           evict(book)
           return currentKnown
@@ -1227,6 +1258,7 @@ export function install(rt) {
           if (validTail) {
             if (disposed || (dropGen.get(book) ?? 0) !== gen) return emptyEntry()
             if (!writes() && books.get(book) === currentKnown) {
+              markReadOnlyFresh(currentKnown)
               touch(book, currentKnown)
               evict(book)
               return currentKnown
@@ -1290,7 +1322,7 @@ export function install(rt) {
         if (live !== undefined) {
           const canWriteNow = writes()
           if (canWriteNow && !live.readOnly) return live
-          if (!canWriteNow && live.readOnly && writes() === fullWritable) return live
+          if (!canWriteNow && live.readOnly && writes() === fullWritable) return markReadOnlyFresh(live)
         }
         return open(book)
       }
@@ -1401,6 +1433,7 @@ export function install(rt) {
         readOnly: !fullWritable,
         torn: buf !== undefined && buf.length > 0 && buf[buf.length - 1] !== 0x0a,
       }
+      markReadOnlyFresh(entry)
       setBook(book, entry)
       return entry
     })().finally(() => {
@@ -2277,6 +2310,7 @@ export function install(rt) {
     openAsync,
     preload,
     hasBook: book => books.has(book) || statOfLive(book) !== undefined,
+    hasBookAsync,
     append,
     prepend,
     mergeRecords,
