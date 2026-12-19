@@ -201,6 +201,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
   // Fixed 6-slot list: call count and order are constant across every render.
+  // oxlint-disable-next-line react-hooks/rules-of-hooks
   const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const runtime = extraProps.runtime ?? pluginRuntime

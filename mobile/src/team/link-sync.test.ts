@@ -172,11 +172,13 @@ function mountUseTeamLink(options: {
   const render = (nextComputer = computer, nextIdentity = identity) => {
     for (let pass = 0; pass < 4; pass += 1) {
       cursor = 0; refCursor = 0; cbCursor = 0; effectCursor = 0; pendingEffects = []
+      // oxlint-disable-next-line react-hooks/rules-of-hooks
       const out = useTeamLinkFn(nextComputer, nextIdentity, options.linkHooks)
       if (pendingEffects.length === 0) return out
       for (const run of pendingEffects) run()
     }
     cursor = 0; refCursor = 0; cbCursor = 0; effectCursor = 0; pendingEffects = []
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useTeamLinkFn(nextComputer, nextIdentity, options.linkHooks)
   }
 

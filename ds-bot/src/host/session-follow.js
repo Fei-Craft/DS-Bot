@@ -418,14 +418,30 @@ export function install(rt) {
     const iterator = stream[Symbol.asyncIterator]()
     try {
       const openingPhase = await new Promise((resolve, reject) => {
+        const onAbort = () => {
+          clearOpeningTimer()
+          reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        }
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        signal?.addEventListener?.('abort', onAbort, { once: true })
+        const settle = (fn, value) => {
+          clearOpeningTimer()
+          signal?.removeEventListener?.('abort', onAbort)
+          fn(value)
+        }
+        // Keep the timer ref'd while active so Node 22 event loops without an open
+        // socket do not drain before the opening timeout fires; settlement and abort
+        // always clear it immediately.
         openingTimer = setTimeout(() => {
           openingTimer = null
           openingTimedOut = true
           const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
           followStop.abort(err)
-          reject(err)
+          settle(reject, err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
@@ -435,8 +451,8 @@ export function install(rt) {
             : []
           return { done: false, gap, opening }
         })().then(
-          (res) => { clearOpeningTimer(); resolve(res) },
-          (err) => { clearOpeningTimer(); reject(err) },
+          (res) => settle(resolve, res),
+          (err) => settle(reject, err),
         )
       })
       if (openingPhase.done) return

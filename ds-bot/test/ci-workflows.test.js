@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -892,12 +892,15 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(heavy.mobile_android, 'false')
   })
 
-  it('runs parallel Playwright browser tests on client, browser-host, harness-resolve, and html-preview PRs to dev', () => {
+  it('runs parallel Playwright browser tests on client, browser-host, side-app, browser-plugins, harness-resolve, and html-preview PRs to dev', () => {
     for (const file of [
       'ds-bot/src/client/themes.js',
       'ds-bot/src/host/browser/gate.js',
+      'ds-bot/src/host/side-app.js',
+      'ds-bot/test/fixtures/side-app/canvas-ok/index.html',
       'ds-bot/test/harness-resolve.mjs',
       'app/ui/src/html-preview.js',
+      'browser-plugins/refs/index.js',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot_browser, 'true', `${file} must trigger ds_bot_browser`)
@@ -943,6 +946,165 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.docker, 'false')
   })
 
+  it('wires telemetry changes to the telemetry job without triggering Windows or Docker runners', () => {
+    for (const file of [
+      'telemetry/src/worker.js',
+      'telemetry/src/validate.js',
+      'ds-bot/src/host/telemetry.js',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.telemetry, 'true', `${file} must trigger telemetry`)
+      assert.equal(fast.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
+      assert.equal(fast.docker, 'false', `${file} must not trigger Docker on PR to dev`)
+    }
+    const validateEdit = runClassifier('test.yml', ['telemetry/src/validate.js'])
+    assert.equal(validateEdit.ds_bot, 'true', 'telemetry/src/validate.js must also trigger ds_bot unit tests')
+  })
+
+  it('covers every import and fixture path referenced by ds-bot unit and browser tests in test.yml path filters', () => {
+    const testText = readFileSync(join(WORKFLOWS_DIR, 'test.yml'), 'utf8')
+    const dsBotMatch = /if has '([^']+)'; then ds_bot=true/u.exec(testText)
+    const browserMatch = /if has '([^']+)'; then ds_bot_browser=true/u.exec(testText)
+    assert.ok(dsBotMatch, 'test.yml: failed to extract ds_bot path regex')
+    assert.ok(browserMatch, 'test.yml: failed to extract ds_bot_browser path regex')
+    const dsBotRe = new RegExp(dsBotMatch[1], 'u')
+    const browserRe = new RegExp(browserMatch[1], 'u')
+
+    const importRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/gu
+    const urlFixtureRe = /new URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/gu
+    const joinRepoRe = /join\(\s*(?:REPO|REPO_ROOT)\s*,\s*([^)]+)\)/gu
+
+    const resolveRelative = (fromFile, spec) => {
+      if (!spec.startsWith('.')) return null
+      const base = resolve(dirname(fromFile), spec)
+      for (const candidate of [
+        base,
+        `${base}.js`,
+        `${base}.mjs`,
+        `${base}.ts`,
+        `${base}.tsx`,
+        join(base, 'index.js'),
+        join(base, 'index.mjs'),
+      ]) {
+        if (existsSync(candidate)) return candidate
+      }
+      return null
+    }
+
+    // 1. Browser tests: trace direct imports and URL fixture references (plus local test/browser helpers).
+    const browserTestDir = join(PLUGIN_ROOT, 'test', 'browser')
+    const browserTests = readdirSync(browserTestDir).filter((f) => f.endsWith('.test.js')).map((f) => join(browserTestDir, f))
+    const browserRefs = new Set()
+    const browserVisited = new Set()
+    const browserQueue = [...browserTests]
+    while (browserQueue.length > 0) {
+      const current = browserQueue.shift()
+      if (browserVisited.has(current)) continue
+      browserVisited.add(current)
+      const text = readFileSync(current, 'utf8')
+      for (const match of text.matchAll(importRe)) {
+        const resolved = resolveRelative(current, match[1] || match[2])
+        if (!resolved) continue
+        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        browserRefs.add(rel)
+        if (rel.startsWith('ds-bot/test/browser/') && !statSync(resolved).isDirectory()) {
+          browserQueue.push(resolved)
+        }
+      }
+      for (const match of text.matchAll(urlFixtureRe)) {
+        const resolved = resolveRelative(current, match[1])
+        if (!resolved) continue
+        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        if (!rel || rel === 'ds-bot' || rel === 'ds-bot/test' || rel.startsWith('..')) continue
+        browserRefs.add(rel)
+      }
+    }
+
+    assert.ok(browserRefs.has('ds-bot/src/host/side-app.js'), 'expected browser tests to import ds-bot/src/host/side-app.js')
+    assert.ok(browserRefs.has('ds-bot/test/fixtures/side-app'), 'expected browser tests to reference ds-bot/test/fixtures/side-app')
+    assert.ok(browserRefs.has('app/ui/src/html-preview.js'), 'expected browser tests to reference app/ui/src/html-preview.js')
+    for (const ref of [...browserRefs].sort()) {
+      const samplePath = statSync(join(REPO_ROOT, ref)).isDirectory() ? `${ref}/index.html` : ref
+      assert.ok(browserRe.test(samplePath), `test.yml ds_bot_browser filter missed referenced path: ${ref}`)
+    }
+
+    // 2. Unit tests: trace imports and join(REPO, ...) file references outside ds-bot/.
+    const unitTestDir = join(PLUGIN_ROOT, 'test')
+    const unitTests = readdirSync(unitTestDir).filter((f) => f.endsWith('.test.js')).map((f) => join(unitTestDir, f))
+    const unitExternalRefs = new Set()
+    const unitVisited = new Set()
+    const unitQueue = [...unitTests]
+    while (unitQueue.length > 0) {
+      const current = unitQueue.shift()
+      if (unitVisited.has(current)) continue
+      unitVisited.add(current)
+      const text = readFileSync(current, 'utf8')
+      for (const match of text.matchAll(importRe)) {
+        const resolved = resolveRelative(current, match[1] || match[2])
+        if (!resolved || statSync(resolved).isDirectory()) continue
+        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        if (!rel.startsWith('ds-bot/')) {
+          unitExternalRefs.add(rel)
+          if (/\.(?:js|mjs|ts|tsx)$/u.test(resolved)) unitQueue.push(resolved)
+        }
+      }
+      for (const match of text.matchAll(joinRepoRe)) {
+        const parts = [...match[1].matchAll(/['"]([^'"]+)['"]/gu)].map((m) => m[1])
+        if (parts.length === 0) continue
+        const full = join(REPO_ROOT, ...parts)
+        if (!existsSync(full) || statSync(full).isDirectory()) continue
+        const rel = relative(REPO_ROOT, full).split('\\').join('/')
+        if (!rel.startsWith('ds-bot/') && rel !== 'app/package.json') {
+          unitExternalRefs.add(rel)
+        }
+      }
+    }
+
+    assert.ok(unitExternalRefs.has('scripts/scan.mjs'), 'expected ds-bot unit tests to reference scripts/scan.mjs')
+    assert.ok(unitExternalRefs.has('telemetry/src/validate.js'), 'expected ds-bot unit tests to import telemetry/src/validate.js')
+    assert.ok(unitExternalRefs.has('cloud-auth/src/index.js'), 'expected ds-bot unit tests to import cloud-auth/src/index.js')
+    for (const ref of [...unitExternalRefs].sort()) {
+      assert.ok(dsBotRe.test(ref), `test.yml ds_bot filter missed referenced external file: ${ref}`)
+    }
+  })
+
+  it('covers every workspace package.json with a test script in test.yml and gates it in result', () => {
+    const testWf = loadWorkflow('test.yml')
+    const resultNeeds = new Set(testWf.jobs.result.needs)
+    const manifests = walkFiles(REPO_ROOT, (f) => {
+      if (!f.endsWith('package.json')) return false
+      const rel = relative(REPO_ROOT, f).split('\\').join('/')
+      if (rel.includes('/dev/harness/') || rel.includes('/test/fixtures/')) return false
+      return true
+    })
+
+    const testedPackages = []
+    for (const manifestPath of manifests) {
+      const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      if (typeof pkg.scripts?.test !== 'string' || pkg.scripts.test.trim() === '') continue
+      const pkgDir = relative(REPO_ROOT, dirname(manifestPath)).split('\\').join('/')
+      testedPackages.push(pkgDir)
+    }
+
+    assert.ok(testedPackages.includes('telemetry'), 'expected telemetry/package.json to define a test script')
+    for (const pkgDir of testedPackages) {
+      const matchingJobs = Object.entries(testWf.jobs).filter(([jobId, job]) => {
+        if (jobId === 'changes' || jobId === 'result' || jobId === 'publish-docker') return false
+        const wd = job.defaults?.run?.['working-directory']
+        if (wd !== pkgDir) return false
+        return (job.steps || []).some((step) => /\bnpm test\b|--test\b/u.test(String(step.run || '')))
+      })
+      assert.ok(matchingJobs.length > 0, `test.yml must have a job running tests for package '${pkgDir}'`)
+      assert.ok(
+        matchingJobs.some(([jobId]) => resultNeeds.has(jobId)),
+        `test.yml result job must gate at least one test job for package '${pkgDir}'`,
+      )
+    }
+
+    const lintStep = testWf.jobs.test.steps.find((s) => s.name === 'Lint')
+    assert.match(String(lintStep?.run || ''), /scripts\/lint\.mjs/u, 'test.yml Lint step must run repo-wide scripts/lint.mjs')
+  })
+
   it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
     for (const file of [
       '.github/workflows/package.yml',
@@ -954,10 +1116,13 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/cut-release.yml',
       '.github/workflows/release-auto-fixes.yml',
       '.github/workflows/issue-housekeeping.yml',
+      '.oxlintrc.json',
       'scripts/alpha-version.mjs',
       'scripts/check-release-milestone.mjs',
       'scripts/release-auto-fixes.mjs',
       'scripts/issue-housekeeping.mjs',
+      'scripts/scan.mjs',
+      'scripts/lint.mjs',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
@@ -984,6 +1149,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.telemetry, 'true')
       assert.equal(fast.docker, 'true')
     }
 
@@ -1137,6 +1303,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.ds_bot_browser, 'true')
     assert.equal(mainTestPush.ds_bot_win, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
+    assert.equal(mainTestPush.telemetry, 'true')
     assert.equal(mainTestPush.docker, 'true')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
