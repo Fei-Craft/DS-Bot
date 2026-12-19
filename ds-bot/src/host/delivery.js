@@ -91,8 +91,9 @@ export function install(rt) {
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
 
-  const markLedgerDelivered = (ledger, overrideSessionId) => {
-    if (ledger?.book === undefined) return Promise.resolve()
+  const markLedgerDelivered = async (ledger, overrideSessionId) => {
+    if (ledger?.book === undefined) return
+    if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(ledger.book)
     rt.ledger.append(ledger.book, {
       event: 'delivered',
       id: ledger.id,
@@ -101,7 +102,7 @@ export function install(rt) {
       ...(typeof ledger.failureRequestId === 'string' && ledger.failureRequestId !== '' ? { failureRequestId: ledger.failureRequestId } : {}),
       ...(typeof ledger.work === 'string' && ledger.work !== '' ? { work: ledger.work } : {}),
     })
-    return rt.ledger.written(ledger.book).catch(() => {})
+    await rt.ledger.written(ledger.book).catch(() => {})
   }
 
   // Roles recorded as team exchanges.
@@ -268,6 +269,19 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
+      if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
+        await rt.ledger.openAsync(pairBook(fromId, toId))
+      } else {
+        const candidates = Object.keys(state.bots ?? {})
+          .filter(otherId => otherId !== fromId)
+          .map(otherId => pairBook(fromId, otherId))
+        if (candidates.length > 0) {
+          if (typeof rt.ledger.preload === 'function') await rt.ledger.preload(candidates)
+          else await Promise.all(candidates.map(b => rt.ledger.openAsync(b)))
+        }
+      }
+    }
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
     const book = pairBook(record.from, record.to)
@@ -537,6 +551,9 @@ export function install(rt) {
     const timedOutStages = []
     let dispatchStartedAt
     try {
+      if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
+        await rt.ledger.openAsync(book)
+      }
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
           id: exchangeId,

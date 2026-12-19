@@ -995,10 +995,44 @@ export function install(rt) {
     rt.onApiStoreSync?.()
     void rt.onPluginsStoreSync?.()
   }
+  const activeLedgerBooks = () => {
+    const names = []
+    const now = new Date()
+    const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+    names.push(`events-${ym}`)
+    const bots = Object.values(state.bots ?? {}).filter(bot => bot && typeof bot.id === 'string' && bot.id !== '')
+    for (const bot of bots) {
+      if (bot.private === true) names.push(`events-priv-${bot.id}-${ym}`)
+    }
+    const rooms = Object.values(state.rooms ?? {})
+      .filter(room => room && typeof room.id === 'string' && room.id !== '')
+      .sort((a, b) => {
+        const aTime = a.log?.at(-1)?.time ?? a.updatedAt ?? a.createdAt ?? 0
+        const bTime = b.log?.at(-1)?.time ?? b.updatedAt ?? b.createdAt ?? 0
+        return bTime - aTime
+      })
+    for (const room of rooms) names.push(`group-${room.id}`)
+    const botIds = bots.map(bot => bot.id)
+    for (let i = 0; i < botIds.length; i += 1) {
+      for (let j = i + 1; j < botIds.length; j += 1) {
+        const pair = [botIds[i], botIds[j]].sort()
+        names.push(`pair-${pair[0]}-${pair[1]}`)
+      }
+    }
+    return names
+  }
+  const scheduleLedgerPreload = () => {
+    if (stopped || typeof rt.ledger?.preload !== 'function') return
+    queueMicrotask(() => {
+      if (stopped || typeof rt.ledger?.preload !== 'function') return
+      void Promise.resolve(rt.ledger.preload(activeLedgerBooks())).catch(() => {})
+    })
+  }
   const syncReadOnly = () => {
     if (storeReady && adopting === undefined && (stuck !== undefined || holder !== undefined) && stamp() !== seen) {
       adopt(readFileState())
       notifyStoreSync()
+      scheduleLedgerPreload()
     }
   }
 
@@ -1085,6 +1119,7 @@ export function install(rt) {
     notifyStoreSync()
     if (holder !== undefined) {
       queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+      scheduleLedgerPreload()
       return
     }
     if (teamWriteAccess() === 'locked') {
@@ -1111,8 +1146,9 @@ export function install(rt) {
         warn('ds-bot: saving the migrated Bot team failed: %s', error)
       }
     }
-    // Warm externalized segment notes concurrently in the background without blocking startup.
+    // Warm externalized segment notes and active ledger books concurrently in the background without blocking startup.
     if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+    scheduleLedgerPreload()
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
   })()
@@ -1139,6 +1175,7 @@ export function install(rt) {
       stuck = next.stuck
       const { foldedOpenParts } = adopt(next.state)
       notifyStoreSync()
+      scheduleLedgerPreload()
       const storageMigrated = !stopped && stuck === undefined && readOnly() === undefined ? await runStorageMigrations() : false
       return foldedOpenParts || storageMigrated
     })
@@ -1180,6 +1217,7 @@ export function install(rt) {
         warnedReadOnly = false
         const { foldedOpenParts } = adopt(readFileState())
         notifyStoreSync()
+        scheduleLedgerPreload()
         const storageMigrated = !stopped && stuck === undefined ? await runStorageMigrations() : false
         void retireParts()
         if ((foldedOpenParts || storageMigrated) && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped) {
@@ -1225,6 +1263,7 @@ export function install(rt) {
             seen = next.seen
             stuck = next.stuck
             adopt(next.state)
+            scheduleLedgerPreload()
             synced = true
           }
         }

@@ -2309,7 +2309,7 @@ export function install(rt) {
     }
   }
 
-  function markPairExchangeDelivered({
+  async function markPairExchangeDelivered({
     id,
     from,
     to,
@@ -2323,6 +2323,8 @@ export function install(rt) {
     const book = pairBook(from, to)
     const markKey = `${book}\u0000${id}`
     if (deliveredPairMarks.has(markKey)) return id
+    if (typeof rt.ledger.openAsync === 'function') await rt.ledger.openAsync(book)
+    if (!writes() || deliveredPairMarks.has(markKey)) return id
     // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
     // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
     const existing = typeof rt.ledger.records === 'function' ? rt.ledger.records(book) : undefined
@@ -2342,7 +2344,7 @@ export function install(rt) {
     })
     const written = rt.ledger.written?.(book)
     if (written && typeof written.then === 'function') {
-      return written.then(() => id)
+      await written
     }
     return id
   }

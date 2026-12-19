@@ -564,6 +564,15 @@ export function install(rt) {
       }
     }
   }
+  const ensureRoomLogAsync = async (room) => {
+    if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookOf(room.id))
+    ensureRoomLog(room)
+  }
+  const hasBookAsync = async (book) => {
+    if (typeof rt.ledger?.hasBookAsync === 'function') return rt.ledger.hasBookAsync(book)
+    if (typeof rt.ledger?.hasBook === 'function') return rt.ledger.hasBook(book)
+    return true
+  }
   rt.ensureRoomLog = ensureRoomLog
 
   const enrichedLineText = new WeakMap()
@@ -671,8 +680,8 @@ export function install(rt) {
     const run = (async () => {
       const room = rt.roomOf(roomId)
       if (room === undefined) return
-      ensureRoomLog(room)
       const book = bookOf(roomId)
+      await ensureRoomLogAsync(room)
       const records = rt.ledger.records(book)
       let oldestSeq
       for (const record of records) {
@@ -1833,6 +1842,7 @@ export function install(rt) {
     if (room === undefined || record === undefined || !Number.isInteger(record.seq)) return false
     noteSessionClaimedSeq(room.id, record.seq)
     const book = bookOf(room.id)
+    if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
     const alreadySuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) === true
     if (alreadySuperseded) {
       clearUnpersistedRoomSupersede(room.id, record.seq)
@@ -1849,6 +1859,7 @@ export function install(rt) {
       schedulePendingRoomLedgerRetry(room.id)
       return false
     }
+    if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
     const stillUnsuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) !== true
     if (stillUnsuperseded) {
       rt.ledger.append(book, {
@@ -4069,6 +4080,7 @@ export function install(rt) {
     },
     groupLinesAfter: async (roomId, since) => {
       const book = bookOf(roomId)
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
       const records = rt.ledger.records(book)
       const { legacySkippedAll } = dispatchedStateOf(records)
       const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
@@ -4078,6 +4090,7 @@ export function install(rt) {
     },
     groupLine: async (roomId, seq) => {
       const book = bookOf(roomId)
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
       const record = rt.ledger.record(book, seq)
       if (!memberLine(record)) return undefined
       if (record.session !== true && record.botId === undefined && record.kind === undefined && (Number.isFinite(record.originTime) || record.dispatch === 'pending')) {
@@ -4090,6 +4103,7 @@ export function install(rt) {
     },
     searchGroupLog: async (roomId, query) => {
       const book = bookOf(roomId)
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
       const records = rt.ledger.records(book)
       const { legacySkippedAll } = dispatchedStateOf(records)
       const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
@@ -9696,7 +9710,8 @@ export function install(rt) {
         }
       }
       if (room === undefined || rt.deletingRooms?.has(room.id)) return JSON.stringify({ error: 'Not a group chat' })
-      ensureRoomLog(room)
+      await ensureRoomLogAsync(room)
+      if (rt.deletingRooms?.has(room.id)) return JSON.stringify({ error: 'Not a group chat' })
       const queued = rt.roomInbox.get(room.id) ?? []
       rt.roomInbox.delete(room.id)
       const from = Math.min(room.seq + 1, ...queued.map(post => post.logged).filter(seq => typeof seq === 'number'))
@@ -10031,7 +10046,7 @@ export function install(rt) {
       if (rt.botOf(self) === undefined) return 'Only Bots on the team can read group chats.'
       const { room, error } = rt.pickRoom(args.group, self)
       if (error) return error
-      ensureRoomLog(room)
+      await ensureRoomLogAsync(room)
       if (args.seq !== undefined) {
         const seq = Number(args.seq)
         const line = room.log.find(entry => entry.seq === seq)
@@ -10348,6 +10363,7 @@ export function install(rt) {
 
     // Pure `visible` (zero-wake) post when no round is running and the room already has an
     // anchor: write directly to the group ledger without waking the group Session.
+    if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookOf(room.id))
     const hasAnchor = typeof rt.ledger.hasAnchor === 'function'
       ? rt.ledger.hasAnchor(bookOf(room.id))
       : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
@@ -10771,7 +10787,7 @@ export function install(rt) {
     if (waiter !== undefined) return waiter.say(text)
     const { room, member } = memberIn(sessionId, info) ?? {}
     if (room === undefined) return
-    ensureRoomLog(room)
+    await ensureRoomLogAsync(room)
     const called = explicitCallsOf(info?.exchangeId)
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id)
     if (running !== undefined) {
@@ -12677,11 +12693,13 @@ export function install(rt) {
       return runnable.length
     }
     const bookForInitial = bookOf(room.id)
-    const recordsLenBeforeInitial = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(bookForInitial)
+    const hasInitialBook = await hasBookAsync(bookForInitial)
+    if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
+    const recordsLenBeforeInitial = !hasInitialBook
       ? 0
       : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
     const initial = pendingRoomLedgerDispatches(room, { includeUnverifiable: true })
-    const recordsLenAfterInitial = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(bookForInitial)
+    const recordsLenAfterInitial = !(await hasBookAsync(bookForInitial))
       ? 0
       : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
     if (recordsLenAfterInitial > recordsLenBeforeInitial) {
@@ -12846,7 +12864,9 @@ export function install(rt) {
         return 0
       }
     }
-    const bookRecordsAfterPrune = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(bookForInitial)
+    const hasBookAfterPrune = await hasBookAsync(bookForInitial)
+    if (hasBookAfterPrune && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
+    const bookRecordsAfterPrune = !hasBookAfterPrune
       ? []
       : (rt.ledger?.records?.(bookForInitial) ?? [])
     const postPruneHistory = summarizeRoomLedgerHistory(room, bookRecordsAfterPrune)
@@ -13136,7 +13156,7 @@ export function install(rt) {
         retryEntry.timer = undefined
       }
     }
-    ensureRoomLog(room)
+    await ensureRoomLogAsync(room)
     const running = runningRound(room.id)
     const runningHasIsolated = roundHasReferences(running) || roundHasImages(running)
     const canJoinRunning = running !== undefined && !running.starting && !running.closed && !running.abort?.signal.aborted

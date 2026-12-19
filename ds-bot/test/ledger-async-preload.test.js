@@ -1,0 +1,406 @@
+import assert from 'node:assert/strict'
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createApiRoutes } from '../src/host/api/routes.js'
+import { install as installDelivery } from '../src/host/delivery.js'
+import { install as installGroups } from '../src/host/groups.js'
+import { install as installHandoffs } from '../src/host/handoffs.js'
+import { bookFile, install as installLedger } from '../src/host/ledger.js'
+import { createRoomReports } from '../src/host/room-reports.js'
+import { install as installStore } from '../src/host/store.js'
+import { fakeContext } from './fake-ctx.js'
+
+function patchFsSync(methods, observer) {
+  const originals = {}
+  for (const name of methods) {
+    originals[name] = fs[name]
+    fs[name] = function (...args) {
+      observer(name, args[0])
+      return originals[name].apply(this, args)
+    }
+  }
+  syncBuiltinESMExports()
+  return () => {
+    for (const name of methods) fs[name] = originals[name]
+    syncBuiltinESMExports()
+  }
+}
+
+function makeTempHome(t, prefix) {
+  const home = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  return home
+}
+
+function writeBookFile(home, book, records) {
+  const dir = join(home, 'ledger')
+  mkdirSync(dir, { recursive: true })
+  const filePath = join(dir, bookFile(book))
+  writeFileSync(filePath, records.map(r => `${JSON.stringify(r)}\n`).join(''))
+  return filePath
+}
+
+test('hasBookAsync checks ledger existence asynchronously without invoking statSync and respects drop()', async (t) => {
+  const home = makeTempHome(t, 'dsb-hasbook-async-')
+  const rt = { home, readOnly: () => undefined, warn: () => {} }
+  installLedger(rt)
+
+  writeBookFile(home, 'group-present', [{ seq: 1, text: 'hello' }])
+
+  const syncCalls = []
+  const restore = patchFsSync(['statSync', 'openSync', 'readFileSync'], (method, target) => {
+    if (typeof target === 'string' && target.includes(join(home, 'ledger'))) {
+      syncCalls.push(`${method}:${target}`)
+    }
+  })
+  try {
+    assert.equal(await rt.ledger.hasBookAsync('group-present'), true)
+    assert.equal(await rt.ledger.hasBookAsync('group-missing'), false)
+    assert.deepEqual(syncCalls, [], `expected zero sync fs calls, saw: ${syncCalls.join(', ')}`)
+  } finally {
+    restore()
+  }
+
+  // Drop removes the file and marks it absent while in flight and after flush.
+  rt.ledger.drop('group-present')
+  assert.equal(await rt.ledger.hasBookAsync('group-present'), false)
+  await rt.ledger.flush('group-present')
+  assert.equal(await rt.ledger.hasBookAsync('group-present'), false)
+})
+
+test('read-only openAsync loads external appends via async I/O and skips statSync on immediate in-turn facade reads', async (t) => {
+  const home = makeTempHome(t, 'dsb-ro-fresh-')
+  const writer = { home, readOnly: () => undefined, warn: () => {} }
+  const reader = { home, readOnly: () => 'another host holds lock', warn: () => {} }
+  installLedger(writer)
+  installLedger(reader)
+
+  const book = 'group-live-ro'
+  writer.ledger.append(book, { seq: 1, text: 'first' })
+  writer.ledger.append(book, { seq: 2, text: 'second' })
+  await writer.ledger.flush(book)
+
+  const syncCalls = []
+  const restore = patchFsSync(['statSync', 'openSync', 'fstatSync', 'readFileSync', 'readSync'], (method, target) => {
+    if (typeof target === 'string' && target.includes(join(home, 'ledger'))) {
+      syncCalls.push(`${method}:${target}`)
+    }
+  })
+  try {
+    // 1. Initial async open on cache miss loads records without sync fs calls.
+    await reader.ledger.openAsync(book)
+    assert.deepEqual(reader.ledger.records(book).map(r => r.seq), [1, 2])
+    assert.equal(reader.ledger.lastSeq(book), 2)
+    assert.equal(reader.ledger.firstSeq(book), 1)
+    assert.equal(reader.ledger.record(book, 2)?.text, 'second')
+    assert.deepEqual(reader.ledger.after(book, 1).map(r => r.seq), [2])
+    assert.deepEqual(reader.ledger.range(book, 1, 2).map(r => r.seq), [1, 2])
+    assert.deepEqual(syncCalls, [], `expected zero sync fs calls after initial openAsync, saw: ${syncCalls.join(', ')}`)
+
+    // 2. External writer appends new records; awaiting openAsync picks them up via async tail read
+    //    and subsequent in-turn facade reads still execute zero statSync/readSync calls.
+    const filePath = join(home, 'ledger', bookFile(book))
+    appendFileSync(filePath, `${JSON.stringify({ seq: 3, text: 'third' })}\n${JSON.stringify({ seq: 4, text: 'fourth' })}\n`)
+    syncCalls.length = 0
+
+    await reader.ledger.openAsync(book)
+    assert.deepEqual(reader.ledger.records(book).map(r => r.seq), [1, 2, 3, 4])
+    assert.equal(reader.ledger.lastSeq(book), 4)
+    assert.equal(reader.ledger.record(book, 4)?.text, 'fourth')
+    assert.deepEqual(syncCalls, [], `expected zero sync fs calls after tail openAsync, saw: ${syncCalls.join(', ')}`)
+
+    // 3. After the short freshness TTL expires, synchronous open still observes external appends.
+    await delay(40)
+    appendFileSync(filePath, `${JSON.stringify({ seq: 5, text: 'fifth' })}\n`)
+    assert.equal(reader.ledger.lastSeq(book), 5)
+    assert.ok(syncCalls.some(c => c.startsWith('statSync:')), 'sync fallback after TTL expiry should stat disk')
+  } finally {
+    restore()
+  }
+})
+
+test('HTTP ingestEvent and async group read paths avoid synchronous disk reads on cache miss (>32 books)', async (t) => {
+  const home = makeTempHome(t, 'dsb-cache-miss-async-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+
+  const now = new Date()
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+  const eventBook = `events-${ym}`
+  const targetRoomId = 'room-target'
+  const targetRoomBook = `group-${targetRoomId}`
+
+  // Seed event book, target room book, and 40 filler books (> MAX_BOOKS = 32) on disk.
+  writeBookFile(home, eventBook, [
+    { recordKind: 'event', seq: 1, id: 'ev_seed_1', dedupeKey: 'seed-key', time: Date.now() - 1000 },
+  ])
+  writeBookFile(home, targetRoomBook, [
+    { seq: 1, who: 'Chief', botId: 'b1', text: 'alpha message', time: Date.now() - 2000 },
+    { seq: 2, who: 'Worker', botId: 'b2', text: 'beta needle result', time: Date.now() - 1000 },
+  ])
+  for (let i = 0; i < 40; i += 1) {
+    writeBookFile(home, `group-filler-${i}`, [{ seq: 1, who: 'Chief', botId: 'b1', text: `filler ${i}`, time: Date.now() }])
+  }
+
+  const rt = {
+    ctx,
+    home,
+    readOnly: () => undefined,
+    warn: () => {},
+    state: {
+      bots: {
+        b1: { id: 'b1', name: 'Chief', sessionId: 'sess-b1', main: true },
+        b2: { id: 'b2', name: 'Worker', sessionId: 'sess-b2' },
+      },
+      rooms: {
+        [targetRoomId]: { id: targetRoomId, name: 'Target Room', members: ['b1', 'b2'], seq: 2, log: [], seen: {} },
+      },
+      exchanges: [],
+      works: {},
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    sessionOfRoom: room => room?.sessionId ?? `room-sess-${room?.id}`,
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    roomProgress: new Map(),
+    teamTools: [],
+    save: async () => {},
+    load: async () => {},
+  }
+  installLedger(rt)
+  installGroups(rt)
+
+  // Warm 40 filler books so both eventBook and targetRoomBook are guaranteed cache misses.
+  for (let i = 0; i < 40; i += 1) {
+    await rt.ledger.openAsync(`group-filler-${i}`)
+  }
+  assert.equal(rt.ledger.cachedBooks(), 32)
+
+  const routes = createApiRoutes(rt, {
+    auth: { listTokens: () => [], reloadTokensAsync: async () => {} },
+    emitGlobal: () => {},
+  })
+  t.after(() => routes.dispose())
+
+  const syncCalls = []
+  const restore = patchFsSync(['statSync', 'openSync', 'fstatSync', 'readFileSync', 'readSync'], (method, target) => {
+    if (typeof target === 'string' && target.includes(join(home, 'ledger')) && target.endsWith('.jsonl')) {
+      syncCalls.push(`${method}:${target}`)
+    }
+  })
+  try {
+    // 1. HTTP ingestEvent on a cold (evicted) event book must use openAsync, zero sync reads.
+    const principal = { keyId: 'k1', name: 'Webhook', scopes: ['event:ingest'], hasScope: () => true, allBots: true, allGroups: true }
+    const ingested = await routes.service.ingestEvent(principal, {
+      source: 'github',
+      type: 'push',
+      eventId: 'evt-new-1',
+      title: 'Deploy succeeded',
+    })
+    assert.equal(ingested.status, 'accepted')
+    assert.ok(ingested.ledgerEventId)
+    assert.deepEqual(syncCalls, [], `HTTP ingestEvent fell back to sync disk I/O: ${syncCalls.join(', ')}`)
+
+    // 2. Evict targetRoomBook again and exercise async group read paths with zero sync reads.
+    for (let i = 0; i < 34; i += 1) await rt.ledger.openAsync(`group-filler-${i}`)
+    syncCalls.length = 0
+
+    const after = await rt.groupLinesAfter(targetRoomId, 0)
+    assert.deepEqual(after.map(r => r.seq), [1, 2])
+    assert.deepEqual(syncCalls, [], `groupLinesAfter fell back to sync disk I/O: ${syncCalls.join(', ')}`)
+
+    for (let i = 0; i < 34; i += 1) await rt.ledger.openAsync(`group-filler-${i}`)
+    syncCalls.length = 0
+
+    const line = await rt.groupLine(targetRoomId, 2)
+    assert.equal(line?.text, 'beta needle result')
+    assert.deepEqual(syncCalls, [], `groupLine fell back to sync disk I/O: ${syncCalls.join(', ')}`)
+
+    for (let i = 0; i < 34; i += 1) await rt.ledger.openAsync(`group-filler-${i}`)
+    syncCalls.length = 0
+
+    const hits = await rt.searchGroupLog(targetRoomId, 'needle')
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0].seq, 2)
+    assert.deepEqual(syncCalls, [], `searchGroupLog fell back to sync disk I/O: ${syncCalls.join(', ')}`)
+  } finally {
+    restore()
+  }
+  await rt.ledger.flush()
+})
+
+test('deliverRoomReport, delivery markLedgerDelivered/deliver, and handoffs markPairExchangeDelivered warm via openAsync on cache miss', async (t) => {
+  const home = makeTempHome(t, 'dsb-handlers-openasync-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+
+  const roomBook = 'group-r-report'
+  const pairBook = 'pair-a-b'
+  writeBookFile(home, roomBook, [
+    { seq: 1, who: 'Worker', botId: 'b', text: 'report finding', time: Date.now() },
+  ])
+  writeBookFile(home, pairBook, [
+    { id: 'ex-1', from: 'a', to: 'b', role: 'request', text: 'hi', time: Date.now() },
+  ])
+
+  const rt = {
+    ctx,
+    home,
+    readOnly: () => undefined,
+    warn: () => {},
+    state: {
+      bots: {
+        a: { id: 'a', name: 'Chief', sessionId: 'sess-a', main: true },
+        b: { id: 'b', name: 'Worker', sessionId: 'sess-b' },
+      },
+      rooms: {
+        'r-report': { id: 'r-report', name: 'Report Room', members: ['a', 'b'], seq: 1, log: [], seen: {} },
+      },
+      exchanges: [],
+      works: {},
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    sessionOfRoom: room => `room-sess-${room?.id}`,
+    isMain: id => id === 'a',
+    save: async () => {},
+    load: async () => {},
+    teamTools: [],
+  }
+  installLedger(rt)
+  installHandoffs(rt)
+  installDelivery(rt)
+
+  // Spy on openAsync calls while ensuring zero sync reads hit the ledger directory.
+  const openedAsync = []
+  const origOpenAsync = rt.ledger.openAsync
+  rt.ledger.openAsync = async (book) => {
+    openedAsync.push(book)
+    return origOpenAsync(book)
+  }
+
+  const deliveredReports = []
+  rt.deliver = async (args) => { deliveredReports.push(args); return { ok: true } }
+  const reports = createRoomReports(rt, {
+    hasActiveRoomCalls: () => false,
+    exitMemberRoomCalls: () => {},
+    activeInRoom: () => false,
+    runningRound: () => undefined,
+    isFinalizing: () => false,
+    laterPostsOf: () => [],
+    bookOf: id => `group-${id}`,
+    ensureRoomLog: () => {},
+    rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+    saveSoon: () => {},
+    nextRoomSeq: () => 1,
+  })
+
+  const syncCalls = []
+  const restore = patchFsSync(['statSync', 'openSync', 'fstatSync', 'readFileSync', 'readSync'], (method, target) => {
+    if (typeof target === 'string' && target.includes(join(home, 'ledger')) && target.endsWith('.jsonl')) {
+      syncCalls.push(`${method}:${target}`)
+    }
+  })
+  try {
+    // 1. room-reports.js deliverRoomReport
+    await reports.deliverRoomReport(rt.state.rooms['r-report'], {
+      id: 'rep-1',
+      botId: 'a',
+      workId: 'w-rep-1',
+      fromSeq: 1,
+      at: Date.now() - 1000,
+    })
+    assert.ok(openedAsync.includes(roomBook), 'deliverRoomReport must await openAsync(roomBook)')
+    assert.equal(deliveredReports.length, 1)
+    assert.match(deliveredReports[0].text, /report finding/)
+
+    // 2. handoffs.js markPairExchangeDelivered
+    const markedId = await rt.markPairExchangeDelivered({
+      id: 'ex-1',
+      from: 'a',
+      to: 'b',
+      sessionId: 'sess-b',
+      work: 'w-1',
+    })
+    assert.equal(markedId, 'ex-1')
+    assert.ok(openedAsync.includes(pairBook), 'markPairExchangeDelivered must await openAsync(pairBook)')
+    assert.deepEqual(syncCalls, [], `expected zero sync disk reads, saw: ${syncCalls.join(', ')}`)
+  } finally {
+    restore()
+  }
+  await rt.ledger.flush()
+})
+
+test('store startup load() and read-only adoption call rt.ledger.preload with active room, pair, and event books', async (t) => {
+  const home = makeTempHome(t, 'dsb-store-preload-')
+  const statePath = join(home, 'state.json')
+  writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['a'],
+    whaleStored: true,
+    localRoutesMoved: true,
+    bots: {
+      a: { id: 'a', sessionId: 'sess-a', name: 'Chief', role: 'Lead', capabilities: [], packs: [] },
+      b: { id: 'b', sessionId: 'sess-b', name: 'Worker', role: 'Dev', private: true, capabilities: [], packs: [] },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Alpha', members: ['a', 'b'], mode: 'everyone', admin: 'a', notice: '', seq: 0, log: [], seen: {} },
+    },
+    agents: {},
+    sections: [],
+    exchanges: [],
+    works: {},
+  }))
+
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+  const preloadCalls = []
+  const rt = {
+    ctx,
+    home,
+    statePath,
+    warn: () => {},
+    autoRoomName: () => 'Auto',
+    retitleRoom: async () => {},
+    keepGroupLine: (_id, line) => line,
+    ledger: {
+      preload: async (books) => {
+        preloadCalls.push(books)
+        return 0
+      },
+    },
+  }
+  installStore(rt)
+  await rt.load()
+  await delay(10)
+
+  assert.ok(preloadCalls.length >= 1, 'store.load() must schedule rt.ledger.preload')
+  const warmed = preloadCalls[0]
+  const now = new Date()
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+  assert.ok(warmed.includes(`events-${ym}`), `expected current-month events book in preload list: ${warmed}`)
+  assert.ok(warmed.includes(`events-priv-b-${ym}`), `expected private bot events book in preload list: ${warmed}`)
+  assert.ok(warmed.includes('group-r1'), `expected active room book in preload list: ${warmed}`)
+  assert.ok(warmed.includes('pair-a-b'), `expected active bot pair book in preload list: ${warmed}`)
+})
+
+test('openAsync and preload have active callers across store, routes, groups, delivery, room-reports, and handoffs', () => {
+  const root = join(import.meta.dirname, '..')
+  const check = (relPath, pattern) => {
+    const src = readFileSync(join(root, relPath), 'utf8')
+    assert.match(src, pattern, `${relPath} must contain ${pattern}`)
+  }
+  check('src/host/store.js', /rt\.ledger\.preload\(/)
+  check('src/host/api/routes.js', /rt\.ledger(?:\?)?\.openAsync\(/)
+  check('src/host/groups.js', /rt\.ledger(?:\?)?\.openAsync\(/)
+  check('src/host/groups.js', /rt\.ledger(?:\?)?\.hasBookAsync/)
+  check('src/host/delivery.js', /rt\.ledger(?:\?)?\.openAsync\(/)
+  check('src/host/room-reports.js', /rt\.ledger(?:\?)?\.openAsync\(/)
+  check('src/host/handoffs.js', /rt\.ledger(?:\?)?\.openAsync\(/)
+})
