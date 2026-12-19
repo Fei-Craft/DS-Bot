@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { waitFor } from './helpers/app-harness.mjs'
 import { readStartFrame, writeStartFrame } from '../src/start-frame.mjs'
 import {
   acceptsAct, centred, clampInto, clockMs, detailsText, explainOf, failureReason, fallbackMs, CROSSFADE, handoffBox, HOLD_MS, TEAM_HANDOFF, TEAM_WAIT_MS,
@@ -392,7 +393,9 @@ test('〔保存日志…〕 writes the log where the app\'s picker says, and not
   s.calls.saveTo = join(dir, 'log.txt')
   s.act('saveLog')
   const saved = () => (readdirSync(dir).length > 0 ? readFileSync(join(dir, 'log.txt'), 'utf8') : '')
-  for (let i = 0; i < 500 && !saved().includes('a log line'); i += 1) await new Promise(resolve => setImmediate(resolve))
+  // The window uses a fake clock, but the filesystem and the wait deadline need real time.
+  t.mock.timers.reset()
+  await waitFor(() => saved().includes('a log line'), 'finish writing the selected log file')
   assert.match(saved(), /^DS Bot 0\.0\.0 \([\s\S]*a log line/u)
 })
 
