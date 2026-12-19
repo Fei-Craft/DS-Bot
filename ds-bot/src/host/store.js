@@ -1655,6 +1655,33 @@ export function install(rt) {
     })().finally(() => { restoring = undefined })
   }
   const waitForRestore = () => restoring ?? Promise.resolve()
+  let ownershipRev = 0
+  const ownershipRevision = () => ownershipRev
+  const bumpOwnershipRevision = () => {
+    ownershipRev += 1
+    return ownershipRev
+  }
+  let prevChatOwners = new Map()
+  let prevGroupOwners = new Map()
+  let prevRoomOwners = new Map()
+  let prevPastOwners = new Map()
+  let prevBotNames = new Map()
+  let prevRoomNames = new Map()
+  const sameScalarMap = (prev, next) => {
+    if (prev.size !== next.size) return false
+    for (const [key, value] of next) {
+      if (prev.get(key) !== value) return false
+    }
+    return true
+  }
+  const sameOwnerPairMap = (prev, next) => {
+    if (prev.size !== next.size) return false
+    for (const [key, value] of next) {
+      const before = prev.get(key)
+      if (before === undefined || before.botId !== value.botId || before.roomId !== value.roomId) return false
+    }
+    return true
+  }
   const indexSessions = () => {
     chatOwners.clear()
     taskOwners.clear()
@@ -1662,6 +1689,8 @@ export function install(rt) {
     groupOwners.clear()
     roomOwners.clear()
     pastOwners.clear()
+    const botNames = new Map()
+    const roomNames = new Map()
     const indexPast = (segments, owner) => {
       if (!Array.isArray(segments)) return
       for (const segment of segments) {
@@ -1672,6 +1701,7 @@ export function install(rt) {
     for (const [id, bot] of Object.entries(state.bots)) {
       const botId = sessionIdOf(bot?.id) ?? sessionIdOf(id)
       if (botId === undefined) continue
+      botNames.set(botId, typeof bot?.name === 'string' ? bot.name : '')
       indexPast(bot.segments, { botId })
       const currentSid = chatOf(botId)
       if (sessionIdOf(currentSid) !== undefined) {
@@ -1707,6 +1737,7 @@ export function install(rt) {
     for (const [id, room] of Object.entries(state.rooms)) {
       const roomId = sessionIdOf(room?.id) ?? sessionIdOf(id)
       if (roomId === undefined) continue
+      roomNames.set(roomId, typeof room?.name === 'string' ? room.name : '')
       const sessionId = sessionOfRoom(room)
       if (sessionId !== undefined) roomOwners.set(sessionId, roomId)
       indexPast(room.parts, { roomId })
@@ -1715,6 +1746,20 @@ export function install(rt) {
         const sid = sessionIdOf(sessionId)
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
+    }
+    if (!sameScalarMap(prevChatOwners, chatOwners)
+      || !sameOwnerPairMap(prevGroupOwners, groupOwners)
+      || !sameScalarMap(prevRoomOwners, roomOwners)
+      || !sameOwnerPairMap(prevPastOwners, pastOwners)
+      || !sameScalarMap(prevBotNames, botNames)
+      || !sameScalarMap(prevRoomNames, roomNames)) {
+      prevChatOwners = new Map(chatOwners)
+      prevGroupOwners = new Map(groupOwners)
+      prevRoomOwners = new Map(roomOwners)
+      prevPastOwners = new Map(pastOwners)
+      prevBotNames = botNames
+      prevRoomNames = roomNames
+      bumpOwnershipRevision()
     }
     // The agents module owns the DSH Agent session index, and tools.js re-syncs
     // the scoped tools with this ownership (drops Sessions that left, scopes
@@ -1769,6 +1814,7 @@ export function install(rt) {
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
+    if (sessionId !== undefined || segIds.length > 0) bumpOwnershipRevision()
     const cleanup = () => {
       void rt.purgeGroupTombstones?.(botId)?.catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
       return notesDeleted
@@ -1803,6 +1849,7 @@ export function install(rt) {
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
+    bumpOwnershipRevision()
     rt.cancelApprovals?.(sessionId)
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
   }
@@ -1856,6 +1903,7 @@ export function install(rt) {
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
+    ownershipRevision, bumpOwnershipRevision,
     chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, hasGroupVaultHistory, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
