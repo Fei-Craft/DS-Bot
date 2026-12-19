@@ -351,7 +351,7 @@ function prepare({ dataRoot }) {
   } else {
     log('Dependencies ready: app')
     if (plan.sync.length > 0) {
-      const copies = { ...(stamp.copies ?? {}) }
+      const copies = { ...stamp.copies }
       for (const name of plan.sync) {
         const dir = join(REPO_ROOT, LOCAL_PACKAGES.find(([packageName]) => packageName === name)[1])
         syncPackageCopy(dir, packFileList(dir), join(appDir, 'node_modules', name))
