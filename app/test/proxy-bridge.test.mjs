@@ -2573,3 +2573,1331 @@ test('proxy bridge pins verified direct DNS IPs to defeat cloud metadata rebindi
     await slowDnsBridge.close()
   }
 })
+
+test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across HTTP/HTTPS/SOCKS5/SOCKS4 upstream proxies and proxy hosts', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  const echoServer = net.createServer((sock) => {
+    sock.once('data', chunk => sock.end(Buffer.concat([Buffer.from('UP:'), chunk])))
+  })
+  const echoPort = await listen(echoServer)
+
+  const httpProxy = await createMockHttpProxy()
+  const socks5Proxy = await createMockSocks5Proxy()
+
+  let httpsProxyConnections = 0
+  const httpsProxySeenConnect = []
+  const { key: httpsProxyKey, cert: httpsProxyCert } = createSelfSignedLoopbackCert()
+  const httpsProxySockets = new Set()
+  const httpsProxyServer = https.createServer({ key: httpsProxyKey, cert: httpsProxyCert }, (req, res) => {
+    res.writeHead(502).end()
+  })
+  httpsProxyServer.on('connection', () => { httpsProxyConnections += 1 })
+  httpsProxyServer.on('connect', (req, client, head) => {
+    httpsProxySeenConnect.push(req.url)
+    httpsProxySockets.add(client)
+    client.once('close', () => httpsProxySockets.delete(client))
+    const [host, portStr] = req.url.split(':')
+    const up = net.connect(Number(portStr), host, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      client.pipe(up)
+      up.pipe(client)
+    })
+    httpsProxySockets.add(up)
+    up.once('close', () => httpsProxySockets.delete(up))
+    up.on('error', () => client.destroy())
+    client.on('error', () => up.destroy())
+  })
+  const httpsProxyPort = await listen(httpsProxyServer)
+
+  let socks4Connections = 0
+  const socks4Seen = []
+  const socks4Sockets = new Set()
+  const socks4Server = net.createServer((client) => {
+    socks4Connections += 1
+    socks4Sockets.add(client)
+    client.once('close', () => socks4Sockets.delete(client))
+    let buf = Buffer.alloc(0)
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      if (buf.length < 9) return
+      const userEnd = buf.indexOf(0x00, 8)
+      if (userEnd === -1) return
+      const isSocks4a = buf[4] === 0 && buf[5] === 0 && buf[6] === 0 && buf[7] !== 0
+      let host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`
+      let restStart = userEnd + 1
+      if (isSocks4a) {
+        const hostEnd = buf.indexOf(0x00, userEnd + 1)
+        if (hostEnd === -1) return
+        host = buf.subarray(userEnd + 1, hostEnd).toString('utf8')
+        restStart = hostEnd + 1
+      }
+      const port = buf.readUInt16BE(2)
+      const leftover = buf.subarray(restStart)
+      client.off('data', onData)
+      socks4Seen.push({ host, port, isSocks4a })
+      const up = net.connect(port, host === 's4a-slow.test' ? '127.0.0.1' : host, () => {
+        client.write(Buffer.from([0x00, 0x5a, 0, 0, 127, 0, 0, 1]))
+        if (leftover.length) up.write(leftover)
+        client.pipe(up)
+        up.pipe(client)
+      })
+      socks4Sockets.add(up)
+      up.once('close', () => socks4Sockets.delete(up))
+      up.on('error', () => client.destroy())
+      client.on('error', () => up.destroy())
+    }
+    client.on('data', onData)
+  })
+  const socks4Port = await listen(socks4Server)
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+  let pacResult = `PROXY 127.0.0.1:${String(httpProxy.port)}; DIRECT`
+  let directDialCount = 0
+  const lookupCounts = new Map()
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => pacResult,
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 300,
+    dialDirect(opts) {
+      directDialCount += 1
+      return net.connect(opts)
+    },
+    dnsLookup: async (host) => {
+      lookupCounts.set(host, (lookupCounts.get(host) ?? 0) + 1)
+      if (host === 'rebind-meta.example') return [{ address: '169.254.169.254', family: 4 }]
+      if (host === 'rebind-meta-v6.example') return [{ address: 'fd00:ec2::254', family: 6 }]
+      if (host === 'meta-proxy.example') return [{ address: '169.254.169.254', family: 4 }]
+      if (host === 'self-loop-proxy.example') return [{ address: '127.0.0.1', family: 4 }]
+      if (host === 'pinned-http.example') {
+        // Flip to metadata on any second lookup to prove single-lookup IP pinning through HTTP proxy.
+        return lookupCounts.get(host) === 1
+          ? [{ address: '127.0.0.1', family: 4 }]
+          : [{ address: '169.254.169.254', family: 4 }]
+      }
+      if (host === 'pinned-socks5.example' || host === 'pinned-socks4.example') {
+        return [{ address: '127.0.0.1', family: 4 }]
+      }
+      if (host === 'stall-dns.example' || host === 'remote.test' || host === 's4a-slow.test') {
+        return new Promise(() => {})
+      }
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    },
+  })
+  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+  const sendHttp = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendConnect = (authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Metadata DNS targets are blocked with 403 and 0 upstream proxy connections across HTTP/HTTPS/SOCKS5/SOCKS5h/SOCKS4/SOCKS4a.
+    const proxyCases = [
+      { label: 'http', url: `http://127.0.0.1:${String(httpProxy.port)}`, hits: () => httpProxy.stats.connections },
+      { label: 'https', url: `https://127.0.0.1:${String(httpsProxyPort)}`, hits: () => httpsProxyConnections },
+      { label: 'socks5', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, hits: () => socks5Proxy.stats.connections },
+      { label: 'socks5h', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, hits: () => socks5Proxy.stats.connections },
+      { label: 'socks4', url: `socks4://127.0.0.1:${String(socks4Port)}`, hits: () => socks4Connections },
+      { label: 'socks4a', url: `socks4a://127.0.0.1:${String(socks4Port)}`, hits: () => socks4Connections },
+    ]
+    for (const item of proxyCases) {
+      prefs = { mode: 'custom', url: item.url, bypass: '' }
+      const before = item.hits()
+      const httpRes = await sendHttp('http://rebind-meta.example/latest/meta-data/', 'rebind-meta.example')
+      assert.equal(httpRes.status, 403, `${item.label} HTTP must reject metadata DNS target with 403`)
+      assert.equal(await sendConnect('rebind-meta.example:443'), 403, `${item.label} CONNECT must reject metadata DNS target with 403`)
+      assert.equal(await sendConnect('rebind-meta-v6.example:443'), 403, `${item.label} CONNECT must reject IPv6 metadata DNS target with 403`)
+      assert.equal(item.hits(), before, `${item.label} upstream proxy must receive 0 connections when target resolves to metadata`)
+    }
+
+    // PAC fallback chain must abort immediately on 403 and never fall back to DIRECT.
+    prefs = { mode: 'system', url: '', bypass: '' }
+    pacResult = `PROXY 127.0.0.1:${String(httpProxy.port)}; DIRECT`
+    const httpBeforePac = httpProxy.stats.connections
+    assert.equal((await sendHttp('http://rebind-meta.example/pac', 'rebind-meta.example')).status, 403)
+    assert.equal(await sendConnect('rebind-meta.example:443'), 403)
+    assert.equal(httpProxy.stats.connections, httpBeforePac)
+    assert.equal(directDialCount, 0, 'METADATA_BLOCKED must never fall back to DIRECT')
+
+    // 2. Upstream proxy candidate.host resolving to metadata (or bridge self-port loopback) is refused with 403 and 0 dials.
+    for (const badProxyUrl of [
+      'http://meta-proxy.example:8080',
+      'https://meta-proxy.example:8443',
+      'socks5://meta-proxy.example:1080',
+      'socks4://meta-proxy.example:1080',
+    ]) {
+      prefs = { mode: 'custom', url: badProxyUrl, bypass: '' }
+      assert.equal((await sendHttp(`http://127.0.0.1:${String(originPort)}/p`, `127.0.0.1:${String(originPort)}`)).status, 403, `HTTP via ${badProxyUrl}`)
+      assert.equal(await sendConnect(`127.0.0.1:${String(echoPort)}`), 403, `CONNECT via ${badProxyUrl}`)
+    }
+    prefs = { mode: 'system', url: '', bypass: '' }
+    pacResult = 'PROXY meta-proxy.example:8080; DIRECT'
+    assert.equal((await sendHttp(`http://127.0.0.1:${String(originPort)}/pac-bad-proxy`, `127.0.0.1:${String(originPort)}`)).status, 403)
+    assert.equal(directDialCount, 0, 'metadata upstream proxy must not silently fall back to DIRECT')
+
+    prefs = { mode: 'custom', url: `http://self-loop-proxy.example:${String(bridge.port)}`, bypass: '' }
+    assert.equal((await sendHttp(`http://127.0.0.1:${String(originPort)}/self-proxy`, `127.0.0.1:${String(originPort)}`)).status, 403)
+    assert.equal(await sendConnect(`127.0.0.1:${String(echoPort)}`), 403)
+
+    // 3. Stalled local DNS on non-remote-DNS HTTP proxy fails closed (502) without contacting upstream proxy.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+    const hitsBeforeStall = httpProxy.stats.connections
+    assert.equal((await sendHttp('http://stall-dns.example:80/stall', 'stall-dns.example')).status, 502)
+    assert.equal(await sendConnect('stall-dns.example:443'), 502)
+    assert.equal(httpProxy.stats.connections, hitsBeforeStall, 'stalled DNS on HTTP proxy must fail closed without dialing upstream')
+
+    // 4. Positive controls: locally-resolved safe hostnames are IP-pinned across HTTP, SOCKS5, and SOCKS4,
+    //    while explicit remote-DNS schemes (socks5h/socks4a) fall back cleanly when local DNS times out.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+    const pinnedHttpRes = await sendHttp(`http://pinned-http.example:${String(originPort)}/via-pinned`, `pinned-http.example:${String(originPort)}`)
+    assert.deepEqual(pinnedHttpRes, { status: 200, body: `ok:pinned-http.example:${String(originPort)}:/via-pinned` })
+    assert.equal(lookupCounts.get('pinned-http.example'), 1, 'HTTP proxy path must resolve hostname once and pin IP')
+    assert.equal(httpProxy.seen.connect.at(-1), `127.0.0.1:${String(originPort)}`, 'HTTP proxy must receive IP-pinned CONNECT')
+
+    prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
+    const pinnedSocks5Res = await sendHttp(`http://pinned-socks5.example:${String(originPort)}/s5`, `pinned-socks5.example:${String(originPort)}`)
+    assert.deepEqual(pinnedSocks5Res, { status: 200, body: `ok:pinned-socks5.example:${String(originPort)}:/s5` })
+    assert.deepEqual(socks5Proxy.seen.at(-1), { host: '127.0.0.1', port: originPort, atyp: 0x01 })
+
+    prefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
+    const remoteSocks5hRes = await sendHttp(`http://remote.test:${String(originPort)}/s5h`, `remote.test:${String(originPort)}`)
+    assert.deepEqual(remoteSocks5hRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s5h` })
+    assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
+
+    prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks4Port)}`, bypass: '' }
+    const pinnedSocks4Res = await sendHttp(`http://pinned-socks4.example:${String(originPort)}/s4`, `pinned-socks4.example:${String(originPort)}`)
+    assert.deepEqual(pinnedSocks4Res, { status: 200, body: `ok:pinned-socks4.example:${String(originPort)}:/s4` })
+    assert.deepEqual(socks4Seen.at(-1), { host: '127.0.0.1', port: originPort, isSocks4a: false })
+
+    prefs = { mode: 'custom', url: `socks4a://127.0.0.1:${String(socks4Port)}`, bypass: '' }
+    const remoteSocks4aRes = await sendHttp(`http://s4a-slow.test:${String(originPort)}/s4a`, `s4a-slow.test:${String(originPort)}`)
+    assert.deepEqual(remoteSocks4aRes, { status: 200, body: `ok:s4a-slow.test:${String(originPort)}:/s4a` })
+    assert.deepEqual(socks4Seen.at(-1), { host: 's4a-slow.test', port: originPort, isSocks4a: true })
+
+    // Positive control for HTTPS upstream proxy (`dialProxySocket` -> `connectTlsOverSocket` -> IP-pinned CONNECT).
+    const tlsTmpDir = mkdtempSync(join(tmpdir(), 'dsb-https-proxy-ca-'))
+    try {
+      const caPath = join(tlsTmpDir, 'ca.pem')
+      writeFileSync(caPath, httpsProxyCert)
+      const bridgeModuleUrl = new URL('../src/proxy-bridge.mjs', import.meta.url).href
+      const childScript = [
+        `import { createProxyBridge } from ${JSON.stringify(bridgeModuleUrl)}`,
+        'const bridge = await createProxyBridge({',
+        `  getPrefs: () => ({ mode: 'custom', url: 'https://127.0.0.1:${String(httpsProxyPort)}', bypass: '' }),`,
+        "  resolveSystemProxy: async () => 'DIRECT',",
+        "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
+        '  allowLoopbackTargets: true,',
+        "  dnsLookup: async (h) => h === 'pinned-https.example' ? [{ address: '127.0.0.1', family: 4 }] : (() => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) })(),",
+        '})',
+        'try {',
+        '  const appFetch = bridge.createFetch()',
+        `  const res = await appFetch('http://pinned-https.example:${String(originPort)}/via-https-proxy')`,
+        '  process.stdout.write(JSON.stringify({ status: res.status, body: await res.text() }))',
+        '} finally {',
+        '  await bridge.close()',
+        '}',
+      ].join('\n')
+      const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', childScript], {
+        env: { ...process.env, NODE_EXTRA_CA_CERTS: caPath },
+        timeout: 15_000,
+      })
+      assert.deepEqual(JSON.parse(stdout), {
+        status: 200,
+        body: `ok:pinned-https.example:${String(originPort)}:/via-https-proxy`,
+      })
+      assert.equal(httpsProxySeenConnect.at(-1), `127.0.0.1:${String(originPort)}`)
+    } finally {
+      rmSync(tlsTmpDir, { recursive: true, force: true })
+    }
+  } finally {
+    await bridge.close()
+    for (const s of httpsProxySockets) s.destroy()
+    for (const s of socks4Sockets) s.destroy()
+    await Promise.all([
+      httpProxy.close(),
+      socks5Proxy.close(),
+      closeServer(httpsProxyServer),
+      closeServer(socks4Server),
+      closeServer(origin),
+      closeServer(echoServer),
+    ])
+  }
+})
+
+test('proxy bridge blocks DNS-rebound loopback targets in production mode and self-port rebinding', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`ok:${req.headers.host ?? ''}`)
+  })
+  const originPort = await listen(origin)
+  const httpProxy = await createMockHttpProxy()
+
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  let dialDirectCalls = 0
+  const dnsLookup = async (host) => {
+    if (host === 'rebind-v4.example') return [{ address: '127.0.0.1', family: 4 }]
+    if (host === 'rebind-v6.example') return [{ address: '::1', family: 6 }]
+    if (host === 'rebind-zero.example') return [{ address: '0.0.0.0', family: 4 }]
+    if (host === 'rebind-mapped.example') return [{ address: '::ffff:127.0.0.1', family: 6 }]
+    if (host === 'mixed-loopback.example') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    if (host === 'safe-public.example') return [{ address: '93.184.216.34', family: 4 }]
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  // Production default: allowLoopbackTargets is false.
+  const prodBridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    dnsLookup,
+    dialDirect(opts) {
+      dialDirectCalls += 1
+      // Redirect the synthetic public IP to our local mock origin for positive control only.
+      return net.connect({ host: opts.host === '93.184.216.34' ? '127.0.0.1' : opts.host, port: opts.port })
+    },
+  })
+  const prodAuth = `Basic ${Buffer.from(`${new URL(prodBridge.proxyUrl).username}:${new URL(prodBridge.proxyUrl).password}`).toString('base64')}`
+
+  // Even when allowLoopbackTargets is true, DNS rebinding to bridge's own port must be refused.
+  let selfPortDialCalls = 0
+  const allowLoopbackBridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup,
+    dialDirect(opts) {
+      selfPortDialCalls += 1
+      return net.connect(opts)
+    },
+  })
+  const allowLoopbackAuth = `Basic ${Buffer.from(`${new URL(allowLoopbackBridge.proxyUrl).username}:${new URL(allowLoopbackBridge.proxyUrl).password}`).toString('base64')}`
+
+  const sendHttp = (port, auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendConnect = (port, auth, authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Direct mode under production default blocks all DNS-rebound loopback targets with 403 and 0 dials.
+    for (const host of [
+      'rebind-v4.example',
+      'rebind-v6.example',
+      'rebind-zero.example',
+      'rebind-mapped.example',
+      'mixed-loopback.example',
+    ]) {
+      const httpRes = await sendHttp(prodBridge.port, prodAuth, `http://${host}:${String(originPort)}/api`, `${host}:${String(originPort)}`)
+      assert.equal(httpRes.status, 403, `direct HTTP to ${host} must return 403`)
+      assert.equal(httpRes.body, 'Loopback target refused')
+      assert.equal(await sendConnect(prodBridge.port, prodAuth, `${host}:${String(originPort)}`), 403, `direct CONNECT to ${host} must return 403`)
+    }
+    assert.equal((await sendHttp(prodBridge.port, prodAuth, `http://rebind-v4.example:${String(prodBridge.port)}/`, `rebind-v4.example:${String(prodBridge.port)}`)).status, 403)
+    assert.equal(await sendConnect(prodBridge.port, prodAuth, `rebind-v6.example:${String(prodBridge.port)}`), 403)
+    assert.equal(dialDirectCalls, 0, 'DNS-rebound loopback targets must never invoke dialDirect')
+
+    // 2. Upstream proxy mode under production default also blocks DNS-rebound loopback with 0 proxy connections.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+    assert.equal((await sendHttp(prodBridge.port, prodAuth, `http://rebind-v4.example:${String(originPort)}/api`, `rebind-v4.example:${String(originPort)}`)).status, 403)
+    assert.equal(await sendConnect(prodBridge.port, prodAuth, `rebind-v6.example:${String(originPort)}`), 403)
+    assert.equal(httpProxy.stats.connections, 0, 'upstream proxy must receive 0 connections for DNS-rebound loopback target')
+
+    // 3. Positive control: non-loopback public target succeeds normally in production direct mode.
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const okRes = await sendHttp(prodBridge.port, prodAuth, `http://safe-public.example:${String(originPort)}/ok`, `safe-public.example:${String(originPort)}`)
+    assert.deepEqual(okRes, { status: 200, body: `ok:safe-public.example:${String(originPort)}` })
+    assert.equal(dialDirectCalls, 1)
+
+    // 4. Even with allowLoopbackTargets: true, DNS rebinding to bridge's own port is refused with 0 dials.
+    assert.equal((await sendHttp(allowLoopbackBridge.port, allowLoopbackAuth, `http://rebind-v4.example:${String(allowLoopbackBridge.port)}/`, `rebind-v4.example:${String(allowLoopbackBridge.port)}`)).status, 403)
+    assert.equal(await sendConnect(allowLoopbackBridge.port, allowLoopbackAuth, `rebind-v4.example:${String(allowLoopbackBridge.port)}`), 403)
+    assert.equal(selfPortDialCalls, 0)
+  } finally {
+    await Promise.all([prodBridge.close(), allowLoopbackBridge.close(), httpProxy.close(), closeServer(origin)])
+  }
+})
+
+test('proxy bridge refuses RFC 9112 Host-rewriting fallback for hostnames while preserving literal-IP and candidate fallback', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`${req.method}:${req.url}:${req.headers.host ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  // RFC 9112 §3.2.2 forward-only proxy: rejects CONNECT (403/405) and derives Host from
+  // the absolute-URI authority on plain HTTP requests.
+  let connectRejectStatus = 403
+  const seenConnects = []
+  const seenHttpRequests = []
+  const rfcForwardOnlyProxy = http.createServer((req, res) => {
+    const target = new URL(req.url)
+    seenHttpRequests.push({ method: req.method, url: req.url, host: target.host })
+    const upstream = http.request({
+      host: target.hostname,
+      port: Number(target.port || 80),
+      method: req.method,
+      path: `${target.pathname}${target.search}`,
+      headers: { ...req.headers, host: target.host },
+    }, (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+      upRes.pipe(res)
+    })
+    upstream.on('error', () => {
+      if (!res.headersSent) res.writeHead(502).end('Bad Gateway')
+    })
+    req.pipe(upstream)
+  })
+  rfcForwardOnlyProxy.on('connect', (req, clientSocket) => {
+    seenConnects.push(req.url)
+    clientSocket.end(`HTTP/1.1 ${String(connectRejectStatus)} Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
+  })
+  const forwardOnlyPort = await listen(rfcForwardOnlyProxy)
+  const connectCapableProxy = await createMockHttpProxy()
+
+  const dnsLookup = async (host) => {
+    if (host === 'portal.example') return [{ address: '127.0.0.1', family: 4 }]
+    if (host === 'meta-evil.example') return [{ address: '169.254.169.254', family: 4 }]
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(forwardOnlyPort)}`, bypass: '' }
+  let pacString = 'DIRECT'
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => pacString,
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup,
+    timeoutMs: 3000,
+  })
+  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+  const sendReq = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Resolved hostname when single configured proxy refuses CONNECT (403/405): fails closed
+    //    with 502 and sends 0 absolute-form requests so RFC 9112 §3.2.2 cannot overwrite Host.
+    for (const status of [403, 405]) {
+      connectRejectStatus = status
+      seenConnects.length = 0
+      seenHttpRequests.length = 0
+      const r = await sendReq(`http://portal.example:${String(originPort)}/page`, `portal.example:${String(originPort)}`)
+      assert.equal(r.status, 502, `CONNECT ${String(status)} for resolved hostname must fail closed instead of misrouting Host`)
+      assert.deepEqual(seenConnects, [`127.0.0.1:${String(originPort)}`])
+      assert.equal(seenHttpRequests.length, 0)
+    }
+
+    // 2. Literal-IP targets still use absolute-form HTTP directly (Host === IP, no virtual-host conflict).
+    seenConnects.length = 0
+    seenHttpRequests.length = 0
+    const ipRes = await sendReq(`http://127.0.0.1:${String(originPort)}/literal-ip`, `127.0.0.1:${String(originPort)}`)
+    assert.deepEqual(ipRes, { status: 200, body: `GET:/literal-ip:127.0.0.1:${String(originPort)}` })
+    assert.equal(seenConnects.length, 0)
+    assert.equal(seenHttpRequests.length, 1)
+
+    // 3. Multi-candidate PAC fallback advances cleanly past CONNECT refusal to a CONNECT-capable proxy
+    //    while keeping the original virtual host intact.
+    connectRejectStatus = 403
+    seenConnects.length = 0
+    seenHttpRequests.length = 0
+    prefs = { mode: 'system', url: '', bypass: '' }
+    pacString = `PROXY 127.0.0.1:${String(forwardOnlyPort)}; PROXY 127.0.0.1:${String(connectCapableProxy.port)}`
+    const fallbackRes = await sendReq(`http://portal.example:${String(originPort)}/fallback`, `portal.example:${String(originPort)}`)
+    assert.deepEqual(fallbackRes, { status: 200, body: `GET:/fallback:portal.example:${String(originPort)}` })
+    assert.deepEqual(seenConnects, [`127.0.0.1:${String(originPort)}`])
+    assert.equal(seenHttpRequests.length, 0)
+    assert.deepEqual(connectCapableProxy.seen.connect, [`127.0.0.1:${String(originPort)}`])
+
+    // 4. Metadata DNS targets remain blocked with 403 and 0 connections to any proxy candidate.
+    seenConnects.length = 0
+    const beforeCapable = connectCapableProxy.stats.connections
+    const metaRes = await sendReq(`http://meta-evil.example:${String(originPort)}/latest/meta-data/`, `meta-evil.example:${String(originPort)}`)
+    assert.equal(metaRes.status, 403)
+    assert.equal(seenConnects.length, 0)
+    assert.equal(connectCapableProxy.stats.connections, beforeCapable)
+  } finally {
+    await Promise.all([bridge.close(), closeServer(rfcForwardOnlyProxy), connectCapableProxy.close(), closeServer(origin)])
+  }
+})
+
+test('proxy bridge fails over across verified multi-address DNS records without re-resolving or starving proxy setup', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`ok:${req.url}:${req.headers.host ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  // 1. Mock IPv4-only HTTP CONNECT proxy rejecting IPv6 with 502 and accepting 127.0.0.1.
+  const seenHttpConnects = []
+  const httpFailoverProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  const httpProxySockets = new Set()
+  httpFailoverProxy.on('connect', (req, clientSocket, head) => {
+    httpProxySockets.add(clientSocket)
+    clientSocket.once('close', () => httpProxySockets.delete(clientSocket))
+    seenHttpConnects.push(req.url)
+    if (req.url.startsWith('[')) {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
+    const colon = req.url.lastIndexOf(':')
+    const upstream = net.connect({ host: req.url.slice(0, colon), port: Number(req.url.slice(colon + 1)) }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) upstream.write(head)
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    httpProxySockets.add(upstream)
+    upstream.once('close', () => httpProxySockets.delete(upstream))
+    upstream.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => upstream.destroy())
+  })
+  const httpProxyPort = await listen(httpFailoverProxy)
+
+  // 2. Mock IPv4-only SOCKS5 proxy rejecting ATYP 0x04 (IPv6) with code 0x04 and accepting 0x01 (IPv4),
+  //    with configurable greeting delay to verify multi-address DNS does not cut proxy setup budget.
+  const seenSocks5Atyps = []
+  const socks5Sockets = new Set()
+  let socks5GreetingDelayMs = 0
+  const socks5FailoverServer = net.createServer((client) => {
+    socks5Sockets.add(client)
+    client.once('close', () => socks5Sockets.delete(client))
+    let stage = 'greeting'
+    let buf = Buffer.alloc(0)
+    const handleRequest = () => {
+      if (stage !== 'request' || buf.length < 4) return
+      const atyp = buf[3]
+      const needed = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : -1
+      if (needed < 0 || buf.length < needed) return
+      seenSocks5Atyps.push(atyp)
+      const port = buf.readUInt16BE(needed - 2)
+      if (atyp === 0x04) {
+        client.end(Buffer.from([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+        return
+      }
+      const host = `${String(buf[4])}.${String(buf[5])}.${String(buf[6])}.${String(buf[7])}`
+      const leftover = buf.subarray(needed)
+      client.off('data', onData)
+      const upstream = net.connect({ host, port }, () => {
+        client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]))
+        if (leftover.length) upstream.write(leftover)
+        client.pipe(upstream)
+        upstream.pipe(client)
+      })
+      socks5Sockets.add(upstream)
+      upstream.once('close', () => socks5Sockets.delete(upstream))
+      upstream.on('error', () => client.destroy())
+      client.on('error', () => upstream.destroy())
+    }
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      if (stage === 'greeting') {
+        if (buf.length < 2 || buf.length < 2 + buf[1]) return
+        buf = buf.subarray(2 + buf[1])
+        stage = 'greeting-wait'
+        const finishGreeting = () => {
+          if (client.destroyed) return
+          client.write(Buffer.from([0x05, 0x00]))
+          stage = 'request'
+          handleRequest()
+        }
+        if (socks5GreetingDelayMs > 0) {
+          const timer = setTimeout(finishGreeting, socks5GreetingDelayMs)
+          timer.unref?.()
+        } else {
+          finishGreeting()
+        }
+        return
+      }
+      handleRequest()
+    }
+    client.on('data', onData)
+  })
+  const socks5Port = await listen(socks5FailoverServer)
+
+  // 3. Mock SOCKS4 proxy rejecting first IPv4 (198.51.100.1) with 0x5b and accepting 127.0.0.1.
+  const seenSocks4Ips = []
+  const socks4Sockets = new Set()
+  const socks4FailoverServer = net.createServer((client) => {
+    socks4Sockets.add(client)
+    client.once('close', () => socks4Sockets.delete(client))
+    let buf = Buffer.alloc(0)
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      if (buf.length < 9) return
+      const nul = buf.indexOf(0x00, 8)
+      if (nul < 0) return
+      const port = buf.readUInt16BE(2)
+      const ip = `${String(buf[4])}.${String(buf[5])}.${String(buf[6])}.${String(buf[7])}`
+      const leftover = buf.subarray(nul + 1)
+      seenSocks4Ips.push(ip)
+      client.off('data', onData)
+      if (ip !== '127.0.0.1') {
+        client.end(Buffer.from([0x00, 0x5b, 0, 0, 0, 0, 0, 0]))
+        return
+      }
+      const upstream = net.connect({ host: ip, port }, () => {
+        client.write(Buffer.from([0x00, 0x5a, 0, 0, 0, 0, 0, 0]))
+        if (leftover.length) upstream.write(leftover)
+        client.pipe(upstream)
+        upstream.pipe(client)
+      })
+      socks4Sockets.add(upstream)
+      upstream.once('close', () => socks4Sockets.delete(upstream))
+      upstream.on('error', () => client.destroy())
+      client.on('error', () => upstream.destroy())
+    }
+    client.on('data', onData)
+  })
+  const socks4Port = await listen(socks4FailoverServer)
+
+  let dnsCalls = 0
+  const dnsLookup = async (host) => {
+    dnsCalls += 1
+    if (host === 'dualstack.example') {
+      return [
+        { address: '2001:db8::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    if (host === 'multi-v4.example') {
+      return [
+        { address: '2001:db8::1', family: 6 },
+        { address: '198.51.100.1', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    if (host === 'slow-setup.example') {
+      return [
+        { address: '127.0.0.1', family: 4 },
+        { address: '198.51.100.1', family: 4 },
+      ]
+    }
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxyPort)}`, bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup,
+    timeoutMs: 4000,
+  })
+  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+  const slowSetupBridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup,
+    timeoutMs: 900,
+  })
+  const slowSetupAuth = `Basic ${Buffer.from(`${new URL(slowSetupBridge.proxyUrl).username}:${new URL(slowSetupBridge.proxyUrl).password}`).toString('base64')}`
+
+  const sendHttp = (port, proxyAuth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': proxyAuth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. HTTP CONNECT fails over from rejected IPv6 to verified IPv4 without re-resolving DNS.
+    dnsCalls = 0
+    const httpRes = await sendHttp(bridge.port, auth, `http://dualstack.example:${String(originPort)}/via-http`, `dualstack.example:${String(originPort)}`)
+    assert.deepEqual(httpRes, { status: 200, body: `ok:/via-http:dualstack.example:${String(originPort)}` })
+    assert.deepEqual(seenHttpConnects, [`[2001:db8::1]:${String(originPort)}`, `127.0.0.1:${String(originPort)}`])
+    assert.equal(dnsCalls, 1, 'HTTP CONNECT failover must reuse initial DNS records without re-resolving')
+
+    // 2. SOCKS5 fails over from rejected IPv6 (0x04) to verified IPv4 (0x01) without re-resolving DNS.
+    prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }
+    dnsCalls = 0
+    const s5Res = await sendHttp(bridge.port, auth, `http://dualstack.example:${String(originPort)}/via-s5`, `dualstack.example:${String(originPort)}`)
+    assert.deepEqual(s5Res, { status: 200, body: `ok:/via-s5:dualstack.example:${String(originPort)}` })
+    assert.deepEqual(seenSocks5Atyps, [0x04, 0x01])
+    assert.equal(dnsCalls, 1, 'SOCKS5 failover must reuse initial DNS records without re-resolving')
+
+    // 3. SOCKS4 skips IPv6, fails over from rejected 198.51.100.1 to verified 127.0.0.1 without re-resolving DNS.
+    prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks4Port)}`, bypass: '' }
+    dnsCalls = 0
+    const s4Res = await sendHttp(bridge.port, auth, `http://multi-v4.example:${String(originPort)}/via-s4`, `multi-v4.example:${String(originPort)}`)
+    assert.deepEqual(s4Res, { status: 200, body: `ok:/via-s4:multi-v4.example:${String(originPort)}` })
+    assert.deepEqual(seenSocks4Ips, ['198.51.100.1', '127.0.0.1'])
+    assert.equal(dnsCalls, 1, 'SOCKS4 failover must reuse initial DNS records without re-resolving')
+
+    // 4. Slow proxy greeting exceeding one address's slice (> 450ms of 900ms budget for 2 DNS records)
+    //    must still succeed because proxy setup uses the full candidate deadline.
+    socks5GreetingDelayMs = 550
+    dnsCalls = 0
+    const slowRes = await sendHttp(
+      slowSetupBridge.port,
+      slowSetupAuth,
+      `http://slow-setup.example:${String(originPort)}/slow-setup`,
+      `slow-setup.example:${String(originPort)}`,
+    )
+    assert.deepEqual(slowRes, { status: 200, body: `ok:/slow-setup:slow-setup.example:${String(originPort)}` })
+    assert.equal(dnsCalls, 1)
+  } finally {
+    socks5GreetingDelayMs = 0
+    await Promise.all([bridge.close(), slowSetupBridge.close()])
+    for (const s of httpProxySockets) s.destroy()
+    for (const s of socks5Sockets) s.destroy()
+    for (const s of socks4Sockets) s.destroy()
+    await Promise.all([
+      closeServer(httpFailoverProxy),
+      closeServer(socks5FailoverServer),
+      closeServer(socks4FailoverServer),
+      closeServer(origin),
+    ])
+  }
+})
+
+test('proxy bridge stops multi-address and candidate retries on bridge.close() and downstream client disconnect', async () => {
+  const origin = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('ok')
+  })
+  const originPort = await listen(origin)
+
+  const dnsLookup = async (host) => {
+    if (host === 'cancel-dual.example') {
+      return [
+        { address: '2001:db8::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  // Helper mock HTTP proxy that holds the first CONNECT until released, tracking all TCP
+  // connections and CONNECT authorities (including after close/abort).
+  const createHoldHttpProxy = async () => {
+    const sockets = new Set()
+    const seenConnects = []
+    let tcpConnections = 0
+    let firstConnectArrived
+    let firstSocketClosed
+    const waitForFirstConnect = () => new Promise(resolve => { firstConnectArrived = resolve })
+    const waitForFirstSocketClose = () => new Promise(resolve => { firstSocketClosed = resolve })
+    let heldSocket = null
+    const server = http.createServer((_req, res) => res.writeHead(405).end())
+    server.on('connection', (sock) => {
+      tcpConnections += 1
+      sockets.add(sock)
+      sock.on('error', () => {})
+      sock.once('close', () => sockets.delete(sock))
+    })
+    server.on('connect', (req, clientSocket) => {
+      seenConnects.push(req.url)
+      if (!heldSocket) {
+        heldSocket = clientSocket
+        clientSocket.resume()
+        const onPeerGone = () => { firstSocketClosed?.() }
+        clientSocket.once('end', onPeerGone)
+        clientSocket.once('close', onPeerGone)
+        firstConnectArrived?.(clientSocket)
+        return
+      }
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+    })
+    const port = await listen(server)
+    return {
+      port,
+      get tcpConnections() { return tcpConnections },
+      seenConnects,
+      waitForFirstConnect,
+      waitForFirstSocketClose,
+      releaseHeldWith502() {
+        const sock = heldSocket
+        heldSocket = null
+        if (sock && !sock.destroyed && sock.writable) {
+          sock.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+        }
+      },
+      resetCounts() {
+        tcpConnections = 0
+        seenConnects.length = 0
+        heldSocket = null
+      },
+      async close() {
+        for (const s of sockets) s.destroy()
+        await closeServer(server)
+      },
+    }
+  }
+
+  // Helper mock SOCKS5 proxy that completes greeting then holds the first CONNECT reply.
+  const createHoldSocks5Proxy = async () => {
+    const sockets = new Set()
+    const seenAtyps = []
+    let tcpConnections = 0
+    let firstRequestArrived
+    let heldSocket = null
+    const waitForFirstRequest = () => new Promise(resolve => { firstRequestArrived = resolve })
+    const server = net.createServer((client) => {
+      tcpConnections += 1
+      sockets.add(client)
+      client.on('error', () => {})
+      client.once('close', () => sockets.delete(client))
+      let stage = 'greeting'
+      let buf = Buffer.alloc(0)
+      client.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk])
+        if (stage === 'greeting') {
+          if (buf.length < 2 || buf.length < 2 + buf[1]) return
+          buf = buf.subarray(2 + buf[1])
+          client.write(Buffer.from([0x05, 0x00]))
+          stage = 'request'
+        }
+        if (stage === 'request') {
+          if (buf.length < 4) return
+          const atyp = buf[3]
+          const needed = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : -1
+          if (needed < 0 || buf.length < needed) return
+          buf = buf.subarray(needed)
+          seenAtyps.push(atyp)
+          if (!heldSocket) {
+            heldSocket = client
+            firstRequestArrived?.(client)
+            return
+          }
+          client.end(Buffer.from([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+        }
+      })
+    })
+    const port = await listen(server)
+    return {
+      port,
+      get tcpConnections() { return tcpConnections },
+      seenAtyps,
+      waitForFirstRequest,
+      releaseHeldWithError() {
+        const sock = heldSocket
+        heldSocket = null
+        if (sock && !sock.destroyed && sock.writable) {
+          sock.end(Buffer.from([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+        }
+      },
+      async close() {
+        for (const s of sockets) s.destroy()
+        await closeServer(server)
+      },
+    }
+  }
+
+  const httpProxy1 = await createHoldHttpProxy()
+  const httpProxy2 = await createHoldHttpProxy()
+  const socks5Proxy = await createHoldSocks5Proxy()
+
+  try {
+    // 1. bridge.close() during pending multi-address HTTP CONNECT tunnel must tear down the
+    //    in-flight proxy socket and never dial the second DNS address or fallback proxy after close().
+    const closeBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+      resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(httpProxy1.port)}; PROXY 127.0.0.1:${String(httpProxy2.port)}`,
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      dnsLookup,
+      timeoutMs: 4000,
+    })
+    const closeAuth = `Basic ${Buffer.from(`${new URL(closeBridge.proxyUrl).username}:${new URL(closeBridge.proxyUrl).password}`).toString('base64')}`
+    const firstConnectP = httpProxy1.waitForFirstConnect()
+    const firstCloseP = httpProxy1.waitForFirstSocketClose()
+    const connectReq = http.request({
+      host: '127.0.0.1',
+      port: closeBridge.port,
+      method: 'CONNECT',
+      path: `cancel-dual.example:${String(originPort)}`,
+      headers: { 'proxy-authorization': closeAuth },
+    })
+    connectReq.on('error', () => {})
+    connectReq.end()
+
+    await firstConnectP
+    assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+    await closeBridge.close()
+    const closedByBridge = await Promise.race([
+      firstCloseP.then(() => true),
+      new Promise(r => setTimeout(() => r(false), 150)),
+    ])
+    httpProxy1.releaseHeldWith502()
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(httpProxy1.tcpConnections, 1, 'bridge.close() must prevent any second TCP dial to upstream proxy')
+    assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+    assert.equal(httpProxy2.tcpConnections, 0, 'bridge.close() must prevent candidate fallback after close')
+    assert.equal(closedByBridge, true, 'bridge.close() must tear down in-flight proxy handshake socket immediately')
+
+    // 2. Downstream client disconnect during pending multi-address HTTP CONNECT tunnel and plain HTTP
+    //    forwarding must abort in-flight handshake and never dial the second DNS address.
+    httpProxy1.resetCounts()
+    httpProxy2.resetCounts()
+    const liveBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+      resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(httpProxy1.port)}; PROXY 127.0.0.1:${String(httpProxy2.port)}`,
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      dnsLookup,
+      timeoutMs: 4000,
+    })
+    const liveAuth = `Basic ${Buffer.from(`${new URL(liveBridge.proxyUrl).username}:${new URL(liveBridge.proxyUrl).password}`).toString('base64')}`
+
+    try {
+      // 2a. CONNECT tunnel client disconnect.
+      const connArrived = httpProxy1.waitForFirstConnect()
+      const connClosed = httpProxy1.waitForFirstSocketClose()
+      const abortConnectReq = http.request({
+        host: '127.0.0.1',
+        port: liveBridge.port,
+        method: 'CONNECT',
+        path: `cancel-dual.example:${String(originPort)}`,
+        headers: { 'proxy-authorization': liveAuth },
+      })
+      abortConnectReq.on('error', () => {})
+      abortConnectReq.end()
+      await connArrived
+      abortConnectReq.destroy()
+      const closedOnConnectAbort = await Promise.race([
+        connClosed.then(() => true),
+        new Promise(r => setTimeout(() => r(false), 150)),
+      ])
+      httpProxy1.releaseHeldWith502()
+      await new Promise(r => setTimeout(r, 80))
+      assert.equal(httpProxy1.tcpConnections, 1, 'CONNECT client disconnect must stop multi-address retry')
+      assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+      assert.equal(httpProxy2.tcpConnections, 0, 'CONNECT client disconnect must stop candidate fallback')
+      assert.equal(closedOnConnectAbort, true, 'CONNECT client disconnect must tear down in-flight proxy socket')
+
+      // 2b. Plain HTTP forwarding client disconnect during IP-pinned CONNECT.
+      httpProxy1.resetCounts()
+      httpProxy2.resetCounts()
+      const httpArrived = httpProxy1.waitForFirstConnect()
+      const httpClosed = httpProxy1.waitForFirstSocketClose()
+      const abortHttpReq = http.request({
+        host: '127.0.0.1',
+        port: liveBridge.port,
+        method: 'GET',
+        path: `http://cancel-dual.example:${String(originPort)}/abort-me`,
+        headers: { host: `cancel-dual.example:${String(originPort)}`, 'proxy-authorization': liveAuth, connection: 'close' },
+      })
+      abortHttpReq.on('error', () => {})
+      abortHttpReq.end()
+      await httpArrived
+      abortHttpReq.destroy()
+      const closedOnHttpAbort = await Promise.race([
+        httpClosed.then(() => true),
+        new Promise(r => setTimeout(() => r(false), 150)),
+      ])
+      httpProxy1.releaseHeldWith502()
+      await new Promise(r => setTimeout(r, 80))
+      assert.equal(httpProxy1.tcpConnections, 1, 'HTTP client disconnect must stop multi-address CONNECT retry')
+      assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+      assert.equal(httpProxy2.tcpConnections, 0, 'HTTP client disconnect must stop candidate fallback')
+      assert.equal(closedOnHttpAbort, true, 'HTTP client disconnect must tear down in-flight proxy socket')
+    } finally {
+      await liveBridge.close()
+    }
+
+    // 3. bridge.close() during pending multi-address SOCKS5 handshake must stop IPv4 retry after close().
+    const socksCloseBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }),
+      resolveSystemProxy: async () => 'DIRECT',
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      dnsLookup,
+      timeoutMs: 4000,
+    })
+    const socksAuth = `Basic ${Buffer.from(`${new URL(socksCloseBridge.proxyUrl).username}:${new URL(socksCloseBridge.proxyUrl).password}`).toString('base64')}`
+    const socksArrived = socks5Proxy.waitForFirstRequest()
+    const socksReq = http.request({
+      host: '127.0.0.1',
+      port: socksCloseBridge.port,
+      method: 'CONNECT',
+      path: `cancel-dual.example:${String(originPort)}`,
+      headers: { 'proxy-authorization': socksAuth },
+    })
+    socksReq.on('error', () => {})
+    socksReq.end()
+
+    await socksArrived
+    assert.deepEqual(socks5Proxy.seenAtyps, [0x04])
+    await socksCloseBridge.close()
+    socks5Proxy.releaseHeldWithError()
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(socks5Proxy.tcpConnections, 1, 'bridge.close() must prevent second SOCKS5 dial after close')
+    assert.deepEqual(socks5Proxy.seenAtyps, [0x04])
+  } finally {
+    await Promise.all([httpProxy1.close(), httpProxy2.close(), socks5Proxy.close(), closeServer(origin)])
+  }
+})
+
+test('proxy bridge handles CONNECT early data cancellation, 64 KiB cap, trailing-data error close, and lossless ordering', async () => {
+  // Raw TCP origin that collects exact tunnel payload bytes until client EOF and echoes length.
+  let originReceived = Buffer.alloc(0)
+  let originDoneResolve
+  const waitOriginDone = () => new Promise(resolve => { originDoneResolve = resolve })
+  const originSockets = new Set()
+  const tcpOrigin = net.createServer((sock) => {
+    originSockets.add(sock)
+    sock.on('error', () => {})
+    sock.once('close', () => originSockets.delete(sock))
+    const chunks = []
+    sock.on('data', (c) => chunks.push(c))
+    sock.once('end', () => {
+      originReceived = Buffer.concat(chunks)
+      sock.end(`LEN:${String(originReceived.length)}`)
+      originDoneResolve?.(originReceived)
+    })
+  })
+  const originPort = await listen(tcpOrigin)
+
+  // Controllable upstream HTTP CONNECT proxy.
+  let proxyMode = 'hold-502' // 'hold-502' | 'immediate-502' | 'hold-ok'
+  let proxyAttempts = 0
+  const proxySockets = new Set()
+  let heldProxyConnect = null
+  let firstConnectArrived
+  let firstProxySocketEnded
+  const waitForConnect = () => new Promise(resolve => { firstConnectArrived = resolve })
+  const waitForProxyPeerEnd = () => new Promise(resolve => { firstProxySocketEnded = resolve })
+  const upstreamProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  upstreamProxy.on('connection', (sock) => {
+    proxySockets.add(sock)
+    sock.on('error', () => {})
+    sock.once('close', () => proxySockets.delete(sock))
+  })
+  upstreamProxy.on('connect', (req, clientSocket, head) => {
+    proxyAttempts += 1
+    if (proxyMode === 'immediate-502') {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
+    if (!heldProxyConnect) {
+      heldProxyConnect = { req, clientSocket, head }
+      clientSocket.resume()
+      const onEnd = () => { firstProxySocketEnded?.() }
+      clientSocket.once('end', onEnd)
+      clientSocket.once('close', onEnd)
+      firstConnectArrived?.(heldProxyConnect)
+      return
+    }
+    clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+  })
+  const proxyPort = await listen(upstreamProxy)
+
+  const releaseHeldProxy = () => {
+    const held = heldProxyConnect
+    heldProxyConnect = null
+    if (!held) return
+    const { req, clientSocket, head } = held
+    if (clientSocket.destroyed || !clientSocket.writable) return
+    if (proxyMode === 'hold-502') {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
+    // hold-ok: connect to the pinned target authority and establish tunnel.
+    const colon = req.url.lastIndexOf(':')
+    const host = req.url.slice(0, colon)
+    const port = Number(req.url.slice(colon + 1))
+    const up = net.connect({ host, port }, () => {
+      if (clientSocket.destroyed) { up.destroy(); return }
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      clientSocket.pipe(up)
+      up.pipe(clientSocket)
+    })
+    proxySockets.add(up)
+    up.once('close', () => proxySockets.delete(up))
+    up.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => up.destroy())
+  }
+
+  const dnsLookup = async (host) => {
+    if (host === 'early-abort-dual.example') {
+      return [
+        { address: '2001:db8::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    if (host === 'early-overflow.example') {
+      // Short yield so multi-packet >64 KiB early data arrives before proxy dial starts.
+      await new Promise(r => setTimeout(r, 30))
+      return [{ address: '127.0.0.1', family: 4 }]
+    }
+    if (host === 'early-fail.example' || host === 'early-ok.example') {
+      return [{ address: '127.0.0.1', family: 4 }]
+    }
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'custom', url: `http://127.0.0.1:${String(proxyPort)}`, bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup,
+    timeoutMs: 4000,
+  })
+  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+  const connectRaw = () => new Promise((resolve, reject) => {
+    const sock = net.connect({ host: '127.0.0.1', port: bridge.port }, () => resolve(sock))
+    sock.once('error', reject)
+  })
+
+  try {
+    // 1. Negative: client sends CONNECT, writes early tunnel bytes during first upstream handshake,
+    //    then calls end() (FIN). Bridge must consume early bytes so 'end' fires immediately,
+    //    canceling the in-flight proxy dial and preventing retry to the second DNS address.
+    proxyMode = 'hold-502'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    const c1Arrived = waitForConnect()
+    const c1PeerEnd = waitForProxyPeerEnd()
+    const sock1 = await connectRaw()
+    sock1.on('error', () => {})
+    sock1.write(
+      `CONNECT early-abort-dual.example:${String(originPort)} HTTP/1.1\r\n`
+      + `Host: early-abort-dual.example:${String(originPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`,
+    )
+    await c1Arrived
+    assert.equal(proxyAttempts, 1)
+    // Write early tunnel payload and half-close before proxy replies.
+    sock1.write('EARLY-BEFORE-END')
+    sock1.end()
+    const peerEndedEarly = await Promise.race([
+      c1PeerEnd.then(() => true),
+      new Promise(r => setTimeout(() => r(false), 150)),
+    ])
+    releaseHeldProxy()
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(proxyAttempts, 1, 'early data + end() during CONNECT handshake must cancel retry to second DNS address')
+    assert.equal(peerEndedEarly, true, 'bridge must tear down upstream proxy socket immediately after early data + FIN')
+    sock1.destroy()
+
+    // 2. Negative: >64 KiB early data before 200 returns 413 Payload Too Large with 0 proxy attempts.
+    proxyMode = 'hold-502'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    const sock2 = await connectRaw()
+    sock2.on('error', () => {})
+    const resp2 = new Promise((resolve) => {
+      const chunks = []
+      sock2.on('data', (c) => chunks.push(c))
+      sock2.once('close', () => resolve(Buffer.concat(chunks).toString('latin1')))
+    })
+    const oversized = Buffer.alloc(64 * 1024 + 128, 0x78)
+    sock2.write(Buffer.concat([
+      Buffer.from(
+        `CONNECT early-overflow.example:${String(originPort)} HTTP/1.1\r\n`
+        + `Host: early-overflow.example:${String(originPort)}\r\n`
+        + `Proxy-Authorization: ${auth}\r\n\r\n`,
+      ),
+      oversized,
+    ]))
+    const rawResp2 = await Promise.race([
+      resp2,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('413 response timed out')), 1500)),
+    ])
+    assert.match(rawResp2, /^HTTP\/1\.1 413 Payload Too Large\r\n/u)
+    assert.equal(proxyAttempts, 0, 'oversized >64 KiB early CONNECT data must return 413 with 0 proxy dials')
+
+    // 3. Negative (FD leak guard): failed CONNECT with unread trailing client bytes must still
+    //    close the server-side socket promptly even when the client never calls end().
+    proxyMode = 'immediate-502'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    const sock3 = await connectRaw()
+    sock3.on('error', () => {})
+    const sock3ClosedP = new Promise((resolve) => {
+      sock3.once('close', () => resolve(true))
+    })
+    const resp3 = new Promise((resolve) => {
+      const chunks = []
+      sock3.on('data', (c) => chunks.push(c))
+      sock3.once('end', () => resolve(Buffer.concat(chunks).toString('latin1')))
+      sock3.once('close', () => resolve(Buffer.concat(chunks).toString('latin1')))
+    })
+    sock3.write(
+      `CONNECT early-fail.example:${String(originPort)} HTTP/1.1\r\n`
+      + `Host: early-fail.example:${String(originPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`
+      + 'TRAILING-CLIENT-BYTES-WITHOUT-FIN',
+    )
+    const rawResp3 = await Promise.race([
+      resp3,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('502 trailing-data close timed out')), 1500)),
+    ])
+    assert.match(rawResp3, /^HTTP\/1\.1 502 Bad Gateway\r\n/u)
+    assert.equal(proxyAttempts, 1)
+    // Probe the peer without calling sock3.end(): if the bridge destroyed its server-side FD
+    // (instead of leaving it half-open after pause()+end()), the kernel immediately RSTs this write.
+    if (!sock3.destroyed && sock3.writable) sock3.write('FD-CLOSED-PROBE')
+    const serverFdClosed = await Promise.race([
+      sock3ClosedP,
+      new Promise(r => setTimeout(() => r(false), 300)),
+    ])
+    assert.equal(serverFdClosed, true, 'bridge must destroy failed CONNECT socket FD rather than leaving it half-open')
+    sock3.destroy()
+
+    // 4. Positive: early tunnel bytes sent in head + additional chunks while upstream handshake is
+    //    in-flight (client stays open) must arrive at origin in exact lossless order followed by
+    //    post-200 tunnel bytes.
+    proxyMode = 'hold-ok'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    originReceived = Buffer.alloc(0)
+    const originDoneP = waitOriginDone()
+    const c4Arrived = waitForConnect()
+    const sock4 = await connectRaw()
+    sock4.on('error', () => {})
+    const headPart = 'HEAD-PART|'
+    const earlyPart1 = 'EARLY-1|'
+    const earlyPart2 = 'E'.repeat(16 * 1024) + '|EARLY-2|'
+    const post200Part = 'AFTER-200-END'
+    sock4.write(
+      `CONNECT early-ok.example:${String(originPort)} HTTP/1.1\r\n`
+      + `Host: early-ok.example:${String(originPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`
+      + headPart,
+    )
+    await c4Arrived
+    sock4.write(earlyPart1)
+    sock4.write(earlyPart2)
+    await new Promise(r => setTimeout(r, 30))
+
+    let respBuf = Buffer.alloc(0)
+    let established = false
+    const tunnelReplyP = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Tunnel reply timed out')), 2000)
+      const tailChunks = []
+      sock4.on('data', (chunk) => {
+        if (!established) {
+          respBuf = Buffer.concat([respBuf, chunk])
+          const sep = respBuf.indexOf('\r\n\r\n')
+          if (sep >= 0) {
+            const header = respBuf.subarray(0, sep).toString('latin1')
+            assert.match(header, /^HTTP\/1\.1 200 Connection Established/u)
+            established = true
+            const extra = respBuf.subarray(sep + 4)
+            if (extra.length) tailChunks.push(extra)
+            sock4.write(post200Part)
+            sock4.end()
+          }
+        } else {
+          tailChunks.push(chunk)
+        }
+      })
+      sock4.once('end', () => {
+        clearTimeout(timer)
+        resolve(Buffer.concat(tailChunks).toString('utf8'))
+      })
+    })
+
+    releaseHeldProxy()
+    const [originBytes, tunnelEcho] = await Promise.all([originDoneP, tunnelReplyP])
+    const expectedPayload = `${headPart}${earlyPart1}${earlyPart2}${post200Part}`
+    assert.equal(originBytes.toString('utf8'), expectedPayload, 'origin must receive head + early chunks + post-200 bytes in exact order')
+    assert.equal(tunnelEcho, `LEN:${String(Buffer.byteLength(expectedPayload))}`)
+    assert.equal(proxyAttempts, 1)
+    sock4.destroy()
+  } finally {
+    await bridge.close()
+    for (const s of proxySockets) s.destroy()
+    for (const s of originSockets) s.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(tcpOrigin)])
+  }
+})
