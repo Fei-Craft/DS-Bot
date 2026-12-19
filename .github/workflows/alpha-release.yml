@@ -298,7 +298,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
@@ -322,6 +325,10 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -369,7 +376,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
@@ -393,6 +403,10 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -439,7 +453,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
@@ -463,6 +480,10 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -509,7 +530,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
@@ -533,6 +557,10 @@ jobs:
             ~/.cache/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -584,6 +612,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             mobile/package-lock.json
+            ds-bot/package-lock.json
             link/package-lock.json
       - name: Stamp Alpha version
         env:
@@ -594,6 +623,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: npm ci --no-fund --no-audit --prefix ../link
+      - run: npm ci --no-fund --no-audit --prefix ../ds-bot
+      - run: npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
       - run: npm test

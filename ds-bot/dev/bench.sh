@@ -92,8 +92,17 @@ write_overlay() {
   fi
 }
 
+ensure_bundles() {
+  if [ ! -f "$PLUGIN/client.js" ] || [ ! -f "$PLUGIN/assets/deep-view-rich.js" ] \
+    || [ ! -f "$PLUGIN/office.js" ] || [ ! -f "$PLUGIN/src/shared/release-notes-generated.js" ] \
+    || [ ! -f "$PLUGIN/link.js" ]; then
+    (cd "$PLUGIN" && npm run build >/dev/null)
+  fi
+}
+
 start() {
   mkdir -p "$HOME_DIR"
+  ensure_bundles
   ensure_profile
   write_overlay
   if ! alive mock; then

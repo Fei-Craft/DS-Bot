@@ -18,28 +18,9 @@ const UNSAFE_REF_RE = /[\s\x00-\x1f\x7f~^:?*[\\]|\.\./
 // while `/dev/null` is accepted portably by POSIX Git and Git for Windows alike.
 const GIT_NULL_CONFIG = '/dev/null'
 
-const DEFAULT_GENERATED_SPECS = {
-  'ds-bot/client.js': [
-    /^ds-bot\/client\.js$/,
-    /^ds-bot\/src\/client\//,
-    /^ds-bot\/src\/shared\//,
-    /^ds-bot\/package\.json$/,
-    /^ds-bot\/package-lock\.json$/,
-    /^ds-bot\/scripts\/build-client\.mjs$/,
-    /^ds-bot\/scripts\/build-release-notes\.mjs$/,
-    /^link\//,
-    /^CHANGELOG\.md$/,
-  ],
-  'ds-bot/src/shared/release-notes-generated.js': [
-    /^ds-bot\/src\/shared\/release-notes-generated\.js$/,
-    /^ds-bot\/src\/shared\/release-notes\.json$/,
-    /^ds-bot\/src\/shared\/semver\.js$/,
-    /^ds-bot\/package\.json$/,
-    /^ds-bot\/scripts\/build-client\.mjs$/,
-    /^ds-bot\/scripts\/build-release-notes\.mjs$/,
-    /^CHANGELOG\.md$/,
-  ],
-}
+// Generated ds-bot bundles are untracked and gitignored, so pure base-branch merges
+// need no generated-file conflict or rebuild exceptions by default.
+const DEFAULT_GENERATED_SPECS = {}
 
 function isSafeRef(ref) {
   return Boolean(ref && !ref.startsWith('-') && !UNSAFE_REF_RE.test(ref))

@@ -14,6 +14,13 @@ RUN corepack enable \
     && npm install -g "@deepseek-ai/dsh@${DSH_VERSION}" \
         --allow-scripts=@deepseek-ai/dsh-subprocess-local,node-pty,koffi,@google/genai,protobufjs
 
+COPY CHANGELOG.md /src/CHANGELOG.md
+COPY link/package.json link/package-lock.json /src/link/
+COPY ds-bot/package.json ds-bot/package-lock.json ds-bot/.npmrc /src/ds-bot/
+RUN npm ci --no-fund --no-audit --prefix /src/link \
+    && npm ci --no-fund --no-audit --prefix /src/ds-bot
+
+COPY link/ /src/link/
 COPY ds-bot/ /src/ds-bot/
 RUN cd /src/ds-bot \
     && npm pack --pack-destination /tmp \
@@ -52,6 +59,7 @@ WORKDIR /opt/ds-bot-deps
 COPY ds-bot/package.json ds-bot/package-lock.json ds-bot/.npmrc ./
 RUN npm ci --no-fund --no-audit
 
+COPY --from=build /src/ds-bot/link.js /opt/ds-bot/link.js
 COPY docker/docker.patch.yml /opt/ds-bot/docker.patch.yml
 COPY --chmod=0755 docker/dev-supervisor.mjs /opt/ds-bot/dev-supervisor.mjs
 COPY --chmod=0755 docker/entrypoint.dev.sh /usr/local/bin/entrypoint.sh

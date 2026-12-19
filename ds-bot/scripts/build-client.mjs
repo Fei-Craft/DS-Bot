@@ -3,10 +3,11 @@
 //   node scripts/build-client.mjs           writes client.js
 //   node scripts/build-client.mjs --check   exits 1 when client.js differs from a fresh build
 //
-// client.js is committed, so `link:` and git installs need no build step. dsh loads it as
-// a classic script; the wrapper mirrors packages/client/tsdown.client.ts in
-// deepseek-harness: `require` resolves the shell-seeded platform modules (react,
-// react-dom, ui-primitives, ...), which therefore stay external.
+// Generated outputs are gitignored and built on demand (prepack, CI, Docker, and local
+// dev scripts). dsh loads client.js as a classic script; the wrapper mirrors
+// packages/client/tsdown.client.ts in deepseek-harness: `require` resolves the
+// shell-seeded platform modules (react, react-dom, ui-primitives, ...), which therefore
+// stay external.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -143,7 +144,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     try { currentRich = readFileSync(DEEP_VIEW_RICH_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     try { currentOffice = readFileSync(OFFICE_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     if (currentNotes !== releaseNotes || current !== next || currentRich !== rich || currentOffice !== office) {
-      console.error('release-notes-generated.js, client.js, assets/deep-view-rich.js or office.js is stale: run `npm run build` in ds-bot and commit the result')
+      console.error('release-notes-generated.js, client.js, assets/deep-view-rich.js or office.js is missing or stale: run `npm run build` in ds-bot')
       process.exit(1)
     }
   } else {

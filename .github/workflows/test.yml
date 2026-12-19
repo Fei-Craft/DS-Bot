@@ -250,6 +250,8 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
+      - name: Build ds-bot bundles
+        run: npm run build
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
         run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=120000 --test-force-exit "test/*.test.js"
       - name: Lint
@@ -312,6 +314,8 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
+      - name: Build ds-bot bundles
+        run: npm run build
       - name: Browser tests
         run: npm run test:browser
 
@@ -358,6 +362,8 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
+      - name: Build ds-bot bundles
+        run: npm run build
       - name: Run unit tests (Windows shard ${{ matrix.shard }}/4)
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
@@ -441,12 +447,12 @@ jobs:
           # Fork PRs may receive a restricted token; gracefully skip only on 401/403.
           # Only same-repository PRs may opt into daily-train blocker-only gating, and commit-trailer
           # detection is anchored strictly to `release: v<version>` commits touching release metadata
-          # (ds-bot/package.json, CHANGELOG.md, or release-notes-generated.js) so an ordinary dev
+          # (ds-bot/package.json or CHANGELOG.md) so an ordinary dev
           # commit body cannot smuggle a trailer and pre-bumped dev versions still match cleanly.
           if [ "$IS_FORK" = "true" ]; then
             args+=(--allow-missing-token)
           else
-            release_commit_msg="$(git log --no-merges -z --format='%s%x1f%B' origin/main..HEAD -- ':(top)ds-bot/package.json' ':(top)CHANGELOG.md' ':(top)ds-bot/src/shared/release-notes-generated.js' 2>/dev/null | MSYS_NO_PATHCONV=1 TARGET_TAG="v$version" node -e 'const fs=require("fs"),t="release: "+process.env.TARGET_TAG.trim();for(const r of fs.readFileSync(0,"utf8").split("\0")){const i=r.indexOf("\x1f");if(i<0)continue;const s=r.slice(0,i).replaceAll("\r","");if(s===t||(s.startsWith(t)&&" \t".includes(s[t.length])))process.stdout.write(r.slice(i+1).replaceAll("\r","")+"\n")}' || true)"
+            release_commit_msg="$(git log --no-merges -z --format='%s%x1f%B' origin/main..HEAD -- ':(top)ds-bot/package.json' ':(top)CHANGELOG.md' 2>/dev/null | MSYS_NO_PATHCONV=1 TARGET_TAG="v$version" node -e 'const fs=require("fs"),t="release: "+process.env.TARGET_TAG.trim();for(const r of fs.readFileSync(0,"utf8").split("\0")){const i=r.indexOf("\x1f");if(i<0)continue;const s=r.slice(0,i).replaceAll("\r","");if(s===t||(s.startsWith(t)&&" \t".includes(s[t.length])))process.stdout.write(r.slice(i+1).replaceAll("\r","")+"\n")}' || true)"
             if grep -Fq '<!-- daily-train -->' <<< "$PR_BODY" \
               || grep -qE '^Daily-Release-Train:\s*true$' <<< "$release_commit_msg"; then
               args+=(--daily-train)
@@ -489,7 +495,14 @@ jobs:
         with:
           node-version: 24
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       # The UI build and unit tests start no Electron binary.
       - run: npm ci --no-fund --no-audit
         env:
@@ -518,7 +531,14 @@ jobs:
         with:
           node-version: 24
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -546,10 +566,14 @@ jobs:
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             mobile/package-lock.json
+            ds-bot/package-lock.json
             link/package-lock.json
-      # The app type-checks the shared code in ../link, which has its own packages.
-      - name: Install the phone link's packages
-        run: npm ci --no-fund --no-audit --prefix ../link
+      # The app type-checks the shared code in ../link and ../ds-bot, which need their build outputs.
+      - name: Install link and ds-bot packages and build ds-bot bundles
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
+          npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
       - run: npm test

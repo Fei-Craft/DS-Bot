@@ -10,6 +10,29 @@ import { checkPureBaseSync, isStrictAncestor, resolveUniqueCommit } from '../../
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SCRIPT_PATH = join(__dirname, '..', '..', 'scripts', 'check-pure-base-sync.mjs')
 
+const TEST_GENERATED_SPECS = {
+  'ds-bot/client.js': [
+    /^ds-bot\/client\.js$/,
+    /^ds-bot\/src\/client\//,
+    /^ds-bot\/src\/shared\//,
+    /^ds-bot\/package\.json$/,
+    /^ds-bot\/package-lock\.json$/,
+    /^ds-bot\/scripts\/build-client\.mjs$/,
+    /^ds-bot\/scripts\/build-release-notes\.mjs$/,
+    /^link\//,
+    /^CHANGELOG\.md$/,
+  ],
+  'ds-bot/src/shared/release-notes-generated.js': [
+    /^ds-bot\/src\/shared\/release-notes-generated\.js$/,
+    /^ds-bot\/src\/shared\/release-notes\.json$/,
+    /^ds-bot\/src\/shared\/semver\.js$/,
+    /^ds-bot\/package\.json$/,
+    /^ds-bot\/scripts\/build-client\.mjs$/,
+    /^ds-bot\/scripts\/build-release-notes\.mjs$/,
+    /^CHANGELOG\.md$/,
+  ],
+}
+
 function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-pure-sync-'))
   const gitEnv = {
@@ -215,7 +238,41 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('accepts release-notes rebuild when PR only changes build-release-notes.mjs and dev updates CHANGELOG.md', () => {
+  it('rejects generated-bundle edits by default now that bundles are untracked', () => {
+    const repo = makeRepo()
+    try {
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/src/client/pr.js', 'export const pr = 1\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr client work'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/src/client/dev.js', 'export const dev = 1\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev client work'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/client.js', '// rebuilt after clean merge\n')
+      repo.git(['add', 'ds-bot/client.js'])
+      repo.git(['commit', '-m', 'Rebuild client.js after merging dev'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(result.pure, false)
+      assert.equal(result.reason, 'non-merge-commit')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('accepts release-notes rebuild when PR only changes build-release-notes.mjs and dev updates CHANGELOG.md (with explicit generatedSpecs)', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
@@ -242,6 +299,7 @@ describe('checkPureBaseSync', () => {
         beforeSha,
         afterSha,
         baseRef: 'refs/heads/dev',
+        generatedSpecs: TEST_GENERATED_SPECS,
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
@@ -250,7 +308,7 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('accepts a merge with ds-bot/client.js-only conflict resolved by rebuilding client.js (merge-dev.sh flow)', () => {
+  it('accepts a merge with ds-bot/client.js-only conflict resolved by rebuilding client.js (with explicit generatedSpecs)', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
@@ -283,6 +341,7 @@ describe('checkPureBaseSync', () => {
         beforeSha,
         afterSha,
         baseRef: 'refs/heads/dev',
+        generatedSpecs: TEST_GENERATED_SPECS,
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
@@ -292,7 +351,7 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('accepts clean merge + Rebuild client.js and release-notes-generated.js when both sides touch their inputs', () => {
+  it('accepts clean merge + Rebuild client.js and release-notes-generated.js when both sides touch their inputs (with explicit generatedSpecs)', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
@@ -321,6 +380,7 @@ describe('checkPureBaseSync', () => {
         beforeSha,
         afterSha,
         baseRef: 'refs/heads/dev',
+        generatedSpecs: TEST_GENERATED_SPECS,
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
@@ -329,7 +389,7 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('accepts a release-notes-generated.js-only conflict resolved by rebuilding the bundle', () => {
+  it('accepts a release-notes-generated.js-only conflict resolved by rebuilding the bundle (with explicit generatedSpecs)', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
@@ -360,6 +420,7 @@ describe('checkPureBaseSync', () => {
         beforeSha,
         afterSha,
         baseRef: 'refs/heads/dev',
+        generatedSpecs: TEST_GENERATED_SPECS,
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
@@ -369,7 +430,7 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('rejects unprompted ds-bot/client.js tampering when base only touched unrelated files', () => {
+  it('rejects unprompted ds-bot/client.js tampering when base only touched unrelated files (with explicit generatedSpecs)', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
@@ -395,6 +456,7 @@ describe('checkPureBaseSync', () => {
         beforeSha,
         afterSha,
         baseRef: 'refs/heads/dev',
+        generatedSpecs: TEST_GENERATED_SPECS,
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'unexpected-generated-change')
@@ -607,7 +669,7 @@ describe('checkPureBaseSync', () => {
       repo.git(['add', '-A'])
       repo.git(['commit', '-m', 'delete client.js'])
       const deletedSha = repo.git(['rev-parse', 'HEAD'])
-      const r1 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: deletedSha, baseRef: 'refs/heads/dev' })
+      const r1 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: deletedSha, baseRef: 'refs/heads/dev', generatedSpecs: TEST_GENERATED_SPECS })
       assert.equal(r1.pure, false)
       assert.equal(r1.reason, 'invalid-generated-blob')
 
@@ -617,7 +679,7 @@ describe('checkPureBaseSync', () => {
       repo.git(['update-index', '--add', '--cacheinfo', `120000,${targetBlob},ds-bot/client.js`])
       repo.git(['commit', '-m', 'symlink client.js'])
       const symlinkSha = repo.git(['rev-parse', 'HEAD'])
-      const r2 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: symlinkSha, baseRef: 'refs/heads/dev' })
+      const r2 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: symlinkSha, baseRef: 'refs/heads/dev', generatedSpecs: TEST_GENERATED_SPECS })
       assert.equal(r2.pure, false)
       assert.equal(r2.reason, 'invalid-generated-blob')
 
@@ -627,7 +689,7 @@ describe('checkPureBaseSync', () => {
       repo.git(['update-index', '--add', '--cacheinfo', `100755,${scriptBlob},ds-bot/client.js`])
       repo.git(['commit', '-m', 'chmod client.js'])
       const execSha = repo.git(['rev-parse', 'HEAD'])
-      const r3 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: execSha, baseRef: 'refs/heads/dev' })
+      const r3 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: execSha, baseRef: 'refs/heads/dev', generatedSpecs: TEST_GENERATED_SPECS })
       assert.equal(r3.pure, false)
       assert.equal(r3.reason, 'invalid-generated-blob')
     } finally {

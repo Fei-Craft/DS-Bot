@@ -127,7 +127,7 @@ jobs:
           else
             release_range=(-1 HEAD)
           fi
-          release_commits_msg="$(git log --no-merges -z --format='%s%x1f%B' "${release_range[@]}" -- ':(top)ds-bot/package.json' ':(top)CHANGELOG.md' ':(top)ds-bot/src/shared/release-notes-generated.js' 2>/dev/null | MSYS_NO_PATHCONV=1 TARGET_TAG="v$version" node -e 'const fs=require("fs"),t="release: "+process.env.TARGET_TAG.trim();for(const r of fs.readFileSync(0,"utf8").split("\0")){const i=r.indexOf("\x1f");if(i<0)continue;const s=r.slice(0,i).replaceAll("\r","");if(s===t||(s.startsWith(t)&&" \t".includes(s[t.length])))process.stdout.write(r.slice(i+1).replaceAll("\r","")+"\n")}' || true)"
+          release_commits_msg="$(git log --no-merges -z --format='%s%x1f%B' "${release_range[@]}" -- ':(top)ds-bot/package.json' ':(top)CHANGELOG.md' 2>/dev/null | MSYS_NO_PATHCONV=1 TARGET_TAG="v$version" node -e 'const fs=require("fs"),t="release: "+process.env.TARGET_TAG.trim();for(const r of fs.readFileSync(0,"utf8").split("\0")){const i=r.indexOf("\x1f");if(i<0)continue;const s=r.slice(0,i).replaceAll("\r","");if(s===t||(s.startsWith(t)&&" \t".includes(s[t.length])))process.stdout.write(r.slice(i+1).replaceAll("\r","")+"\n")}' || true)"
           args=(--version "v$version" --repo "$GITHUB_REPOSITORY" --head-ref HEAD)
           if [ -n "$prev_tag" ]; then
             args+=(--base-ref "$prev_tag")
@@ -312,7 +312,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Name the download cache
         id: downloads-key
         env:
@@ -332,6 +335,10 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -393,7 +400,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Name the download cache
         id: downloads-key
         env:
@@ -413,6 +423,10 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -474,7 +488,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Name the download cache
         id: downloads-key
         env:
@@ -494,6 +511,10 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -551,7 +572,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            ds-bot/package-lock.json
+            link/package-lock.json
       - name: Name the download cache
         id: downloads-key
         env:
@@ -571,6 +595,10 @@ jobs:
             ~/.cache/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+      - name: Install ds-bot and link build dependencies
+        run: |
+          npm ci --no-fund --no-audit --prefix ../link
+          npm ci --no-fund --no-audit --prefix ../ds-bot
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -642,12 +670,15 @@ jobs:
           cache: npm
           cache-dependency-path: |
             mobile/package-lock.json
+            ds-bot/package-lock.json
             link/package-lock.json
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - run: npm ci --no-fund --no-audit --prefix ../link
+      - run: npm ci --no-fund --no-audit --prefix ../ds-bot
+      - run: npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
       - run: npm test
