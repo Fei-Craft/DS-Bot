@@ -251,61 +251,27 @@ export function install(rt) {
     nowMs = Date.now(),
     expectedVersion,
     mode,
+    deliveryPlan,
     token,
   } = {}) {
-    const decisions = []
-    const handledTargets = new Set()
-
-    if (watch) {
-      const res = await router.deliverToWatch(record, watch, {
-        privateBotId,
-        nowMs,
-        expectedVersion: expectedVersion ?? watch.version,
-        token,
-      })
-      decisions.push({ watchId: watch.id, ...res })
-      if (watch.target && res?.outcome !== 'skipped_stale_watch' && res?.outcome !== 'denied_source_scope') {
-        handledTargets.add(router.targetKey(watch.target))
-      }
-    }
-
-    // Also route through matching `push` watches (for API/push events or fan-out subscriptions).
-    const routed = await router.routeEvent(record, {
-      privateBotId,
-      canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget) && !handledTargets.has(router.targetKey(t)),
+    const allowedTarget = t => canPrincipalAccessTarget(principal, t, canAccessTarget)
+    const plan = Array.isArray(deliveryPlan)
+      ? deliveryPlan
+      : router.planEventDeliveries(record, {
+          watch,
+          directTarget,
+          canAccessTarget: allowedTarget,
+          privateBotId,
+          expectedVersion,
+          mode,
+        })
+    return await router.executeDeliveryPlan(record, plan, {
       nowMs,
       token,
+      canAccessTarget: allowedTarget,
+      privateBotId,
+      recordNoMatchIfEmpty: true,
     })
-    decisions.push(...routed.results)
-    for (const k of routed.handledTargets) handledTargets.add(k)
-
-    // Direct push target delivery if not already delivered by a matching `push` watch.
-    if (!watch && directTarget && !handledTargets.has(router.targetKey(directTarget))) {
-      const virtualWatch = {
-        id: `direct:${record.source.id || 'api'}:${router.targetKey(directTarget)}`,
-        name: record.source.name || 'Direct event',
-        kind: 'push',
-        enabled: true,
-        persistent: true,
-        mode: mode ?? 'wake',
-        target: directTarget,
-        config: {
-          fastPath: { maxPerHour: 60, coalesceMs: 0 },
-          mandate: { scope: '', createdBy: 'api' },
-        },
-      }
-      const directRes = await router.deliverToVirtual(record, virtualWatch, { privateBotId, nowMs, token })
-      decisions.push({ watchId: virtualWatch.id, subId: virtualWatch.id, ...directRes })
-    }
-
-    if (decisions.length === 0) {
-      await eventLedger.recordDecision({
-        eventId: record.id,
-        outcome: 'no_match',
-      }, { privateBotId, nowMs })
-    }
-
-    return decisions
   }
 
   async function acceptEvent(input, {
@@ -327,12 +293,58 @@ export function install(rt) {
     const privateBotId = explicitPrivateBotId ?? privateBotIdForTarget(target, watch?.createdBy)
 
     const guardRes = await eventLedger.withDedupeGuard(input.dedupeKey, { privateBotId, nowMs }, async () => {
+      const eventId = input.id || eventLedger.newEventId()
+      const title = String(input.title ?? input.summary ?? input.eventType ?? 'event').slice(0, 240)
+      const summary = String(input.summary ?? title).slice(0, 500)
+      const meta = principal
+        ? { ...(input.meta && typeof input.meta === 'object' ? input.meta : {}), principalScoped: true }
+        : input.meta
+      const eventPreview = {
+        id: eventId,
+        watchId: input.watchId ?? watch?.id ?? null,
+        source: {
+          kind: sourceKind,
+          id: String(input.source?.id ?? ''),
+          name: String(input.source?.name ?? input.source?.id ?? sourceKind),
+          actor: input.source?.actor ? String(input.source.actor) : '',
+          actorTrusted: Boolean(input.source?.actorTrusted),
+        },
+        trust,
+        eventType: String(input.eventType ?? 'event'),
+        threadKey: String(input.threadKey ?? ''),
+        entityKey: String(input.entityKey ?? input.threadKey ?? eventId),
+        title,
+        summary,
+        body: String(input.body ?? ''),
+        target,
+        ...(input.sourceScope ? { sourceScope: input.sourceScope } : {}),
+        ...(input.causalChain ? { causalChain: input.causalChain } : {}),
+        ...(privateBotId ? { privateBotId } : {}),
+        ...(meta !== undefined ? { meta } : {}),
+      }
+
+      // Compute and persist the complete authorized target delivery plan BEFORE
+      // ledger append so crashes between ledger append and target A/B dispatch
+      // recover strictly per-target and preserve principalScoped authorization (P1-1 & P1-2).
+      const deliveryPlan = input.dryRun === true
+        ? undefined
+        : router.planEventDeliveries(eventPreview, {
+            watch,
+            directTarget,
+            canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget),
+            privateBotId,
+            expectedVersion,
+            mode: input.mode,
+          })
+
       const record = await eventLedger.recordEvent({
         ...input,
+        id: eventId,
         watchId: input.watchId ?? watch?.id ?? null,
         trust,
         target,
-        ...(principal ? { meta: { ...(input.meta && typeof input.meta === 'object' ? input.meta : {}), principalScoped: true } } : {}),
+        ...(deliveryPlan !== undefined ? { deliveryPlan } : {}),
+        ...(meta !== undefined ? { meta } : {}),
       }, { privateBotId, nowMs })
 
       if (input.dryRun === true) {
@@ -353,42 +365,114 @@ export function install(rt) {
         nowMs,
         expectedVersion,
         mode: input.mode,
+        deliveryPlan,
         token,
       })
       return { eventId: record.id, record, decisions }
     })
 
     if (guardRes.deduplicated) {
-      // Decouple ledger append from delivery completion (P1-4): if a prior process
-      // crashed between `recordEvent` and staging/completing delivery, finish routing
-      // the orphaned event instead of dropping it permanently.
+      // Per-target recovery on idempotent retry (P1-1 & P1-2): never treat one
+      // target's decision as proof that every target finished. Resume ONLY targets
+      // lacking a terminal decision that are not already in-flight or scheduled.
       if (!guardRes.inFlightDeduplicated && input.dryRun !== true) {
-        const hasDecision = eventLedger.eventHasAnyDecision?.(guardRes.eventId, { privateBotId, nowMs })
-        const hasPending = router.listPendingDeliveries().some(p => p.eventId === guardRes.eventId)
-        if (!hasDecision && !hasPending) {
-          const existingEv = eventLedger.readEvent(guardRes.eventId, { privateBotId, includeShared: !privateBotId })
-          if (existingEv && existingEv.dryRun !== true && existingEv.auditOnly !== true) {
-            const recoveredDecisions = await dispatchRecordedEvent(existingEv, {
-              watch,
-              directTarget,
-              principal,
-              canAccessTarget,
-              privateBotId,
-              nowMs,
-              expectedVersion,
-              mode: input.mode,
-              token,
-            })
-            const matchedSubscriptions = recoveredDecisions
-              .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
-              .map(d => d.subId)
-            return {
-              status: 'accepted',
-              recovered: true,
-              ledgerEventId: existingEv.id,
-              event: existingEv,
-              decisions: recoveredDecisions,
-              matchedSubscriptions,
+        const existingEv = eventLedger.readEvent(guardRes.eventId, { privateBotId, includeShared: !privateBotId })
+        if (existingEv && existingEv.dryRun !== true && existingEv.auditOnly !== true) {
+          const pendingList = router.listPendingDeliveries()
+          const scheduledKeys = new Set()
+          for (const p of pendingList) {
+            if (p.kind === 'coalescing' || p.kind === 'deferred') {
+              if (p.deliveryKey) scheduledKeys.add(p.deliveryKey)
+              if (Array.isArray(p.foldedDeliveryKeys)) {
+                for (const fk of p.foldedDeliveryKeys) scheduledKeys.add(fk)
+              }
+            }
+          }
+
+          if (Array.isArray(existingEv.deliveryPlan)) {
+            if (existingEv.deliveryPlan.length === 0) {
+              if (!eventLedger.hasAnyTerminalDecision?.(existingEv.id, { privateBotId, nowMs })) {
+                const recoveredDecisions = await dispatchRecordedEvent(existingEv, {
+                  watch,
+                  directTarget,
+                  principal,
+                  canAccessTarget,
+                  privateBotId,
+                  nowMs,
+                  expectedVersion,
+                  mode: input.mode,
+                  deliveryPlan: [],
+                  token,
+                })
+                return {
+                  status: 'accepted',
+                  recovered: true,
+                  ledgerEventId: existingEv.id,
+                  event: existingEv,
+                  decisions: recoveredDecisions,
+                  matchedSubscriptions: [],
+                }
+              }
+            } else {
+              const remaining = existingEv.deliveryPlan.filter((entry) => {
+                if (!entry?.deliveryKey) return false
+                if (router.isDeliveryInFlight?.(entry.deliveryKey)) return false
+                if (scheduledKeys.has(entry.deliveryKey)) return false
+                return !eventLedger.hasTerminalDecision?.(entry.deliveryKey, {
+                  eventId: existingEv.id,
+                  watchId: entry.watchId,
+                  targetKey: entry.targetKey,
+                  privateBotId: entry.privateBotId ?? privateBotId,
+                  nowMs,
+                })
+              })
+              if (remaining.length > 0) {
+                const recoveredDecisions = await router.executeDeliveryPlan(existingEv, remaining, {
+                  nowMs,
+                  token,
+                  canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget),
+                  privateBotId,
+                  recordNoMatchIfEmpty: false,
+                })
+                const matchedSubscriptions = recoveredDecisions
+                  .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
+                  .map(d => d.subId)
+                return {
+                  status: 'accepted',
+                  recovered: true,
+                  ledgerEventId: existingEv.id,
+                  event: existingEv,
+                  decisions: recoveredDecisions,
+                  matchedSubscriptions,
+                }
+              }
+            }
+          } else {
+            const hasDecision = eventLedger.eventHasAnyDecision?.(guardRes.eventId, { privateBotId, nowMs })
+            const hasPending = pendingList.some(p => p.eventId === guardRes.eventId)
+            if (!hasDecision && !hasPending) {
+              const recoveredDecisions = await dispatchRecordedEvent(existingEv, {
+                watch,
+                directTarget,
+                principal,
+                canAccessTarget,
+                privateBotId,
+                nowMs,
+                expectedVersion,
+                mode: input.mode,
+                token,
+              })
+              const matchedSubscriptions = recoveredDecisions
+                .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
+                .map(d => d.subId)
+              return {
+                status: 'accepted',
+                recovered: true,
+                ledgerEventId: existingEv.id,
+                event: existingEv,
+                decisions: recoveredDecisions,
+                matchedSubscriptions,
+              }
             }
           }
         }
@@ -596,43 +680,43 @@ export function install(rt) {
   }
 
   // --- Silent next-turn context injection (`mode: 'context'`) ---
-  // Consume the pending context queue BEFORE calling next(): downstream
-  // `agent/pre-step` gates (parts.js part-switch forwarding, groups room
-  // hand-over, task guards) may answer `{kind:'reject'}` — e.g. an earlier
-  // part handing its input to a fresh part. Context consumed only after
-  // `await next()` would be lost on a reject (the step never runs with the
-  // injected messages, yet the queue entries are already dropped) and,
-  // worse, appending to a step that inner gates already claimed/replayed
-  // can duplicate prompts across the switch. Staging the items and only
-  // appending them when the inner decision actually proceeds keeps both
-  // the reject path (items re-queued for the successor part's next step)
-  // and the proceed path (items ride this step) correct.
+  // Two-phase durable claim + confirm (P1-3 & P2-1):
+  //   Phase 1 (before `next()`): persist a per-session `staged` claim in
+  //     `context-queue.json` WITHOUT deleting the item or mutating `consumedBy`.
+  //     A crash during `await next()` leaves the item intact on disk for restart
+  //     recovery, and a reject/abort rolls back ONLY this session's claim.
+  //   Phase 2a (after `next()` succeeds): transition this session's claim to
+  //     `handed_off` and attach a deterministic `idempotencyKey` + `contextClaimId`.
+  //   Phase 2b (on `session/event` `user/message` commit, or cold-restart session-log
+  //     reconciliation): confirm removal / `consumedBy` if committed, else release.
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
-    let staged = []
+    const sid = agent?.id
+    let claim = { claimId: null, sessionId: sid ?? null, items: [] }
     try {
-      staged = router.consumeContextForSession(agent?.id)
+      claim = router.claimContextForSession(sid)
     } catch {
-      staged = []
+      claim = { claimId: null, sessionId: sid ?? null, items: [] }
     }
-    const restoreStaged = () => {
-      try { router.restoreContext(staged) } catch { /* best effort */ }
-      staged = []
+    const stagedIds = claim.items.map(item => item.id)
+    const releaseStaged = () => {
+      if (!claim.claimId || stagedIds.length === 0) return
+      try { router.releaseContextClaim(claim.sessionId, claim.claimId, stagedIds) } catch { /* best effort */ }
+      claim = { claimId: null, sessionId: sid ?? null, items: [] }
     }
     let decision
     try {
       decision = await next()
     } catch (error) {
-      restoreStaged()
+      releaseStaged()
       throw error
     }
     if (decision?.kind === 'reject' || signal?.aborted || !Array.isArray(decision?.messages)) {
-      restoreStaged()
+      releaseStaged()
       return decision
     }
-    const sid = agent?.id
     const botId = sid ? (rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)) : undefined
     const msgChains = decision.messages.map(m => m?.source?.causalChain).filter(Boolean)
-    const stagedChains = staged.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
+    const stagedChains = claim.items.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
     const mergedChain = mergeCausalChains([...msgChains, ...stagedChains])
     if (sid) {
       if (mergedChain) {
@@ -643,13 +727,23 @@ export function install(rt) {
         if (botId && activeBotCausal.get(botId)?.sessionId === sid) activeBotCausal.delete(botId)
       }
     }
-    if (staged.length === 0) return decision
-    const injected = staged.map(item => createUserMessage({
+    if (claim.items.length === 0) return decision
+    const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds)
+    if (!handedOff) {
+      releaseStaged()
+      return decision
+    }
+    const injected = claim.items.map(item => createUserMessage({
       content: [
         { type: 'text', text: item.text },
         ...(Array.isArray(item.files) ? item.files.map(attachment => ({ type: 'file', attachment })) : []),
       ],
-      source: item.sourceMeta,
+      source: {
+        ...item.sourceMeta,
+        ...(item.idempotencyKey ? { idempotencyKey: item.idempotencyKey } : {}),
+        contextId: item.id,
+        contextClaimId: claim.claimId,
+      },
     }))
     return {
       ...decision,
@@ -659,6 +753,19 @@ export function install(rt) {
 
   // --- Internal session / stream / status hooks ---
   ctx.on('session/event', (session, event) => {
+    if (event?.type === 'user/message' && session?.id) {
+      const src = event.data?.source
+      if (src && typeof src === 'object' && (src.contextId || src.contextClaimId || (src.role === 'event' && src.silent === true))) {
+        try {
+          router.confirmContextDelivery(session.id, {
+            contextId: src.contextId,
+            claimId: src.contextClaimId,
+            deliveryKey: src.deliveryKey,
+            idempotencyKey: src.idempotencyKey,
+          })
+        } catch { /* best effort; cold restart reconciliation will settle */ }
+      }
+    }
     internal.onSessionEvent({ session, event })
   })
   ctx.on('agent/status', ({ agent, status } = {}) => {

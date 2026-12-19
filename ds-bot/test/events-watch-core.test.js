@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -327,7 +328,10 @@ test('internal session Watch supports persistent, once auto-complete, idle/block
   const beforeSwitch = h.followups.length
   h.rt.state.bots.b2.sessionId = 'b2_part2'
   await h.rt.save()
-  await new Promise(r => setTimeout(r, 20))
+  const switchDeadline = Date.now() + 2000
+  while (!h.followups.slice(beforeSwitch).some(f => f.msg.source.eventType === 'session.part_switch') && Date.now() < switchDeadline) {
+    await delay(10)
+  }
   assert.ok(h.followups.slice(beforeSwitch).some(f => f.msg.source.eventType === 'session.part_switch'))
 
   // Self-trigger suppression: signal caused by `persistentWatch` itself MUST NOT re-trigger it.
@@ -840,4 +844,119 @@ test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persis
   assert.equal(replayed.ok, true)
   assert.equal(replayed.replayed, true)
   assert.ok(h2.followups.some(f => f.sessionId === 'b1' && f.msg.content[0].text.includes('Second')))
+})
+
+test('internal room Watch tracks Group Task Board (task_change) with zero-flood baseline, status transitions, structured payload, and self-trigger suppression', async (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-tasks-ws-'))
+  t.after(() => rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const seed = makeBaseTeam(workRoot)
+  // Pre-existing task on disk before startup -> MUST be baselined without flooding!
+  seed.rooms.r1.tasks = {
+    t_seed01: {
+      id: 't_seed01',
+      botId: 'b2',
+      goal: 'Pre-existing baseline task',
+      status: 'active',
+      startedAt: 1000,
+      updatedAt: 1000,
+      progress: 'Already underway',
+    },
+  }
+  const h = createHost(t, { workRoot, seed })
+  await h.rt.load()
+
+  // Reviewer Bot b1 watches `r1` for `task_change` events (ignoreSelf: true by default).
+  const watchRes = await h.runTool('watch', {
+    kind: 'room',
+    name: 'Reviewer task board watch',
+    config: { roomId: 'r1', events: ['task_change'], fastPath: { coalesceMs: 0 } },
+    target: { kind: 'bot', botId: 'b1' },
+  }, 'b1')
+  assert.ok(watchRes.watch.id)
+  assert.deepEqual(watchRes.watch.config.events, ['task_change'])
+
+  const waitUntil = async (pred, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs
+    while (!pred() && Date.now() < deadline) await delay(10)
+  }
+
+  // Saving unchanged state must NOT fire any event for the pre-seeded baseline task.
+  await h.rt.save()
+  await delay(50)
+  assert.equal(h.followups.length, 0, 'pre-existing room tasks must be baselined without flooding')
+
+  // Builder Bot b2 opens a new task via `group_task` tool in room r1!
+  const groupTaskTool = h.rt.teamTools.find(item => item?.name === 'group_task')
+  assert.ok(groupTaskTool, 'group_task tool must be registered')
+  const openOut = await groupTaskTool.execute(
+    { action: 'open', goal: 'Implement task_change watcher' },
+    { agent: { id: 'g_b2' } },
+  )
+  assert.match(openOut, /Opened t_/)
+  const openedTask = Object.values(h.rt.state.rooms.r1.tasks).find(task => task.goal === 'Implement task_change watcher')
+  assert.ok(openedTask)
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b1').length >= 1)
+
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 1, 'reviewer b1 must wake when b2 opens a task')
+  const openedEvents = h.rt.events.ledger.listEvents({ watchId: watchRes.watch.id, eventType: 'room.task_change' })
+  assert.equal(openedEvents.length, 1)
+  assert.deepEqual(openedEvents[0].payload, {
+    roomId: 'r1',
+    taskId: openedTask.id,
+    botId: 'b2',
+    status: 'active',
+    prevStatus: null,
+    goal: 'Implement task_change watcher',
+    progress: '',
+    result: '',
+  })
+
+  // Builder Bot b2 moves the task into `review` with progress -> Reviewer b1 wakes with structured transition!
+  await groupTaskTool.execute(
+    { action: 'update', id: openedTask.id, status: 'review', progress: 'PR ready for review' },
+    { agent: { id: 'g_b2' } },
+  )
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b1').length >= 2)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 2, 'reviewer b1 must wake on active -> review transition')
+  const reviewEv = h.rt.events.ledger.listEvents({ watchId: watchRes.watch.id, eventType: 'room.task_change' })[0]
+  assert.deepEqual(reviewEv.payload, {
+    roomId: 'r1',
+    taskId: openedTask.id,
+    botId: 'b2',
+    status: 'review',
+    prevStatus: 'active',
+    goal: 'Implement task_change watcher',
+    progress: 'PR ready for review',
+    result: '',
+  })
+  assert.equal(reviewEv.meta.prevStatus, 'active')
+  assert.equal(reviewEv.meta.status, 'review')
+
+  // Builder Bot b2 completes the task -> Reviewer b1 wakes with result!
+  await groupTaskTool.execute(
+    { action: 'complete', id: openedTask.id, result: 'All checks passed' },
+    { agent: { id: 'g_b2' } },
+  )
+  await waitUntil(() => h.followups.filter(f => f.sessionId === 'b1').length >= 3)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 3)
+  const doneEv = h.rt.events.ledger.listEvents({ watchId: watchRes.watch.id, eventType: 'room.task_change' })[0]
+  assert.deepEqual(doneEv.payload, {
+    roomId: 'r1',
+    taskId: openedTask.id,
+    botId: 'b2',
+    status: 'done',
+    prevStatus: 'review',
+    goal: 'Implement task_change watcher',
+    progress: 'PR ready for review',
+    result: 'All checks passed',
+  })
+
+  // Self-trigger suppression: b1 opening/updating its OWN task does NOT wake b1 when ignoreSelf is true.
+  const b1BeforeOwnTask = h.followups.filter(f => f.sessionId === 'b1').length
+  await groupTaskTool.execute(
+    { action: 'open', goal: 'Reviewer self task' },
+    { agent: { id: 'g_b1' } },
+  )
+  await delay(50)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, b1BeforeOwnTask, 'self-trigger suppression must skip own task changes')
 })

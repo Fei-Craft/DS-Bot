@@ -57,6 +57,7 @@ const QUIET_DRAIN_MS = 30_000
 const newWatchId = () => `wch_${randomBytes(4).toString('hex')}`
 const newDlqId = () => `dlq_${randomBytes(4).toString('hex')}`
 const newCtxId = () => `ctx_${randomBytes(4).toString('hex')}`
+const newCtxClaimId = () => `ctxclaim_${randomBytes(4).toString('hex')}`
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
 
@@ -307,6 +308,7 @@ export function createEventRouter(rt, eventLedger, {
   const claimedOneShot = new Map()
   const inFlightDeliveries = new Set()
   const inFlightDeadLetterReplays = new Set()
+  const activeInFlightContextClaims = new Set()
   let quotaSeq = 0
   let quietTimer = null
   let disposed = false
@@ -448,6 +450,7 @@ export function createEventRouter(rt, eventLedger, {
           latestEvent: item.event,
           privateBotId: item.privateBotId ?? undefined,
           count: Math.max(1, Number(item.coalescedCount) || 1),
+          folded: Array.isArray(item.folded) ? item.folded.slice() : [],
           dueAt,
           createdAt,
           token,
@@ -468,6 +471,7 @@ export function createEventRouter(rt, eventLedger, {
     claimedOneShot.clear()
     inFlightDeliveries.clear()
     inFlightDeadLetterReplays.clear()
+    activeInFlightContextClaims.clear()
     watches = loadInitialWatches()
     syncClaimedOneShotFromWatches()
     const d = readJson(dlqPath, [])
@@ -490,27 +494,50 @@ export function createEventRouter(rt, eventLedger, {
     claimedOneShot.clear()
     inFlightDeliveries.clear()
     inFlightDeadLetterReplays.clear()
+    activeInFlightContextClaims.clear()
+  }
+
+  function mergePendingEntry(item) {
+    const matches = []
+    const kept = []
+    for (const p of pendingDeliveries) {
+      if (p.deliveryKey === item.deliveryKey || (item.coalesceKey && p.coalesceKey === item.coalesceKey)) {
+        matches.push(p)
+      } else {
+        kept.push(p)
+      }
+    }
+    const prevSessions = []
+    let prevAccepted = null
+    for (const prev of matches) {
+      if (Array.isArray(prev?.attemptedSessionIds)) prevSessions.push(...prev.attemptedSessionIds)
+      if (!prevAccepted && prev?.targetAccepted) prevAccepted = prev.targetAccepted
+    }
+    const nextSessions = Array.isArray(item.attemptedSessionIds) ? item.attemptedSessionIds : []
+    const mergedSessions = [...new Set([...prevSessions, ...nextSessions].filter(Boolean))]
+    kept.push({
+      ...item,
+      ...(mergedSessions.length > 0 ? { attemptedSessionIds: mergedSessions } : {}),
+      ...(prevAccepted && !item.targetAccepted ? { targetAccepted: prevAccepted } : {}),
+    })
+    pendingDeliveries = kept.length > PENDING_DELIVERIES_MAX
+      ? kept.slice(kept.length - PENDING_DELIVERIES_MAX)
+      : kept
   }
 
   function upsertPending(item, token) {
-    const idx = pendingDeliveries.findIndex(p => p.deliveryKey === item.deliveryKey || (item.coalesceKey && p.coalesceKey === item.coalesceKey))
-    if (idx >= 0) {
-      const prev = pendingDeliveries[idx]
-      const prevSessions = Array.isArray(prev?.attemptedSessionIds) ? prev.attemptedSessionIds : []
-      const nextSessions = Array.isArray(item.attemptedSessionIds) ? item.attemptedSessionIds : []
-      const mergedSessions = [...new Set([...prevSessions, ...nextSessions].filter(Boolean))]
-      pendingDeliveries[idx] = {
-        ...item,
-        ...(mergedSessions.length > 0 ? { attemptedSessionIds: mergedSessions } : {}),
-        ...(prev?.targetAccepted && !item.targetAccepted ? { targetAccepted: prev.targetAccepted } : {}),
-      }
-    } else {
-      pendingDeliveries.push(item)
-    }
-    if (pendingDeliveries.length > PENDING_DELIVERIES_MAX) {
-      pendingDeliveries = pendingDeliveries.slice(pendingDeliveries.length - PENDING_DELIVERIES_MAX)
+    mergePendingEntry(item)
+    savePendingDeliveries(token)
+  }
+
+  function upsertPendingBatch(items, token) {
+    if (!Array.isArray(items) || items.length === 0) return false
+    for (const item of items) {
+      if (!item || typeof item.deliveryKey !== 'string' || item.deliveryKey === '') continue
+      mergePendingEntry(item)
     }
     savePendingDeliveries(token)
+    return true
   }
 
   function recordPendingAttemptedSession(deliveryKey, sessionId, token) {
@@ -1134,6 +1161,55 @@ export function createEventRouter(rt, eventLedger, {
   }
 
   // --- Silent context queue (`mode: 'context'` -> injected on `agent/pre-step`) ---
+  const contextIdempotencyKey = (item, sessionId) =>
+    `ctx:${(typeof item?.deliveryKey === 'string' && item.deliveryKey !== '') ? item.deliveryKey : (item?.id ?? 'item')}:${sessionId}`
+
+  const contextClaimFlightKey = (itemId, sessionId, claimId) => `${itemId}\u0000${sessionId}\u0000${claimId ?? ''}`
+
+  function resolveSessionContextTarget(sessionId) {
+    if (!sessionId) return { tKey: null, isRoomSession: false }
+    const chatOwnerBotId = rt.chatOwners?.get(sessionId)
+    if (chatOwnerBotId !== undefined) return { tKey: `bot:${chatOwnerBotId}`, isRoomSession: false }
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    if (groupOwner !== undefined) return { tKey: `room:${groupOwner.roomId}`, isRoomSession: false }
+    const room = rt.roomOf?.(sessionId)
+    if (room !== undefined) return { tKey: `room:${room.id}`, isRoomSession: true }
+    return { tKey: null, isRoomSession: false }
+  }
+
+  function isRoomContextComplete(tKey, seenList, { isRoomSession = false, openClaimsCount = 0 } = {}) {
+    if (openClaimsCount > 0) return false
+    if (isRoomSession) return true
+    const targetRoom = rt.roomOf?.(tKey.slice(5))
+    const memberSessions = targetRoom
+      ? Object.values(targetRoom.sessions ?? {}).filter(Boolean)
+      : []
+    return memberSessions.length > 0 && memberSessions.every(sid => seenList.includes(sid))
+  }
+
+  function isContextItemPendingForTarget(item) {
+    if (!item || typeof item !== 'object') return false
+    const claims = item.claims && typeof item.claims === 'object' ? item.claims : {}
+    if (typeof item.targetKey === 'string' && item.targetKey.startsWith('bot:')) {
+      return !Object.values(claims).some(c => c && c.state === 'handed_off')
+    }
+    if (typeof item.targetKey === 'string' && item.targetKey.startsWith('room:')) {
+      const seen = new Set(Array.isArray(item.consumedBy) ? item.consumedBy : [])
+      for (const [sid, claim] of Object.entries(claims)) {
+        if (claim?.state === 'handed_off') seen.add(sid)
+      }
+      const targetRoom = rt.roomOf?.(item.targetKey.slice(5))
+      const roomSid = targetRoom ? rt.sessionOfRoom?.(targetRoom) : undefined
+      if (roomSid && seen.has(roomSid)) return false
+      const memberSessions = targetRoom
+        ? Object.values(targetRoom.sessions ?? {}).filter(Boolean)
+        : []
+      if (memberSessions.length > 0 && memberSessions.every(sid => seen.has(sid))) return false
+      return true
+    }
+    return true
+  }
+
   function enqueueContext(event, watch, envelope, sourceMeta, { privateBotId, nowMs = Date.now(), deliveryKey, token } = {}) {
     if (deliveryKey && (contextReceivedKeys.has(deliveryKey) || contextQueue.some(item => item.deliveryKey === deliveryKey))) {
       return {
@@ -1154,6 +1230,7 @@ export function createEventRouter(rt, eventLedger, {
       sourceMeta: { ...sourceMeta, silent: true },
       privateBotId: privateBotId ?? null,
       consumedBy: [],
+      claims: {},
       createdAt: nowMs,
     }
     contextQueue.push(entry)
@@ -1171,16 +1248,287 @@ export function createEventRouter(rt, eventLedger, {
     return { entry, deduplicated: false }
   }
 
+  // Phase 1 of two-phase context injection (before `await next()` in `agent/pre-step`):
+  // durably records a per-session staged claim WITHOUT deleting the item or mutating `consumedBy`.
+  // A crash during `await next()` leaves the item intact on disk for restart recovery.
+  function claimContextForSession(sessionId, { nowMs = Date.now(), token: explicitToken } = {}) {
+    if (!sessionId || contextQueue.length === 0) {
+      return { claimId: null, sessionId: sessionId ?? null, items: [] }
+    }
+    reloadIfReadOnly()
+    const token = tryCaptureToken(explicitToken)
+    const { tKey } = resolveSessionContextTarget(sessionId)
+    if (!tKey) return { claimId: null, sessionId, items: [] }
+
+    const claimId = newCtxClaimId()
+    const staged = []
+    let mutated = false
+
+    for (const item of contextQueue) {
+      if (item.targetKey !== tKey) continue
+      const claims = (item.claims && typeof item.claims === 'object' && !Array.isArray(item.claims))
+        ? { ...item.claims }
+        : {}
+      if (tKey.startsWith('bot:')) {
+        if (Object.keys(claims).length > 0) continue
+      } else {
+        const seen = Array.isArray(item.consumedBy) ? item.consumedBy : []
+        if (seen.includes(sessionId) || claims[sessionId] !== undefined) continue
+      }
+      const idempotencyKey = contextIdempotencyKey(item, sessionId)
+      claims[sessionId] = { claimId, state: 'staged', idempotencyKey, at: nowMs }
+      item.claims = claims
+      activeInFlightContextClaims.add(contextClaimFlightKey(item.id, sessionId, claimId))
+      staged.push({ ...item, claimId, idempotencyKey })
+      mutated = true
+    }
+
+    if (mutated && token !== undefined && (!leaseFence || token)) {
+      saveContextQueue(token)
+    }
+    return { claimId: staged.length > 0 ? claimId : null, sessionId, items: staged }
+  }
+
+  // Phase 2a (after `await next()` succeeds in `agent/pre-step`, before returning injected
+  // messages to DSH): transitions this session's claim to `handed_off` on disk while still
+  // retaining the item until DSH confirms persistence via `session/event` or restart log check.
+  function markContextHandedOff(sessionId, claimId, itemIds, { nowMs = Date.now(), token: explicitToken } = {}) {
+    if (!sessionId || !claimId || !Array.isArray(itemIds) || itemIds.length === 0) return true
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token)) return false
+    const idSet = new Set(itemIds)
+    let mutated = false
+    for (const item of contextQueue) {
+      if (!idSet.has(item.id)) continue
+      const existing = item.claims?.[sessionId]
+      if (existing && existing.claimId === claimId) {
+        item.claims = {
+          ...item.claims,
+          [sessionId]: { ...existing, state: 'handed_off', handedOffAt: nowMs },
+        }
+        mutated = true
+      }
+      activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, claimId))
+    }
+    if (mutated) {
+      try {
+        saveContextQueue(token)
+      } catch {
+        return false
+      }
+    }
+    return true
+  }
+
+  // Per-session rollback on `agent/pre-step` reject / abort / error or cold-restart release:
+  // removes ONLY `sessionId`'s claim (preserving other room members' claims and `consumedBy`).
+  function releaseContextClaim(sessionId, claimId, itemIds, { token: explicitToken } = {}) {
+    if (!sessionId) return false
+    const token = tryCaptureToken(explicitToken)
+    const idSet = Array.isArray(itemIds) && itemIds.length > 0 ? new Set(itemIds) : null
+    let mutated = false
+    for (const item of contextQueue) {
+      if (idSet && !idSet.has(item.id)) continue
+      const existing = item.claims?.[sessionId]
+      if (!existing) continue
+      if (claimId && existing.claimId !== claimId) continue
+      const nextClaims = { ...item.claims }
+      delete nextClaims[sessionId]
+      item.claims = nextClaims
+      activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, existing.claimId))
+      mutated = true
+    }
+    if (mutated && token !== undefined && (!leaseFence || token)) {
+      saveContextQueue(token)
+    }
+    return mutated
+  }
+
+  // Phase 2b (on DSH `session/event` `user/message` commit, or cold-restart session-log verification):
+  // finalizes removal for Bot items, or moves `sessionId` from `claims` into `consumedBy` for Room items.
+  function confirmContextDelivery(sessionId, { contextId, claimId, deliveryKey, idempotencyKey } = {}, { token: explicitToken } = {}) {
+    if (!sessionId || contextQueue.length === 0) return false
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token)) return false
+    const { isRoomSession } = resolveSessionContextTarget(sessionId)
+    const remaining = []
+    let mutated = false
+
+    for (const item of contextQueue) {
+      const claim = item.claims?.[sessionId]
+      const matches = (contextId && item.id === contextId)
+        || (claimId && claim?.claimId === claimId)
+        || (idempotencyKey && (claim?.idempotencyKey === idempotencyKey || contextIdempotencyKey(item, sessionId) === idempotencyKey))
+        || (deliveryKey && item.deliveryKey === deliveryKey && (claim !== undefined || item.targetKey === resolveSessionContextTarget(sessionId).tKey))
+      if (!matches) {
+        remaining.push(item)
+        continue
+      }
+      mutated = true
+      if (claim) {
+        activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, claim.claimId))
+      }
+      const nextClaims = item.claims && typeof item.claims === 'object' ? { ...item.claims } : {}
+      delete nextClaims[sessionId]
+      if (typeof item.targetKey === 'string' && item.targetKey.startsWith('bot:')) {
+        // Bot DM context item is durably committed to the session log -> remove from queue.
+        continue
+      }
+      // Room context item: mark this session as consumed; keep until room session or all active members consumed.
+      const seen = Array.isArray(item.consumedBy) ? item.consumedBy : []
+      const nextSeen = seen.includes(sessionId) ? seen : [...seen, sessionId]
+      const roomDone = isRoomContextComplete(item.targetKey, nextSeen, {
+        isRoomSession,
+        openClaimsCount: Object.keys(nextClaims).length,
+      })
+      if (!roomDone) {
+        remaining.push({ ...item, consumedBy: nextSeen, claims: nextClaims })
+      }
+    }
+
+    if (mutated) {
+      contextQueue = remaining
+      saveContextQueue(token)
+    }
+    return mutated
+  }
+
+  function eventsContainContextMessage(events, { idempotencyKey, contextId, claimId }) {
+    if (!Array.isArray(events)) return false
+    for (const ev of events) {
+      if (ev?.type !== 'user/message') continue
+      const src = ev.data?.source
+      if (!src || typeof src !== 'object') continue
+      if (idempotencyKey && (src.idempotencyKey === idempotencyKey || src.rpcId === idempotencyKey)) return true
+      if (claimId && src.contextClaimId === claimId) return true
+      if (contextId && src.contextId === contextId && src.silent === true) return true
+    }
+    return false
+  }
+
+  async function checkContextDeliveredInSession(sessionId, item, claim) {
+    const ctxIdemKey = claim?.idempotencyKey || contextIdempotencyKey(item, sessionId)
+    const candidates = [sessionId]
+    if (typeof item?.targetKey === 'string' && item.targetKey.startsWith('bot:')) {
+      for (const sid of candidateSessionsForTarget({ kind: 'bot', botId: item.targetKey.slice(4) }, [sessionId])) {
+        if (!candidates.includes(sid)) candidates.push(sid)
+      }
+    } else if (typeof item?.targetKey === 'string' && item.targetKey.startsWith('room:')) {
+      const roomId = item.targetKey.slice(5)
+      const room = rt.roomOf?.(roomId)
+      const groupOwner = rt.groupOwners?.get(sessionId)
+      if (room && groupOwner?.botId && Array.isArray(room.segments?.[groupOwner.botId])) {
+        for (const seg of room.segments[groupOwner.botId].slice(-MAX_CANDIDATE_PART_SESSIONS)) {
+          if (seg?.sessionId && !candidates.includes(seg.sessionId)) candidates.push(seg.sessionId)
+        }
+      }
+    }
+
+    if (typeof rt.queryDeliveryStatus === 'function') {
+      for (const sid of candidates) {
+        let res
+        try {
+          res = await rt.queryDeliveryStatus(sid, { idempotencyKey: ctxIdemKey })
+        } catch (err) {
+          rt.warn?.('ds-bot: unable to verify context claim %s on session %s: %s', ctxIdemKey, sid, err?.message ?? err)
+          return null
+        }
+        if (res && typeof res.status === 'string' && res.status !== 'not_found') {
+          return true
+        }
+      }
+      // Also check live in-memory session events if present (handles mocks without deliveryStatus indexing)
+      for (const sid of candidates) {
+        const liveAgent = rt.ctx?.get?.('agents')?.get?.(sid)
+        if (typeof liveAgent?.session?.snapshotEvents === 'function') {
+          if (eventsContainContextMessage(liveAgent.session.snapshotEvents(), {
+            idempotencyKey: ctxIdemKey,
+            contextId: item?.id,
+            claimId: claim?.claimId,
+          })) return true
+        }
+      }
+      return false
+    }
+
+    for (const sid of candidates) {
+      const liveAgent = rt.ctx?.get?.('agents')?.get?.(sid)
+      if (typeof liveAgent?.session?.snapshotEvents === 'function') {
+        if (eventsContainContextMessage(liveAgent.session.snapshotEvents(), {
+          idempotencyKey: ctxIdemKey,
+          contextId: item?.id,
+          claimId: claim?.claimId,
+        })) return true
+      }
+      if (typeof rt.ctx?.sessionController?.page === 'function') {
+        try {
+          let beforeSeq
+          for (let p = 0; p < 10; p += 1) {
+            const page = await rt.ctx.sessionController.page({
+              address: { kind: 'session', sessionId: sid },
+              ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+              maxMessages: 200,
+            })
+            const evs = Array.isArray(page?.records)
+              ? page.records.map(r => r?.event).filter(Boolean)
+              : (Array.isArray(page?.events) ? page.events : [])
+            if (eventsContainContextMessage(evs, {
+              idempotencyKey: ctxIdemKey,
+              contextId: item?.id,
+              claimId: claim?.claimId,
+            })) return true
+            if (!page?.hasMore || evs.length === 0) break
+            const firstSeq = evs[0]?.seq
+            if (!Number.isInteger(firstSeq) || firstSeq === beforeSeq) break
+            beforeSeq = firstSeq
+          }
+        } catch (err) {
+          rt.warn?.('ds-bot: unable to page session %s for context claim %s: %s', sid, ctxIdemKey, err?.message ?? err)
+          return null
+        }
+      }
+    }
+    return false
+  }
+
+  async function reconcileContextClaims({ token: explicitToken } = {}) {
+    const activeToken = tryCaptureToken(explicitToken)
+    if (activeToken === undefined || (leaseFence && !activeToken)) return { confirmed: 0, released: 0 }
+    let confirmed = 0
+    let released = 0
+
+    for (const item of contextQueue.slice()) {
+      if (!isTokenValid(activeToken)) break
+      const claims = item?.claims && typeof item.claims === 'object' ? Object.entries(item.claims) : []
+      if (claims.length === 0) continue
+      for (const [sid, claim] of claims) {
+        if (!isTokenValid(activeToken)) break
+        if (activeInFlightContextClaims.has(contextClaimFlightKey(item.id, sid, claim?.claimId))) continue
+        const delivered = await checkContextDeliveredInSession(sid, item, claim)
+        if (!isTokenValid(activeToken)) break
+        if (delivered === true) {
+          confirmContextDelivery(sid, {
+            contextId: item.id,
+            claimId: claim?.claimId,
+            deliveryKey: item.deliveryKey,
+            idempotencyKey: claim?.idempotencyKey,
+          }, { token: activeToken })
+          confirmed += 1
+        } else if (delivered === false) {
+          releaseContextClaim(sid, claim?.claimId, [item.id], { token: activeToken })
+          released += 1
+        }
+      }
+    }
+    return { confirmed, released }
+  }
+
+  // Legacy single-step consume helper kept for direct callers/tests.
   function consumeContextForSession(sessionId) {
     if (!sessionId || contextQueue.length === 0) return []
     reloadIfReadOnly()
     const token = tryCaptureToken()
-    const chatOwnerBotId = rt.chatOwners?.get(sessionId)
-    const groupOwner = rt.groupOwners?.get(sessionId)
-    const room = rt.roomOf?.(sessionId)
-    const tKey = chatOwnerBotId !== undefined
-      ? `bot:${chatOwnerBotId}`
-      : (groupOwner !== undefined ? `room:${groupOwner.roomId}` : (room !== undefined ? `room:${room.id}` : null))
+    const { tKey, isRoomSession } = resolveSessionContextTarget(sessionId)
     if (!tKey) return []
 
     const matched = []
@@ -1201,13 +1549,13 @@ export function createEventRouter(rt, eventLedger, {
         if (!seen.includes(sessionId)) {
           matched.push(item)
           const nextSeen = [...seen, sessionId]
-          const targetRoom = rt.roomOf?.(tKey.slice(5))
-          const memberSessions = targetRoom
-            ? Object.values(targetRoom.sessions ?? {}).filter(Boolean)
-            : []
-          const roomDone = room !== undefined
-            || (memberSessions.length > 0 && memberSessions.every(sid => nextSeen.includes(sid)))
-          if (!roomDone) remaining.push({ ...item, consumedBy: nextSeen })
+          const nextClaims = item.claims && typeof item.claims === 'object' ? { ...item.claims } : {}
+          delete nextClaims[sessionId]
+          const roomDone = isRoomContextComplete(tKey, nextSeen, {
+            isRoomSession,
+            openClaimsCount: Object.keys(nextClaims).length,
+          })
+          if (!roomDone) remaining.push({ ...item, consumedBy: nextSeen, claims: nextClaims })
           mutated = true
         } else {
           remaining.push(item)
@@ -1222,25 +1570,59 @@ export function createEventRouter(rt, eventLedger, {
     return matched
   }
 
-  // Re-queue entries staged by `consumeContextForSession` whose step was
-  // rejected downstream (part switch / room hand-over) so a successor part
-  // still receives them on its next step. Keeps the original id/order.
-  function restoreContext(items) {
+  // Re-queue entries whose step was rejected/aborted downstream (part switch / room
+  // hand-over). When `sessionId` is supplied, rolls back ONLY that session's claim or
+  // `consumedBy` entry — even when the room copy still exists in `contextQueue` — so
+  // other room members' confirmed consumption is strictly preserved (P2-1).
+  function restoreContext(items, { sessionId, claimId } = {}) {
     if (!Array.isArray(items) || items.length === 0) return
     const token = tryCaptureToken()
-    const existing = new Set(contextQueue.map(item => item.id))
+    const byId = new Map(contextQueue.map(item => [item.id, item]))
+    let mutated = false
     for (const item of items) {
-      if (item && item.id && !existing.has(item.id)) {
-        contextQueue.push(item)
-        existing.add(item.id)
+      if (!item || !item.id) continue
+      const existing = byId.get(item.id)
+      if (existing) {
+        if (sessionId) {
+          if (Array.isArray(existing.consumedBy) && existing.consumedBy.includes(sessionId)) {
+            existing.consumedBy = existing.consumedBy.filter(sid => sid !== sessionId)
+            mutated = true
+          }
+          if (existing.claims?.[sessionId] && (!claimId || existing.claims[sessionId].claimId === claimId)) {
+            const nextClaims = { ...existing.claims }
+            const oldClaimId = nextClaims[sessionId]?.claimId
+            delete nextClaims[sessionId]
+            existing.claims = nextClaims
+            activeInFlightContextClaims.delete(contextClaimFlightKey(existing.id, sessionId, oldClaimId))
+            mutated = true
+          }
+        }
+      } else {
+        const restored = { ...item }
+        if (sessionId) {
+          if (Array.isArray(restored.consumedBy)) {
+            restored.consumedBy = restored.consumedBy.filter(sid => sid !== sessionId)
+          }
+          if (restored.claims && typeof restored.claims === 'object') {
+            const nextClaims = { ...restored.claims }
+            const oldClaimId = nextClaims[sessionId]?.claimId
+            delete nextClaims[sessionId]
+            restored.claims = nextClaims
+            activeInFlightContextClaims.delete(contextClaimFlightKey(restored.id, sessionId, oldClaimId))
+          }
+        }
+        contextQueue.push(restored)
+        byId.set(restored.id, restored)
+        mutated = true
       }
     }
-    if (token !== undefined && (!leaseFence || token)) saveContextQueue(token)
+    if (mutated && token !== undefined && (!leaseFence || token)) saveContextQueue(token)
   }
 
-  function listPendingContext(tKey) {
+  function listPendingContext(tKey, { includeHandedOff = false } = {}) {
     reloadIfReadOnly()
-    return tKey ? contextQueue.filter(item => item.targetKey === tKey) : [...contextQueue]
+    const base = tKey ? contextQueue.filter(item => item.targetKey === tKey) : [...contextQueue]
+    return includeHandedOff ? base : base.filter(isContextItemPendingForTarget)
   }
 
   // --- Notify alerts (`mode: 'notify'` -> Inbox source + optional proactive IM) ---
@@ -1833,6 +2215,14 @@ export function createEventRouter(rt, eventLedger, {
         const key = item.event.entityKey || item.event.id
         const prev = byEntity.get(key)
         const keys = prev ? prev.deliveryKeys : new Set()
+        const folded = prev ? prev.folded : []
+        if (prev?.event && prev?.deliveryKey && prev.deliveryKey !== item.deliveryKey) {
+          folded.push({
+            eventId: prev.event.id,
+            deliveryKey: prev.deliveryKey,
+            privateBotId: prev.privateBotId ?? undefined,
+          })
+        }
         if (item.deliveryKey) keys.add(item.deliveryKey)
         byEntity.set(key, {
           event: item.event,
@@ -1840,6 +2230,7 @@ export function createEventRouter(rt, eventLedger, {
           watchVersion: item.watchVersion ?? watch.version,
           deliveryKey: item.deliveryKey,
           deliveryKeys: keys,
+          folded,
           count: (prev?.count ?? 0) + 1,
         })
       }
@@ -1854,6 +2245,25 @@ export function createEventRouter(rt, eventLedger, {
           token,
         })
         if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown') {
+          for (const prevItem of item.folded ?? []) {
+            if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
+              eventId: prevItem.eventId,
+              watchId: watch.id,
+              targetKey: targetKey(watch.target),
+              privateBotId: prevItem.privateBotId,
+              nowMs,
+            })) {
+              await eventLedger.recordDecision({
+                eventId: prevItem.eventId,
+                deliveryKey: prevItem.deliveryKey,
+                watchId: watch.id,
+                subId: watch.id,
+                outcome: 'coalesced_into',
+                reason: item.deliveryKey,
+                target: watch.target,
+              }, { privateBotId: prevItem.privateBotId, nowMs })
+            }
+          }
           removePendingKeys(item.deliveryKeys, token)
         }
         drained += 1
@@ -1885,10 +2295,28 @@ export function createEventRouter(rt, eventLedger, {
         reason: 'Watch disabled, deleted, or modified before coalesced flush',
         target: liveWatch?.target ?? null,
       }, { privateBotId: entry.privateBotId, nowMs })
+      for (const prevItem of entry.folded ?? []) {
+        if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
+          eventId: prevItem.eventId,
+          watchId: entry.watchId,
+          privateBotId: prevItem.privateBotId ?? undefined,
+          nowMs,
+        })) {
+          await eventLedger.recordDecision({
+            eventId: prevItem.eventId,
+            deliveryKey: prevItem.deliveryKey,
+            watchId: entry.watchId,
+            subId: entry.watchId,
+            outcome: 'skipped_stale_watch',
+            reason: 'Watch disabled, deleted, or modified before coalesced flush',
+            target: liveWatch?.target ?? null,
+          }, { privateBotId: prevItem.privateBotId ?? undefined, nowMs })
+        }
+      }
       removePending(entry.deliveryKey, token)
       return { outcome: 'skipped_stale_watch', skipped: true }
     }
-    return await deliverNow(entry.latestEvent, liveWatch, {
+    const res = await deliverNow(entry.latestEvent, liveWatch, {
       privateBotId: entry.privateBotId,
       expectedVersion: entry.watchVersion ?? liveWatch.version,
       deliveryKey: entry.deliveryKey,
@@ -1896,6 +2324,28 @@ export function createEventRouter(rt, eventLedger, {
       coalescedCount: entry.count,
       token,
     })
+    if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown') {
+      for (const prevItem of entry.folded ?? []) {
+        if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
+          eventId: prevItem.eventId,
+          watchId: entry.watchId,
+          targetKey: targetKey(liveWatch.target),
+          privateBotId: prevItem.privateBotId ?? undefined,
+          nowMs,
+        })) {
+          await eventLedger.recordDecision({
+            eventId: prevItem.eventId,
+            deliveryKey: prevItem.deliveryKey,
+            watchId: entry.watchId,
+            subId: entry.watchId,
+            outcome: 'coalesced_into',
+            reason: entry.deliveryKey,
+            target: liveWatch.target,
+          }, { privateBotId: prevItem.privateBotId ?? undefined, nowMs })
+        }
+      }
+    }
+    return res
   }
 
   async function flushCoalesced(key, { token } = {}) {
@@ -1944,6 +2394,7 @@ export function createEventRouter(rt, eventLedger, {
         reason: access.reason,
         target: watch.target,
       }, { privateBotId: decisionPrivateBotId, nowMs })
+      removePending(dKey, activeToken)
       return { outcome: 'denied_source_scope', denied: true, reason: access.reason, targetKey: tKey }
     }
 
@@ -1957,14 +2408,16 @@ export function createEventRouter(rt, eventLedger, {
           outcome: 'dropped_quiet_hours',
           target: watch.target,
         }, { privateBotId: decisionPrivateBotId, nowMs })
+        removePending(dKey, activeToken)
         return { outcome: 'dropped_quiet_hours', targetKey: tKey }
       }
       const perWatchCap = maxDeferredPerWatch()
       const globalCap = maxDeferredGlobal()
       const queue = deferredQueue.get(watch.id) ?? []
+      const evictedDeferred = []
       while (queue.length >= perWatchCap) {
         const evicted = queue.shift()
-        if (evicted?.deliveryKey) removePending(evicted.deliveryKey, activeToken)
+        if (evicted) evictedDeferred.push({ watchId: watch.id, target: watch.target, item: evicted })
       }
       let totalDeferred = 0
       for (const q of deferredQueue.values()) totalDeferred += q.length
@@ -1972,10 +2425,25 @@ export function createEventRouter(rt, eventLedger, {
         for (const [wid, q] of deferredQueue.entries()) {
           if (q.length > 0) {
             const evicted = q.shift()
-            if (evicted?.deliveryKey) removePending(evicted.deliveryKey, activeToken)
+            const evictedWatch = watches.find(w => w.id === wid)
+            if (evicted) evictedDeferred.push({ watchId: wid, target: evictedWatch?.target ?? null, item: evicted })
             if (q.length === 0) deferredQueue.delete(wid)
             break
           }
+        }
+      }
+      for (const evDef of evictedDeferred) {
+        if (evDef.item?.event?.id && evDef.item?.deliveryKey) {
+          await eventLedger.recordDecision({
+            eventId: evDef.item.event.id,
+            deliveryKey: evDef.item.deliveryKey,
+            watchId: evDef.watchId,
+            subId: evDef.watchId,
+            outcome: 'dropped_quiet_hours',
+            reason: 'Deferred quiet-hours queue cap exceeded',
+            target: evDef.target,
+          }, { privateBotId: evDef.item.privateBotId, nowMs })
+          removePending(evDef.item.deliveryKey, activeToken)
         }
       }
       queue.push({ deliveryKey: dKey, event, privateBotId: decisionPrivateBotId, at: nowMs, watchVersion: versionToEnforce })
@@ -2012,6 +2480,17 @@ export function createEventRouter(rt, eventLedger, {
       const key = `${watch.id}\u0000${entityKey}`
       const existing = coalesceMap.get(key)
       if (existing) {
+        const prevEvent = existing.latestEvent
+        const prevDeliveryKey = existing.deliveryKey
+        const prevPrivateBotId = existing.privateBotId
+        if (!Array.isArray(existing.folded)) existing.folded = []
+        if (prevEvent?.id && prevDeliveryKey && prevDeliveryKey !== dKey) {
+          existing.folded.push({
+            eventId: prevEvent.id,
+            deliveryKey: prevDeliveryKey,
+            privateBotId: prevPrivateBotId ?? null,
+          })
+        }
         existing.latestEvent = event
         existing.deliveryKey = dKey
         existing.count += 1
@@ -2034,10 +2513,23 @@ export function createEventRouter(rt, eventLedger, {
           targetKey: tKey,
           privateBotId: decisionPrivateBotId ?? null,
           coalescedCount: existing.count,
+          folded: existing.folded.slice(),
+          foldedDeliveryKeys: existing.folded.map(f => f.deliveryKey).filter(Boolean),
           dueAt: preservedDueAt,
           createdAt: preservedCreatedAt,
           updatedAt: nowMs,
         }, activeToken)
+        if (prevEvent?.id && prevDeliveryKey && prevDeliveryKey !== dKey) {
+          await eventLedger.recordDecision({
+            eventId: prevEvent.id,
+            deliveryKey: prevDeliveryKey,
+            watchId: watch.id,
+            subId: watch.id,
+            outcome: 'coalesced_into',
+            reason: dKey,
+            target: watch.target,
+          }, { privateBotId: prevPrivateBotId ?? undefined, nowMs })
+        }
         await eventLedger.recordDecision({
           eventId: event.id,
           deliveryKey: dKey,
@@ -2087,6 +2579,7 @@ export function createEventRouter(rt, eventLedger, {
           reason: liveNow ? `Watch is ${liveNow.status} after coalesce eviction flush` : 'Watch deleted during coalesce flush',
           target: watch.target,
         }, { privateBotId: decisionPrivateBotId, nowMs })
+        removePending(dKey, activeToken)
         return { outcome: 'skipped_stale_watch', skipped: true, targetKey: tKey }
       }
 
@@ -2099,6 +2592,7 @@ export function createEventRouter(rt, eventLedger, {
         latestEvent: event,
         privateBotId: decisionPrivateBotId,
         count: 1,
+        folded: [],
         dueAt,
         createdAt: nowMs,
         token: activeToken,
@@ -2121,6 +2615,8 @@ export function createEventRouter(rt, eventLedger, {
         targetKey: tKey,
         privateBotId: decisionPrivateBotId ?? null,
         coalescedCount: 1,
+        folded: [],
+        foldedDeliveryKeys: [],
         dueAt,
         createdAt: nowMs,
         updatedAt: nowMs,
@@ -2137,6 +2633,7 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     // Immediate delivery: persist write-ahead pending record BEFORE async delivery (P1-4)
+    const initialSessionId = liveSessionIdForTarget(watch.target)
     upsertPending({
       deliveryKey: dKey,
       kind: 'immediate',
@@ -2150,6 +2647,7 @@ export function createEventRouter(rt, eventLedger, {
       ...(isVirtual ? { virtualWatch: watch } : {}),
       targetKey: tKey,
       privateBotId: decisionPrivateBotId ?? null,
+      ...(initialSessionId ? { attemptedSessionIds: [initialSessionId] } : {}),
       coalescedCount: 1,
       dueAt: nowMs,
       createdAt: nowMs,
@@ -2165,41 +2663,373 @@ export function createEventRouter(rt, eventLedger, {
     })
   }
 
-  async function routeEvent(event, { privateBotId, canAccessTarget, nowMs = Date.now(), token: explicitToken } = {}) {
-    const activeToken = captureToken(explicitToken)
-    const results = []
-    const handledTargets = new Set()
+  function buildDirectVirtualWatch(event, { watchId, target, mode } = {}) {
+    const tKey = targetKey(target)
+    const id = (typeof watchId === 'string' && watchId !== '')
+      ? watchId
+      : `direct:${event?.source?.id || 'api'}:${tKey}`
+    return {
+      id,
+      name: event?.source?.name || 'Direct event',
+      kind: 'push',
+      enabled: true,
+      persistent: true,
+      mode: mode === 'context' || mode === 'notify' ? mode : 'wake',
+      target,
+      config: {
+        fastPath: { maxPerHour: 60, coalesceMs: 0 },
+        mandate: { scope: '', createdBy: 'api' },
+      },
+    }
+  }
 
-    for (const watch of watches.slice()) {
-      if (!isTokenValid(activeToken)) break
-      if (!watch.enabled || watch.status !== 'active' || watch.kind !== 'push') continue
-      if (privateBotId && (!isTargetPrivate(watch.target) || watch.target.botId !== privateBotId)) continue
-      if (typeof canAccessTarget === 'function' && watch.target && !canAccessTarget(watch.target)) continue
-      if (!matchesPushFilter(watch.config?.match, event)) continue
-      if (!canWatchReceiveEvent(rt, watch, event).allowed) continue
+  // Synchronously resolve the complete authorized target delivery plan for an event
+  // BEFORE appending to the ledger or dispatching Target A (fixes P1-1 & P1-2).
+  function planEventDeliveries(eventPreview, {
+    watch,
+    directTarget,
+    canAccessTarget,
+    privateBotId,
+    expectedVersion,
+    mode,
+  } = {}) {
+    const plan = []
+    const seenKeys = new Set()
+    const primaryHandledTargets = new Set()
+    const pushHandledTargets = new Set()
 
-      const res = await dispatchForWatch(event, watch, {
-        privateBotId,
-        nowMs,
-        expectedVersion: watch.version,
-        token: activeToken,
+    const pushEntry = (entry) => {
+      if (!entry?.deliveryKey || seenKeys.has(entry.deliveryKey)) return
+      seenKeys.add(entry.deliveryKey)
+      plan.push(entry)
+    }
+
+    if (watch) {
+      const tKey = targetKey(watch.target)
+      const dKey = deliveryKeyOf(eventPreview.id, watch.id, tKey)
+      const targetPrivate = isTargetPrivate(watch.target)
+      const decPriv = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
+      const versionToUse = expectedVersion ?? watch.version ?? null
+      pushEntry({
+        deliveryKey: dKey,
+        watchId: watch.id,
+        watchVersion: versionToUse,
+        target: watch.target ?? null,
+        targetKey: tKey,
+        mode: watch.mode === 'context' || watch.mode === 'notify' ? watch.mode : 'wake',
+        isVirtual: false,
+        privateBotId: decPriv ?? null,
+        isPrimaryWatch: true,
       })
-      results.push({ watchId: watch.id, subId: watch.id, ...res })
-      if (watch.target && res?.outcome !== 'denied_source_scope' && res?.outcome !== 'skipped_stale_watch') {
-        handledTargets.add(targetKey(watch.target))
+      const live = watches.find(w => w.id === watch.id)
+      const versionOk = versionToUse === null || live?.version === versionToUse
+      if (
+        watch.target
+        && live
+        && live.enabled
+        && live.status === 'active'
+        && versionOk
+        && !claimedOneShot.has(live.id)
+        && canWatchReceiveEvent(rt, live, eventPreview).allowed
+      ) {
+        primaryHandledTargets.add(tKey)
       }
     }
 
+    for (const w of watches.slice()) {
+      if (!w.enabled || w.status !== 'active' || w.kind !== 'push') continue
+      if (watch && w.id === watch.id) continue
+      if (privateBotId && (!isTargetPrivate(w.target) || w.target.botId !== privateBotId)) continue
+      const tKey = targetKey(w.target)
+      if (w.target && primaryHandledTargets.has(tKey)) continue
+      if (typeof canAccessTarget === 'function' && w.target && !canAccessTarget(w.target)) continue
+      if (!matchesPushFilter(w.config?.match, eventPreview)) continue
+      if (!canWatchReceiveEvent(rt, w, eventPreview).allowed) continue
+
+      const dKey = deliveryKeyOf(eventPreview.id, w.id, tKey)
+      const targetPrivate = isTargetPrivate(w.target)
+      const decPriv = privateBotId ?? (targetPrivate ? w.target.botId : undefined)
+      pushEntry({
+        deliveryKey: dKey,
+        watchId: w.id,
+        watchVersion: w.version ?? null,
+        target: w.target ?? null,
+        targetKey: tKey,
+        mode: w.mode === 'context' || w.mode === 'notify' ? w.mode : 'wake',
+        isVirtual: false,
+        privateBotId: decPriv ?? null,
+        isPrimaryWatch: false,
+      })
+      if (w.target) pushHandledTargets.add(tKey)
+    }
+
+    if (!watch && directTarget) {
+      const tKey = targetKey(directTarget)
+      const alreadyHandled = primaryHandledTargets.has(tKey) || pushHandledTargets.has(tKey)
+      const allowed = typeof canAccessTarget !== 'function' || canAccessTarget(directTarget)
+      if (!alreadyHandled && allowed) {
+        const vWatch = buildDirectVirtualWatch(eventPreview, { target: directTarget, mode })
+        const dKey = deliveryKeyOf(eventPreview.id, vWatch.id, tKey)
+        const targetPrivate = isTargetPrivate(directTarget)
+        const decPriv = privateBotId ?? (targetPrivate ? directTarget.botId : undefined)
+        pushEntry({
+          deliveryKey: dKey,
+          watchId: vWatch.id,
+          watchVersion: null,
+          target: directTarget,
+          targetKey: tKey,
+          mode: vWatch.mode,
+          isVirtual: true,
+          privateBotId: decPriv ?? null,
+          isPrimaryWatch: false,
+        })
+      }
+    }
+
+    return plan
+  }
+
+  function stagePlannedDeliveries(event, plan, { nowMs = Date.now(), token } = {}) {
+    if (!Array.isArray(plan) || plan.length === 0) return false
+    const existingKeys = new Set()
+    for (const p of pendingDeliveries) {
+      if (p.deliveryKey) existingKeys.add(p.deliveryKey)
+      if (Array.isArray(p.foldedDeliveryKeys)) {
+        for (const fk of p.foldedDeliveryKeys) existingKeys.add(fk)
+      }
+    }
+    const toStage = []
+    for (const entry of plan) {
+      if (!entry?.deliveryKey || existingKeys.has(entry.deliveryKey)) continue
+      const priv = entry.privateBotId ?? event.privateBotId ?? undefined
+      if (eventLedger.hasTerminalDecision?.(entry.deliveryKey, {
+        eventId: event.id,
+        watchId: entry.watchId,
+        targetKey: entry.targetKey,
+        privateBotId: priv,
+        nowMs,
+      })) continue
+      toStage.push({
+        deliveryKey: entry.deliveryKey,
+        kind: 'planned',
+        eventId: event.id,
+        event,
+        watchId: entry.watchId,
+        watchVersion: entry.watchVersion ?? null,
+        mode: entry.mode ?? 'wake',
+        target: entry.target ?? null,
+        isVirtual: Boolean(entry.isVirtual),
+        ...(entry.isVirtual ? { virtualWatch: buildDirectVirtualWatch(event, entry) } : {}),
+        targetKey: entry.targetKey ?? targetKey(entry.target),
+        privateBotId: priv ?? null,
+        coalescedCount: 1,
+        dueAt: nowMs,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      })
+      existingKeys.add(entry.deliveryKey)
+    }
+    if (toStage.length === 0) return false
+    return upsertPendingBatch(toStage, token)
+  }
+
+  async function dispatchPlanEntry(event, entry, { nowMs = Date.now(), token: explicitToken, canAccessTarget } = {}) {
+    const activeToken = captureToken(explicitToken)
+    const tKey = entry.targetKey ?? targetKey(entry.target)
+    const dKey = entry.deliveryKey || deliveryKeyOf(event.id, entry.watchId, tKey)
+    const priv = entry.privateBotId ?? event.privateBotId ?? (isTargetPrivate(entry.target) ? entry.target.botId : undefined)
+
+    if (eventLedger.hasTerminalDecision?.(dKey, {
+      eventId: event.id,
+      watchId: entry.watchId,
+      targetKey: tKey,
+      privateBotId: priv,
+      nowMs,
+    })) {
+      if (!entry.isVirtual) finalizeClaimedOneShotIfMatches(entry.watchId, dKey, { nowMs, token: activeToken })
+      removePending(dKey, activeToken)
+      return {
+        watchId: entry.watchId,
+        ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+        ok: true,
+        outcome: 'already_delivered',
+        skipped: true,
+        deduplicated: true,
+        targetKey: tKey,
+      }
+    }
+
+    if (entry.isVirtual) {
+      if (typeof canAccessTarget === 'function' && entry.target && !canAccessTarget(entry.target)) {
+        await eventLedger.recordDecision({
+          eventId: event.id,
+          deliveryKey: dKey,
+          watchId: entry.watchId,
+          subId: entry.watchId,
+          outcome: 'denied_source_scope',
+          reason: 'Principal is not authorized to deliver to this target',
+          target: entry.target,
+        }, { privateBotId: priv, nowMs })
+        removePending(dKey, activeToken)
+        return { watchId: entry.watchId, subId: entry.watchId, outcome: 'denied_source_scope', denied: true, targetKey: tKey }
+      }
+      const virtualWatch = entry.virtualWatch ?? buildDirectVirtualWatch(event, entry)
+      const res = await dispatchForWatch(event, virtualWatch, {
+        privateBotId: priv,
+        nowMs,
+        isVirtual: true,
+        token: activeToken,
+      })
+      return { watchId: virtualWatch.id, subId: virtualWatch.id, ...res }
+    }
+
+    const liveWatch = watches.find(w => w.id === entry.watchId)
+    const versionMismatch = entry.watchVersion !== undefined && entry.watchVersion !== null && liveWatch?.version !== entry.watchVersion
+    const targetMismatch = Boolean(liveWatch && entry.targetKey && targetKey(liveWatch.target) !== entry.targetKey)
+    const claimedForThisKey = isClaimedForDelivery(liveWatch, dKey)
+    const claimedByOther = Boolean(liveWatch && (
+      (claimedOneShot.has(liveWatch.id) && claimedOneShot.get(liveWatch.id) !== dKey)
+      || (liveWatch.status === 'claimed' && !claimedForThisKey)
+    ))
+
+    if (liveWatch && typeof canAccessTarget === 'function' && liveWatch.target && !canAccessTarget(liveWatch.target)) {
+      await eventLedger.recordDecision({
+        eventId: event.id,
+        deliveryKey: dKey,
+        watchId: entry.watchId,
+        subId: entry.watchId,
+        outcome: 'denied_source_scope',
+        reason: 'Principal is not authorized to deliver to this target',
+        target: liveWatch.target,
+      }, { privateBotId: priv, nowMs })
+      removePending(dKey, activeToken)
+      return { watchId: entry.watchId, ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }), outcome: 'denied_source_scope', denied: true, targetKey: tKey }
+    }
+
+    const eligible = Boolean(liveWatch && !versionMismatch && !targetMismatch && !claimedByOther && (
+      (liveWatch.enabled && liveWatch.status === 'active')
+      || claimedForThisKey
+    ))
+    if (!eligible) {
+      const reason = !liveWatch
+        ? 'Watch was deleted before delivery'
+        : (versionMismatch ? 'Watch was modified before delivery'
+          : (targetMismatch ? 'Watch target changed before delivery' : `Watch is ${liveWatch.status} (not active)`))
+      await eventLedger.recordDecision({
+        eventId: event.id,
+        deliveryKey: dKey,
+        watchId: entry.watchId,
+        subId: entry.watchId,
+        outcome: 'skipped_stale_watch',
+        reason,
+        target: entry.target ?? liveWatch?.target ?? null,
+      }, { privateBotId: priv, nowMs })
+      removePending(dKey, activeToken)
+      return {
+        watchId: entry.watchId,
+        ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+        outcome: 'skipped_stale_watch',
+        skipped: true,
+        reason,
+        targetKey: tKey,
+      }
+    }
+
+    const res = await dispatchForWatch(event, liveWatch, {
+      privateBotId: priv,
+      nowMs,
+      isVirtual: false,
+      expectedVersion: entry.watchVersion ?? liveWatch.version,
+      token: activeToken,
+    })
+    return {
+      watchId: liveWatch.id,
+      ...(entry.isPrimaryWatch ? {} : { subId: liveWatch.id }),
+      ...res,
+    }
+  }
+
+  async function executeDeliveryPlan(event, plan, {
+    nowMs = Date.now(),
+    token: explicitToken,
+    canAccessTarget,
+    privateBotId,
+    recordNoMatchIfEmpty = true,
+  } = {}) {
+    const activeToken = captureToken(explicitToken)
+    const entries = Array.isArray(plan) ? plan : []
+    if (entries.length === 0) {
+      if (recordNoMatchIfEmpty && !eventLedger.hasAnyTerminalDecision?.(event.id, {
+        privateBotId: privateBotId ?? event.privateBotId ?? undefined,
+        nowMs,
+      })) {
+        await eventLedger.recordDecision({
+          eventId: event.id,
+          outcome: 'no_match',
+        }, { privateBotId: privateBotId ?? event.privateBotId ?? undefined, nowMs })
+      }
+      return []
+    }
+
+    // For multi-target fan-out, atomically persist ALL planned targets to
+    // pending-deliveries.json BEFORE starting Target A so a mid-fanout crash can
+    // never lose Target B (P1-1). Single-target plans are already persisted on the
+    // ledger event's `deliveryPlan` and proceed straight to `dispatchForWatch`.
+    if (entries.length > 1) {
+      stagePlannedDeliveries(event, entries, { nowMs, token: activeToken })
+    }
+
+    const decisions = []
+    for (const entry of entries) {
+      if (!isTokenValid(activeToken)) break
+      const res = await dispatchPlanEntry(event, entry, {
+        nowMs,
+        token: activeToken,
+        canAccessTarget,
+      })
+      decisions.push(res)
+    }
+    return decisions
+  }
+
+  async function routeEvent(event, { privateBotId, canAccessTarget, nowMs = Date.now(), token: explicitToken } = {}) {
+    const activeToken = captureToken(explicitToken)
+    const plan = planEventDeliveries(event, {
+      privateBotId,
+      canAccessTarget,
+    })
+    const results = await executeDeliveryPlan(event, plan, {
+      nowMs,
+      token: activeToken,
+      canAccessTarget,
+      privateBotId,
+      recordNoMatchIfEmpty: false,
+    })
+    const handledTargets = new Set()
+    for (const res of results) {
+      if (res?.targetKey && res.targetKey !== 'user' && res.outcome !== 'denied_source_scope' && res.outcome !== 'skipped_stale_watch') {
+        handledTargets.add(res.targetKey)
+      }
+    }
     return { results, handledTargets }
   }
 
   async function deliverToWatch(event, watch, { privateBotId, nowMs = Date.now(), expectedVersion, token: explicitToken } = {}) {
     const activeToken = captureToken(explicitToken)
     const liveWatch = watches.find(w => w.id === watch.id)
+    const tKey = targetKey(watch.target)
+    const dKey = deliveryKeyOf(event.id, watch.id, tKey)
     const versionMismatch = expectedVersion !== undefined && expectedVersion !== null && liveWatch?.version !== expectedVersion
-    if (!liveWatch || !liveWatch.enabled || liveWatch.status !== 'active' || versionMismatch || claimedOneShot.has(liveWatch.id)) {
-      const tKey = targetKey(watch.target)
-      const dKey = deliveryKeyOf(event.id, watch.id, tKey)
+    const claimedForThisKey = isClaimedForDelivery(liveWatch, dKey)
+    const claimedByOther = Boolean(liveWatch && (
+      (claimedOneShot.has(liveWatch.id) && claimedOneShot.get(liveWatch.id) !== dKey)
+      || (liveWatch.status === 'claimed' && !claimedForThisKey)
+    ))
+    const eligible = Boolean(liveWatch && !versionMismatch && !claimedByOther && (
+      (liveWatch.enabled && liveWatch.status === 'active')
+      || claimedForThisKey
+    ))
+    if (!eligible) {
       const targetPrivate = isTargetPrivate(watch.target)
       const decisionPrivateBotId = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
       const reason = !liveWatch
@@ -2214,6 +3044,7 @@ export function createEventRouter(rt, eventLedger, {
         reason,
         target: watch.target,
       }, { privateBotId: decisionPrivateBotId, nowMs })
+      removePending(dKey, activeToken)
       return { outcome: 'skipped_stale_watch', skipped: true, reason, targetKey: tKey }
     }
     return await dispatchForWatch(event, liveWatch, {
@@ -2241,7 +3072,19 @@ export function createEventRouter(rt, eventLedger, {
     let recovered = 0
     let pruned = 0
 
-    // Phase 1: Recover orphaned ledger events (crash between ledger append and pending-deliveries write)
+    // Phase 0: Reconcile persisted context-queue claims against session logs (P1-3)
+    await reconcileContextClaims({ token: activeToken })
+    if (!isTokenValid(activeToken)) return { recovered, pruned }
+
+    const pendingCoveredKeys = new Set()
+    for (const p of pendingDeliveries) {
+      if (p.deliveryKey) pendingCoveredKeys.add(p.deliveryKey)
+      if (Array.isArray(p.foldedDeliveryKeys)) {
+        for (const fk of p.foldedDeliveryKeys) pendingCoveredKeys.add(fk)
+      }
+    }
+
+    // Phase 1: Recover incomplete/orphaned ledger events per-target (P1-1 & P1-2)
     const privateBotIds = Object.values(rt.state?.bots ?? {})
       .filter(b => b?.private === true && b.id)
       .map(b => b.id)
@@ -2251,55 +3094,78 @@ export function createEventRouter(rt, eventLedger, {
     if (!isTokenValid(activeToken)) return { recovered, pruned }
     for (const ev of orphans) {
       if (!isTokenValid(activeToken)) break
-      if (pendingDeliveries.some(p => p.eventId === ev.id)) continue
       const evPrivateBotId = ev.privateBotId ?? undefined
-      let matchedAny = false
-      const handledTargets = new Set()
 
-      if (ev.watchId) {
-        const live = watches.find(w => w.id === ev.watchId)
-        if (live && live.enabled && live.status === 'active' && canWatchReceiveEvent(rt, live, ev).allowed) {
-          const res = await dispatchForWatch(ev, live, {
-            privateBotId: evPrivateBotId,
+      if (Array.isArray(ev.deliveryPlan)) {
+        if (ev.deliveryPlan.length === 0) {
+          if (!eventLedger.hasAnyTerminalDecision?.(ev.id, { privateBotId: evPrivateBotId, nowMs })) {
+            await eventLedger.recordDecision({
+              eventId: ev.id,
+              outcome: 'no_match',
+            }, { privateBotId: evPrivateBotId, nowMs })
+          }
+          continue
+        }
+        const remaining = ev.deliveryPlan.filter((entry) => {
+          if (!entry?.deliveryKey) return false
+          if (pendingCoveredKeys.has(entry.deliveryKey)) return false
+          return !eventLedger.hasTerminalDecision?.(entry.deliveryKey, {
+            eventId: ev.id,
+            watchId: entry.watchId,
+            targetKey: entry.targetKey,
+            privateBotId: entry.privateBotId ?? evPrivateBotId,
             nowMs,
-            expectedVersion: live.version,
-            token: activeToken,
           })
-          matchedAny = true
-          if (live.target) handledTargets.add(targetKey(live.target))
+        })
+        if (remaining.length === 0) continue
+        const results = await executeDeliveryPlan(ev, remaining, {
+          nowMs,
+          token: activeToken,
+          privateBotId: evPrivateBotId,
+          recordNoMatchIfEmpty: false,
+        })
+        for (const entry of remaining) pendingCoveredKeys.add(entry.deliveryKey)
+        for (const res of results) {
           if (res?.outcome && !res.skipped) recovered += 1
         }
+        continue
       }
 
-      if (ev.meta?.principalScoped !== true) {
-        const routed = await routeEvent(ev, { privateBotId: evPrivateBotId, nowMs, token: activeToken })
-        if (routed.results.length > 0) {
-          matchedAny = true
-          recovered += routed.results.length
-          for (const tk of routed.handledTargets) handledTargets.add(tk)
+      // Legacy ledger event without a persisted deliveryPlan:
+      if (pendingDeliveries.some(p => p.eventId === ev.id)) continue
+      // Legacy `principalScoped` event without an authorized target snapshot and without an
+      // explicit watchId/target: do NOT write a permanent `no_match` that blocks an authorized
+      // producer's idempotent retry (P1-2).
+      if (ev.meta?.principalScoped === true && !ev.watchId && !ev.target) {
+        continue
+      }
+
+      const legacyWatch = ev.watchId ? watches.find(w => w.id === ev.watchId) : undefined
+      const legacyEligibleWatch = legacyWatch && legacyWatch.enabled && legacyWatch.status === 'active'
+        && canWatchReceiveEvent(rt, legacyWatch, ev).allowed
+        ? legacyWatch
+        : undefined
+      const legacyPlan = planEventDeliveries(ev, {
+        watch: legacyEligibleWatch,
+        directTarget: !ev.watchId && ev.target ? ev.target : null,
+        canAccessTarget: ev.meta?.principalScoped === true
+          ? (t => Boolean(ev.target && targetKey(t) === targetKey(ev.target)))
+          : undefined,
+        privateBotId: evPrivateBotId,
+        expectedVersion: legacyEligibleWatch?.version,
+      })
+      if (legacyPlan.length > 0) {
+        const results = await executeDeliveryPlan(ev, legacyPlan, {
+          nowMs,
+          token: activeToken,
+          privateBotId: evPrivateBotId,
+          recordNoMatchIfEmpty: false,
+        })
+        for (const entry of legacyPlan) pendingCoveredKeys.add(entry.deliveryKey)
+        for (const res of results) {
+          if (res?.outcome && !res.skipped) recovered += 1
         }
-      }
-
-      if (!ev.watchId && ev.target && !handledTargets.has(targetKey(ev.target))) {
-        const directVirtual = {
-          id: `direct:${targetKey(ev.target)}`,
-          name: `Direct (${ev.source?.name ?? ev.source?.id ?? 'api'})`,
-          kind: 'push',
-          enabled: true,
-          persistent: true,
-          target: ev.target,
-          mode: 'wake',
-          config: {
-            fastPath: { maxPerHour: 120, coalesceMs: 0 },
-            mandate: { scope: '', createdBy: 'user' },
-          },
-        }
-        await deliverToVirtual(ev, directVirtual, { privateBotId: evPrivateBotId, nowMs, token: activeToken })
-        matchedAny = true
-        recovered += 1
-      }
-
-      if (!matchedAny) {
+      } else {
         await eventLedger.recordDecision({
           eventId: ev.id,
           outcome: 'no_match',
@@ -2326,9 +3192,13 @@ export function createEventRouter(rt, eventLedger, {
         continue
       }
 
-      if (item.kind === 'immediate') {
+      if (item.kind === 'planned') {
+        const res = await dispatchPlanEntry(item.event, item, { nowMs, token: activeToken })
+        if (res?.outcome && !res.skipped) recovered += 1
+        else if (res?.skipped) pruned += 1
+      } else if (item.kind === 'immediate') {
         const targetWatch = item.isVirtual
-          ? item.virtualWatch
+          ? (item.virtualWatch ?? buildDirectVirtualWatch(item.event, item))
           : watches.find(w => w.id === item.watchId)
         if (!targetWatch) {
           // Even if the watch was deleted after target acceptance and before ledger decision,
@@ -2468,6 +3338,7 @@ export function createEventRouter(rt, eventLedger, {
     claimedOneShot.clear()
     inFlightDeliveries.clear()
     inFlightDeadLetterReplays.clear()
+    activeInFlightContextClaims.clear()
   }
 
   return {
@@ -2492,10 +3363,19 @@ export function createEventRouter(rt, eventLedger, {
     resetRateLimit,
     listDeadLetters,
     replayDeadLetter,
+    claimContextForSession,
+    markContextHandedOff,
+    releaseContextClaim,
+    confirmContextDelivery,
+    reconcileContextClaims,
     consumeContextForSession,
     restoreContext,
     listPendingContext,
     listPendingDeliveries,
+    isDeliveryInFlight: dKey => inFlightDeliveries.has(dKey),
+    planEventDeliveries,
+    stagePlannedDeliveries,
+    executeDeliveryPlan,
     recoverPendingDeliveries,
     bufferStats: () => ({
       coalesceSize: coalesceMap.size,

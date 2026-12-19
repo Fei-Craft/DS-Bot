@@ -144,7 +144,21 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         if (!access.allowed) {
           throw forbidden(access.reason)
         }
-        return { event }
+        const safeEvent = { ...event }
+        delete safeEvent.deliveryPlan
+        if (Array.isArray(safeEvent.decisions)) {
+          safeEvent.decisions = safeEvent.decisions.filter((d) => {
+            if (d?.target?.kind === 'bot' && rt.botOf?.(d.target.botId)?.private === true && d.target.botId !== botId) {
+              return false
+            }
+            if (d?.target?.kind === 'room') {
+              const r = rt.roomOf?.(d.target.roomId)
+              if (r && !rt.isMain?.(botId) && !r.members.includes(botId)) return false
+            }
+            return true
+          })
+        }
+        return { event: safeEvent }
       },
     }),
   ]

@@ -23,7 +23,7 @@ All Watch modules live under `ds-bot/src/host/events/`:
 |---|---|---|---|
 | `session` | `internal` | Real-time host signals + `onSaved` | `turn_done`, `idle`, `blocked`, `error`, `reply`, `part_switch` (`config.botId`, `config.events`) |
 | `work` | `internal` | `rt.coordDb` + `onSaved` + tick | `completed`, `blocked`, `failed`, `stale` (`config.workId` / `config.ref`, `config.staleAfterSec`) |
-| `room` | `internal` | `groups.js` + `onSaved` | `message`, `member_done`, `goal_change` (`config.roomId`, `config.events`) |
+| `room` | `internal` | `groups.js` + `onSaved` | `message`, `member_done`, `goal_change`, `task_change` (`config.roomId`, `config.events`; structured `task_change` payload `{ roomId, taskId, botId, status, prevStatus, goal, progress, result }`) |
 | `watchdog` | `internal` | Host timer (zero LLM) | `turn_stale`, `work_stale` (`config.botId` / `config.workId`, `config.staleAfterSec`) |
 | `github` | `external_untrusted` | ETag 304 poller | `pr_state`, `pr_ci`, `pr_review`, `issue_new` (`config.owner`, `config.repo`, `config.pr` / `config.prs`, `config.watch`) |
 | `http` | `external_untrusted` | DNS-pinned SSRF-safe poller | `http_changed`, `http_down`, `http_up`, `rss_item` (`config.url`, `config.mode`: `diff`/`health`/`rss`) |
@@ -38,10 +38,20 @@ All Watch modules live under `ds-bot/src/host/events/`:
 3. **Coalescing**: repeated hits on the same `(watchId, entityKey)` inside `coalesceSec` are folded.
 4. **Pause-on-limit (never silent drop)**: exceeding `maxPerHour` transitions the Watch to `status: 'paused'`, `pauseReason: 'rate_limit'`, records overflow in `dead-letters.json`, and allows explicit `events-watch-resume` and `events-dlq-replay`.
 5. **Privacy & host-lock isolation**:
-   - Event storage paths (`events`, `events/watches.json`, `events/probe-state.json`, `events/dead-letters.json`, `events/context-queue.json`, `events/subscriptions.json`) are registered in `ds-bot/src/host/storage-manifest.js` and protected by `privacy.js`.
+   - Event storage paths (`events`, `events/watches.json`, `events/probe-state.json`, `events/dead-letters.json`, `events/context-queue.json`, `events/pending-deliveries.json`, `events/subscriptions.json`) are registered in `ds-bot/src/host/storage-manifest.js` and protected by `privacy.js`.
    - `guardTeam` blocks `watch` targeting a private Bot as a second defense layer alongside `tools.js`.
    - `folder` Watches reject `rt.home`, `rt.dshHome`, their ancestors, private Bot folders, out-of-workspace paths for Bots, and symlinks escaping the watched root on both save and every poll.
    - Read-only hosts (`rt.readOnly() !== undefined`) serve read queries only and never start pollers, internal listeners, or Watchdog timers.
+6. **Per-target durable delivery plan & crash recovery**:
+   - Before appending to the ledger or dispatching Target A, `acceptEvent` resolves and persists the full authorized `deliveryPlan` (`watchId`, `watchVersion`, `target`, `targetKey`, `deliveryKey`, `mode`) on the ledger event AND stages all undecided targets atomically in `pending-deliveries.json`.
+   - Recovery and idempotent retries check terminal decisions **per `deliveryKey`** (never treating one target's decision as whole-event completion), so a crash after Target A finishes always resumes Target B without duplicating A. Coalesced/folded entries commit `coalesced_into` terminal decisions.
+   - For `principalScoped` API events without an explicit direct target, `deliveryPlan` captures the exact principal-authorized matching Watch snapshot inside the original authorized request context; cold restart recovers ONLY those persisted authorized targets (re-validating watch existence, version, target identity, and live `sourceScope`). Legacy `principalScoped` events without a snapshot are never permanently closed as `no_match`, allowing an authorized producer's idempotent retry to recover them.
+7. **Two-phase `context` queue claim + confirm & per-session room rollback**:
+   - `agent/pre-step` stages a durable per-session claim (`claims[sessionId] = { claimId, state: 'staged', idempotencyKey }`) in `context-queue.json` without deleting the item or mutating `consumedBy`, transitions to `handed_off` after `next()` succeeds, and finalizes removal/`consumedBy` on `session/event` `user/message` commit.
+   - On cold restart, `reconcileContextClaims` checks each session log via `queryDeliveryStatus` / event inspection: committed claims finalize without duplication; uncommitted claims release without loss.
+   - Rejected/aborted room member pre-steps roll back ONLY that session's claim or `consumedBy` marker while preserving sibling room members' confirmed consumption.
+8. **Historical transcript preservation**:
+   - `ds-bot/src/host/parts.js` `displayItems` projects both `{ kind: 'bot', role: 'event' }` and `{ kind: 'event' }` user messages with full event metadata/envelope fields and group-vault-redacted text so watch events survive part rollovers and `earlierPage` pagination.
 
 ## Frozen Client Channel Contract
 

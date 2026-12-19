@@ -1,7 +1,7 @@
 // Internal zero-token Watch engines + Watchdog:
 //   - `session`  : observes a Bot's session lifecycle (`turn_done`, `idle`, `blocked`, `error`, `reply`, `part_switch`)
 //   - `work`     : observes a delegated work (`#W…`) lifecycle (`completed`, `blocked`, `failed`, `stale`)
-//   - `room`     : observes a group chat (`message`, `member_done`, `goal_change`)
+//   - `room`     : observes a group chat (`message`, `member_done`, `goal_change`, `task_change`)
 //   - `watchdog` : detects stalled active Bot turns or works exceeding `staleAfterSec` with no progress
 //
 // Invariants:
@@ -18,11 +18,11 @@ import { writeJsonAtomic } from './router.js'
 export const INTERNAL_WATCH_KINDS = new Set(['session', 'work', 'room', 'watchdog'])
 export const SESSION_EVENTS = new Set(['turn_done', 'idle', 'blocked', 'error', 'reply', 'part_switch'])
 export const WORK_EVENTS = new Set(['completed', 'blocked', 'failed', 'stale'])
-export const ROOM_EVENTS = new Set(['message', 'member_done', 'goal_change'])
+export const ROOM_EVENTS = new Set(['message', 'member_done', 'goal_change', 'task_change'])
 
 const DEFAULT_SESSION_EVENTS = ['turn_done', 'blocked', 'error']
 const DEFAULT_WORK_EVENTS = ['completed', 'blocked', 'failed']
-const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change']
+const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change', 'task_change']
 const DEFAULT_STALE_AFTER_SEC = 300
 const DEFAULT_WATCHDOG_INTERVAL_SEC = 15
 const DEFAULT_WORK_INTERVAL_SEC = 15
@@ -69,6 +69,31 @@ function goalFingerprint(goal) {
   return `${goal.status ?? ''}|${goal.title ?? ''}|${goal.current ?? ''}|${goal.idle ?? ''}|${goal.finishedAt ?? ''}|${stages}`
 }
 
+function taskFingerprint(task) {
+  if (!task || typeof task !== 'object') return 'none'
+  const blockedCause = task.blocked && typeof task.blocked === 'object'
+    ? `${task.blocked.by ?? ''}:${task.blocked.cause ?? ''}:${task.blocked.code ?? ''}:${task.blocked.from ?? ''}`
+    : ''
+  const notesCount = Array.isArray(task.notes) ? task.notes.length : 0
+  const lastNoteAt = notesCount > 0 ? (task.notes[notesCount - 1]?.at ?? '') : ''
+  return `${task.status ?? ''}|${task.botId ?? ''}|${task.goal ?? ''}|${task.progress ?? ''}|${task.result ?? ''}|${task.reason ?? ''}|${blockedCause}|${notesCount}:${lastNoteAt}`
+}
+
+function snapshotRoomTasks(tasks) {
+  const map = new Map()
+  if (tasks && typeof tasks === 'object' && !Array.isArray(tasks)) {
+    for (const [key, task] of Object.entries(tasks)) {
+      if (!task || typeof task !== 'object') continue
+      const taskId = String(task.id ?? key)
+      map.set(taskId, {
+        status: task.status ?? null,
+        fingerprint: taskFingerprint(task),
+      })
+    }
+  }
+  return map
+}
+
 export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, getActiveCausalChain } = {}) {
   const runtimeDir = join(rt.home, 'events', 'runtime')
   const timers = new Map()
@@ -76,6 +101,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   const sessionStatus = new Map() // sessionId -> last agent/status string
   const knownChatSessions = new Map() // botId -> current own-chat sessionId
   const knownRoomGoals = new Map() // roomId -> goalFingerprint
+  const knownRoomTasks = new Map() // roomId -> Map<taskId, { status, fingerprint }>
   let disposed = false
   let signalSeq = 0
 
@@ -380,6 +406,9 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     }
     for (const room of valuesOf(rt.state?.rooms)) {
       knownRoomGoals.set(room.id, goalFingerprint(room.goal))
+      if (!knownRoomTasks.has(room.id)) {
+        knownRoomTasks.set(room.id, snapshotRoomTasks(room.tasks))
+      }
     }
   }
 
@@ -618,6 +647,8 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
         if (w.target?.kind === 'room' && w.target.roomId === room.id && fromId === 'event') continue
       } else if (signal.type === 'member_done') {
         if (w.config?.ignoreSelf !== false && w.target?.kind === 'bot' && signal.botId === w.target.botId) continue
+      } else if (signal.type === 'task_change') {
+        if (w.config?.ignoreSelf !== false && w.target?.kind === 'bot' && signal.botId && signal.botId === w.target.botId) continue
       }
 
       const startVersion = w.version
@@ -627,6 +658,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       let title = `${room.name}: ${signal.type}`
       let summary = `Group "${room.name}" ${signal.type}`
       let actor = ''
+      let taskPayload
       const bodyLines = [`Group: ${room.name} (${room.id})`, `Event: ${signal.type}`]
 
       if (signal.type === 'message') {
@@ -651,6 +683,37 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
           : `Goal in ${room.name} was cleared`
         if (g?.title) bodyLines.push(`Title: ${g.title}`)
         if (g?.status) bodyLines.push(`Status: ${g.status}`)
+      } else if (signal.type === 'task_change') {
+        const taskId = String(signal.taskId ?? signal.task?.id ?? '')
+        const status = signal.status ?? signal.task?.status ?? 'active'
+        const prevStatus = signal.prevStatus ?? null
+        const goal = String(signal.goal ?? signal.task?.goal ?? '').trim()
+        const progress = String(signal.progress ?? signal.task?.progress ?? '').trim()
+        const result = String(signal.result ?? signal.task?.result ?? '').trim()
+        const reason = String(signal.reason ?? signal.task?.reason ?? '').trim()
+        const ownerBotId = signal.botId ?? signal.task?.botId ?? null
+        actor = ownerBotId ? (rt.botOf?.(ownerBotId)?.name ?? String(ownerBotId)) : ''
+        const transition = prevStatus && prevStatus !== status ? `${prevStatus} -> ${status}` : status
+        title = `${room.name}: task ${taskId || 'update'} (${status})`
+        summary = `Task ${taskId || ''}${actor ? ` (${actor})` : ''} ${prevStatus ? `moved ${transition}` : `opened (${status})`}${goal ? `: ${goal.slice(0, 140)}` : ''}`.replace(/\s+/g, ' ').trim()
+        if (taskId) bodyLines.push(`Task: ${taskId}`)
+        if (actor) bodyLines.push(`Owner: ${actor}${ownerBotId ? ` (${ownerBotId})` : ''}`)
+        bodyLines.push(`Status: ${transition}`)
+        if (goal) bodyLines.push(`Goal: ${goal}`)
+        if (progress) bodyLines.push(`Progress: ${progress}`)
+        if (result) bodyLines.push(`Result: ${result}`)
+        if (reason) bodyLines.push(`Reason: ${reason}`)
+        taskPayload = {
+          roomId: room.id,
+          taskId,
+          botId: ownerBotId,
+          status,
+          prevStatus,
+          goal,
+          progress,
+          result,
+          ...(reason ? { reason } : {}),
+        }
       }
 
       const candidate = {
@@ -660,17 +723,31 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
         sourceScope,
         ...(causalChain ? { causalChain } : {}),
         threadKey: `room:${room.id}`,
-        entityKey: `room:${room.id}:${signal.type}`,
+        entityKey: signal.type === 'task_change'
+          ? `room:${room.id}:task:${taskPayload?.taskId || 'unknown'}`
+          : `room:${room.id}:${signal.type}`,
         eventType: `room.${signal.type}`,
-        dedupeKey: `room:${w.id}:${room.id}:${signal.type}:${signal.record?.seq ?? signalSeq}:${nowMs}`,
+        dedupeKey: signal.type === 'task_change'
+          ? `room:${w.id}:${room.id}:task_change:${taskPayload?.taskId ?? ''}:${taskPayload?.status ?? ''}:${signal.task?.updatedAt ?? signalSeq}:${signalSeq}`
+          : `room:${w.id}:${room.id}:${signal.type}:${signal.record?.seq ?? signalSeq}:${nowMs}`,
         title,
         summary,
         body: bodyLines.join('\n'),
+        ...(taskPayload ? { payload: taskPayload } : {}),
         meta: {
           roomId: room.id,
           roomName: room.name,
           ...(signal.botId ? { botId: signal.botId } : {}),
           ...(signal.record?.seq !== undefined ? { seq: signal.record.seq } : {}),
+          ...(taskPayload ? {
+            taskId: taskPayload.taskId,
+            status: taskPayload.status,
+            prevStatus: taskPayload.prevStatus,
+            goal: taskPayload.goal,
+            progress: taskPayload.progress,
+            result: taskPayload.result,
+            ...(taskPayload.reason ? { reason: taskPayload.reason } : {}),
+          } : {}),
         },
       }
       // Live room membership re-verification before emitting (P1-2)
@@ -704,7 +781,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       }
     }
 
-    // 2. Detect `goal_change` on any Room
+    // 2. Detect `goal_change` and `task_change` on any Room
     for (const room of valuesOf(rt.state?.rooms)) {
       const fp = goalFingerprint(room.goal)
       const prev = knownRoomGoals.get(room.id)
@@ -716,6 +793,32 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
           goal: room.goal ?? null,
           nowMs,
         })
+      }
+
+      const currTasks = snapshotRoomTasks(room.tasks)
+      const prevTasks = knownRoomTasks.get(room.id)
+      knownRoomTasks.set(room.id, currTasks)
+      if (prevTasks !== undefined) {
+        for (const [taskId, snap] of currTasks.entries()) {
+          const oldSnap = prevTasks.get(taskId)
+          if (oldSnap && oldSnap.fingerprint === snap.fingerprint) continue
+          const task = room.tasks?.[taskId] ?? Object.values(room.tasks ?? {}).find(t => t?.id === taskId)
+          if (!task) continue
+          await onRoomSignal({
+            type: 'task_change',
+            roomId: room.id,
+            taskId,
+            botId: task.botId ?? null,
+            status: task.status ?? null,
+            prevStatus: oldSnap?.status ?? null,
+            goal: task.goal ?? '',
+            progress: task.progress ?? '',
+            result: task.result ?? '',
+            reason: task.reason ?? '',
+            task,
+            nowMs,
+          })
+        }
       }
     }
 
@@ -1089,6 +1192,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     for (const id of Array.from(timers.keys())) unschedule(id)
     knownChatSessions.clear()
     knownRoomGoals.clear()
+    knownRoomTasks.clear()
     reconcile(token)
   }
 
@@ -1101,6 +1205,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     for (const t of timers.values()) clearInterval(t)
     timers.clear()
     activeSessions.clear()
+    knownRoomTasks.clear()
   }
 
   return {

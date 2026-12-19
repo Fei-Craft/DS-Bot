@@ -1914,3 +1914,495 @@ test('R3-P2-1: Recovered coalescing window preserves dueAt and createdAt across 
   assert.match(h3.followups[0].msg.content[0].text, /Update #2/)
   assert.match(h3.followups[0].msg.content[0].text, /coalesced: 2 events/)
 })
+
+// =============================================================================
+// R4-P1-1: Per-target recovery plan (never treat Target A's decision as proof
+// that Target B finished; both restart recovery AND idempotent retry resume B)
+// =============================================================================
+test('R4-P1-1: Multi-subscriber crash after Target A before Target B recovers ONLY Target B on restart and on idempotent retry without duplicating A', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-multi-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-multi-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // --- Subcase 1: Crash after Target A succeeds, before Target B delivers, even with pending-deliveries wiped -> restart recovers B only ---
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  const origResolve1 = h1.ctx.sessionController.resolveAgent
+  let crashOnB2 = true
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashOnB2 && sid === 'b2') {
+      const err = new Error('Simulated crash after Target A before Target B')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve1(sid)
+  }
+  await h1.rt.load()
+
+  const watchA = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Subscriber A (b1)',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'fanout-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const watchB = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Subscriber B (b2)',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'fanout-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const res1 = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #1 (restart recovery)',
+    dedupeKey: 'r4-p1-1-restart',
+  })
+  const dKeyA1 = h1.rt.events.router.deliveryKeyOf(res1.event.id, watchA.id, 'bot:b1')
+  const dKeyB1 = h1.rt.events.router.deliveryKeyOf(res1.event.id, watchB.id, 'bot:b2')
+
+  assert.equal(h1.followups.filter(f => f.sessionId === 'b1').length, 1, 'Target A succeeded in Process 1')
+  assert.equal(h1.followups.filter(f => f.sessionId === 'b2').length, 0, 'Target B aborted on simulated crash')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyA1), true, 'Target A wrote terminal decision')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyB1), false, 'Target B has no terminal decision')
+
+  // Verify BOTH targets were staged in pending-deliveries.json before B aborted, THEN also wipe
+  // pending-deliveries.json on disk to prove ledger `deliveryPlan` alone recovers Target B!
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  const pendingBeforeWipe = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  assert.ok(pendingBeforeWipe.some(p => p.deliveryKey === dKeyB1), 'Target B must already be durably staged in pending-deliveries.json')
+  writeFileSync(pendingPath, '[]\n')
+
+  await h1.dispose()
+
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 0, 'Target A must NOT be duplicated on restart')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 1, 'Target B MUST be recovered from ledger deliveryPlan')
+  assert.match(h2.followups[0].msg.content[0].text, /Fanout event #1/)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyB1), true)
+
+  // --- Subcase 2: Idempotent retry BEFORE restart recovery resumes Target B without duplicating Target A ---
+  const origResolve2 = h2.ctx.sessionController.resolveAgent
+  let crashSub2 = true
+  h2.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashSub2 && sid === 'b2') {
+      const err = new Error('Simulated crash on B2 before retry')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve2(sid)
+  }
+
+  const res2 = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #2 (idempotent retry)',
+    dedupeKey: 'r4-p1-1-retry',
+  })
+  const dKeyA2 = h2.rt.events.router.deliveryKeyOf(res2.event.id, watchA.id, 'bot:b1')
+  const dKeyB2 = h2.rt.events.router.deliveryKeyOf(res2.event.id, watchB.id, 'bot:b2')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'Target A delivered once')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 1, 'Target B still at count 1 from subcase 1')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyA2), true)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyB2), false)
+
+  // Producer sends an idempotent retry with the same dedupeKey (even though A already wrote a decision!)
+  crashSub2 = false
+  const retryRes = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #2 (idempotent retry)',
+    dedupeKey: 'r4-p1-1-retry',
+  })
+  assert.equal(retryRes.status, 'accepted')
+  assert.equal(retryRes.recovered, true)
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'Retry must NOT duplicate already-decided Target A')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 2, 'Retry MUST deliver remaining Target B')
+  assert.match(h2.followups.filter(f => f.sessionId === 'b2')[1].msg.content[0].text, /Fanout event #2/)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyB2), true)
+
+  // Second idempotent retry after both targets committed -> strictly duplicate!
+  const dupRes = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #2 (idempotent retry)',
+    dedupeKey: 'r4-p1-1-retry',
+  })
+  assert.equal(dupRes.status, 'duplicate')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1)
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 2)
+})
+
+// =============================================================================
+// R4-P1-2: principalScoped=true API events without explicit target persist their
+// authorized Watch/version/target snapshot and recover ONLY authorized targets;
+// legacy principalScoped events without snapshot never write permanent no_match
+// =============================================================================
+test('R4-P1-2: principalScoped API event without explicit target recovers ONLY authorized watch snapshot on crash and never permanently blocks legacy retries', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-principal-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-principal-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const principalB1Only = {
+    keyId: 'key_b1_only',
+    canAccessBot: botId => botId === 'b1',
+    canAccessRoom: () => false,
+  }
+
+  // Process 1: create two matching push watches: W_ok (b1, authorized) and W_deny (b2, forbidden).
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  const wOk = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Authorized b1 watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ci-scoped' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wDeny = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Forbidden b2 watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ci-scoped' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Simulate crash IMMEDIATELY after ledger.recordEvent (BEFORE pending-deliveries.json or any decision!).
+  const origExecute = h1.rt.events.router.executeDeliveryPlan
+  h1.rt.events.router.executeDeliveryPlan = async () => {
+    const err = new Error('Simulated crash immediately after recordEvent')
+    err.code = 'ELOCKLOST'
+    throw err
+  }
+  await assert.rejects(
+    () => h1.rt.eventsIngest({
+      sourceId: 'ci-scoped',
+      eventType: 'deploy.ready',
+      eventId: 'evt-scoped-1',
+      summary: 'Scoped deploy #1 (persisted snapshot)',
+    }, { keyId: 'key_b1_only', principal: principalB1Only }),
+    /Simulated crash/,
+  )
+  h1.rt.events.router.executeDeliveryPlan = origExecute
+
+  // Also simulate a legacy pre-patch `principalScoped: true` event in the ledger WITHOUT `deliveryPlan`
+  // and WITHOUT explicit watchId/target.
+  const legacyEv = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'ci-scoped', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.ready',
+    summary: 'Legacy scoped deploy #2 (no snapshot)',
+    dedupeKey: `api:${JSON.stringify(['key_b1_only', 'ci-scoped', 'evt-scoped-legacy-2'])}`,
+    meta: { keyId: 'key_b1_only', principalScoped: true },
+  })
+
+  assert.equal(h1.followups.length, 0, 'neither event delivered before crash')
+  assert.equal(h1.rt.events.router.listPendingDeliveries().length, 0, 'no pending written before crash')
+  await h1.dispose()
+
+  // Process 2: cold restart + recoverPending() (NO principal object in context!).
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  // 1) New event WITH persisted authorized snapshot: recovers ONLY W_ok (b1); NEVER touches forbidden W_deny (b2)!
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'authorized snapshot watch W_ok must recover on restart')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 0, 'forbidden watch W_deny must NEVER receive event')
+  assert.match(h2.followups[0].msg.content[0].text, /Scoped deploy #1/)
+
+  // 2) Legacy principalScoped event WITHOUT snapshot: cold recovery MUST NOT write a permanent `no_match`!
+  const legacyAfterCold = h2.rt.events.ledger.readEvent(legacyEv.id)
+  assert.equal(legacyAfterCold.decisions.length, 0, 'legacy principalScoped event without snapshot must NOT get permanent no_match')
+
+  // Authorized producer sends an idempotent retry for the legacy event -> MUST succeed and deliver ONLY to b1!
+  const legacyRetry = await h2.rt.eventsIngest({
+    sourceId: 'ci-scoped',
+    eventType: 'deploy.ready',
+    eventId: 'evt-scoped-legacy-2',
+    summary: 'Legacy scoped deploy #2 (no snapshot)',
+  }, { keyId: 'key_b1_only', principal: principalB1Only })
+  assert.equal(legacyRetry.status, 'accepted')
+  assert.equal(legacyRetry.recovered, true)
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 2, 'authorized retry must recover legacy event to b1')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 0, 'authorized retry must STILL enforce principal scope on b2')
+  assert.ok(wOk.id && wDeny.id)
+
+  // 3) Defense-in-depth: if W_ok is modified (re-targeted to b2) between crash and restart, recovery refuses!
+  const origExecute2 = h2.rt.events.router.executeDeliveryPlan
+  h2.rt.events.router.executeDeliveryPlan = async () => {
+    const err = new Error('Crash before dispatch')
+    err.code = 'ELOCKLOST'
+    throw err
+  }
+  await assert.rejects(
+    () => h2.rt.eventsIngest({
+      sourceId: 'ci-scoped',
+      eventType: 'deploy.ready',
+      eventId: 'evt-scoped-retarget-3',
+      summary: 'Scoped deploy #3 (retarget guard)',
+    }, { keyId: 'key_b1_only', principal: principalB1Only }),
+    /Crash before dispatch/,
+  )
+  h2.rt.events.router.executeDeliveryPlan = origExecute2
+  // Modify W_ok to target forbidden b2 before restart!
+  await h2.call('events-watch-save', {
+    watch: { ...wOk, target: { kind: 'bot', botId: 'b2' } },
+  })
+  await h2.dispose()
+
+  const h3 = createHost(t, { home: sharedHome, workRoot })
+  await h3.rt.load()
+  await h3.rt.events.recoverPending()
+  assert.equal(h3.followups.filter(f => f.sessionId === 'b2').length, 0, 'retargeted watch version mismatch must block delivery to forbidden b2')
+})
+
+// =============================================================================
+// R4-P1-3: Two-phase durable claim + confirm for `context` queue in `agent/pre-step`
+// (zero loss on crash during next() or before session append; zero dup after append)
+// =============================================================================
+test('R4-P1-3: Context queue uses two-phase claim+confirm with session-log reconciliation (zero loss before append, zero duplicate after append)', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-ctx2p-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-ctx2p-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Durable simulated session log keyed by sessionId -> committed idempotencyKeys
+  const committedSessionKeys = new Map()
+  const attachSessionLogMock = (host) => {
+    host.rt.queryDeliveryStatus = async (sessionId, query) => {
+      const keys = committedSessionKeys.get(sessionId)
+      if (keys && query?.idempotencyKey && keys.has(query.idempotencyKey)) {
+        return { status: 'completed', consumed: true, idempotencyKey: query.idempotencyKey }
+      }
+      return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
+    }
+  }
+
+  // --- Subcase A: Crash DURING `await next()` (item MUST remain on disk with staged claim, then recover!) ---
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h1)
+  await h1.rt.load()
+
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'Two-phase context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ctx-2p' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-2p', name: 'Ctx2P' },
+    eventType: 'note.one',
+    summary: 'Context surviving crash during next()',
+    dedupeKey: 'r4-ctx-crash-next',
+  })
+
+  // Pause inside `next()` to verify disk state BEFORE next() completes, then crash abruptly WITHOUT resolving!
+  const nextEntered = Promise.withResolvers()
+  const neverResolve = new Promise(() => {})
+  const preStepListeners = h1.ctx.listeners.get('agent/pre-step') ?? []
+  const eventsPreStep = preStepListeners[preStepListeners.length - 1]
+  void eventsPreStep({ agent: { id: 'b1', session: { id: 'b1' } }, signal: { aborted: false } }, async () => {
+    nextEntered.resolve()
+    return await neverResolve
+  })
+  await nextEntered.promise
+
+  const ctxQueueFile = join(sharedHome, 'events', 'context-queue.json')
+  const midCrashDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(midCrashDisk.items.length, 1, 'item must NOT be deleted from context-queue.json before next() finishes')
+  assert.equal(midCrashDisk.items[0].claims?.b1?.state, 'staged', 'staged claim must be durably persisted')
+
+  await h1.dispose()
+
+  // Process 2 boots -> cold restart reconciliation releases uncommitted staged claim -> next pre-step delivers!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h2)
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.rt.events.router.listPendingContext('bot:b1').length, 1, 'uncommitted staged claim must be released on restart')
+  const dec2 = await h2.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 1' }] }])
+  const injected2 = dec2.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected2, 'recovered context item must inject into agent/pre-step')
+  assert.match(injected2.content[0].text, /Context surviving crash during next/)
+  assert.ok(injected2.source.idempotencyKey, 'injected message must stamp deterministic idempotencyKey')
+
+  // --- Subcase B: Crash AFTER `pre-step` returned (`state: 'handed_off'`), BEFORE DSH wrote session log! ---
+  const afterHandoffDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(afterHandoffDisk.items.length, 1, 'item stays on disk in handed_off state until session/event confirms')
+  assert.equal(afterHandoffDisk.items[0].claims?.b1?.state, 'handed_off')
+  assert.equal(h2.rt.events.router.listPendingContext('bot:b1').length, 0, 'handed_off item is not reported as pending')
+  await h2.dispose()
+
+  // Process 3 boots with NO session-log entry for `injected2.source.idempotencyKey` -> releases claim (ZERO LOSS)!
+  const h3 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h3)
+  await h3.rt.load()
+  await h3.rt.events.recoverPending()
+
+  assert.equal(h3.rt.events.router.listPendingContext('bot:b1').length, 1, 'handed_off item missing from session log must be released')
+  const dec3 = await h3.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 2' }] }])
+  const injected3 = dec3.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected3, 'item must re-deliver after crash before session append')
+
+  // --- Subcase C: Crash AFTER DSH wrote `user/message` to session log, BEFORE `session/event` confirmation! ---
+  committedSessionKeys.set('b1', new Set([injected3.source.idempotencyKey]))
+  await h3.dispose()
+
+  // Process 4 boots -> session log HAS `idempotencyKey` -> finalizes & deletes from context-queue.json (ZERO DUPLICATE)!
+  const h4 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h4)
+  await h4.rt.load()
+  await h4.rt.events.recoverPending()
+
+  const afterConfirmDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(afterConfirmDisk.items.length, 0, 'committed context item must be finalized & removed on restart reconciliation')
+  const dec4 = await h4.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 3' }] }])
+  assert.equal(dec4.messages.some(m => m?.source?.role === 'event'), false, 'must NOT duplicate already-committed context item')
+
+  // --- Subcase D: Normal live `session/event` (`user/message`) confirms and removes immediately ---
+  await h4.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-2p', name: 'Ctx2P' },
+    eventType: 'note.two',
+    summary: 'Context confirmed via live session/event',
+    dedupeKey: 'r4-ctx-live-confirm',
+  })
+  const dec5 = await h4.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 4' }] }])
+  const injected5 = dec5.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected5)
+  for (const fn of h4.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: injected5.source, content: injected5.content } })
+  }
+  const afterLiveDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(afterLiveDisk.items.length, 0, 'live session/event user/message must immediately finalize & delete context item')
+})
+
+// =============================================================================
+// R4-P2-1: Room member pre-step rollback undoes ONLY that session's claim /
+// consumedBy while preserving sibling member's confirmed consumption
+// =============================================================================
+test('R4-P2-1: Room two-member concurrent pre-step rejects A without losing A or duplicating B, and restoreContext rolls back per-session', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  // Map group member sessions so router resolves g_b1 & g_b2 to room:r1
+  h.rt.groupOwners.set('g_b1', { roomId: 'r1', botId: 'b1' })
+  h.rt.groupOwners.set('g_b2', { roomId: 'r1', botId: 'b2' })
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Room context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'room-ctx' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'room-ctx', name: 'RoomCtx' },
+    eventType: 'sprint.note',
+    summary: 'Room context shared across members',
+    dedupeKey: 'r4-room-ctx-1',
+  })
+
+  const preStepListeners = h.ctx.listeners.get('agent/pre-step') ?? []
+  const eventsPreStep = preStepListeners[preStepListeners.length - 1]
+  const memberAEntered = Promise.withResolvers()
+  const memberAResolve = Promise.withResolvers()
+
+  // Session A (`g_b1`) enters pre-step and pauses inside `next()` (will reject!)
+  const memberAPromise = eventsPreStep(
+    { agent: { id: 'g_b1', session: { id: 'g_b1' } }, signal: { aborted: false } },
+    async () => {
+      memberAEntered.resolve()
+      return await memberAResolve.promise
+    },
+  )
+  await memberAEntered.promise
+
+  // Concurrently, Session B (`g_b2`) runs pre-step -> succeeds -> commits via `session/event`!
+  const memberBDec = await h.runPreStep('g_b2', [{ role: 'user', content: [{ type: 'text', text: 'B turn 1' }] }])
+  const injectedB = memberBDec.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injectedB, 'Member B must receive room context item')
+  assert.match(injectedB.content[0].text, /Room context shared across members/)
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'g_b2' }, { type: 'user/message', data: { source: injectedB.source, content: injectedB.content } })
+  }
+
+  // Now Member A's pre-step rejects (e.g., part switch / handover)!
+  memberAResolve.resolve({ kind: 'reject' })
+  const memberARes = await memberAPromise
+  assert.equal(memberARes.kind, 'reject')
+
+  // Item MUST still be pending for Member A, while preserving Member B's confirmed `consumedBy`!
+  const pendingAfterReject = h.rt.events.router.listPendingContext('room:r1', { includeHandedOff: true })
+  assert.equal(pendingAfterReject.length, 1)
+  assert.deepEqual(pendingAfterReject[0].consumedBy, ['g_b2'], 'Member B consumption must be preserved')
+  assert.equal(pendingAfterReject[0].claims?.g_b1, undefined, 'Member A staged claim must be removed')
+
+  // Member B taking another turn MUST NOT receive a duplicate!
+  const memberBDec2 = await h.runPreStep('g_b2', [{ role: 'user', content: [{ type: 'text', text: 'B turn 2' }] }])
+  assert.equal(memberBDec2.messages.some(m => m?.source?.role === 'event'), false, 'Member B must NOT get duplicate context')
+
+  // Member A retrying pre-step MUST receive the room context item!
+  const memberADec2 = await h.runPreStep('g_b1', [{ role: 'user', content: [{ type: 'text', text: 'A turn retry' }] }])
+  const injectedA = memberADec2.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injectedA, 'Member A retry MUST receive the room context item')
+  assert.match(injectedA.content[0].text, /Room context shared across members/)
+
+  // Member A commits via `session/event` -> now BOTH members consumed it -> queue drains to 0!
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'g_b1' }, { type: 'user/message', data: { source: injectedA.source, content: injectedA.content } })
+  }
+  assert.equal(h.rt.events.router.listPendingContext('room:r1', { includeHandedOff: true }).length, 0)
+
+  // Also verify direct `restoreContext(items, { sessionId })` undoes ONLY that session's `consumedBy`
+  // even when the room copy still exists in `contextQueue`!
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'room-ctx', name: 'RoomCtx' },
+    eventType: 'sprint.note',
+    summary: 'Room context restoreContext rollback',
+    dedupeKey: 'r4-room-ctx-2',
+  })
+  const consumedA = h.rt.events.router.consumeContextForSession('g_b1')
+  assert.equal(consumedA.length, 1)
+  // Item still exists in contextQueue because g_b2 hasn't consumed it yet!
+  assert.equal(h.rt.events.router.listPendingContext('room:r1').length, 1)
+  // Roll back ONLY g_b1
+  h.rt.events.router.restoreContext(consumedA, { sessionId: 'g_b1' })
+  // Now g_b1 can consume it again!
+  const consumedAAgain = h.rt.events.router.consumeContextForSession('g_b1')
+  assert.equal(consumedAAgain.length, 1, 'restoreContext with sessionId must undo g_b1 consumedBy on existing room copy')
+})
