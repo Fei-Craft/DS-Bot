@@ -8,6 +8,25 @@ const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
 
+// Direct adapters resolve the loop's sessionId against the live session and agent
+// registries. Only exempt a live route missing from a populated provider directory.
+// Keep cache isolation for configured routes and when discovery is unavailable.
+function usesDirectAdapter(ctx, provider) {
+  if (typeof provider !== 'string' || !provider) return false
+  const llm = serviceOf(ctx, 'llm')
+  try {
+    const configured = llm?.listConfigurableProviders?.()
+    if (!Array.isArray(configured) || configured.length === 0) return false
+    for (const entry of configured) {
+      if (typeof entry?.provider !== 'string' || !entry.provider || entry.provider === provider) return false
+    }
+    const live = llm.listProviders?.()
+    return Array.isArray(live) && live.some(route => route.id === provider)
+  } catch {
+    return false
+  }
+}
+
 export function appChatGPTRequest(method, body, ipc = process) {
   if (typeof ipc.send !== 'function') return Promise.reject(unavailable())
   const id = randomUUID()
@@ -106,6 +125,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
     if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
     if (rt.isLocalAgentRoute?.(options.provider) === true) return next()
+    if (options.purpose === undefined && usesDirectAdapter(rt.ctx, options.provider)) return next()
     const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
     let cacheSessionId
     if (options.purpose === 'session-title') {

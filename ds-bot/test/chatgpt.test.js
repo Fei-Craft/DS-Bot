@@ -575,3 +575,71 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
   }
   assert.deepEqual({ owner: ownerRow?.owner, name: ownerRow?.name }, { owner: 'b1', name: 'Chief' })
 })
+
+test('a directly registered adapter can resolve the child workspace and tool bridge (#2945, #3380)', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(dshLlm.LlmRuntime)
+  const child = 'session-child'
+  const sessions = new Map([[child, { cwd: '/example/child' }]])
+  const agents = new Map([[child, { tools: ['read_project'] }]])
+  const seen = []
+  class Bridge extends dshLlm.LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } }
+    }
+    async *stream({ sessionId }) {
+      seen.push({ sessionId, cwd: sessions.get(sessionId)?.cwd, tools: agents.get(sessionId)?.tools })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.llm.registerAdapter(['project-bridge', 'my-gateway'], new Bridge())
+  const gateway = { provider: 'my-gateway', settingsNs: 'llm-pi-ai', displayName: 'Gateway', settingsPath: ['providers', 'my-gateway'] }
+  const directory = ctx.llm.registerConfigurableProviders([gateway])
+  installChatGPT({ ctx, cacheAffinityOf: () => 'session-parent' }, { env: {} })
+  const ask = async provider => {
+    const req = Object.freeze({
+      provider, sessionId: child, model: 'test',
+      messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    })
+    for await (const chunk of ctx.llm.stream(req)) assert.equal(chunk.type, 'finish')
+  }
+  await ask('project-bridge')
+  await ask('my-gateway')
+  // A route can become configurable while the host keeps running.
+  directory.replace([gateway, { ...gateway, provider: 'project-bridge', settingsPath: ['providers', 'project-bridge'] }])
+  await ask('project-bridge')
+  assert.deepEqual(seen, [
+    { sessionId: child, cwd: '/example/child', tools: ['read_project'] },
+    ...Array(2).fill({ sessionId: stableCacheKey('session', 'session-parent'), cwd: undefined, tools: undefined }),
+  ])
+})
+
+test('adapter routing retains cache keys when a route cannot be identified safely', () => {
+  const live = () => [{ id: 'bridge' }]
+  const directory = () => [{ provider: 'gateway', settingsNs: 'llm-pi-ai' }]
+  let handler
+  const llm = {}
+  const ctx = { llm, on(name, listener) { if (name === 'llm/stream') handler = listener } }
+  installChatGPT({ ctx }, { env: {} })
+  const request = purpose => {
+    const options = { sessionId: 'child', provider: 'bridge', purpose }
+    return handler(options, () => options.sessionId)
+  }
+  const digest = stableCacheKey('session', 'child')
+  assert.equal(request(), digest)
+  llm.listProviders = live
+  llm.listConfigurableProviders = () => []
+  assert.equal(request(), digest)
+  llm.listConfigurableProviders = () => { throw new Error('directory unavailable') }
+  assert.equal(request(), digest)
+  llm.listConfigurableProviders = () => [null]
+  assert.equal(request(), digest)
+  llm.listConfigurableProviders = directory
+  llm.listProviders = () => []
+  assert.equal(request(), digest)
+  llm.listProviders = live
+  assert.equal(request(), 'child')
+  assert.equal(request('session-title'), stableCacheKey('title', 'child'))
+  assert.equal(request('steward'), stableCacheKey('compact', 'child'))
+})
