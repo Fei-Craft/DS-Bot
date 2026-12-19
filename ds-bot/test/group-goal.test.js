@@ -147,6 +147,16 @@ const startGoal = (host, extra = {}) => host.tool('group_goal', {
   action: 'start', title: 'Ship it', objective: 'Ship the thing', acceptance: 'it is shipped', stages: STAGES, ...extra,
 }, 'ga')
 
+// `stop` takes other members' work away, so the tool asks first and runs only on the
+// receipt it hands back. Tests that are about what stop does, not about the asking,
+// go through here.
+const stopGoal = async (host, args = {}, sessionId = 'ga') => {
+  const seen = await host.tool('group_goal', { action: 'stop', ...args }, sessionId)
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  if (receipt === undefined) return seen
+  return host.tool('group_goal', { action: 'stop', ...args, confirm: receipt }, sessionId)
+}
+
 test('group_goal start validates the goal with the contract refusals', async (t) => {
   const host = await start(t)
   const run = args => host.tool('group_goal', args, 'ga')
@@ -231,8 +241,8 @@ test('pause, resume and stop refuse the wrong state and follow it', async (t) =>
     'The goal of "Ops" is paused. The user resumes it; until then, talk with the user and write their corrections in with revise.')
   await host.tool('group_goal', { action: 'resume' }, 'ga')
   assert.equal(goal(host).status, 'active')
-  assert.equal(await host.tool('group_goal', { action: 'stop' }, 'ga'), 'reason is required for stop.')
-  await host.tool('group_goal', { action: 'stop', reason: 'no longer needed' }, 'ga')
+  assert.equal(await stopGoal(host, {}, 'ga'), 'reason is required for stop.')
+  await stopGoal(host, {reason: 'no longer needed'}, 'ga')
   const stopped = goal(host)
   assert.deepEqual([stopped.status, stopped.reason], ['stopped', 'no longer needed'])
   assert.equal(await host.tool('group_goal', { action: 'pause' }, 'ga'), 'The goal of "Ops" is stopped; pause needs it to be active.')
@@ -249,7 +259,7 @@ test('only the admin or a Main Bot changes a goal; any member can show it', asyn
   assert.match(await host.tool('group_goal', { action: 'show' }, 'gb'), /The group works toward: Ship it/)
   assert.equal(await host.tool('group_goal', { action: 'start', group: 'Lab', objective: 'o', acceptance: 'a', stages: STAGES }, 'a'),
     '"Lab" has no admin, and a goal needs one to run it. Set an admin with update_group first.')
-  assert.equal(await host.tool('group_goal', { action: 'stop', group: 'Lab', reason: 'r' }, 'c'),
+  assert.equal(await stopGoal(host, {group: 'Lab', reason: 'r'}, 'c'),
     'Only a Main Bot changes the goal of "Lab".')
 })
 
@@ -314,7 +324,7 @@ test('events keep the newest 50 and pastGoals keep 5', async (t) => {
   assert.equal(goal(host).events.length, 50)
   for (let i = 0; i < 7; i++) {
     const id = goal(host).id
-    await host.tool('group_goal', { action: 'stop', reason: `r${i}` }, 'ga')
+    await stopGoal(host, { reason: `r${i}` }, 'ga')
     assert.equal((await host.call('goal-control', { roomId: 'r1', goalId: id, action: 'clear' })).ok, true)
     await startGoal(host, { title: `g${i}` })
   }
@@ -611,7 +621,7 @@ test('the tool stop stops the other members\' work, not the caller\'s', async (t
   await startGoal(host)
   host.emit('gb', 'turn/start', { turn: 1 })
   host.emit('gc', 'turn/start', { turn: 1 })
-  await host.tool('group_goal', { action: 'stop', reason: 'done for now' }, 'ga')
+  await stopGoal(host, {reason: 'done for now'}, 'ga')
   assert.equal(goal(host).status, 'stopped')
   assert.equal(host.agentOf('gb').cancelled.length, 1)
   assert.equal(host.agentOf('gc').cancelled.length, 1)
@@ -937,7 +947,7 @@ test('standalone group_goal completion and stop report back to the primary Main 
   // Main Bot stopping the goal directly from its own chat does not echo back to itself.
   await host.call('goal-control', { roomId: 'r2', goalId: host.rt.roomOf('r2').goal.id, action: 'clear' })
   await host.tool('group_goal', { action: 'start', group: 'Lab', title: 'Own', objective: 'Check', acceptance: 'done', stages: oneStage }, 'a')
-  await host.tool('group_goal', { action: 'stop', group: 'Lab', reason: 'not needed' }, 'a')
+  await stopGoal(host, {group: 'Lab', reason: 'not needed'}, 'a')
   for (let i = 0; i < 15; i += 1) await new Promise(resolve => setImmediate(resolve))
   assert.equal(host.agentOf('a').calls.length, 2, 'Main Bot calling stop from its own chat must not self-echo')
 })
@@ -1160,7 +1170,7 @@ test('group_goal stop stops full room when called from outside target group, and
     })
 
     // Main Bot 'a' calls group_goal stop from its own chat ('a', NOT 'ga').
-    const out = await host.tool('group_goal', { group: 'Ops', action: 'stop', reason: 'cancelled by main' }, 'a')
+    const out = await stopGoal(host, { group: 'Ops', reason: 'cancelled by main' }, 'a')
     assert.match(out, /Stopped\./)
     assert.equal(goal(host).status, 'stopped')
     assert.ok(host.agentOf('ga').cancelled.length >= 1, 'outside stop must cancel active in-group round speaker too')
@@ -1185,7 +1195,7 @@ test('group_goal stop stops full room when called from outside target group, and
       content: [{ type: 'text', text: '[Goal check]' }],
     })
 
-    const out = await host.tool('group_goal', { action: 'stop', reason: 'stopping from inside' }, 'ga')
+    const out = await stopGoal(host, {reason: 'stopping from inside'}, 'ga')
     assert.match(out, /Stopped\./)
     assert.equal(host.agentOf('ga').cancelled.length, 0, 'in-group stop must keep caller turn running')
     assert.equal(host.agentOf('gc').cancelled.length, 1, 'in-group stop must cancel other running member')
