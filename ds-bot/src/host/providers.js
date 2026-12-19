@@ -139,17 +139,73 @@ const COMPLETIONS_PROVIDERS = new Set([
   'xiaomi', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp',
   'zai', 'zai-coding-cn',
 ])
-const catalogProtocol = id => (
+const catalogProtocolLookup = id => (
   RESPONSES_PROVIDERS.has(id) ? 'openai-responses'
     : ANTHROPIC_PROVIDERS.has(id) ? 'anthropic-messages'
       : GEMINI_PROVIDERS.has(id) ? 'google-generative-ai'
         : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions'
           : undefined
 )
+// The wire protocol of a catalog provider's own endpoint, exported for the background
+// model refresh which must infer the same effective `{ baseURL, api }` the page uses.
+export const catalogProtocol = catalogProtocolLookup
+
+// A subscription plan route: its sign-in flow owns the endpoint, the local relay and the
+// model list, so neither the page nor the background refresh may list it as a gateway.
+export const isPlanRoute = entry => entry?.provider === CHATGPT_PROVIDER || entry?.provider === XAI_PLAN_PROVIDER
+
+// The model ids a route's user layer holds right now, as the sync record's manual hooks
+// take them: what a hand save drops from this list is what automatic refresh must not
+// bring back, whether or not a round has already built a baseline.
+const storedIds = layer => (Array.isArray(layer?.models) ? layer.models : [])
+  .map(model => (typeof model === 'string' ? model : model?.id))
+  .filter(id => typeof id === 'string' && id !== '')
 
 // The reference DSH's own Models page derives for a route's key, so a provider added
 // here and one added there read the same key.
 export const keyRefFor = provider => `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+
+const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
+
+// Which editor a provider's settings take: a pi-ai route, the DeepSeek section, or none.
+export const familyOf = entry => (entry?.settingsNs === PI_AI ? 'pi-ai' : entry?.settingsNs === DEEPSEEK ? 'deepseek' : undefined)
+
+// The environment references a catalog provider's native auth advertises, minus the
+// ones that name its endpoint rather than its key.
+export const credentialHints = (entry) => {
+  const endpointEnv = new Set(entry.baseURLEnv ?? [])
+  return (entry.nativeAuth?.env ?? []).filter(name => !endpointEnv.has(name))
+}
+
+// The references a stored key can sit under, in the order the page's own flows try
+// them: the reference the profile names, the derived one of a pi-ai route without a
+// profile, then the catalog provider's native auth hints (no oauth token slots).
+export const credentialRefsFor = (entry, profile) => {
+  if (entry === undefined) return []
+  const named = refOf(profile)
+  if (named !== undefined) return [named]
+  const out = []
+  if (profile === undefined && familyOf(entry) === 'pi-ai') out.push(keyRefFor(entry.provider))
+  if (entry.declared === false) {
+    for (const name of credentialHints(entry)) {
+      if (!name.toLowerCase().includes('oauth') && !out.includes(name)) out.push(name)
+    }
+  }
+  return out
+}
+
+// The stored key of a route, from the same references and in the same shape the page's
+// manual refresh uses — validated as a key, never logged or persisted by the caller.
+export async function resolveStoredKey(entry, profile, credentials) {
+  if (typeof credentials?.resolve !== 'function') return undefined
+  for (const ref of credentialRefsFor(entry, profile)) {
+    const resolved = await credentials.resolve(ref).catch(() => undefined)
+    if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+      try { return checkKey(resolved.value) } catch { return undefined }
+    }
+  }
+  return undefined
+}
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
@@ -537,7 +593,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   }
   const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
-  const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
   const entryOf = provider => ctx.llm.listConfigurableProviders().find(entry => entry.provider === provider)
 
   let knownCache
@@ -1150,31 +1205,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     return envURL?.trim() || entry?.defaultBaseURL || DEEPSEEK_ENDPOINT
   }
 
-  const credentialRefsFor = (entry, profile) => {
-    if (entry === undefined) return []
-    const named = refOf(profile)
-    if (named !== undefined) return [named]
-    const out = []
-    if (profile === undefined && familyOf(entry) === 'pi-ai') out.push(keyRefFor(entry.provider))
-    if (entry.declared === false) {
-      for (const name of credentialHints(entry)) {
-        if (!name.toLowerCase().includes('oauth') && !out.includes(name)) out.push(name)
-      }
-    }
-    return out
-  }
-
-  async function resolveStoredKey(entry, profile, credentials) {
-    if (typeof credentials?.resolve !== 'function') return undefined
-    for (const ref of credentialRefsFor(entry, profile)) {
-      const resolved = await credentials.resolve(ref).catch(() => undefined)
-      if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
-        try { return checkKey(resolved.value) } catch { return undefined }
-      }
-    }
-    return undefined
-  }
-
   async function hasStoredKey(entry, profile, credentials) {
     for (const ref of credentialRefsFor(entry, profile)) {
       const info = await credentials.describe(ref).catch(() => undefined)
@@ -1463,7 +1493,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   }
 
   // Which editor a provider's settings take: a pi-ai route, the DeepSeek section, or none.
-  const familyOf = entry => (entry?.settingsNs === PI_AI ? 'pi-ai' : entry?.settingsNs === DEEPSEEK ? 'deepseek' : undefined)
   // The profile fields this page edits. A route the adapter ships keeps its own name and
   // protocol; only a hand-declared route names them.
   const fieldsOf = (entry) => {
@@ -1477,10 +1506,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
   }
   const sectionPath = (entry, field) => [...entry.settingsPath, field]
-  const credentialHints = (entry) => {
-    const endpointEnv = new Set(entry.baseURLEnv ?? [])
-    return (entry.nativeAuth?.env ?? []).filter(name => !endpointEnv.has(name))
-  }
 
   // Everything one provider's page shows: its key, endpoint and protocol, its model list
   // as the user layer holds it beside what it inherits, and its retry policy. Secrets
@@ -2027,10 +2052,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     // a schema check), and a refused save then leaves the stored key as it was. A key
     // step that fails after it still drops the catalog, and the page reads the provider
     // again.
+    let wrote = false
     try {
       if (ops.length > 0) {
         try {
           await settings.mutate(entry.settingsNs, ops, section?.revision)
+          wrote = true
         } catch (error) {
           if (error?.code === 'SETTINGS_CONFLICT' || error?.code === 'settings/conflict') throw stale()
           throw error
@@ -2040,9 +2067,23 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       if (newKey !== undefined) await credentials.set(newKey.ref, newKey.value)
     } finally {
       if (ops.length > 0 || dropRef !== undefined || newKey !== undefined) rt.dropCatalog()
-      if (ops.length > 0) {
+      // Only a settings write that landed may move the sync record: a refused save left
+      // the route as it was, so recording its endpoint or model list as the user's
+      // choice would drop a baseline or exclude models nobody removed.
+      if (wrote) {
         rt.contextRuntime?.clearWindowCache?.()
         rt.contextRuntime?.clearLearnedCeiling?.(provider)
+        if (!isPlanRoute(entry)) {
+          // An endpoint, protocol or catalog reset makes the sync baseline of the old
+          // route worthless: what a different endpoint or catalog serves must never
+          // merge into this list.
+          if (apiChanged || Object.hasOwn(cleaned, 'baseURL') || patch.models === null) rt.modelSyncInvalidate?.(provider)
+          // A model list saved by hand decides what automatic refresh may never bring
+          // back, same as the refresh page's own save.
+          else if (patch.models !== undefined) {
+            rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [], storedIds(user))
+          }
+        }
       }
     }
     return providerDetail(provider)
@@ -2109,6 +2150,11 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     }))
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
+    // A hand-picked model list decides what automatic refresh may never bring back:
+    // the ids it drops go on the route's exclusion record, the ones it keeps come off.
+    if (!isPlanRoute(entry)) {
+      rt.modelSyncRecordManual?.(provider, models.map(model => model.id), storedIds(profileOf(entry, map, 'user')))
+    }
     rt.dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
     rt.contextRuntime?.clearLearnedCeiling?.(provider)
@@ -2133,6 +2179,8 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const info = await credentials.describe(ref)
       if (info.configured && info.writable) await credentials.unset(ref)
     }
+    // The route is gone; a provider later added under the same id starts a fresh baseline.
+    rt.modelSyncInvalidate?.(provider)
     rt.dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
     rt.contextRuntime?.clearLearnedCeiling?.(provider)

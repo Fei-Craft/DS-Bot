@@ -3928,6 +3928,10 @@ export const KO = {
   "Title": "제목",
   "Owner": "담당자",
   "Plugin": "플러그인",
+  "Automatic model refresh": "모델 자동 새로고침",
+  "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "제공자의 엔드포인트를 주기적으로 확인해 새 모델을 추가하고 변경된 모델을 업데이트합니다. Bot이 사용하는 모델은 설정한 그대로 유지됩니다.",
+  "This provider changed while you were editing.": "편집하는 동안 이 제공자가 변경되었습니다.",
+  "Saving replaces the models that changed in the meantime with your list.": "저장하면 그동안 변경된 모델이 내 목록으로 대체됩니다.",
 }
 
 export const HOST_ERRORS_KO = [

@@ -12,6 +12,7 @@ import { isLocalRoute } from './agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { SelectMenu } from './select-menu.js'
 import { Dialog } from './ui/dialog.js'
+import { StatusAlert, SwitchRow } from './ui/controls.js'
 import { hostText, t } from './i18n.js'
 import { ChatGPTSettings } from './chatgpt-settings.js'
 import { XaiPlanSettings } from './xai-plan-settings.js'
@@ -154,7 +155,13 @@ const toGemini = (models, levels = GEMINI_LEVELS) => (Array.isArray(models) ? mo
 const MASK_BY_CSS = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc')
 
 // A failure in the interface language; the page's error line shows it.
-export const translated = promise => Promise.resolve(promise).catch((failure) => { throw new Error(hostText(failure?.message ?? String(failure))) })
+// The host's text is what the user reads; the refusal code rides along so a caller can
+// tell a stale revision from any other failure.
+export const translated = promise => Promise.resolve(promise).catch((failure) => {
+  const error = new Error(hostText(failure?.message ?? String(failure)))
+  if (failure?.code) error.code = failure.code
+  throw error
+})
 
 // A model list edit as rows: `existing` was served before, `selected` stays after.
 function draftSummary(draft) {
@@ -282,11 +289,49 @@ function keyState(key) {
 export function ProvidersPage({ actions, roster, Section }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
+  const [refreshError, setRefreshError] = useState('')
+  const [prefError, setPrefError] = useState('')
+  const [pendingAuto, setPendingAuto] = useState(null)
+  const live = useRef(true)
+  const reads = useRef(0)
+  const writes = useRef(0)
+  const landed = useRef(false)
+  // Only the newest read lands; a quiet one leaves the list it was refreshing in place.
+  const read = (quiet) => {
+    const ticket = ++reads.current
+    return translated(actions.providers()).then((next) => {
+      if (!live.current || ticket !== reads.current) return
+      landed.current = true
+      setView(next)
+      setError('')
+      setRefreshError('')
+    }, (failure) => {
+      if (!live.current || ticket !== reads.current) return
+      // Nothing has landed yet: the skeleton would hide this failure for good, so it
+      // takes the place of the list instead of the quiet notice beside it.
+      if (quiet && landed.current) setRefreshError(failure.message)
+      else setError(failure.message)
+    })
+  }
+  const catalogKey = roster?.modelsKey ?? ''
+  const seenKey = useRef(catalogKey)
+  useEffect(() => { live.current = true; void read(false); return () => { live.current = false } }, [])
+  // The catalog moved under the list (an automatic refresh, or a save elsewhere): read it again.
   useEffect(() => {
-    let live = true
-    void translated(actions.providers()).then((next) => { if (live) setView(next) }, (failure) => { if (live) setError(failure.message) })
-    return () => { live = false }
-  }, [])
+    if (seenKey.current === catalogKey) return
+    seenKey.current = catalogKey
+    void read(true)
+  }, [catalogKey])
+  // The switch answers at once; the saved preference replaces it once the write settles.
+  const setAutoRefresh = (next) => {
+    const write = ++writes.current
+    setPendingAuto(next)
+    setPrefError('')
+    void translated(actions.setPrefs({ autoRefreshModels: next })).then(
+      () => { if (live.current && write === writes.current) setPendingAuto(null) },
+      (failure) => { if (live.current && write === writes.current) { setPendingAuto(null); setPrefError(failure.message) } },
+    )
+  }
   if (error) return h('p', { className: 'bt-set-hint', 'data-error': '' }, error)
   if (view === null) return h(Skeleton, { rows: 3 })
   if (!view.available) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot set up model providers.'))
@@ -295,6 +340,15 @@ export function ProvidersPage({ actions, roster, Section }) {
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'provider-add', onClick: () => actions.openSettings('models', 'add') }, h(PlusIcon), t('Add a provider'))
     : null
   return h(Section, { title: t('Model providers · {count}', { count: view.providers.length }), action: addBtn, tour: 'provider-list', className: 'bt-pv-list' },
+    h(SwitchRow, {
+      className: 'bt-pv-auto', settingId: 'auto-refresh-models',
+      label: t('Automatic model refresh'),
+      hint: t('Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.'),
+      on: pendingAuto ?? (roster?.prefs?.autoRefreshModels !== false),
+      disabled: Boolean(roster?.readOnly),
+      onChange: setAutoRefresh,
+    }),
+    h(StatusAlert, { error: prefError || refreshError }),
     view.providers.map(provider => h(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) })))
 }
 
@@ -447,6 +501,8 @@ function initialDraft(detail, kind) {
 }
 
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+// Two reads of one provider: the same settings, give or take the revision they share.
+const sameProvider = (a, b) => same({ ...a, revision: undefined }, { ...b, revision: undefined })
 
 // The fields a save sends: what differs from the page as it opened; null puts a field
 // back to what it inherits.
@@ -489,6 +545,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const [saveError, setSaveError] = useState('')
   const [notice, setNotice] = useState('')
   const [confirmImpact, setConfirmImpact] = useState(false)
+  // The provider changed on the server while a draft was open; saving the draft's model
+  // list over it takes a second look.
+  const [stale, setStale] = useState(false)
+  const [confirmStale, setConfirmStale] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [epoch, setEpoch] = useState(0)
   const [connTest, setConnTest] = useState(null)
@@ -496,6 +556,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const live = useRef(true)
   const busy = useRef(false)
   const loads = useRef(0)
+  const edits = useRef(0)
+  const dirtyRef = useRef(false)
+  const seenKey = useRef(roster?.modelsKey ?? '')
   const page = useRef(null)
   const endpointInput = useRef(null)
   const testEpoch = useRef(0)
@@ -516,17 +579,35 @@ function ProviderEditor({ kind, id, actions, roster }) {
     return () => clearTimeout(timer)
   }, [notice])
 
+  const detailRef = useRef(null)
+  detailRef.current = detail
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
     const remembered = lruGet(drafts, memoryKey)
     setDetail(next)
     setBase(start)
+    setStale(false)
+    setConfirmStale(false)
     if (keepDraft && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: '' })
     else { drafts.delete(memoryKey); setDraftState(start) }
   }
-  // Only the newest read lands; an older one that answers late is dropped.
-  const load = (keepDraft = true) => {
+  // A draft stands as typed: the fresh read only moves the revision on, and says so when
+  // the provider changed underneath it.
+  const merge = (next) => {
+    setDetail(next)
+    if (!sameProvider(detailRef.current, next)) setStale(true)
+  }
+  // A draft edited back to its old base is no longer dirty, but base/draft still
+  // describe the pre-refresh provider. Take the latest detail instead of saving over it.
+  useEffect(() => {
+    if (dirtyRef.current || !stale || detail === null) return
+    adopt(detail, false)
+  })
+  // Only the newest read lands; an older one that answers late is dropped. A read that
+  // answers after the user began editing keeps their draft.
+  const load = (keepDraft = true, background = false) => {
     const ticket = ++loads.current
+    const editMark = edits.current
     const current = () => live.current && ticket === loads.current
     return translated(actions.providerDetail(id, kind === 'custom' ? { custom: true } : undefined))
       .then((next) => {
@@ -536,14 +617,28 @@ function ProviderEditor({ kind, id, actions, roster }) {
           return
         }
         setLoadError('')
-        adopt(next, keepDraft)
-      }, (failure) => { if (current()) setLoadError(failure.message) })
+        if (dirtyRef.current && (background || editMark !== edits.current)) merge(next)
+        else adopt(next, keepDraft)
+      }, (failure) => {
+        // A background read that fails leaves the page as it was; the next change retries.
+        if (current() && !(background && detail !== null)) setLoadError(failure.message)
+      })
   }
   useEffect(() => { void load(true) }, [])
+  // The catalog moved under the page (an automatic refresh, or a save elsewhere): read the
+  // provider again. What the user typed meanwhile stays.
+  const catalogKey = roster?.modelsKey ?? ''
+  useEffect(() => {
+    if (seenKey.current === catalogKey) return
+    seenKey.current = catalogKey
+    if (kind === 'provider') void load(true, true)
+  }, [catalogKey])
 
   const setDraft = (patch) => {
+    edits.current += 1
     setSaveError('')
     setConfirmImpact(false)
+    setConfirmStale(false)
     setNotice('')
     if ('key' in patch || 'baseURL' in patch || 'api' in patch) clearTests()
     setDraftState((current) => {
@@ -563,6 +658,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     })
   }
 
+  dirtyRef.current = false
   if (loadError) return h('div', { className: 'bt-pv-page' }, h('p', { className: 'bt-set-hint', 'data-error': '', role: 'alert' }, loadError))
   if (detail === null || draft === null) return h('div', { className: 'bt-pv-page' }, h(Skeleton, { rows: 4 }))
 
@@ -575,6 +671,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const patch = patchOf(detail, base, draft)
   const keyChange = draft.key === null || (typeof draft.key === 'string' && draft.key.trim() !== '')
   const dirty = (creating && !isPlan) || Object.keys(patch).length > 0 || keyChange
+  dirtyRef.current = dirty
   const impact = !creating && (patch.models !== undefined || patch.modelOverrides !== undefined) ? impactOf(detail, draft, roster) : { switching: [], failed: [], local: [] }
   const missing = []
   const typedKeyNow = typeof draft.key === 'string' && draft.key.trim() !== ''
@@ -598,10 +695,20 @@ function ProviderEditor({ kind, id, actions, roster }) {
     // A field showing a value it cannot take (letters in a number) holds the save.
     const bad = page.current?.querySelector?.('[aria-invalid="true"]')
     if (bad) { setSaveError(t('Fix the highlighted fields')); bad.focus?.(); return }
-    if ((impact.switching.length > 0 || impact.failed.length > 0) && !confirmImpact) { setConfirmImpact(true); return }
-    busy.current = true
-    setSaving(true)
+    // A retry clears the stale refusal before the confirmation warnings, so its
+    // message cannot hide the prompt that asks the user to confirm the overwrite.
     setSaveError('')
+    const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0
+    const warnsStale = stale && patch.models !== undefined
+    if ((warnsImpact && !confirmImpact) || (warnsStale && !confirmStale)) {
+      if (warnsImpact) setConfirmImpact(true)
+      if (warnsStale) setConfirmStale(true)
+      return
+    }
+    busy.current = true
+    // A read that answers after this save would show the provider as it was before it.
+    loads.current += 1
+    setSaving(true)
     try {
       const typedKey = typeof draft.key === 'string' && draft.key.trim() !== '' ? draft.key.trim() : undefined
       if (kind === 'custom') {
@@ -641,12 +748,16 @@ function ProviderEditor({ kind, id, actions, roster }) {
       }))
       drafts.delete(memoryKey)
       if (!live.current) return
+      loads.current += 1
       adopt(next, false)
       setConfirmImpact(false)
       setNotice(t('Saved'))
       void actions.refreshModels?.()
     } catch (failure) {
       if (live.current) setSaveError(failure?.message ?? String(failure))
+      // The host refused a stale revision: read the provider again so the next save
+      // carries the current one, instead of failing the same way until the page is reopened.
+      if (live.current && kind === 'provider' && failure?.code === 'bot/stale') void load(true, true)
     } finally {
       busy.current = false
       if (live.current) setSaving(false)
@@ -658,7 +769,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
     setEpoch(value => value + 1)
     setSaveError('')
     setConfirmImpact(false)
+    setConfirmStale(false)
     clearTests()
+    // The page was showing an older provider: read it again rather than restore that.
+    if (stale) void load(false, true)
   }
   const fields = detail.fields ?? []
   const customFields = kind === 'custom'
@@ -901,6 +1015,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         : h('button', { type: 'button', className: 'bt-pv-link bt-pv-danger', disabled: saving, onClick: () => setConfirmRemove(true) }, h(TrashIcon), t('Remove provider'))) : null,
     h(SaveBar, {
       shown: !(creating && isPlan) && (dirty || notice !== '' || saveError !== ''), creating, saving, ready, notice, error: saveError, missing, impact, confirmImpact,
+      changed: stale, confirmChanged: confirmStale,
       onSave: () => { void save() }, onDiscard: creating ? () => { drafts.delete(memoryKey); actions.openSettings('models', 'add') } : discard,
     }))
 }
@@ -989,7 +1104,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
 }
 
 // The page's one save: it rises when something changed and says what saving would do.
-function SaveBar({ shown, creating, saving, ready, notice, error, missing, impact, confirmImpact, onSave, onDiscard }) {
+function SaveBar({ shown, creating, saving, ready, notice, error, missing, impact, confirmImpact, changed = false, confirmChanged = false, onSave, onDiscard }) {
   const [present, setPresent] = useState(shown)
   // It sinks away before it leaves; without motion it leaves at once.
   useEffect(() => {
@@ -1000,11 +1115,14 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
   }, [shown])
   const onlyNotice = notice !== '' && !error && !creating
   if (!present && !shown) return null
-  const warnings = confirmImpact ? [
-    ...impact.switching.map(bot => t('{name} will switch to {model} on its next turn.', { name: bot.name, model: bot.target.name ?? bot.target.ref })),
-    ...impact.failed.map(bot => t('{name} has no model to fall back to; its next turn will fail.', { name: bot.name })),
-  ] : []
-  const message = error || (warnings.length > 0 ? warnings.join(' ') : '') || (missing.length > 0 ? t('Please enter: {fields}', { fields: missing.join(t(', ')) }) : '') || (onlyNotice ? notice : creating ? '' : t('Unsaved changes'))
+  const warnings = [
+    ...(confirmImpact ? [
+      ...impact.switching.map(bot => t('{name} will switch to {model} on its next turn.', { name: bot.name, model: bot.target.name ?? bot.target.ref })),
+      ...impact.failed.map(bot => t('{name} has no model to fall back to; its next turn will fail.', { name: bot.name })),
+    ] : []),
+    ...(confirmChanged ? [t('Saving replaces the models that changed in the meantime with your list.')] : []),
+  ]
+  const message = error || (warnings.length > 0 ? warnings.join(' ') : '') || (missing.length > 0 ? t('Please enter: {fields}', { fields: missing.join(t(', ')) }) : '') || (onlyNotice ? notice : creating ? '' : changed ? t('This provider changed while you were editing.') : t('Unsaved changes'))
   return h('div', { className: 'bt-pv-savebar', 'data-leaving': !shown ? '' : undefined, role: 'region', 'aria-label': t('Save changes') },
     h('span', { className: 'bt-pv-savebar-text', 'data-error': error || warnings.length > 0 ? '' : undefined, 'data-ok': onlyNotice ? '' : undefined, role: error ? 'alert' : 'status' },
       onlyNotice ? h(CheckIcon) : null, message),
@@ -1034,7 +1152,7 @@ export const PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-logo-plus{background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent)}
 .bt-pv-list .bt-set-card{padding:0}
 .bt-pv-row{width:100%;gap:12px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease}
-.bt-pv-row+.bt-pv-row{border-top:1px solid var(--bt-line)}
+.bt-pv-row+.bt-pv-row,.bt-pv-auto~.bt-pv-row{border-top:1px solid var(--bt-line)}
 .bt-pv-row:hover{background:var(--bt-hover)}
 .bt-pv-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-pv-row .bt-set-copy{min-width:0;flex:1}

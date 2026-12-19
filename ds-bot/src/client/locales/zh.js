@@ -3411,6 +3411,10 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Automatic model refresh": "自动刷新模型列表",
+  "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "定期检查服务商的端点，把新模型加入列表并更新有变化的模型；Bot 使用的模型保持你的设置不变。",
+  "This provider changed while you were editing.": "你编辑期间，这个服务商发生了变化。",
+  "Saving replaces the models that changed in the meantime with your list.": "保存后，期间发生变化的模型会被你的列表替换。",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

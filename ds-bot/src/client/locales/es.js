@@ -3928,6 +3928,10 @@ export const ES = {
   "Title": "Título",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Automatic model refresh": "Actualización automática de modelos",
+  "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Comprueba periódicamente los endpoints de tus proveedores, añade los modelos nuevos a sus listas y actualiza los que han cambiado; los modelos que usan tus Bots se mantienen tal como los configuraste.",
+  "This provider changed while you were editing.": "Este proveedor cambió mientras editabas.",
+  "Saving replaces the models that changed in the meantime with your list.": "Al guardar, los modelos que cambiaron mientras tanto se reemplazan por tu lista.",
 }
 
 export const HOST_ERRORS_ES = [

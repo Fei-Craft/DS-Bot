@@ -3928,6 +3928,10 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Automatic model refresh": "Automatische Modellaktualisierung",
+  "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Prüft regelmäßig die Endpunkte deiner Anbieter, nimmt neue Modelle in ihre Listen auf und aktualisiert geänderte; die Modelle, die deine Bots nutzen, bleiben so, wie du sie eingestellt hast.",
+  "This provider changed while you were editing.": "Dieser Anbieter hat sich geändert, während du ihn bearbeitet hast.",
+  "Saving replaces the models that changed in the meantime with your list.": "Beim Speichern werden die zwischenzeitlich geänderten Modelle durch deine Liste ersetzt.",
 }
 
 export const HOST_ERRORS_DE = [

@@ -1,0 +1,531 @@
+// Scheduled automatic refresh of the model lists of refreshable gateway routes.
+// Only model ids and capabilities (context window, output cap, input modalities,
+// reasoning levels) are ever written back; a Bot's configured model, the default
+// models and `modelOverrides` are never touched here. Whatever the gateway answers,
+// a failure keeps the existing list exactly as it is.
+//
+// The merge rules: the first successful refresh only builds a baseline (models beyond
+// the saved list count as not chosen, so a previously removed model does not come
+// back), later rounds append genuinely new ids at the end, and a field follows the
+// gateway only while it still matches the last synced baseline — a value the user
+// (or the original add flow) set differently is a customization and stays.
+
+import { catalogProtocol, isPlanRoute, resolveStoredKey } from './providers.js'
+
+export const REFRESH_INTERVAL_MS = 30 * 60 * 1000
+const FIRST_DELAY_MS = 60 * 1000
+const MAX_SYNC_MODELS = 500
+
+// The capability fields the merge may follow; everything else on a stored model
+// (compat switches, advanced parameters, unknown fields) is preserved as is.
+export const SYNCED_FIELDS = ['name', 'contextWindow', 'maxTokens', 'input', 'reasoningEfforts']
+
+const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+// The persisted per-route sync record. `identity` binds the record to one exact
+// route shape so an endpoint/protocol change or a rebuild cannot inherit it.
+// `baseline` maps model id -> the field values as last seen from the gateway (only
+// fields the gateway actually returned). `excluded` holds ids the user removed by
+// hand: an automatic round never adds them back.
+const emptyRecord = () => ({ identity: '', baseline: {}, excluded: [], added: [] })
+
+// The protocol a route really speaks: the explicit one when the user layer names it,
+// the catalog provider's own protocol for a built-in route (whose user layer normally
+// carries no `api` at all), and the pi-ai default for a hand-declared route. Both the
+// route identity and the discovery request must use this same answer, or the baseline
+// binds to a protocol the endpoint never sees.
+export function effectiveApi(entry, profile) {
+  if (typeof profile?.api === 'string' && profile.api !== '') return profile.api
+  if (entry?.declared === false) return catalogProtocol(entry.provider) ?? 'openai-completions'
+  return 'openai-completions'
+}
+
+// What binds a sync record to one route: the answers discovery makes depend on all
+// of these, so a change of any of them invalidates the baseline.
+// The user layer is only the overlay. Fields the user did not set (baseURL, api)
+// stay on the effective profile; user keys win where both name them.
+export function effectiveRouteLayer(profile, user) {
+  if (profile == null && user == null) return undefined
+  return { ...(profile ?? {}), ...(user ?? {}) }
+}
+
+export function routeIdentity(entry, profile) {
+  return JSON.stringify({
+    provider: entry.provider,
+    baseURL: typeof profile?.baseURL === 'string' ? profile.baseURL : '',
+    api: effectiveApi(entry, profile),
+    declared: entry.declared === true,
+  })
+}
+
+// A route joins automatic refresh when DSH's pi-ai discovery can list its endpoint
+// live and its user layer is writable: a custom gateway, a saved preset, or a built-in
+// provider pointed at a custom endpoint. Plan routes, DeepSeek's own routes and
+// read-only or base-only routes never join.
+export function refreshableRoute(entry, profile, userLayer) {
+  if (entry?.settingsNs !== 'llm-pi-ai') return false
+  // A subscription plan route points at its own local relay and lists what the plan
+  // signed in for: its sign-in flow owns that list, and the relay forwards the upstream
+  // listing unfiltered, so a generic endpoint round must never join it.
+  if (isPlanRoute(entry)) return false
+  if (profile === undefined || userLayer === undefined) return false
+  if (typeof profile.baseURL !== 'string' || profile.baseURL === '') return false
+  return LISTABLE.has(effectiveApi(entry, profile))
+}
+const LISTABLE = new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'])
+
+// A route whose models list is not materialized in the user layer (a catalog route
+// serving its bundled list) or one carrying `modelOverrides` is left alone: writing
+// an explicit list would replace the catalog wholesale and is refused beside
+// overrides, so these routes are never auto-materialized.
+export function materializedList(userLayer) {
+  return Array.isArray(userLayer?.models) && !(userLayer?.modelOverrides && typeof userLayer.modelOverrides === 'object' && Object.keys(userLayer.modelOverrides).length > 0)
+}
+
+// The fields discovery returned for one model, as the sync baseline records them.
+// Only values the gateway itself gave count; enrichment from presets or catalog
+// lookups (mapDiscovered) is indistinguishable here, so the caller passes the raw
+// discovered rows where it can. pi-ai's discovery currently transmits only id, name,
+// contextWindow and maxTokens; the merge supports input modalities and reasoning
+// levels for when upstream passes them through.
+function discoveredBaseline(model) {
+  const out = {}
+  if (typeof model.name === 'string' && model.name.trim() !== '') out.name = model.name.trim()
+  if (Number.isInteger(model.contextWindow) && model.contextWindow > 0) out.contextWindow = model.contextWindow
+  if (Number.isInteger(model.maxTokens) && model.maxTokens > 0) out.maxTokens = model.maxTokens
+  const input = Array.isArray(model.inputModalities) ? model.inputModalities.filter(kind => typeof kind === 'string') : undefined
+  if (input !== undefined && input.length > 0) out.input = input
+  if (model.reasoningEfforts !== undefined) out.reasoningEfforts = model.reasoningEfforts
+  return out
+}
+
+// Merge one round of discovered rows into the route's stored list.
+// Returns `{ models, baseline, added }` or undefined when nothing changed.
+// - `stored`: the route's current user-layer models (pi-ai field names: `input`).
+// - `discovered`: raw rows from ctx.llm.discoverModels (pi-ai field names: `inputModalities`).
+// - `record`: the route's persisted sync record; mutated in place by the caller afterwards.
+// - `firstSync`: no baseline exists yet — build it without adding or changing anything.
+export function mergeDiscovered(stored, discovered, record, { firstSync = false } = {}) {
+  const rows = []
+  const seen = new Set()
+  for (const model of discovered) {
+    const id = typeof model?.id === 'string' ? model.id.trim() : ''
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    rows.push({ id, fields: discoveredBaseline(model) })
+  }
+  const baseline = { ...record?.baseline }
+  const excluded = new Set(record?.excluded ?? [])
+  const addedIds = new Set(record?.added ?? [])
+
+  if (firstSync) {
+    // No reliable record of what the user once chose: the baseline takes every id the
+    // gateway serves now, and the stored list stays exactly as it is.
+    const firstBaseline = {}
+    for (const row of rows) firstBaseline[row.id] = row.fields
+    return { models: undefined, baseline: firstBaseline, added: [] }
+  }
+
+  const next = stored.map((model) => {
+    const copy = { ...model }
+    const id = copy.id
+    const row = rows.find(item => item.id === id)
+    if (row === undefined) return copy // the gateway no longer serves it: kept, never inferred
+    const base = baseline[id] ?? {}
+    for (const field of SYNCED_FIELDS) {
+      const remote = field === 'input' ? row.fields.input : row.fields[field]
+      const hasRemote = field === 'input'
+        ? Object.hasOwn(row.fields, 'input')
+        : Object.hasOwn(row.fields, field)
+      // pi-ai's discovery omits what the gateway did not say; an omitted field keeps
+      // the local value, never a guessed default. An explicit `reasoningEfforts: false`
+      // is a real capability change and does sync.
+      if (!hasRemote) continue
+      const local = copy[field]
+      const baseHad = Object.hasOwn(base, field)
+      const baseValue = base[field]
+      // A local value that already differs from the last synced baseline is a user
+      // customization (or the add flow's explicit choice): the gateway never overwrites it.
+      const customized = baseHad ? !sameValue(local, baseValue) : local !== undefined
+      if (customized) continue
+      // `reasoningEfforts: false` is a schema-valid explicit non-reasoning capability,
+      // synced as the value itself; any other false/null only ever means the field is gone.
+      if (remote === false && field === 'reasoningEfforts') {
+        if (local !== false) copy.reasoningEfforts = false
+      } else if (remote === false || remote === null) {
+        delete copy[field]
+      } else if (sameValue(local, remote)) {
+        // already in sync
+      } else {
+        copy[field] = field === 'reasoningEfforts' && remote && typeof remote === 'object' ? { ...remote } : Array.isArray(remote) ? [...remote] : remote
+      }
+    }
+    return copy
+  })
+
+  // Genuinely new ids append at the end, unless the user excluded them or they were
+  // already covered before. Capacity stays at MAX_SYNC_MODELS, user models first.
+  const storedIds = new Set(stored.map(model => model.id))
+  const appended = []
+  for (const row of rows) {
+    if (storedIds.has(row.id) || excluded.has(row.id) || baseline[row.id] !== undefined) continue
+    if (stored.length + appended.length >= MAX_SYNC_MODELS) continue
+    const model = { id: row.id }
+    if (row.fields.name !== undefined) model.name = row.fields.name
+    if (row.fields.contextWindow !== undefined) model.contextWindow = row.fields.contextWindow
+    if (row.fields.maxTokens !== undefined) model.maxTokens = row.fields.maxTokens
+    if (row.fields.input !== undefined) model.input = [...row.fields.input]
+    if (row.fields.reasoningEfforts !== undefined) {
+      model.reasoningEfforts = row.fields.reasoningEfforts === false ? false : { ...row.fields.reasoningEfforts }
+    }
+    appended.push(model)
+    addedIds.add(row.id)
+  }
+
+  // The baseline advances to what the gateway served this round, per id and per field:
+  // a field the answer omitted this time keeps its previous baseline entry rather than
+  // being forgotten, so the customization check still compares against the last value
+  // the gateway actually stated. Ids the gateway stopped serving keep their last
+  // baseline entry, so a temporary outage of one model does not readmit a removed one
+  // later — removal only dies with exclusion. An id the capacity cap kept out of the
+  // list earns no baseline entry either: it must still count as genuinely new next round.
+  const appendedIds = new Set(appended.map(model => model.id))
+  for (const row of rows) {
+    const isNew = !storedIds.has(row.id) && baseline[row.id] === undefined
+    if (isNew && !appendedIds.has(row.id)) continue
+    const base = { ...baseline[row.id] }
+    for (const field of Object.keys(row.fields)) base[field] = row.fields[field]
+    baseline[row.id] = base
+  }
+
+  const merged = [...next, ...appended]
+  const changed = appended.length > 0 || merged.some((model, index) => !sameValue(model, stored[index]))
+  return {
+    models: changed ? merged : undefined,
+    baseline,
+    added: [...addedIds],
+  }
+}
+
+// Manual edits the user makes on the provider pages keep the sync record honest:
+// - a hand-saved model list turns removals into exclusions and re-adds lift them;
+// - an endpoint or protocol change, or the route being rebuilt, invalidates the baseline.
+export function recordManualModels(record, keptIds, previousIds = []) {
+  const kept = new Set(keptIds)
+  const baseline = record?.baseline ?? {}
+  const excluded = new Set(record?.excluded ?? [])
+  const added = new Set(record?.added ?? [])
+  // Ids the route held before this save count as known even when no round has built a
+  // baseline yet: a model dropped by hand before the first refresh must stay dropped.
+  for (const id of new Set([...Object.keys(baseline), ...previousIds])) {
+    if (!kept.has(id)) {
+      excluded.add(id)
+      added.delete(id)
+    } else {
+      excluded.delete(id)
+    }
+  }
+  // An id the user keeps by hand is never excluded, whether or not the baseline
+  // remembers it: a re-added model the gateway once served and the record forgot
+  // must sync again.
+  for (const id of kept) excluded.delete(id)
+  return { ...(record ?? emptyRecord()), excluded: [...excluded], added: [...added].filter(id => kept.has(id)) }
+}
+
+export function install(rt) {
+  const { ctx, state } = rt
+
+  // The store's adopt() rebuilds the state object from its captured EMPTY shape plus
+  // the file on disk: a key this module added at install time is wiped with every
+  // adopt until a save has persisted it there once. Every entry point therefore
+  // re-establishes the field instead of trusting the install-time initialization.
+  state.providerSync ??= {}
+  const syncTable = () => (state.providerSync ??= {})
+  let timer
+  let running = false
+  let stopped = false
+  const inFlight = new Set()
+
+  const prefs = () => state.prefs ?? {}
+  const enabled = () => prefs().autoRefreshModels !== false
+  const writable = () => rt.readOnly?.() === undefined && rt.hasLoaded?.() === true
+  /** @type {Set<AbortController>} */
+  const activeControllers = new Set()
+
+  // `config.modelRefresh` tests can inject seams: a clock, an interval, or a discoverer.
+  const config = () => rt.config?.modelRefresh ?? {}
+  const intervalMs = () => config().intervalMs ?? REFRESH_INTERVAL_MS
+  const firstDelayMs = () => config().firstDelayMs ?? FIRST_DELAY_MS
+
+  function schedule(delay) {
+    if (stopped) return
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      void round()
+    }, delay)
+    timer.unref?.()
+  }
+
+  async function round() {
+    if (stopped || running) return
+    if (!enabled() || !writable()) {
+      schedule(intervalMs())
+      return
+    }
+    running = true
+    try {
+      await refreshAll()
+    } catch (error) {
+      rt.warn?.('ds-bot: automatic model refresh failed: %s', error?.message ?? error)
+    } finally {
+      running = false
+      schedule(intervalMs())
+    }
+  }
+
+  const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
+  const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
+
+  // One round over every refreshable route, serially: shared discovery namespaces
+  // must not overlap, and one slow gateway never delays the others beyond its timeout.
+  async function refreshAll() {
+    const settings = ctx.get?.('settings')
+    if (settings === undefined || settings.writable === false) return
+    if (typeof ctx.llm?.listConfigurableProviders !== 'function') return
+    const targets = []
+    const map = sections(settings)
+    for (const entry of ctx.llm.listConfigurableProviders()) {
+      if (entry.settingsNs !== 'llm-pi-ai') continue
+      const profile = profileOf(entry, map)
+      const user = profileOf(entry, map, 'user')
+      if (!refreshableRoute(entry, profile, user)) continue
+      // A route with an inherited or override-driven catalog is never materialized
+      // by the background refresh; only a list already explicit in the user layer moves.
+      if (!materializedList(user)) continue
+      targets.push(entry)
+    }
+    for (const entry of targets) {
+      if (stopped || !writable() || !enabled()) return
+      await refreshOne(entry).catch((error) => {
+        // A failure of any kind — offline, auth refused, malformed answer — keeps the
+        // stored list exactly as it is. Only the provider id and the error class are
+        // logged; never the endpoint, key material or the response.
+        rt.warn?.('ds-bot: automatic model refresh of %s skipped: %s', entry.provider, error?.code ?? error?.name ?? 'error')
+      })
+    }
+  }
+
+  async function refreshOne(entry) {
+    const provider = entry.provider
+    if (inFlight.has(provider)) return
+    inFlight.add(provider)
+    try {
+      const settings = ctx.get?.('settings')
+      const lease = rt.teamWriteLease?.()
+      if (settings === undefined) return
+
+      const before = sections(settings)
+      const beforeProfile = profileOf(entry, before)
+      const beforeUser = profileOf(entry, before, 'user')
+      if (!refreshableRoute(entry, beforeProfile, beforeUser) || !materializedList(beforeUser)) return
+      const beforeEffective = effectiveRouteLayer(beforeProfile, beforeUser)
+      const identity = routeIdentity(entry, beforeEffective)
+      const revision = before.get('llm-pi-ai')?.revision
+
+      const controller = new AbortController()
+      const timeoutMs = rt.config?.providerTestTimeoutMs ?? 20_000
+      const timeout = setTimeout(() => controller.abort(), timeoutMs)
+      timeout.unref?.()
+      activeControllers.add(controller)
+      let discovered
+      try {
+        // The same request shape as the page's own refresh (providers.js discoverModels):
+        // a custom route goes with provider + endpoint + protocol so pi-ai resolves its
+        // stored key; a catalog route (declared === false) pointed at a custom endpoint
+        // must omit `provider` — naming it returns the bundled catalog instead of asking
+        // the live endpoint — and its stored key resolves through the same references
+        // the page's manual refresh uses (derived ref and native auth hints alike).
+        const baseURL = typeof beforeEffective?.baseURL === 'string' ? beforeEffective.baseURL : ''
+        const api = effectiveApi(entry, beforeEffective)
+        let request
+        if (entry.declared === true) {
+          request = { provider, ...(baseURL ? { baseURL } : {}), api }
+        } else {
+          const apiKey = await resolveStoredKey(entry, beforeProfile ?? undefined, ctx.get?.('credentials'))
+          request = {
+            baseURL,
+            api,
+            ...(apiKey !== undefined ? { apiKey } : {}),
+          }
+        }
+        const discover = config().discover ?? ((req, signal) => ctx.llm.discoverModels('llm-pi-ai', req, signal))
+        discovered = await discover(request, controller.signal)
+      } finally {
+        clearTimeout(timeout)
+        activeControllers.delete(controller)
+      }
+      if (stopped || !enabled()) return
+      if (!Array.isArray(discovered) || discovered.length === 0) return
+
+      // The network answered; everything the write depends on is re-read now. A manual
+      // save, removal, key change or endpoint edit that landed meanwhile wins: this
+      // round is dropped rather than written over it.
+      const settingsNow = ctx.get?.('settings')
+      if (settingsNow === undefined || settingsNow.writable === false) return
+      const map = sections(settingsNow)
+      const section = map.get('llm-pi-ai')
+      if (section === undefined) return
+      const profile = profileOf(entry, map)
+      const user = profileOf(entry, map, 'user')
+      if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
+      if (routeIdentity(entry, effectiveRouteLayer(profile, user)) !== identity) return
+      const userModelsOf = layer => (Array.isArray(layer?.models) ? layer.models : []).filter(model => model && typeof model.id === 'string')
+      const beforeModels = userModelsOf(beforeUser)
+      const userChanged = section.revision !== revision && !sameValue(userModelsOf(user), beforeModels)
+      if (userChanged) return
+      rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
+
+      const stored = userModelsOf(user)
+      if (stored.length === 0) return
+      const record = syncTable()[provider]
+      const sameRoute = record?.identity === identity
+      const firstSync = !sameRoute || record?.baseline === undefined
+      const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync })
+      const nextRecord = {
+        identity,
+        baseline: merged.baseline,
+        // The exclusion list binds to the endpoint it was curated against: a rebuilt or
+        // retargeted route starts without it, so the old gateway's removals never press
+        // down on a same-named model of the new one. A record no round has bound to a
+        // route shape yet (a hand save before the first refresh) keeps its removals.
+        excluded: sameRoute || !record?.identity ? [...(record?.excluded ?? [])] : [],
+        added: merged.added,
+      }
+
+      if (merged.models === undefined) {
+        // Nothing to write: the baseline still advances so later rounds compare
+        // against what the gateway serves now.
+        await persistSyncRecord(provider, nextRecord, lease)
+        return
+      }
+
+      let wrote = false
+      for (let attempt = 0; attempt < 2 && !wrote; attempt += 1) {
+        // Every attempt reads the revision anew at write time: holding the first
+        // read's revision over a sibling's write would clash forever.
+        const latestSection = sections(settingsNow).get('llm-pi-ai')
+        if (latestSection === undefined) return
+        rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
+        try {
+          await settingsNow.mutate('llm-pi-ai', [{ op: 'set', path: [...entry.settingsPath, 'models'], value: merged.models }], latestSection.revision)
+          wrote = true
+        } catch (error) {
+          if (error?.code !== 'SETTINGS_CONFLICT' && error?.code !== 'settings/conflict') throw error
+          if (attempt > 0) return
+          // A conflict means a write landed in between. When it touched this very
+          // route — a manual save, an endpoint edit — it wins and this round is over.
+          // Only a sibling's move earns the merge one re-read and retry, never a
+          // blind write of the stale result.
+          const reread = sections(settingsNow)
+          const rereadUser = profileOf(entry, reread, 'user')
+          const rereadProfile = profileOf(entry, reread)
+          if (routeIdentity(entry, effectiveRouteLayer(rereadProfile, rereadUser)) !== identity) return
+          if (!sameValue(userModelsOf(rereadUser), stored)) return
+        }
+      }
+      if (!wrote) return
+      await persistSyncRecord(provider, nextRecord, lease)
+      rt.dropCatalog?.()
+      rt.contextRuntime?.clearWindowCache?.()
+      rt.contextRuntime?.clearLearnedCeiling?.(provider)
+      // A capabilities-only rewrite leaves the served refs as they were; the version
+      // mark carries the change into the models key the windows compare.
+      rt.modelSyncVersion = (rt.modelSyncVersion ?? 0) + 1
+      rt.notifyLive?.()
+    } finally {
+      inFlight.delete(provider)
+    }
+  }
+
+  // The sync record rides the team state file: it is private to DS Bot, carries no
+  // secrets or raw responses, and its write joins the same lock and revision discipline
+  // as every other team mutation.
+  async function persistSyncRecord(provider, record, lease) {
+    const table = syncTable()
+    const before = table[provider]
+    if (sameValue(before, record)) return
+    table[provider] = record
+    try {
+      await rt.save?.({ lease })
+    } catch (error) {
+      // A baseline that could not be saved is rebuilt conservatively next round; the
+      // model list write itself must never be retried or rolled back because of it.
+      rt.warn?.('ds-bot: the model sync record of %s could not be saved: %s', provider, error?.code ?? error?.message ?? error)
+    }
+  }
+
+  // Manual provider edits keep the record honest. `saveProviderModels` calls this with
+  // the ids the user kept; `saveProvider` with an endpoint/protocol change and
+  // `removeProvider` invalidate the whole record. The manual edit itself queues a
+  // settings save, but that write does not carry the team state file — without a save
+  // of its own the exclusion would vanish on a restart and the next round would readmit
+  // a model the user removed. So a real change on a writable host is persisted here.
+  const persistManual = () => {
+    if (!writable()) return
+    const lease = rt.teamWriteLease?.()
+    void rt.save?.({ lease })?.catch?.((error) => {
+      rt.warn?.('ds-bot: the model sync record could not be saved: %s', error?.code ?? error?.message ?? error)
+    })
+  }
+  rt.modelSyncRecordManual = (provider, keptIds, previousIds = []) => {
+    const table = syncTable()
+    const current = table[provider]
+    const next = recordManualModels(current, keptIds, previousIds)
+    // A route no round has touched yet gets a record only when this save dropped
+    // something: an empty one would say nothing and cost a team file write.
+    if (current === undefined && next.excluded.length === 0) return
+    if (sameValue(next, current)) return
+    table[provider] = next
+    persistManual()
+  }
+  rt.modelSyncInvalidate = (provider) => {
+    if (state.providerSync?.[provider] === undefined) return
+    delete state.providerSync[provider]
+    persistManual()
+  }
+
+  // A running round is cancelled with the host; a late answer is dropped by the
+  // guards above rather than committed. The same fence covers the switch being
+  // turned off mid-flight and the team lock going away.
+  ctx.effect(() => () => {
+    stopped = true
+    clearTimeout(timer)
+    for (const controller of activeControllers) controller.abort()
+    activeControllers.clear()
+  }, 'ds-bot: automatic model refresh')
+
+  // The first round starts shortly after the host is up, whether or not a settings
+  // window is open; later rounds chain off the end of the previous one. A host still
+  // loading is retried until the team file is readable.
+  const boot = () => {
+    if (stopped) return
+    if (rt.hasLoaded === undefined || rt.hasLoaded() === true) {
+      schedule(firstDelayMs())
+      return
+    }
+    // The retry rides the same timer slot so the effect cleanup clears it too.
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      boot()
+    }, 5_000)
+    timer.unref?.()
+  }
+  boot()
+
+  Object.assign(rt, {
+    modelRefreshRound: round,
+    modelRefreshEnabled: enabled,
+  })
+}
