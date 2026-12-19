@@ -14,6 +14,7 @@ import { ModelMenu, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
 import { agentAvatar, modelsFor, routeOf } from './agent-routes.js'
 import { hostText, t } from './i18n.js'
+import { emptyModelsHint } from './brand.js'
 import { nameProblem } from '../shared/mentions.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
@@ -162,7 +163,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
-          : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
+          : emptyModelsHint()) : null) : null,
       !local ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Agent preset')),
         h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),

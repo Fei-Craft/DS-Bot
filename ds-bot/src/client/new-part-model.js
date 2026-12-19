@@ -4,19 +4,12 @@
 // host invocation, and localized outcome formatting.
 import { currentPart } from './text.js'
 import { language, t } from './i18n.js'
+import { freshConversationLabel, freshConversationOutcomes, freshConversationRefusals } from './copy.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { NEW_PART_ALIASES, parseNewPartLine } from './new-part-syntax.js'
 
 export { NEW_PART_ALIASES, parseNewPartLine }
 export const NEW_PART_SOURCE = 'ds-bot-new-part'
-
-const LOADING_REFUSAL = 'DS Bot is still loading this chat.'
-const ATTACHMENT_REFUSAL = '/new-part does not take attachments.'
-const OLDER_PART_REFUSAL = 'Open the current part to start a new part.'
-const DM_ARGS_REFUSAL = 'Use /new-part with no arguments in a direct chat.'
-const GROUP_ARGS_REFUSAL = 'Use /new-part for all idle Bots, or /new-part @Bot to pick specific members.'
-const CHAT_GONE_REFUSAL = 'This chat is no longer available.'
-const UNAVAILABLE_REFUSAL = 'Could not start a new part right now'
 
 const CJK_LIST_LOCALES = new Set(['zh', 'zh-TW', 'ja'])
 
@@ -103,107 +96,92 @@ export function formatGroupNewPartOutcome(result) {
   if (switched.length > 0 && skipped.length === 0) {
     return {
       tone: 'success',
-      text: t('Started a clean part for {names}', { names: joinNames(switched) }),
+      text: freshConversationOutcomes.started(joinNames(switched)),
     }
   }
   if (switched.length > 0 && skipped.length > 0) {
     if (busySkipped.length > 0 && failedSkipped.length > 0) {
       return {
         tone: 'warn',
-        text: t('Started a clean part for {switched}; skipped busy: {busy}; could not switch: {failed}', {
-          switched: joinNames(switched),
-          busy: joinNames(busySkipped),
-          failed: joinNames(failedSkipped),
-        }),
+        text: freshConversationOutcomes.startedSkippedBusyAndFailed(
+          joinNames(switched),
+          joinNames(busySkipped),
+          joinNames(failedSkipped),
+        ),
       }
     }
     if (busySkipped.length === 0) {
       return {
         tone: 'warn',
-        text: t('Started a clean part for {switched}; could not switch: {failed}', {
-          switched: joinNames(switched),
-          failed: joinNames(failedSkipped),
-        }),
+        text: freshConversationOutcomes.startedFailed(joinNames(switched), joinNames(failedSkipped)),
       }
     }
     return {
       tone: 'warn',
-      text: t('Started a clean part for {switched}; skipped busy: {busy}', {
-        switched: joinNames(switched),
-        busy: joinNames(busySkipped),
-      }),
+      text: freshConversationOutcomes.startedSkippedBusy(joinNames(switched), joinNames(busySkipped)),
     }
   }
   if (alreadyClean.length > 0 && skipped.length > 0) {
     if (busySkipped.length > 0 && failedSkipped.length > 0) {
       return {
         tone: 'warn',
-        text: t('{clean} already in a clean part; skipped busy: {busy}; could not switch: {failed}', {
-          clean: joinNames(alreadyClean),
-          busy: joinNames(busySkipped),
-          failed: joinNames(failedSkipped),
-        }),
+        text: freshConversationOutcomes.alreadyFreshSkippedBusyAndFailed(
+          joinNames(alreadyClean),
+          joinNames(busySkipped),
+          joinNames(failedSkipped),
+        ),
       }
     }
     if (busySkipped.length === 0) {
       return {
         tone: 'warn',
-        text: t('{clean} already in a clean part; could not switch: {failed}', {
-          clean: joinNames(alreadyClean),
-          failed: joinNames(failedSkipped),
-        }),
+        text: freshConversationOutcomes.alreadyFreshFailed(joinNames(alreadyClean), joinNames(failedSkipped)),
       }
     }
     return {
       tone: 'warn',
-      text: t('{clean} already in a clean part; skipped busy: {busy}', {
-        clean: joinNames(alreadyClean),
-        busy: joinNames(busySkipped),
-      }),
+      text: freshConversationOutcomes.alreadyFreshSkippedBusy(joinNames(alreadyClean), joinNames(busySkipped)),
     }
   }
   if (alreadyClean.length > 0) {
     if (alreadyClean.length === 1) {
       return {
         tone: 'info',
-        text: t('{name} is already in a clean part', { name: alreadyClean[0].name }),
+        text: freshConversationOutcomes.alreadyFreshSingle(alreadyClean[0].name),
       }
     }
     return {
       tone: 'info',
-      text: t('{names} are already in a clean part', { names: joinNames(alreadyClean) }),
+      text: freshConversationOutcomes.alreadyFreshMany(joinNames(alreadyClean)),
     }
   }
   if (busySkipped.length > 0 && failedSkipped.length > 0) {
     return {
       tone: 'error',
-      text: t('Wait for busy Bots: {busy}; could not switch: {failed}', {
-        busy: joinNames(busySkipped),
-        failed: joinNames(failedSkipped),
-      }),
+      text: freshConversationOutcomes.waitBusyAndFailed(joinNames(busySkipped), joinNames(failedSkipped)),
     }
   }
   if (failedSkipped.length > 0) {
     return {
       tone: 'error',
-      text: t('Could not start a new part for {names}', { names: joinNames(failedSkipped) }),
+      text: freshConversationOutcomes.failed(joinNames(failedSkipped)),
     }
   }
   if (busySkipped.length > 0) {
     if (busySkipped.length === 1) {
       return {
         tone: 'error',
-        text: t('Wait for {name} to finish before starting a new part', { name: busySkipped[0].name }),
+        text: freshConversationOutcomes.waitBusySingle(busySkipped[0].name),
       }
     }
     return {
       tone: 'error',
-      text: t('Wait for busy Bots to finish before starting a new part: {names}', { names: joinNames(busySkipped) }),
+      text: freshConversationOutcomes.waitBusyMany(joinNames(busySkipped)),
     }
   }
   return {
     tone: 'error',
-    text: t(UNAVAILABLE_REFUSAL),
+    text: freshConversationRefusals.unavailable(),
   }
 }
 
@@ -238,7 +216,7 @@ function whenRosterReady(roster, signal) {
   const current = readRoster(roster)
   if (current?.ready) return Promise.resolve(current)
   const live = liveRoster(roster)
-  if (!live) return Promise.reject(new Error(t(LOADING_REFUSAL)))
+  if (!live) return Promise.reject(new Error(freshConversationRefusals.loading()))
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(abortError(signal))
@@ -273,24 +251,24 @@ function whenRosterReady(roster, signal) {
 export function resolveNewPartCommand(roster, sessionId, parsed, envelope = {}) {
   const surface = newPartSurface(roster, sessionId)
   if (surface === 'other') return undefined
-  if (surface !== 'bot' && surface !== 'group') throw new Error(t(LOADING_REFUSAL))
+  if (surface !== 'bot' && surface !== 'group') throw new Error(freshConversationRefusals.loading())
   if ((envelope.attachments ?? 0) > 0 || (envelope.quotes ?? 0) > 0) {
-    throw new Error(t(ATTACHMENT_REFUSAL))
+    throw new Error(freshConversationRefusals.attachments())
   }
   if (surface === 'bot') {
     const bot = roster.byId?.[sessionId]
-    if (!bot || currentPart(bot) !== sessionId) throw new Error(t(OLDER_PART_REFUSAL))
-    if (!parsed.bare) throw new Error(t(DM_ARGS_REFUSAL))
+    if (!bot || currentPart(bot) !== sessionId) throw new Error(freshConversationRefusals.olderConversation())
+    if (!parsed.bare) throw new Error(freshConversationRefusals.dmArgs())
     return { kind: 'bot', bot, sessionId }
   }
   const room = roster.roomsById?.[sessionId]
-  if (!room || currentPart(room) !== sessionId) throw new Error(t(OLDER_PART_REFUSAL))
+  if (!room || currentPart(room) !== sessionId) throw new Error(freshConversationRefusals.olderConversation())
   const parsedArgs = parseGroupNewPartArgs(parsed.args, room, roster)
   if (!parsedArgs.ok) {
     if (parsedArgs.error === 'unknown-member') {
       throw new Error(t('Unknown group member: {names}', { names: joinNames(parsedArgs.unknown) }))
     }
-    throw new Error(t(GROUP_ARGS_REFUSAL))
+    throw new Error(freshConversationRefusals.groupArgs())
   }
   return { kind: 'group', room, sessionId, botIds: parsedArgs.botIds }
 }
@@ -299,7 +277,7 @@ export function newPartQueryMatches(query) {
   const needle = String(query ?? '').trim().toLowerCase()
   if (needle === '') return true
   if ('new-part'.includes(needle)) return true
-  if (t('Start a new part').toLowerCase().includes(needle)) return true
+  if (freshConversationLabel().toLowerCase().includes(needle)) return true
   return NEW_PART_ALIASES.some(alias => alias.toLowerCase().includes(needle))
 }
 
@@ -342,7 +320,7 @@ export async function submitNewPart({ roster, sessionId, line, args, attachments
   const parsed = line !== undefined
     ? parseNewPartLine(line)
     : { token: '/new-part', args: String(args ?? ''), bare: String(args ?? '').trim() === '', isAlias: false }
-  if (!parsed) throw new Error(t(UNAVAILABLE_REFUSAL))
+  if (!parsed) throw new Error(freshConversationRefusals.unavailable())
   const snap = readRoster(roster)
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, {
     attachments: Array.isArray(attachments) ? attachments.length : Number(attachments) || 0,
@@ -350,13 +328,13 @@ export async function submitNewPart({ roster, sessionId, line, args, attachments
   })
   // Never resolve `undefined` from a claimed command: DSH's input facade ignores `undefined`
   // outcomes and leaves the composer stuck in `submitting` phase.
-  if (resolved === undefined) throw new Error(t(CHAT_GONE_REFUSAL))
+  if (resolved === undefined) throw new Error(freshConversationRefusals.chatGone())
   if (resolved.kind === 'bot') {
-    if (typeof actions?.newPart !== 'function') throw new Error(t(UNAVAILABLE_REFUSAL))
+    if (typeof actions?.newPart !== 'function') throw new Error(freshConversationRefusals.unavailable())
     await actions.newPart(resolved.bot.id, sessionId, { manual: true, clean: true })
     return { kind: 'success' }
   }
-  if (typeof actions?.groupNewPart !== 'function') throw new Error(t(UNAVAILABLE_REFUSAL))
+  if (typeof actions?.groupNewPart !== 'function') throw new Error(freshConversationRefusals.unavailable())
   await runGroupNewPart({ room: resolved.room, actions, botIds: resolved.botIds })
   return { kind: 'success' }
 }

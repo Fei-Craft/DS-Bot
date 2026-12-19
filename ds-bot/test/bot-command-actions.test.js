@@ -106,21 +106,21 @@ test('the new-part action works on Bot DM current part and group chat current pa
   assert.equal(nextPart.available({ sessionId: 'r1' }), true, 'group chat current part must offer /new-part')
   assert.equal(nextPart.available({ sessionId: 'r1-part' }), false, 'older group part must not offer /new-part')
   assert.equal(nextPart.available({ sessionId: 'plain-dsh-agent' }), false)
-  assert.equal(nextPart.label(), 'Start a new part')
-  assert.equal(nextPart.description(), 'Start a clean conversation part; earlier messages stay searchable')
+  assert.equal(nextPart.label(), 'Start fresh conversation')
+  assert.equal(nextPart.description(), 'Begin with a clean context; earlier messages stay searchable')
 
   const result = await nextPart.ui.run({ sessionId: 'a-current' })
   assert.deepEqual(result, { sessionId: 'a-next' })
 
   const groupResult = await nextPart.ui.run({ sessionId: 'r1' })
   assert.equal(groupResult.outcome.tone, 'warn')
-  assert.match(groupResult.outcome.text, /Started a clean part for A; skipped busy: Code Reviewer/)
+  assert.match(groupResult.outcome.text, /Started a fresh conversation for A; skipped busy: Code Reviewer/)
   assert.deepEqual(plain(localCalls), [
     ['newPart', 'a', 'a-current', { manual: true, clean: true }],
     ['groupNewPart', 'r1', null],
   ])
   assert.deepEqual(plain(localNotices), [
-    ['Started a clean part for A; skipped busy: Code Reviewer', { tone: 'warn' }],
+    ['Started a fresh conversation for A; skipped busy: Code Reviewer', { tone: 'warn' }],
   ])
 
   // Absent actions hide /new-part cleanly on the corresponding surface.
@@ -214,7 +214,7 @@ test('newPartSource handles /new-part @Bot targeting, aliases, and validation in
   assert.ok(claimSingle?.claim)
   await claimSingle.claim.submit('@Code Reviewer', null, [])
   assert.deepEqual(plain(localCalls.at(-1)), ['groupNewPart', 'r1', { botIds: ['b'] }])
-  assert.deepEqual(plain(localNotices.at(-1)), ['Started a clean part for Code Reviewer', { tone: 'success' }])
+  assert.deepEqual(plain(localNotices.at(-1)), ['Started a fresh conversation for Code Reviewer', { tone: 'success' }])
 
   // Chinese alias with multiple targets `/换段 @A @Code Reviewer`.
   const claimMulti = await source.matchEnter({ sessionId: 'r1' }, '/换段 @A @Code Reviewer', undefined, { attachments: 0 })
@@ -236,7 +236,7 @@ test('newPartSource handles /new-part @Bot targeting, aliases, and validation in
   // All-failed outcome throws `bot/unavailable` (not `bot/busy`).
   nextResponse = { roomId: 'r1', explicit: true, switched: [], alreadyClean: [], skipped: [{ botId: 'a', name: 'A', reason: 'failed' }] }
   const claimFailed = await source.matchEnter({ sessionId: 'r1' }, '/new-part @A', undefined, { attachments: 0 })
-  await assert.rejects(claimFailed.claim.submit('@A', null, []), err => err?.code === 'bot/unavailable' && /Could not start a new part for A/.test(err.message))
+  await assert.rejects(claimFailed.claim.submit('@A', null, []), err => err?.code === 'bot/unavailable' && /Could not start a fresh conversation for A/.test(err.message))
 
   // Mixed switched + busy + failed surfaces BOTH busy and failed names.
   nextResponse = {
@@ -252,7 +252,7 @@ test('newPartSource handles /new-part @Bot targeting, aliases, and validation in
   const claimMixed = await source.matchEnter({ sessionId: 'r1' }, '/new-part', undefined, { attachments: 0 })
   await claimMixed.claim.submit('', null, [])
   assert.deepEqual(plain(localNotices.at(-1)), [
-    'Started a clean part for A; skipped busy: Code Reviewer; could not switch: Doc',
+    'Started a fresh conversation for A; skipped busy: Code Reviewer; could not switch: Doc',
     { tone: 'warn' },
   ])
 
@@ -283,7 +283,7 @@ test('newPartSource handles /new-part @Bot targeting, aliases, and validation in
   // Empty host response (nothing switched/clean/skipped) throws rather than silently clearing draft.
   nextResponse = { roomId: 'r1', explicit: true, switched: [], alreadyClean: [], skipped: [] }
   const claimEmpty = await source.matchEnter({ sessionId: 'r1' }, '/new-part @A', undefined, { attachments: 0 })
-  await assert.rejects(claimEmpty.claim.submit('@A', null, []), /Could not start a new part right now/)
+  await assert.rejects(claimEmpty.claim.submit('@A', null, []), /Could not start a fresh conversation right now/)
 
   // Claimed command whose room disappeared before submit throws (never resolves undefined and hangs DSH input).
   let liveSnap = rosterWithPunct().getSnapshot()

@@ -2,7 +2,7 @@
 // Kept separate from `command-actions.js` so Desktop App's eager menu code does not statically
 // import the full group mention/formatting runtime into the initial bundle.
 import { RefreshIcon } from './icons.js'
-import { t } from './i18n.js'
+import { freshConversationDescription, freshConversationLabel } from './copy.js'
 import {
   NEW_PART_SOURCE,
   matchNewPartClaim,
@@ -59,10 +59,8 @@ export function newPartSource({ roster, actions }) {
       const isGroup = snap.roomsById?.[session.sessionId] !== undefined
       return [{
         name: NEW_PART,
-        label: t('Start a new part'),
-        description: isGroup
-          ? t('Start a clean part for idle Bots here, or add @Bot')
-          : t('Start a clean conversation part; earlier messages stay searchable'),
+        label: freshConversationLabel(),
+        description: freshConversationDescription(isGroup),
         icon: RefreshIcon,
         ...(isGroup ? { hint: '@Bot' } : {}),
         value: NEW_PART,

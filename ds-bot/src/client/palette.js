@@ -9,6 +9,7 @@ import { sessionEventMessageId } from './message-jump.js'
 import { Dialog } from './ui/dialog.js'
 import { QUICK_EDGES, useFlip, useGlide } from './motion.js'
 import { t } from './i18n.js'
+import { agentDisplayName, plainAgentSessionSubtitle } from './brand.js'
 import { effectiveBinding, formatBindingCaps, isMacPlatform, shortcutsStore } from './shortcuts-model.js'
 import { KeyCaps, useShortcutOverrides } from './shortcuts-page.js'
 
@@ -84,23 +85,24 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     out.sort((a, b) => (b.at - a.at) || (b.order - a.order))
     return JSON.stringify(out)
   })
+  const agentLabel = agentDisplayName()
   const classicItems = JSON.parse(classicSessionRows)
   const agents = classicItems.length > 0
     ? classicItems
-      .filter(entry => matchesName(entry.title, 'DSH Agent'))
+      .filter(entry => matchesName(entry.title, agentLabel))
       .map(entry => ({
         key: `agent-session:${entry.id}`,
         avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })),
         title: entry.title,
-        subtitle: 'DSH Agent',
+        subtitle: agentLabel,
         run: () => (typeof actions.openAgentSession === 'function' ? actions.openAgentSession(entry.id) : actions.openAgent(entry.agentId)),
       }))
-    : (roster.agents ?? []).filter(() => matchesName('DSH Agent')).map(agent => ({
-        key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: 'DSH Agent',
-        subtitle: t('Plain dsh session'),
+    : (roster.agents ?? []).filter(() => matchesName(agentLabel)).map(agent => ({
+        key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: agentLabel,
+        subtitle: plainAgentSessionSubtitle(),
         run: () => actions.openAgent(agent.id),
       }))
-  if (agents.length) sections.push(['DSH Agent', agents])
+  if (agents.length) sections.push([agentLabel, agents])
   const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId]) => {
     const bot = roster.byId[id]
     const room = rooms.get(id)

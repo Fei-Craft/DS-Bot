@@ -4148,7 +4148,77 @@ var init_zh = __esm({
       "SSH target": "SSH 目标主机",
       "Remote port": "远端端口",
       "SSH port": "SSH 端口",
-      "Identity file": "私钥路径"
+      "Identity file": "私钥路径",
+      // Plain-language brand, commands, queue, secrets, and tool labels
+      "Tool": "工具",
+      "Classic Agent": "经典 Agent",
+      "Add Classic Agent": "添加经典 Agent",
+      "Remove Classic Agent": "移除经典 Agent",
+      "Plain chat session": "普通对话会话",
+      "Add a provider and a model in Settings first, or pick one in the Bot's chat later.": "请先在设置里添加服务商和模型，或者稍后在 Bot 的对话里选择。",
+      "No models are set up in DS Bot yet.": "DS Bot 里还没有设置模型。",
+      "DS Bot default": "DS Bot 默认",
+      "The default for new tasks in DS Bot.": "DS Bot 新任务的默认预设。",
+      "Standard is unavailable ({reason}); DS Bot will choose the preset.": "标准预设不可用（{reason}）；DS Bot 将自动选择预设。",
+      "Standard is unavailable; DS Bot will choose the preset.": "标准预设不可用；DS Bot 将自动选择预设。",
+      "DS Bot {version} is installed. Restart DS Bot to use it.": "DS Bot {version} 已安装，重启 DS Bot 后生效。",
+      "Restart DS Bot to start using DS Bot {version}.": "重启 DS Bot 后开始使用 DS Bot {version}。",
+      "Runtime engine": "运行引擎",
+      "Engine update": "引擎更新",
+      "Restart DS Bot to start using version {version}.": "重启 DS Bot 后开始使用 {version} 版本。",
+      "DS Bot engine {version} is available": "DS Bot 引擎 {version} 可以更新",
+      "DS Bot engine {version}": "DS Bot 引擎 {version}",
+      "Start fresh conversation": "开启新对话",
+      "Start a fresh conversation for idle Bots here, or add @Bot": "为这里空闲的 Bot 开启新对话，或加 @Bot 指定",
+      "Begin with a clean context; earlier messages stay searchable": "从干净的上下文开始；之前的消息仍可搜索",
+      "Starting a fresh conversation does not take attachments.": "开启新对话不支持携带附件。",
+      "Open the latest conversation to start a fresh one.": "打开最新对话后才能开启新对话。",
+      "Could not start a fresh conversation right now": "现在无法开启新对话",
+      "Started a fresh conversation for {names}": "已为 {names} 开启新对话",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}": "已为 {switched} 开启新对话；跳过忙碌中：{busy}；切换失败：{failed}",
+      "Started a fresh conversation for {switched}; could not switch: {failed}": "已为 {switched} 开启新对话；切换失败：{failed}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}": "已为 {switched} 开启新对话；跳过忙碌中：{busy}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}": "{clean} 已在新对话中；跳过忙碌中：{busy}；切换失败：{failed}",
+      "{clean} already in a fresh conversation; could not switch: {failed}": "{clean} 已在新对话中；切换失败：{failed}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}": "{clean} 已在新对话中；跳过忙碌中：{busy}",
+      "{name} is already in a fresh conversation": "{name} 已经在新对话中",
+      "{names} are already in a fresh conversation": "{names} 已经在新对话中",
+      "Could not start a fresh conversation for {names}": "无法为 {names} 开启新对话",
+      "Wait for {name} to finish before starting a fresh conversation": "请等 {name} 完成后再开启新对话",
+      "Wait for busy Bots to finish before starting a fresh conversation: {names}": "请等忙碌中的 Bot 完成后再开启新对话：{names}",
+      "Send now (interrupts the current turn)": "立即发送（中断当前回复）",
+      "Couldn’t send the queued message right now. Try again.": "暂时无法立即发送排队消息，请重试。",
+      "Press Enter to send queued messages now": "按 Enter 立即发送排队消息",
+      "Press {shortcut} to send queued messages now": "按 {shortcut} 立即发送排队消息",
+      "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} 永远看不到这个值。仅保存 1Password 引用，并在需要时按需解锁。",
+      " Enter a valid 1Password secret reference.": " 请输入有效的 1Password 密钥引用。",
+      "{bot} never sees this value. It is delivered securely when needed.": "{bot} 永远看不到这个值。系统会在需要时安全传入。",
+      "Credential ID": "凭证 ID",
+      "Reference format": "引用格式",
+      "Environment variable": "环境变量",
+      "Paste 1Password secret reference": "粘贴 1Password 密钥引用",
+      "Allow {name} to read files?": "允许 {name} 读取文件吗？",
+      "Allow reading files?": "允许读取文件吗？",
+      "Allow {name} to search files?": "允许 {name} 搜索文件吗？",
+      "Allow searching files?": "允许搜索文件吗？",
+      "Allow {name} to search the web?": "允许 {name} 搜索网页吗？",
+      "Allow searching the web?": "允许搜索网页吗？",
+      "Allow {name} to fetch a web page?": "允许 {name} 获取网页内容吗？",
+      "Allow fetching a web page?": "允许获取网页内容吗？",
+      "Allow {name} to use the browser?": "允许 {name} 使用浏览器吗？",
+      "Allow using the browser?": "允许使用浏览器吗？",
+      "Allow {name} to control the computer?": "允许 {name} 操控电脑吗？",
+      "Allow controlling the computer?": "允许操控电脑吗？",
+      "Allow {name} to run code?": "允许 {name} 运行代码吗？",
+      "Allow running code?": "允许运行代码吗？",
+      "Allow {name} to send an email?": "允许 {name} 发送邮件吗？",
+      "Allow sending an email?": "允许发送邮件吗？",
+      "Allow {name} to read emails?": "允许 {name} 读取邮件吗？",
+      "Allow reading emails?": "允许读取邮件吗？",
+      "Allow {name} to update memory?": "允许 {name} 更新记忆吗？",
+      "Allow updating memory?": "允许更新记忆吗？",
+      "Allow {name} to manage scheduled tasks?": "允许 {name} 管理定时任务吗？",
+      "Allow managing scheduled tasks?": "允许管理定时任务吗？"
     };
     Object.assign(ZH, HOST_ZH);
   }
@@ -7979,6 +8049,76 @@ var init_ja = __esm({
       "Remote port": "リモートポート",
       "SSH port": "SSH ポート",
       "Identity file": "秘密鍵ファイル",
+      // Plain-language brand, commands, queue, secrets, and tool labels
+      "Tool": "ツール",
+      "Classic Agent": "クラシック Agent",
+      "Add Classic Agent": "クラシック Agent を追加",
+      "Remove Classic Agent": "クラシック Agent を削除",
+      "Plain chat session": "通常のチャットセッション",
+      "Add a provider and a model in Settings first, or pick one in the Bot's chat later.": "先に設定でプロバイダーとモデルを追加するか、後で Bot のチャットで選択してください。",
+      "No models are set up in DS Bot yet.": "DS Bot にまだモデルが設定されていません。",
+      "DS Bot default": "DS Bot のデフォルト",
+      "The default for new tasks in DS Bot.": "DS Bot の新しいタスクのデフォルト設定です。",
+      "Standard is unavailable ({reason}); DS Bot will choose the preset.": "標準プリセットは利用できません（{reason}）。DS Bot がプリセットを選択します。",
+      "Standard is unavailable; DS Bot will choose the preset.": "標準プリセットは利用できません。DS Bot がプリセットを選択します。",
+      "DS Bot {version} is installed. Restart DS Bot to use it.": "DS Bot {version} がインストールされました。使用するには DS Bot を再起動してください。",
+      "Restart DS Bot to start using DS Bot {version}.": "DS Bot {version} の使用を開始するには DS Bot を再起動してください。",
+      "Runtime engine": "ランタイムエンジン",
+      "Engine update": "エンジン更新",
+      "Restart DS Bot to start using version {version}.": "バージョン {version} の使用を開始するには DS Bot を再起動してください。",
+      "DS Bot engine {version} is available": "DS Bot エンジン {version} が利用可能です",
+      "DS Bot engine {version}": "DS Bot エンジン {version}",
+      "Start fresh conversation": "新しい会話を開始",
+      "Start a fresh conversation for idle Bots here, or add @Bot": "ここで待機中の Bot と新しい会話を開始するか、@Bot を指定",
+      "Begin with a clean context; earlier messages stay searchable": "新しいコンテキストで開始します。以前のメッセージは検索可能です",
+      "Starting a fresh conversation does not take attachments.": "新しい会話の開始時には添付ファイルを使えません。",
+      "Open the latest conversation to start a fresh one.": "新しい会話を開始するには最新の会話を開いてください。",
+      "Could not start a fresh conversation right now": "今は新しい会話を開始できませんでした",
+      "Started a fresh conversation for {names}": "{names} の新しい会話を開始しました",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}": "{switched} の新しい会話を開始しました。実行中をスキップ：{busy}、切り替え失敗：{failed}",
+      "Started a fresh conversation for {switched}; could not switch: {failed}": "{switched} の新しい会話を開始しました。切り替え失敗：{failed}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}": "{switched} の新しい会話を開始しました。実行中をスキップ：{busy}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}": "{clean} はすでに新しい会話です。実行中をスキップ：{busy}、切り替え失敗：{failed}",
+      "{clean} already in a fresh conversation; could not switch: {failed}": "{clean} はすでに新しい会話です。切り替え失敗：{failed}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}": "{clean} はすでに新しい会話です。実行中をスキップ：{busy}",
+      "{name} is already in a fresh conversation": "{name} はすでに新しい会話です",
+      "{names} are already in a fresh conversation": "{names} はすでに新しい会話です",
+      "Could not start a fresh conversation for {names}": "{names} の新しい会話を開始できませんでした",
+      "Wait for {name} to finish before starting a fresh conversation": "新しい会話を開始する前に {name} の完了を待ってください",
+      "Wait for busy Bots to finish before starting a fresh conversation: {names}": "新しい会話を開始する前に実行中の Bot の完了を待ってください：{names}",
+      "Send now (interrupts the current turn)": "今すぐ送信（現在の応答を中断）",
+      "Couldn’t send the queued message right now. Try again.": "待機中のメッセージを今すぐ送信できませんでした。もう一度お試しください。",
+      "Press Enter to send queued messages now": "Enter を押して待機中のメッセージを今すぐ送信",
+      "Press {shortcut} to send queued messages now": "{shortcut} を押して待機中のメッセージを今すぐ送信",
+      "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} がこの値を見ることはありません。1Password の参照のみが保存され、必要なときにロック解除されます。",
+      " Enter a valid 1Password secret reference.": " 有効な 1Password シークレット参照を入力してください。",
+      "{bot} never sees this value. It is delivered securely when needed.": "{bot} がこの値を見ることはありません。必要なときに安全に渡されます。",
+      "Credential ID": "認証情報 ID",
+      "Reference format": "参照形式",
+      "Environment variable": "環境変数",
+      "Paste 1Password secret reference": "1Password シークレット参照を貼り付け",
+      "Allow {name} to read files?": "{name} にファイルの読み取りを許可しますか？",
+      "Allow reading files?": "ファイルの読み取りを許可しますか？",
+      "Allow {name} to search files?": "{name} にファイルの検索を許可しますか？",
+      "Allow searching files?": "ファイルの検索を許可しますか？",
+      "Allow {name} to search the web?": "{name} にウェブ検索を許可しますか？",
+      "Allow searching the web?": "ウェブ検索を許可しますか？",
+      "Allow {name} to fetch a web page?": "{name} にウェブページの取得を許可しますか？",
+      "Allow fetching a web page?": "ウェブページの取得を許可しますか？",
+      "Allow {name} to use the browser?": "{name} にブラウザの使用を許可しますか？",
+      "Allow using the browser?": "ブラウザの使用を許可しますか？",
+      "Allow {name} to control the computer?": "{name} にコンピュータの操作を許可しますか？",
+      "Allow controlling the computer?": "コンピュータの操作を許可しますか？",
+      "Allow {name} to run code?": "{name} にコードの実行を許可しますか？",
+      "Allow running code?": "コードの実行を許可しますか？",
+      "Allow {name} to send an email?": "{name} にメールの送信を許可しますか？",
+      "Allow sending an email?": "メールの送信を許可しますか？",
+      "Allow {name} to read emails?": "{name} にメールの読み取りを許可しますか？",
+      "Allow reading emails?": "メールの読み取りを許可しますか？",
+      "Allow {name} to update memory?": "{name} にメモリの更新を許可しますか？",
+      "Allow updating memory?": "メモリの更新を許可しますか？",
+      "Allow {name} to manage scheduled tasks?": "{name} にスケジュール済みタスクの管理を許可しますか？",
+      "Allow managing scheduled tasks?": "スケジュール済みタスクの管理を許可しますか？",
       "OpenSSH not found": "OpenSSH が見つかりません",
       "Exposes port on all interfaces; use a wss:// proxy": "すべてのインターフェースにポートを公開します。wss:// プロキシと併用してください",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "公式リレー、カスタムリレーサーバー、Tailscale、または SSH トンネルを選択します。",
@@ -12675,6 +12815,76 @@ var init_ko = __esm({
       "Remote port": "원격 포트",
       "SSH port": "SSH 포트",
       "Identity file": "키 파일 경로",
+      // Plain-language brand, commands, queue, secrets, and tool labels
+      "Tool": "도구",
+      "Classic Agent": "클래식 Agent",
+      "Add Classic Agent": "클래식 Agent 추가",
+      "Remove Classic Agent": "클래식 Agent 제거",
+      "Plain chat session": "일반 채팅 세션",
+      "Add a provider and a model in Settings first, or pick one in the Bot's chat later.": "먼저 설정에서 제공자와 모델을 추가하거나, 나중에 Bot 채팅에서 선택하세요.",
+      "No models are set up in DS Bot yet.": "DS Bot에 아직 설정된 모델이 없습니다.",
+      "DS Bot default": "DS Bot 기본값",
+      "The default for new tasks in DS Bot.": "DS Bot의 새 작업에 대한 기본값입니다.",
+      "Standard is unavailable ({reason}); DS Bot will choose the preset.": "표준 프리셋을 사용할 수 없습니다({reason}). DS Bot이 프리셋을 선택합니다.",
+      "Standard is unavailable; DS Bot will choose the preset.": "표준 프리셋을 사용할 수 없습니다. DS Bot이 프리셋을 선택합니다.",
+      "DS Bot {version} is installed. Restart DS Bot to use it.": "DS Bot {version} 버전이 설치되었습니다. 사용하려면 DS Bot을 다시 시작하세요.",
+      "Restart DS Bot to start using DS Bot {version}.": "DS Bot {version} 버전을 사용하려면 DS Bot을 다시 시작하세요.",
+      "Runtime engine": "런타임 엔진",
+      "Engine update": "엔진 업데이트",
+      "Restart DS Bot to start using version {version}.": "버전 {version}을(를) 사용하려면 DS Bot을 다시 시작하세요.",
+      "DS Bot engine {version} is available": "DS Bot 엔진 {version} 버전을 사용할 수 있습니다",
+      "DS Bot engine {version}": "DS Bot 엔진 {version}",
+      "Start fresh conversation": "새 대화 시작",
+      "Start a fresh conversation for idle Bots here, or add @Bot": "여기서 대기 중인 Bot과 새 대화를 시작하거나 @Bot을 지정하세요",
+      "Begin with a clean context; earlier messages stay searchable": "새 컨텍스트로 시작하며 이전 메시지는 계속 검색할 수 있습니다",
+      "Starting a fresh conversation does not take attachments.": "새 대화를 시작할 때는 첨부 파일을 포함할 수 없습니다.",
+      "Open the latest conversation to start a fresh one.": "새 대화를 시작하려면 최신 대화를 열어주세요.",
+      "Could not start a fresh conversation right now": "지금은 새 대화를 시작할 수 없습니다",
+      "Started a fresh conversation for {names}": "{names}의 새 대화를 시작했습니다",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}": "{switched}의 새 대화를 시작했습니다. 작업 중 건너뜀: {busy}; 전환 실패: {failed}",
+      "Started a fresh conversation for {switched}; could not switch: {failed}": "{switched}의 새 대화를 시작했습니다. 전환 실패: {failed}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}": "{switched}의 새 대화를 시작했습니다. 작업 중 건너뜀: {busy}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}": "{clean}은(는) 이미 새 대화 상태입니다. 작업 중 건너뜀: {busy}; 전환 실패: {failed}",
+      "{clean} already in a fresh conversation; could not switch: {failed}": "{clean}은(는) 이미 새 대화 상태입니다. 전환 실패: {failed}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}": "{clean}은(는) 이미 새 대화 상태입니다. 작업 중 건너뜀: {busy}",
+      "{name} is already in a fresh conversation": "{name}은(는) 이미 새 대화 상태입니다",
+      "{names} are already in a fresh conversation": "{names}은(는) 이미 새 대화 상태입니다",
+      "Could not start a fresh conversation for {names}": "{names}의 새 대화를 시작할 수 없습니다",
+      "Wait for {name} to finish before starting a fresh conversation": "새 대화를 시작하기 전에 {name}의 작업이 끝날 때까지 기다려 주세요",
+      "Wait for busy Bots to finish before starting a fresh conversation: {names}": "새 대화를 시작하기 전에 작업 중인 Bot이 끝날 때까지 기다려 주세요: {names}",
+      "Send now (interrupts the current turn)": "지금 보내기(현재 응답 중단)",
+      "Couldn’t send the queued message right now. Try again.": "대기 중인 메시지를 지금 보낼 수 없습니다. 다시 시도해 주세요.",
+      "Press Enter to send queued messages now": "Enter를 눌러 대기 중인 메시지를 지금 보내기",
+      "Press {shortcut} to send queued messages now": "{shortcut}를 눌러 대기 중인 메시지를 지금 보내기",
+      "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot}은(는) 이 값을 볼 수 없습니다. 1Password 참조만 저장되며 필요할 때 잠금 해제됩니다.",
+      " Enter a valid 1Password secret reference.": " 유효한 1Password 시크릿 참조를 입력하세요.",
+      "{bot} never sees this value. It is delivered securely when needed.": "{bot}은(는) 이 값을 볼 수 없습니다. 필요할 때 안전하게 전달됩니다.",
+      "Credential ID": "자격 증명 ID",
+      "Reference format": "참조 형식",
+      "Environment variable": "환경 변수",
+      "Paste 1Password secret reference": "1Password 시크릿 참조 붙여넣기",
+      "Allow {name} to read files?": "{name}이(가) 파일을 읽도록 허용할까요?",
+      "Allow reading files?": "파일 읽기를 허용할까요?",
+      "Allow {name} to search files?": "{name}이(가) 파일을 검색하도록 허용할까요?",
+      "Allow searching files?": "파일 검색을 허용할까요?",
+      "Allow {name} to search the web?": "{name}이(가) 웹을 검색하도록 허용할까요?",
+      "Allow searching the web?": "웹 검색을 허용할까요?",
+      "Allow {name} to fetch a web page?": "{name}이(가) 웹 페이지를 가져오도록 허용할까요?",
+      "Allow fetching a web page?": "웹 페이지 가져오기를 허용할까요?",
+      "Allow {name} to use the browser?": "{name}이(가) 브라우저를 사용하도록 허용할까요?",
+      "Allow using the browser?": "브라우저 사용을 허용할까요?",
+      "Allow {name} to control the computer?": "{name}이(가) 컴퓨터를 제어하도록 허용할까요?",
+      "Allow controlling the computer?": "컴퓨터 제어를 허용할까요?",
+      "Allow {name} to run code?": "{name}이(가) 코드를 실행하도록 허용할까요?",
+      "Allow running code?": "코드 실행을 허용할까요?",
+      "Allow {name} to send an email?": "{name}이(가) 이메일을 보내도록 허용할까요?",
+      "Allow sending an email?": "이메일 전송을 허용할까요?",
+      "Allow {name} to read emails?": "{name}이(가) 이메일을 읽도록 허용할까요?",
+      "Allow reading emails?": "이메일 읽기를 허용할까요?",
+      "Allow {name} to update memory?": "{name}이(가) 메모리를 업데이트하도록 허용할까요?",
+      "Allow updating memory?": "메모리 업데이트를 허용할까요?",
+      "Allow {name} to manage scheduled tasks?": "{name}이(가) 예약된 작업을 관리하도록 허용할까요?",
+      "Allow managing scheduled tasks?": "예약된 작업 관리를 허용할까요?",
       "OpenSSH not found": "OpenSSH를 찾을 수 없습니다",
       "Exposes port on all interfaces; use a wss:// proxy": "모든 인터페이스에 포트가 노출됩니다. wss:// 프록시와 함께 사용하세요",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "공식 릴레이, 사용자 지정 릴레이 서버, Tailscale 또는 SSH 터널을 선택하세요.",
@@ -17372,6 +17582,76 @@ var init_es = __esm({
       "Remote port": "Puerto remoto",
       "SSH port": "Puerto SSH",
       "Identity file": "Archivo de clave",
+      // Plain-language brand, commands, queue, secrets, and tool labels
+      "Tool": "Herramienta",
+      "Classic Agent": "Agente clásico",
+      "Add Classic Agent": "Añadir Agente clásico",
+      "Remove Classic Agent": "Quitar Agente clásico",
+      "Plain chat session": "Sesión de chat estándar",
+      "Add a provider and a model in Settings first, or pick one in the Bot's chat later.": "Añade primero un proveedor y un modelo en Ajustes, o elige uno más tarde en el chat del Bot.",
+      "No models are set up in DS Bot yet.": "Todavía no hay modelos configurados en DS Bot.",
+      "DS Bot default": "Predeterminado de DS Bot",
+      "The default for new tasks in DS Bot.": "El valor predeterminado para nuevas tareas en DS Bot.",
+      "Standard is unavailable ({reason}); DS Bot will choose the preset.": "Estándar no está disponible ({reason}); DS Bot elegirá el ajuste preestablecido.",
+      "Standard is unavailable; DS Bot will choose the preset.": "Estándar no está disponible; DS Bot elegirá el ajuste preestablecido.",
+      "DS Bot {version} is installed. Restart DS Bot to use it.": "DS Bot {version} está instalado. Reinicia DS Bot para usarlo.",
+      "Restart DS Bot to start using DS Bot {version}.": "Reinicia DS Bot para empezar a usar DS Bot {version}.",
+      "Runtime engine": "Motor de ejecución",
+      "Engine update": "Actualización del motor",
+      "Restart DS Bot to start using version {version}.": "Reinicia DS Bot para empezar a usar la versión {version}.",
+      "DS Bot engine {version} is available": "El motor de DS Bot {version} está disponible",
+      "DS Bot engine {version}": "Motor de DS Bot {version}",
+      "Start fresh conversation": "Iniciar una conversación nueva",
+      "Start a fresh conversation for idle Bots here, or add @Bot": "Inicia una conversación nueva para los Bots inactivos aquí o añade @Bot",
+      "Begin with a clean context; earlier messages stay searchable": "Empieza con un contexto limpio; los mensajes anteriores siguen siendo buscables",
+      "Starting a fresh conversation does not take attachments.": "Iniciar una conversación nueva no admite archivos adjuntos.",
+      "Open the latest conversation to start a fresh one.": "Abre la última conversación para iniciar una nueva.",
+      "Could not start a fresh conversation right now": "No se pudo iniciar una conversación nueva ahora mismo",
+      "Started a fresh conversation for {names}": "Se inició una conversación nueva para {names}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}": "Se inició una conversación nueva para {switched}; omitidos por ocupados: {busy}; no se pudo cambiar: {failed}",
+      "Started a fresh conversation for {switched}; could not switch: {failed}": "Se inició una conversación nueva para {switched}; no se pudo cambiar: {failed}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}": "Se inició una conversación nueva para {switched}; omitidos por ocupados: {busy}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}": "{clean} ya está en una conversación nueva; omitidos por ocupados: {busy}; no se pudo cambiar: {failed}",
+      "{clean} already in a fresh conversation; could not switch: {failed}": "{clean} ya está en una conversación nueva; no se pudo cambiar: {failed}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}": "{clean} ya está en una conversación nueva; omitidos por ocupados: {busy}",
+      "{name} is already in a fresh conversation": "{name} ya está en una conversación nueva",
+      "{names} are already in a fresh conversation": "{names} ya están en una conversación nueva",
+      "Could not start a fresh conversation for {names}": "No se pudo iniciar una conversación nueva para {names}",
+      "Wait for {name} to finish before starting a fresh conversation": "Espera a que {name} termine antes de iniciar una conversación nueva",
+      "Wait for busy Bots to finish before starting a fresh conversation: {names}": "Espera a que los Bots ocupados terminen antes de iniciar una conversación nueva: {names}",
+      "Send now (interrupts the current turn)": "Enviar ahora (interrumpe el turno actual)",
+      "Couldn’t send the queued message right now. Try again.": "No se pudo enviar el mensaje en cola ahora mismo. Inténtalo de nuevo.",
+      "Press Enter to send queued messages now": "Pulsa Enter para enviar los mensajes en cola ahora",
+      "Press {shortcut} to send queued messages now": "Pulsa {shortcut} para enviar los mensajes en cola ahora",
+      "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} nunca ve este valor. Solo se guarda la referencia de 1Password y se desbloquea cuando hace falta.",
+      " Enter a valid 1Password secret reference.": " Introduce una referencia de secreto de 1Password válida.",
+      "{bot} never sees this value. It is delivered securely when needed.": "{bot} nunca ve este valor. Se entrega de forma segura cuando hace falta.",
+      "Credential ID": "ID de credencial",
+      "Reference format": "Formato de referencia",
+      "Environment variable": "Variable de entorno",
+      "Paste 1Password secret reference": "Pega la referencia de secreto de 1Password",
+      "Allow {name} to read files?": "¿Permitir que {name} lea archivos?",
+      "Allow reading files?": "¿Permitir leer archivos?",
+      "Allow {name} to search files?": "¿Permitir que {name} busque archivos?",
+      "Allow searching files?": "¿Permitir buscar archivos?",
+      "Allow {name} to search the web?": "¿Permitir que {name} busque en la web?",
+      "Allow searching the web?": "¿Permitir buscar en la web?",
+      "Allow {name} to fetch a web page?": "¿Permitir que {name} obtenga una página web?",
+      "Allow fetching a web page?": "¿Permitir obtener una página web?",
+      "Allow {name} to use the browser?": "¿Permitir que {name} use el navegador?",
+      "Allow using the browser?": "¿Permitir usar el navegador?",
+      "Allow {name} to control the computer?": "¿Permitir que {name} controle el equipo?",
+      "Allow controlling the computer?": "¿Permitir controlar el equipo?",
+      "Allow {name} to run code?": "¿Permitir que {name} ejecute código?",
+      "Allow running code?": "¿Permitir ejecutar código?",
+      "Allow {name} to send an email?": "¿Permitir que {name} envíe un correo?",
+      "Allow sending an email?": "¿Permitir enviar un correo?",
+      "Allow {name} to read emails?": "¿Permitir que {name} lea correos?",
+      "Allow reading emails?": "¿Permitir leer correos?",
+      "Allow {name} to update memory?": "¿Permitir que {name} actualice la memoria?",
+      "Allow updating memory?": "¿Permitir actualizar la memoria?",
+      "Allow {name} to manage scheduled tasks?": "¿Permitir que {name} gestione tareas programadas?",
+      "Allow managing scheduled tasks?": "¿Permitir gestionar tareas programadas?",
       "OpenSSH not found": "No se encontró OpenSSH",
       "Exposes port on all interfaces; use a wss:// proxy": "Expone el puerto en todas las interfaces; usa un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Elige el relé oficial, un servidor de relé personalizado, Tailscale o un túnel SSH.",
@@ -22025,6 +22305,76 @@ var init_fr = __esm({
       "Remote port": "Port distant",
       "SSH port": "Port SSH",
       "Identity file": "Fichier de clé",
+      // Plain-language brand, commands, queue, secrets, and tool labels
+      "Tool": "Outil",
+      "Classic Agent": "Agent classique",
+      "Add Classic Agent": "Ajouter l’Agent classique",
+      "Remove Classic Agent": "Retirer l’Agent classique",
+      "Plain chat session": "Session de discussion standard",
+      "Add a provider and a model in Settings first, or pick one in the Bot's chat later.": "Ajoutez d’abord un fournisseur et un modèle dans les Paramètres, ou choisissez-en un plus tard dans la discussion du Bot.",
+      "No models are set up in DS Bot yet.": "Aucun modèle n’est encore configuré dans DS Bot.",
+      "DS Bot default": "Par défaut dans DS Bot",
+      "The default for new tasks in DS Bot.": "Valeur par défaut pour les nouvelles tâches dans DS Bot.",
+      "Standard is unavailable ({reason}); DS Bot will choose the preset.": "Standard n’est pas disponible ({reason}) ; DS Bot choisira le préréglage.",
+      "Standard is unavailable; DS Bot will choose the preset.": "Standard n’est pas disponible ; DS Bot choisira le préréglage.",
+      "DS Bot {version} is installed. Restart DS Bot to use it.": "DS Bot {version} est installé. Redémarrez DS Bot pour l’utiliser.",
+      "Restart DS Bot to start using DS Bot {version}.": "Redémarrez DS Bot pour commencer à utiliser DS Bot {version}.",
+      "Runtime engine": "Moteur d’exécution",
+      "Engine update": "Mise à jour du moteur",
+      "Restart DS Bot to start using version {version}.": "Redémarrez DS Bot pour commencer à utiliser la version {version}.",
+      "DS Bot engine {version} is available": "Le moteur DS Bot {version} est disponible",
+      "DS Bot engine {version}": "Moteur DS Bot {version}",
+      "Start fresh conversation": "Démarrer une nouvelle conversation",
+      "Start a fresh conversation for idle Bots here, or add @Bot": "Démarrez une nouvelle conversation pour les Bots inactifs ici ou ajoutez @Bot",
+      "Begin with a clean context; earlier messages stay searchable": "Commencez avec un contexte vierge ; les messages précédents restent consultables",
+      "Starting a fresh conversation does not take attachments.": "Démarrer une nouvelle conversation ne prend pas de pièces jointes.",
+      "Open the latest conversation to start a fresh one.": "Ouvrez la dernière conversation pour en démarrer une nouvelle.",
+      "Could not start a fresh conversation right now": "Impossible de démarrer une nouvelle conversation pour le moment",
+      "Started a fresh conversation for {names}": "Nouvelle conversation démarrée pour {names}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}": "Nouvelle conversation démarrée pour {switched} ; occupés ignorés : {busy} ; échec du changement : {failed}",
+      "Started a fresh conversation for {switched}; could not switch: {failed}": "Nouvelle conversation démarrée pour {switched} ; échec du changement : {failed}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}": "Nouvelle conversation démarrée pour {switched} ; occupés ignorés : {busy}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}": "{clean} est déjà dans une nouvelle conversation ; occupés ignorés : {busy} ; échec du changement : {failed}",
+      "{clean} already in a fresh conversation; could not switch: {failed}": "{clean} est déjà dans une nouvelle conversation ; échec du changement : {failed}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}": "{clean} est déjà dans une nouvelle conversation ; occupés ignorés : {busy}",
+      "{name} is already in a fresh conversation": "{name} est déjà dans une nouvelle conversation",
+      "{names} are already in a fresh conversation": "{names} sont déjà dans une nouvelle conversation",
+      "Could not start a fresh conversation for {names}": "Impossible de démarrer une nouvelle conversation pour {names}",
+      "Wait for {name} to finish before starting a fresh conversation": "Attendez que {name} ait terminé avant de démarrer une nouvelle conversation",
+      "Wait for busy Bots to finish before starting a fresh conversation: {names}": "Attendez que les Bots occupés aient terminé avant de démarrer une nouvelle conversation : {names}",
+      "Send now (interrupts the current turn)": "Envoyer maintenant (interrompt le tour en cours)",
+      "Couldn’t send the queued message right now. Try again.": "Impossible d’envoyer le message en file d’attente pour le moment. Réessayez.",
+      "Press Enter to send queued messages now": "Appuyez sur Entrée pour envoyer maintenant les messages en file d’attente",
+      "Press {shortcut} to send queued messages now": "Appuyez sur {shortcut} pour envoyer maintenant les messages en file d’attente",
+      "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} ne voit jamais cette valeur. Seule la référence 1Password est enregistrée et déverrouillée à la demande.",
+      " Enter a valid 1Password secret reference.": " Saisissez une référence de secret 1Password valide.",
+      "{bot} never sees this value. It is delivered securely when needed.": "{bot} ne voit jamais cette valeur. Elle est transmise en toute sécurité en cas de besoin.",
+      "Credential ID": "ID d’identifiant",
+      "Reference format": "Format de référence",
+      "Environment variable": "Variable d’environnement",
+      "Paste 1Password secret reference": "Coller la référence de secret 1Password",
+      "Allow {name} to read files?": "Autoriser {name} à lire des fichiers ?",
+      "Allow reading files?": "Autoriser la lecture de fichiers ?",
+      "Allow {name} to search files?": "Autoriser {name} à rechercher des fichiers ?",
+      "Allow searching files?": "Autoriser la recherche de fichiers ?",
+      "Allow {name} to search the web?": "Autoriser {name} à rechercher sur le web ?",
+      "Allow searching the web?": "Autoriser la recherche sur le web ?",
+      "Allow {name} to fetch a web page?": "Autoriser {name} à récupérer une page web ?",
+      "Allow fetching a web page?": "Autoriser la récupération d’une page web ?",
+      "Allow {name} to use the browser?": "Autoriser {name} à utiliser le navigateur ?",
+      "Allow using the browser?": "Autoriser l’utilisation du navigateur ?",
+      "Allow {name} to control the computer?": "Autoriser {name} à contrôler l’ordinateur ?",
+      "Allow controlling the computer?": "Autoriser le contrôle de l’ordinateur ?",
+      "Allow {name} to run code?": "Autoriser {name} à exécuter du code ?",
+      "Allow running code?": "Autoriser l’exécution de code ?",
+      "Allow {name} to send an email?": "Autoriser {name} à envoyer un e-mail ?",
+      "Allow sending an email?": "Autoriser l’envoi d’e-mails ?",
+      "Allow {name} to read emails?": "Autoriser {name} à lire des e-mails ?",
+      "Allow reading emails?": "Autoriser la lecture d’e-mails ?",
+      "Allow {name} to update memory?": "Autoriser {name} à mettre à jour la mémoire ?",
+      "Allow updating memory?": "Autoriser la mise à jour de la mémoire ?",
+      "Allow {name} to manage scheduled tasks?": "Autoriser {name} à gérer les tâches planifiées ?",
+      "Allow managing scheduled tasks?": "Autoriser la gestion des tâches planifiées ?",
       "OpenSSH not found": "OpenSSH introuvable",
       "Exposes port on all interfaces; use a wss:// proxy": "Expose le port sur toutes les interfaces ; utilisez un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Choisissez le relais officiel, un serveur relais personnalisé, Tailscale ou un tunnel SSH.",
@@ -26721,6 +27071,76 @@ var init_de = __esm({
       "Remote port": "Remote-Port",
       "SSH port": "SSH-Port",
       "Identity file": "Schlüsseldatei",
+      // Plain-language brand, commands, queue, secrets, and tool labels
+      "Tool": "Werkzeug",
+      "Classic Agent": "Klassischer Agent",
+      "Add Classic Agent": "Klassischen Agent hinzufügen",
+      "Remove Classic Agent": "Klassischen Agent entfernen",
+      "Plain chat session": "Einfache Chat-Sitzung",
+      "Add a provider and a model in Settings first, or pick one in the Bot's chat later.": "Füge zuerst in den Einstellungen einen Anbieter und ein Modell hinzu oder wähle später eines im Chat des Bots aus.",
+      "No models are set up in DS Bot yet.": "In DS Bot sind noch keine Modelle eingerichtet.",
+      "DS Bot default": "DS Bot-Standard",
+      "The default for new tasks in DS Bot.": "Der Standard für neue Aufgaben in DS Bot.",
+      "Standard is unavailable ({reason}); DS Bot will choose the preset.": "Standard ist nicht verfügbar ({reason}); DS Bot wählt die Voreinstellung aus.",
+      "Standard is unavailable; DS Bot will choose the preset.": "Standard ist nicht verfügbar; DS Bot wählt die Voreinstellung aus.",
+      "DS Bot {version} is installed. Restart DS Bot to use it.": "DS Bot {version} ist installiert. Starte DS Bot neu, um es zu verwenden.",
+      "Restart DS Bot to start using DS Bot {version}.": "Starte DS Bot neu, um DS Bot {version} zu verwenden.",
+      "Runtime engine": "Laufzeit-Engine",
+      "Engine update": "Engine-Update",
+      "Restart DS Bot to start using version {version}.": "Starte DS Bot neu, um Version {version} zu verwenden.",
+      "DS Bot engine {version} is available": "DS Bot-Engine {version} ist verfügbar",
+      "DS Bot engine {version}": "DS Bot-Engine {version}",
+      "Start fresh conversation": "Neues Gespräch starten",
+      "Start a fresh conversation for idle Bots here, or add @Bot": "Starte hier ein neues Gespräch für freie Bots oder füge @Bot hinzu",
+      "Begin with a clean context; earlier messages stay searchable": "Starte mit leerem Kontext; frühere Nachrichten bleiben durchsuchbar",
+      "Starting a fresh conversation does not take attachments.": "Beim Starten eines neuen Gesprächs sind keine Anhänge möglich.",
+      "Open the latest conversation to start a fresh one.": "Öffne das neueste Gespräch, um ein neues zu starten.",
+      "Could not start a fresh conversation right now": "Ein neues Gespräch konnte gerade nicht gestartet werden",
+      "Started a fresh conversation for {names}": "Neues Gespräch gestartet für {names}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}": "Neues Gespräch gestartet für {switched}; beschäftigt übersprungen: {busy}; Wechsel fehlgeschlagen: {failed}",
+      "Started a fresh conversation for {switched}; could not switch: {failed}": "Neues Gespräch gestartet für {switched}; Wechsel fehlgeschlagen: {failed}",
+      "Started a fresh conversation for {switched}; skipped busy: {busy}": "Neues Gespräch gestartet für {switched}; beschäftigt übersprungen: {busy}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}": "{clean} ist bereits in einem neuen Gespräch; beschäftigt übersprungen: {busy}; Wechsel fehlgeschlagen: {failed}",
+      "{clean} already in a fresh conversation; could not switch: {failed}": "{clean} ist bereits in einem neuen Gespräch; Wechsel fehlgeschlagen: {failed}",
+      "{clean} already in a fresh conversation; skipped busy: {busy}": "{clean} ist bereits in einem neuen Gespräch; beschäftigt übersprungen: {busy}",
+      "{name} is already in a fresh conversation": "{name} ist bereits in einem neuen Gespräch",
+      "{names} are already in a fresh conversation": "{names} sind bereits in einem neuen Gespräch",
+      "Could not start a fresh conversation for {names}": "Neues Gespräch für {names} konnte nicht gestartet werden",
+      "Wait for {name} to finish before starting a fresh conversation": "Warte, bis {name} fertig ist, bevor du ein neues Gespräch startest",
+      "Wait for busy Bots to finish before starting a fresh conversation: {names}": "Warte, bis beschäftigte Bots fertig sind, bevor du ein neues Gespräch startest: {names}",
+      "Send now (interrupts the current turn)": "Jetzt senden (unterbricht die aktuelle Antwort)",
+      "Couldn’t send the queued message right now. Try again.": "Die wartende Nachricht konnte gerade nicht gesendet werden. Versuche es erneut.",
+      "Press Enter to send queued messages now": "Drücke Enter, um wartende Nachrichten jetzt zu senden",
+      "Press {shortcut} to send queued messages now": "Drücke {shortcut}, um wartende Nachrichten jetzt zu senden",
+      "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} sieht diesen Wert nie. Nur die 1Password-Referenz wird gespeichert und bei Bedarf entsperrt.",
+      " Enter a valid 1Password secret reference.": " Gib eine gültige 1Password-Secret-Referenz ein.",
+      "{bot} never sees this value. It is delivered securely when needed.": "{bot} sieht diesen Wert nie. Er wird bei Bedarf sicher übergeben.",
+      "Credential ID": "Anmeldedaten-ID",
+      "Reference format": "Referenzformat",
+      "Environment variable": "Umgebungsvariable",
+      "Paste 1Password secret reference": "1Password-Secret-Referenz einfügen",
+      "Allow {name} to read files?": "Darf {name} Dateien lesen?",
+      "Allow reading files?": "Lesen von Dateien erlauben?",
+      "Allow {name} to search files?": "Darf {name} Dateien durchsuchen?",
+      "Allow searching files?": "Durchsuchen von Dateien erlauben?",
+      "Allow {name} to search the web?": "Darf {name} im Web suchen?",
+      "Allow searching the web?": "Websuche erlauben?",
+      "Allow {name} to fetch a web page?": "Darf {name} eine Webseite abrufen?",
+      "Allow fetching a web page?": "Abrufen einer Webseite erlauben?",
+      "Allow {name} to use the browser?": "Darf {name} den Browser verwenden?",
+      "Allow using the browser?": "Browser-Nutzung erlauben?",
+      "Allow {name} to control the computer?": "Darf {name} den Computer steuern?",
+      "Allow controlling the computer?": "Steuern des Computers erlauben?",
+      "Allow {name} to run code?": "Darf {name} Code ausführen?",
+      "Allow running code?": "Ausführen von Code erlauben?",
+      "Allow {name} to send an email?": "Darf {name} eine E-Mail senden?",
+      "Allow sending an email?": "Senden von E-Mails erlauben?",
+      "Allow {name} to read emails?": "Darf {name} E-Mails lesen?",
+      "Allow reading emails?": "Lesen von E-Mails erlauben?",
+      "Allow {name} to update memory?": "Darf {name} den Speicher aktualisieren?",
+      "Allow updating memory?": "Aktualisieren des Speichers erlauben?",
+      "Allow {name} to manage scheduled tasks?": "Darf {name} geplante Aufgaben verwalten?",
+      "Allow managing scheduled tasks?": "Verwalten geplanter Aufgaben erlauben?",
       "OpenSSH not found": "OpenSSH nicht gefunden",
       "Exposes port on all interfaces; use a wss:// proxy": "Gibt den Port auf allen Schnittstellen frei; nutze einen wss://-Proxy",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Wähle das offizielle Relay, einen eigenen Relay-Server, Tailscale oder einen SSH-Tunnel.",
@@ -29359,6 +29779,70 @@ var init_read_page = __esm({
   }
 });
 
+// src/client/copy.js
+var freshConversationLabel, freshConversationDescription, freshConversationRefusals, freshConversationOutcomes, queueSendNowLabel, queueSendNowTitle, queueSendNowError, composerSendQueuedPlaceholder;
+var init_copy = __esm({
+  "src/client/copy.js"() {
+    init_i18n();
+    freshConversationLabel = () => t("Start fresh conversation");
+    freshConversationDescription = (isGroup2 = false) => isGroup2 ? t("Start a fresh conversation for idle Bots here, or add @Bot") : t("Begin with a clean context; earlier messages stay searchable");
+    freshConversationRefusals = {
+      loading: () => t("DS Bot is still loading this chat."),
+      attachments: () => t("Starting a fresh conversation does not take attachments."),
+      olderConversation: () => t("Open the latest conversation to start a fresh one."),
+      dmArgs: () => t("Use /new-part with no arguments in a direct chat."),
+      groupArgs: () => t("Use /new-part for all idle Bots, or /new-part @Bot to pick specific members."),
+      chatGone: () => t("This chat is no longer available."),
+      unavailable: () => t("Could not start a fresh conversation right now")
+    };
+    freshConversationOutcomes = {
+      started: (names) => t("Started a fresh conversation for {names}", { names }),
+      startedSkippedBusyAndFailed: (switched, busy, failed) => t(
+        "Started a fresh conversation for {switched}; skipped busy: {busy}; could not switch: {failed}",
+        { switched, busy, failed }
+      ),
+      startedFailed: (switched, failed) => t(
+        "Started a fresh conversation for {switched}; could not switch: {failed}",
+        { switched, failed }
+      ),
+      startedSkippedBusy: (switched, busy) => t(
+        "Started a fresh conversation for {switched}; skipped busy: {busy}",
+        { switched, busy }
+      ),
+      alreadyFreshSkippedBusyAndFailed: (clean, busy, failed) => t(
+        "{clean} already in a fresh conversation; skipped busy: {busy}; could not switch: {failed}",
+        { clean, busy, failed }
+      ),
+      alreadyFreshFailed: (clean, failed) => t(
+        "{clean} already in a fresh conversation; could not switch: {failed}",
+        { clean, failed }
+      ),
+      alreadyFreshSkippedBusy: (clean, busy) => t(
+        "{clean} already in a fresh conversation; skipped busy: {busy}",
+        { clean, busy }
+      ),
+      alreadyFreshSingle: (name) => t("{name} is already in a fresh conversation", { name }),
+      alreadyFreshMany: (names) => t("{names} are already in a fresh conversation", { names }),
+      waitBusyAndFailed: (busy, failed) => t(
+        "Wait for busy Bots: {busy}; could not switch: {failed}",
+        { busy, failed }
+      ),
+      failed: (names) => t("Could not start a fresh conversation for {names}", { names }),
+      waitBusySingle: (name) => t("Wait for {name} to finish before starting a fresh conversation", { name }),
+      waitBusyMany: (names) => t("Wait for busy Bots to finish before starting a fresh conversation: {names}", { names })
+    };
+    queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
+    queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
+    queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
+    composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
+      if (running) {
+        return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
+      }
+      return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
+    };
+  }
+});
+
 // src/client/new-part-syntax.js
 function parseNewPartLine(line) {
   const trimmed2 = String(line ?? "").trim();
@@ -29472,107 +29956,92 @@ function formatGroupNewPartOutcome(result) {
   if (switched.length > 0 && skipped.length === 0) {
     return {
       tone: "success",
-      text: t("Started a clean part for {names}", { names: joinNames2(switched) })
+      text: freshConversationOutcomes.started(joinNames2(switched))
     };
   }
   if (switched.length > 0 && skipped.length > 0) {
     if (busySkipped.length > 0 && failedSkipped.length > 0) {
       return {
         tone: "warn",
-        text: t("Started a clean part for {switched}; skipped busy: {busy}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
-        })
+        text: freshConversationOutcomes.startedSkippedBusyAndFailed(
+          joinNames2(switched),
+          joinNames2(busySkipped),
+          joinNames2(failedSkipped)
+        )
       };
     }
     if (busySkipped.length === 0) {
       return {
         tone: "warn",
-        text: t("Started a clean part for {switched}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          failed: joinNames2(failedSkipped)
-        })
+        text: freshConversationOutcomes.startedFailed(joinNames2(switched), joinNames2(failedSkipped))
       };
     }
     return {
       tone: "warn",
-      text: t("Started a clean part for {switched}; skipped busy: {busy}", {
-        switched: joinNames2(switched),
-        busy: joinNames2(busySkipped)
-      })
+      text: freshConversationOutcomes.startedSkippedBusy(joinNames2(switched), joinNames2(busySkipped))
     };
   }
   if (alreadyClean.length > 0 && skipped.length > 0) {
     if (busySkipped.length > 0 && failedSkipped.length > 0) {
       return {
         tone: "warn",
-        text: t("{clean} already in a clean part; skipped busy: {busy}; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
-        })
+        text: freshConversationOutcomes.alreadyFreshSkippedBusyAndFailed(
+          joinNames2(alreadyClean),
+          joinNames2(busySkipped),
+          joinNames2(failedSkipped)
+        )
       };
     }
     if (busySkipped.length === 0) {
       return {
         tone: "warn",
-        text: t("{clean} already in a clean part; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          failed: joinNames2(failedSkipped)
-        })
+        text: freshConversationOutcomes.alreadyFreshFailed(joinNames2(alreadyClean), joinNames2(failedSkipped))
       };
     }
     return {
       tone: "warn",
-      text: t("{clean} already in a clean part; skipped busy: {busy}", {
-        clean: joinNames2(alreadyClean),
-        busy: joinNames2(busySkipped)
-      })
+      text: freshConversationOutcomes.alreadyFreshSkippedBusy(joinNames2(alreadyClean), joinNames2(busySkipped))
     };
   }
   if (alreadyClean.length > 0) {
     if (alreadyClean.length === 1) {
       return {
         tone: "info",
-        text: t("{name} is already in a clean part", { name: alreadyClean[0].name })
+        text: freshConversationOutcomes.alreadyFreshSingle(alreadyClean[0].name)
       };
     }
     return {
       tone: "info",
-      text: t("{names} are already in a clean part", { names: joinNames2(alreadyClean) })
+      text: freshConversationOutcomes.alreadyFreshMany(joinNames2(alreadyClean))
     };
   }
   if (busySkipped.length > 0 && failedSkipped.length > 0) {
     return {
       tone: "error",
-      text: t("Wait for busy Bots: {busy}; could not switch: {failed}", {
-        busy: joinNames2(busySkipped),
-        failed: joinNames2(failedSkipped)
-      })
+      text: freshConversationOutcomes.waitBusyAndFailed(joinNames2(busySkipped), joinNames2(failedSkipped))
     };
   }
   if (failedSkipped.length > 0) {
     return {
       tone: "error",
-      text: t("Could not start a new part for {names}", { names: joinNames2(failedSkipped) })
+      text: freshConversationOutcomes.failed(joinNames2(failedSkipped))
     };
   }
   if (busySkipped.length > 0) {
     if (busySkipped.length === 1) {
       return {
         tone: "error",
-        text: t("Wait for {name} to finish before starting a new part", { name: busySkipped[0].name })
+        text: freshConversationOutcomes.waitBusySingle(busySkipped[0].name)
       };
     }
     return {
       tone: "error",
-      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames2(busySkipped) })
+      text: freshConversationOutcomes.waitBusyMany(joinNames2(busySkipped))
     };
   }
   return {
     tone: "error",
-    text: t(UNAVAILABLE_REFUSAL)
+    text: freshConversationRefusals.unavailable()
   };
 }
 async function runGroupNewPart({ room: room2, actions, botIds }) {
@@ -29602,7 +30071,7 @@ function whenRosterReady2(roster, signal) {
   const current2 = readRoster2(roster);
   if (current2?.ready) return Promise.resolve(current2);
   const live2 = liveRoster2(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
+  if (!live2) return Promise.reject(new Error(freshConversationRefusals.loading()));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
       reject(abortError2(signal));
@@ -29638,24 +30107,24 @@ function whenRosterReady2(roster, signal) {
 function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const surface = newPartSurface(roster, sessionId);
   if (surface === "other") return void 0;
-  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL2));
+  if (surface !== "bot" && surface !== "group") throw new Error(freshConversationRefusals.loading());
   if ((envelope2.attachments ?? 0) > 0 || (envelope2.quotes ?? 0) > 0) {
-    throw new Error(t(ATTACHMENT_REFUSAL2));
+    throw new Error(freshConversationRefusals.attachments());
   }
   if (surface === "bot") {
     const bot = roster.byId?.[sessionId];
-    if (!bot || currentPart(bot) !== sessionId) throw new Error(t(OLDER_PART_REFUSAL));
-    if (!parsed.bare) throw new Error(t(DM_ARGS_REFUSAL));
+    if (!bot || currentPart(bot) !== sessionId) throw new Error(freshConversationRefusals.olderConversation());
+    if (!parsed.bare) throw new Error(freshConversationRefusals.dmArgs());
     return { kind: "bot", bot, sessionId };
   }
   const room2 = roster.roomsById?.[sessionId];
-  if (!room2 || currentPart(room2) !== sessionId) throw new Error(t(OLDER_PART_REFUSAL));
+  if (!room2 || currentPart(room2) !== sessionId) throw new Error(freshConversationRefusals.olderConversation());
   const parsedArgs = parseGroupNewPartArgs(parsed.args, room2, roster);
   if (!parsedArgs.ok) {
     if (parsedArgs.error === "unknown-member") {
       throw new Error(t("Unknown group member: {names}", { names: joinNames2(parsedArgs.unknown) }));
     }
-    throw new Error(t(GROUP_ARGS_REFUSAL));
+    throw new Error(freshConversationRefusals.groupArgs());
   }
   return { kind: "group", room: room2, sessionId, botIds: parsedArgs.botIds };
 }
@@ -29663,7 +30132,7 @@ function newPartQueryMatches(query) {
   const needle = String(query ?? "").trim().toLowerCase();
   if (needle === "") return true;
   if ("new-part".includes(needle)) return true;
-  if (t("Start a new part").toLowerCase().includes(needle)) return true;
+  if (freshConversationLabel().toLowerCase().includes(needle)) return true;
   return NEW_PART_ALIASES.some((alias) => alias.toLowerCase().includes(needle));
 }
 function matchNewPartSpace(roster, sessionId, token) {
@@ -29699,37 +30168,31 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
 }
 async function submitNewPart({ roster, sessionId, line, args, attachments = [], quotes = 0, actions }) {
   const parsed = line !== void 0 ? parseNewPartLine(line) : { token: "/new-part", args: String(args ?? ""), bare: String(args ?? "").trim() === "", isAlias: false };
-  if (!parsed) throw new Error(t(UNAVAILABLE_REFUSAL));
+  if (!parsed) throw new Error(freshConversationRefusals.unavailable());
   const snap = readRoster2(roster);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, {
     attachments: Array.isArray(attachments) ? attachments.length : Number(attachments) || 0,
     quotes
   });
-  if (resolved === void 0) throw new Error(t(CHAT_GONE_REFUSAL));
+  if (resolved === void 0) throw new Error(freshConversationRefusals.chatGone());
   if (resolved.kind === "bot") {
-    if (typeof actions?.newPart !== "function") throw new Error(t(UNAVAILABLE_REFUSAL));
+    if (typeof actions?.newPart !== "function") throw new Error(freshConversationRefusals.unavailable());
     await actions.newPart(resolved.bot.id, sessionId, { manual: true, clean: true });
     return { kind: "success" };
   }
-  if (typeof actions?.groupNewPart !== "function") throw new Error(t(UNAVAILABLE_REFUSAL));
+  if (typeof actions?.groupNewPart !== "function") throw new Error(freshConversationRefusals.unavailable());
   await runGroupNewPart({ room: resolved.room, actions, botIds: resolved.botIds });
   return { kind: "success" };
 }
-var NEW_PART_SOURCE, LOADING_REFUSAL2, ATTACHMENT_REFUSAL2, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
+var NEW_PART_SOURCE, CJK_LIST_LOCALES;
 var init_new_part_model = __esm({
   "src/client/new-part-model.js"() {
     init_text();
     init_i18n();
+    init_copy();
     init_mentions();
     init_new_part_syntax();
     NEW_PART_SOURCE = "ds-bot-new-part";
-    LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
-    ATTACHMENT_REFUSAL2 = "/new-part does not take attachments.";
-    OLDER_PART_REFUSAL = "Open the current part to start a new part.";
-    DM_ARGS_REFUSAL = "Use /new-part with no arguments in a direct chat.";
-    GROUP_ARGS_REFUSAL = "Use /new-part for all idle Bots, or /new-part @Bot to pick specific members.";
-    CHAT_GONE_REFUSAL = "This chat is no longer available.";
-    UNAVAILABLE_REFUSAL = "Could not start a new part right now";
     CJK_LIST_LOCALES = /* @__PURE__ */ new Set(["zh", "zh-TW", "ja"]);
   }
 });
@@ -52639,11 +53102,167 @@ function foregroundApprovalsOf(approvals, botId, sessionId = null, subagentSessi
   return EMPTY_APPROVALS;
 }
 
+// src/client/tool-labels.js
+init_i18n();
+var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "vault_shell", "shell", "run_command", "execute_command", "terminal"]);
+var FILE_EDIT_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "apply_patch", "write_file", "edit_file", "create_file", "str_replace", "str_replace_editor", "notebook_edit"]);
+var FILE_READ_TOOLS = /* @__PURE__ */ new Set(["read", "read_file", "view_file", "cat", "open_file"]);
+var FILE_SEARCH_TOOLS = /* @__PURE__ */ new Set(["glob", "grep", "find_files", "search_files", "list_dir", "ls", "ripgrep"]);
+var WEB_SEARCH_TOOLS = /* @__PURE__ */ new Set(["web_search", "web_search_v2", "search_web", "google_search", "bing_search", "tavily_search"]);
+var WEB_FETCH_TOOLS = /* @__PURE__ */ new Set(["fetch", "web_fetch", "fetch_url", "http_fetch", "http_request", "download_url"]);
+var BROWSER_TOOLS = /* @__PURE__ */ new Set(["browser", "open_url", "navigate", "browser_navigate", "browser_click", "browser_type", "browser_screenshot", "browser_eval", "browser_open"]);
+var COMPUTER_TOOLS = /* @__PURE__ */ new Set(["computer", "computer_use", "screenshot", "mouse_click", "keyboard_type"]);
+var CODE_RUN_TOOLS = /* @__PURE__ */ new Set(["code_mode", "run_code", "eval_js", "execute_code", "python"]);
+var MAIL_READ_TOOLS = /* @__PURE__ */ new Set(["read_email", "list_emails", "search_emails", "get_email", "mail_read", "mail_search", "mail_list"]);
+var MAIL_SEND_TOOLS = /* @__PURE__ */ new Set(["send_email", "reply_email", "draft_email", "mail_send"]);
+var MEMORY_TOOLS = /* @__PURE__ */ new Set(["memory", "save_memory", "read_memory", "search_memory", "update_memory"]);
+var SCHEDULE_TOOLS = /* @__PURE__ */ new Set(["schedule", "schedule_task", "create_schedule", "delete_schedule"]);
+var ACRONYMS = /* @__PURE__ */ new Map([
+  ["api", "API"],
+  ["cli", "CLI"],
+  ["cpu", "CPU"],
+  ["csv", "CSV"],
+  ["db", "DB"],
+  ["dns", "DNS"],
+  ["dom", "DOM"],
+  ["fs", "FS"],
+  ["git", "Git"],
+  ["github", "GitHub"],
+  ["gitlab", "GitLab"],
+  ["html", "HTML"],
+  ["http", "HTTP"],
+  ["https", "HTTPS"],
+  ["id", "ID"],
+  ["imap", "IMAP"],
+  ["ip", "IP"],
+  ["js", "JS"],
+  ["json", "JSON"],
+  ["llm", "LLM"],
+  ["mcp", "MCP"],
+  ["ocr", "OCR"],
+  ["os", "OS"],
+  ["pdf", "PDF"],
+  ["pr", "PR"],
+  ["rpc", "RPC"],
+  ["smtp", "SMTP"],
+  ["sql", "SQL"],
+  ["ssh", "SSH"],
+  ["ts", "TS"],
+  ["ui", "UI"],
+  ["uri", "URI"],
+  ["url", "URL"],
+  ["xml", "XML"],
+  ["yaml", "YAML"]
+]);
+function cleanText(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : "";
+}
+function rawToolId(approvalOrTool) {
+  if (typeof approvalOrTool === "string") return cleanText(approvalOrTool);
+  return cleanText(approvalOrTool?.tool) || cleanText(approvalOrTool?.toolName);
+}
+function stripNamespace(toolId) {
+  const raw = cleanText(toolId);
+  if (!raw) return { namespace: "", local: "" };
+  const mcpDouble = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i);
+  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2] };
+  const doubleIdx = raw.indexOf("__");
+  if (doubleIdx > 0 && doubleIdx < raw.length - 2) {
+    return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2) };
+  }
+  const sepMatch = raw.match(/^([^:/.]+)[:/.](.+)$/);
+  if (sepMatch) return { namespace: sepMatch[1], local: sepMatch[2] };
+  return { namespace: "", local: raw };
+}
+function splitWords(segment) {
+  return String(segment ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\bv\d+\b$/i, "").trim().split(/\s+/).filter(Boolean);
+}
+function formatWord(word, capitalizeFirst) {
+  const lower = word.toLowerCase();
+  if (ACRONYMS.has(lower)) return ACRONYMS.get(lower);
+  if (capitalizeFirst) return lower.charAt(0).toUpperCase() + lower.slice(1);
+  return lower;
+}
+function humanizeToolId(toolId) {
+  const raw = cleanText(toolId);
+  if (!raw) return "";
+  const { namespace, local } = stripNamespace(raw);
+  const localWords = splitWords(local);
+  const localText = localWords.map((w) => formatWord(w, false)).join(" ");
+  if (!namespace || namespace.toLowerCase() === "mcp" || namespace.toLowerCase() === "builtin" || namespace.toLowerCase() === "default") {
+    return localText || raw;
+  }
+  const nsWords = splitWords(namespace);
+  const nsText = nsWords.map((w, i) => formatWord(w, i === 0)).join(" ");
+  if (!nsText) return localText || raw;
+  if (!localText) return nsText;
+  return `${nsText}: ${localText}`;
+}
+function classifyTool(toolId) {
+  const raw = cleanText(toolId);
+  if (!raw) return null;
+  const { namespace, local } = stripNamespace(raw);
+  const key = local.toLowerCase().replace(/_v\d+$/, "");
+  const ns = namespace.toLowerCase();
+  if (SHELL_TOOLS.has(key)) return "shell";
+  if (FILE_EDIT_TOOLS.has(key)) return "file-edit";
+  if (FILE_READ_TOOLS.has(key)) return "file-read";
+  if (FILE_SEARCH_TOOLS.has(key)) return "file-search";
+  if (WEB_SEARCH_TOOLS.has(key)) return "web-search";
+  if (WEB_FETCH_TOOLS.has(key)) return "web-fetch";
+  if (BROWSER_TOOLS.has(key) || key.startsWith("browser_") || ns === "browser") return "browser";
+  if (COMPUTER_TOOLS.has(key) || key.startsWith("computer_")) return "computer";
+  if (CODE_RUN_TOOLS.has(key)) return "code-run";
+  if (MAIL_SEND_TOOLS.has(key)) return "mail-send";
+  if (MAIL_READ_TOOLS.has(key)) return "mail-read";
+  if (MEMORY_TOOLS.has(key)) return "memory";
+  if (SCHEDULE_TOOLS.has(key)) return "schedule";
+  return null;
+}
+function formatToolApprovalTitle(toolId, botName = "") {
+  const raw = cleanText(toolId);
+  const name = cleanText(botName);
+  const kind = classifyTool(raw);
+  switch (kind) {
+    case "shell":
+      return name ? t("Allow {name} to run this command?", { name }) : t("Allow running this command?");
+    case "file-edit":
+      return name ? t("Allow {name} to edit this file?", { name }) : t("Allow editing this file?");
+    case "file-read":
+      return name ? t("Allow {name} to read files?", { name }) : t("Allow reading files?");
+    case "file-search":
+      return name ? t("Allow {name} to search files?", { name }) : t("Allow searching files?");
+    case "web-search":
+      return name ? t("Allow {name} to search the web?", { name }) : t("Allow searching the web?");
+    case "web-fetch":
+      return name ? t("Allow {name} to fetch a web page?", { name }) : t("Allow fetching a web page?");
+    case "browser":
+      return name ? t("Allow {name} to use the browser?", { name }) : t("Allow using the browser?");
+    case "computer":
+      return name ? t("Allow {name} to control the computer?", { name }) : t("Allow controlling the computer?");
+    case "code-run":
+      return name ? t("Allow {name} to run code?", { name }) : t("Allow running code?");
+    case "mail-send":
+      return name ? t("Allow {name} to send an email?", { name }) : t("Allow sending an email?");
+    case "mail-read":
+      return name ? t("Allow {name} to read emails?", { name }) : t("Allow reading emails?");
+    case "memory":
+      return name ? t("Allow {name} to update memory?", { name }) : t("Allow updating memory?");
+    case "schedule":
+      return name ? t("Allow {name} to manage scheduled tasks?", { name }) : t("Allow managing scheduled tasks?");
+    default:
+      break;
+  }
+  if (raw) {
+    const label = humanizeToolId(raw);
+    return name ? t("Allow {name} to use {tool}?", { name, tool: label }) : t("Allow using {tool}?", { tool: label });
+  }
+  return name ? t("Allow {name} to continue?", { name }) : t("Waiting for approval");
+}
+
 // src/client/approval-card.js
 var import_react24 = require("react");
 init_i18n();
-var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "vault_shell", "shell"]);
-var FILE_EDIT_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "apply_patch"]);
 function isEditableElement(node) {
   if (!node || typeof node !== "object") return false;
   if (node.isContentEditable === true) return true;
@@ -52692,18 +53311,7 @@ function matchApprovalShortcut(event, {
 }
 var textOf = (value) => typeof value === "string" && value.trim() !== "" ? value : "";
 function approvalQuestionTitle(approval, botName = "") {
-  const tool = textOf(approval?.tool) || textOf(approval?.toolName);
-  const name = textOf(botName);
-  if (SHELL_TOOLS.has(tool)) {
-    return name ? t("Allow {name} to run this command?", { name }) : t("Allow running this command?");
-  }
-  if (FILE_EDIT_TOOLS.has(tool)) {
-    return name ? t("Allow {name} to edit this file?", { name }) : t("Allow editing this file?");
-  }
-  if (tool) {
-    return name ? t("Allow {name} to use {tool}?", { name, tool }) : t("Allow using {tool}?", { tool });
-  }
-  return name ? t("Allow {name} to continue?", { name }) : t("Waiting for approval");
+  return formatToolApprovalTitle(rawToolId(approval), botName);
 }
 function ToolApprovalCard({
   approval: rawApproval,
@@ -52724,6 +53332,9 @@ function ToolApprovalCard({
   const cardRef = (0, import_react24.useRef)(null);
   const composingRef = (0, import_react24.useRef)(false);
   const compositionEndedRef = (0, import_react24.useRef)(false);
+  const [techOpen, setTechOpen] = (0, import_react24.useState)(false);
+  const techId = (0, import_react24.useId)();
+  const rawTool = rawToolId(approval);
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly;
   const answerable = approval.answerable !== false;
   const allowShortcuts = Boolean(shortcuts) && !readOnly && answerable;
@@ -52797,6 +53408,39 @@ function ToolApprovalCard({
     },
     code ? (0, import_react24.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
     reason ? (0, import_react24.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
+    rawTool ? (0, import_react24.createElement)(
+      "details",
+      {
+        className: "bt-tech-details",
+        open: techOpen || void 0,
+        onToggle: (event) => {
+          if (event?.currentTarget && typeof event.currentTarget.open === "boolean") {
+            setTechOpen(event.currentTarget.open);
+          }
+        }
+      },
+      (0, import_react24.createElement)(
+        "summary",
+        {
+          className: "bt-tech-toggle",
+          "aria-expanded": techOpen,
+          "aria-controls": techId,
+          "data-open": techOpen ? "" : void 0,
+          onClick: (event) => {
+            event?.preventDefault?.();
+            setTechOpen((open) => !open);
+          }
+        },
+        (0, import_react24.createElement)("span", { className: "bt-tech-chev", "aria-hidden": true }, (0, import_react24.createElement)(ChevronRightIcon)),
+        t("Technical details")
+      ),
+      techOpen ? (0, import_react24.createElement)(
+        "div",
+        { id: techId, className: "bt-tech-panel" },
+        (0, import_react24.createElement)("span", { className: "bt-tech-label" }, t("Tool")),
+        (0, import_react24.createElement)("code", { className: "bt-tech-code" }, rawTool)
+      ) : null
+    ) : null,
     reviewNote ? (0, import_react24.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
     scopeText ? (0, import_react24.createElement)("p", { className: "bt-approval-scope" }, scopeText) : null
   );
@@ -52878,6 +53522,17 @@ var APPROVAL_CARD_CSS = `
 .bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-approval-scope{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-tech-details{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.bt-tech-toggle{display:inline-flex;align-items:center;gap:4px;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:17px;font-weight:500;cursor:pointer;list-style:none;transition:color .12s ease,background-color .12s ease}
+.bt-tech-toggle::-webkit-details-marker{display:none}
+.bt-tech-toggle:hover{color:var(--bt-ink-2);background:var(--bt-hover)}
+.bt-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-tech-chev{display:inline-flex;align-items:center;transition:transform .14s ease}
+.bt-tech-chev svg{width:13px;height:13px}
+.bt-tech-toggle[data-open] .bt-tech-chev{transform:rotate(90deg)}
+.bt-tech-panel{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;background:var(--bt-main);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-tech-label{color:var(--bt-ink-3)}
+.bt-tech-code{font-family:var(--bt-mono);font-size:11px;padding:1px 5px;border-radius:4px;background:var(--bt-hover);color:var(--bt-ink)}
 .bt-approval .bt-card-kbd{display:none}
 .bt-approval:focus-within .bt-card-kbd{display:inline-flex}
 .bt-approval .bt-q-btn:disabled,.bt-approval .bt-q-submit:disabled{opacity:.5;cursor:default}
@@ -68814,8 +69469,10 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const [source, setSource] = (0, import_react42.useState)("value");
   const [scope, setScope] = (0, import_react42.useState)("all");
   const [replacing, setReplacing] = (0, import_react42.useState)(false);
+  const [techOpen, setTechOpen] = (0, import_react42.useState)(false);
   const hold = useDockHold(sessionId, "secret", request2.id, actions, inline);
   const noteId = (0, import_react42.useId)();
+  const techId = (0, import_react42.useId)();
   const delivery = request2.delivery ?? "vault";
   const isVault = delivery === "vault";
   const isRef = delivery === "ref";
@@ -68866,14 +69523,53 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     t("{bot} never sees the value here. It receives only the temporary file path.", { bot: bot.name }),
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ] : usingExternal ? [
-    t("{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.", { bot: bot.name }),
-    reference !== "" && !refReady ? t(" Use op://vault/item/field.") : ""
+    t("{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.", { bot: bot.name }),
+    reference !== "" && !refReady ? t(" Enter a valid 1Password secret reference.") : ""
   ] : [
-    t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
-    (0, import_react42.createElement)("code", null, envVar),
-    ".",
+    t("{bot} never sees this value. It is delivered securely when needed.", { bot: bot.name }),
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ];
+  const techDetailsNode = isVault ? (0, import_react42.createElement)(
+    "div",
+    { className: "bt-secret-tech" },
+    (0, import_react42.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "bt-secret-tech-toggle",
+        "aria-expanded": techOpen,
+        "aria-controls": techId,
+        "data-open": techOpen ? "" : void 0,
+        onClick: () => {
+          hold();
+          setTechOpen((open) => !open);
+        }
+      },
+      (0, import_react42.createElement)("span", { className: "bt-secret-tech-chev", "aria-hidden": true }, (0, import_react42.createElement)(ChevronRightIcon)),
+      t("Technical details")
+    ),
+    techOpen ? (0, import_react42.createElement)(
+      "div",
+      { id: techId, className: "bt-secret-tech-panel" },
+      (0, import_react42.createElement)(
+        "div",
+        { className: "bt-secret-tech-row" },
+        (0, import_react42.createElement)("span", { className: "bt-secret-tech-label" }, t("Credential ID")),
+        (0, import_react42.createElement)("code", { className: "bt-secret-tech-code" }, request2.name)
+      ),
+      usingExternal ? (0, import_react42.createElement)(
+        "div",
+        { className: "bt-secret-tech-row" },
+        (0, import_react42.createElement)("span", { className: "bt-secret-tech-label" }, t("Reference format")),
+        (0, import_react42.createElement)("code", { className: "bt-secret-tech-code" }, "op://vault/item/field")
+      ) : (0, import_react42.createElement)(
+        "div",
+        { className: "bt-secret-tech-row" },
+        (0, import_react42.createElement)("span", { className: "bt-secret-tech-label" }, t("Environment variable")),
+        (0, import_react42.createElement)("code", { className: "bt-secret-tech-code" }, envVar)
+      )
+    ) : null
+  ) : null;
   const submitLabel = busy ? t("Saving…") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
   const startReplace = () => {
     hold();
@@ -68938,7 +69634,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       kind: "text",
       label: t("1Password reference"),
       ariaLabel: t("1Password reference"),
-      placeholder: "op://vault/item/field",
+      placeholder: t("Paste 1Password secret reference"),
       controlClassName: "bt-secret-ref-input",
       value: reference,
       autoFocus: replacing,
@@ -68992,6 +69688,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     request2.kind === "allow" ? (0, import_react42.createElement)("div", { className: "bt-secret-saved" }, (0, import_react42.createElement)(KeyIcon), t("Saved for {scope}", { scope: scopeLabel(secret?.scope, roster) })) : null,
     fileWarn,
     filling ? (0, import_react42.createElement)(DeepViewFields, { className: "bt-secret-body", fields, busy, onSubmit: save }) : noteNode,
+    techDetailsNode,
     warn
   );
 }
@@ -69556,6 +70253,17 @@ var SECRET_CSS = `
 .bt-secret-note-ico svg{width:12px;height:12px}
 .bt-secret-note-text{min-width:0;overflow-wrap:anywhere}
 .bt-secret-note code{font-family:var(--bt-mono);font-size:11px;padding:0 4px;border-radius:4px;background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-secret-tech{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.bt-secret-tech-toggle{display:inline-flex;align-items:center;gap:4px;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:17px;font-weight:500;cursor:pointer;transition:color .12s ease,background-color .12s ease}
+.bt-secret-tech-toggle:hover{color:var(--bt-ink-2);background:var(--bt-hover)}
+.bt-secret-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-secret-tech-chev{display:inline-flex;align-items:center;transition:transform .14s ease}
+.bt-secret-tech-chev svg{width:13px;height:13px}
+.bt-secret-tech-toggle[data-open] .bt-secret-tech-chev{transform:rotate(90deg)}
+.bt-secret-tech-panel{display:flex;flex-direction:column;gap:4px;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;background:var(--bt-main);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-secret-tech-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.bt-secret-tech-label{color:var(--bt-ink-3)}
+.bt-secret-tech-code{font-family:var(--bt-mono);font-size:11px;padding:1px 5px;border-radius:4px;background:var(--bt-hover);color:var(--bt-ink)}
 .bt-secret-warn{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:16px;color:var(--bt-warn);background:color-mix(in srgb,var(--bt-warn) 14%,transparent)}
 .bt-secret-warn svg{flex:none}
 .bt-secret-error{font-size:12px;line-height:16px;color:var(--bt-danger)}
@@ -69598,6 +70306,105 @@ var SECRET_CSS = `
 @media (max-width:640px){.bt-secret .bt-secret-seg-compact button{min-height:34px;line-height:34px}.bt-secret-foot .bt-q-btn,.bt-secret-foot .bt-q-submit{min-height:36px;height:auto}}
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
 `;
+
+// src/client/brand.js
+init_i18n();
+var defaultScope = () => typeof window === "undefined" ? globalThis : window;
+function isStandaloneDesktop(scope) {
+  if (scope !== void 0) {
+    if (!scope || typeof scope !== "object") return false;
+    return Boolean(scope.dsBotApp);
+  }
+  const win = defaultScope();
+  return Boolean(win?.dsBotApp ?? globalThis.dsBotApp);
+}
+function isDshPluginDesktop(scope) {
+  if (scope !== void 0) {
+    if (!scope || typeof scope !== "object") return false;
+    return !scope.dsBotApp && Boolean(scope.dshDesktop);
+  }
+  const win = defaultScope();
+  return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop);
+}
+function hostName(scope) {
+  return isStandaloneDesktop(scope) ? "DS Bot" : "DeepSeek Harness";
+}
+function shortHostName(scope) {
+  return isStandaloneDesktop(scope) ? "DS Bot" : "DSH";
+}
+function agentDisplayName(scope) {
+  return isStandaloneDesktop(scope) ? t("Classic Agent") : "DSH Agent";
+}
+function addAgentLabel(scope) {
+  return isStandaloneDesktop(scope) ? t("Add Classic Agent") : t("Add DSH Agent");
+}
+function removeAgentLabel(scope) {
+  return isStandaloneDesktop(scope) ? t("Remove Classic Agent") : t("Remove DSH Agent");
+}
+function plainAgentSessionSubtitle(scope) {
+  return isStandaloneDesktop(scope) ? t("Plain chat session") : t("Plain dsh session");
+}
+function emptyModelsHint(scope) {
+  return isStandaloneDesktop(scope) ? t("Add a provider and a model in Settings first, or pick one in the Bot's chat later.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.");
+}
+function noModelsSetUpHint(scope) {
+  return isStandaloneDesktop(scope) ? t("No models are set up in DS Bot yet.") : t("No models are set up in DeepSeek Harness yet.");
+}
+function defaultPresetName(scope) {
+  return isStandaloneDesktop(scope) ? t("DS Bot default") : t("DSH default");
+}
+function defaultPresetDescription(scope) {
+  return isStandaloneDesktop(scope) ? t("The default for new tasks in DS Bot.") : t("The default for new tasks in DeepSeek Harness.");
+}
+function presetFallbackDescription(reason, scope) {
+  if (isStandaloneDesktop(scope)) {
+    return reason ? t("Standard is unavailable ({reason}); DS Bot will choose the preset.", { reason }) : t("Standard is unavailable; DS Bot will choose the preset.");
+  }
+  return reason ? t("Standard is unavailable ({reason}); DeepSeek Harness will choose the preset.", { reason }) : t("Standard is unavailable; DeepSeek Harness will choose the preset.");
+}
+function botUpdateInstalledLabel(version2, scope) {
+  return isStandaloneDesktop(scope) ? t("DS Bot {version} is installed. Restart DS Bot to use it.", { version: version2 }) : t("DS Bot {version} is installed. Restart DSH to use it.", { version: version2 });
+}
+function botUpdateRestartText(version2, scope) {
+  return isStandaloneDesktop(scope) ? t("Restart DS Bot to start using DS Bot {version}.", { version: version2 }) : t("Restart DSH to start using DS Bot {version}.", { version: version2 });
+}
+function engineRowLabel(scope) {
+  return isStandaloneDesktop(scope) ? t("Runtime engine") : "DeepSeek Harness";
+}
+function engineUpdateDialogLabel(scope) {
+  return isStandaloneDesktop(scope) ? t("Engine update") : t("DSH update");
+}
+function engineUpdatingLabel(scope) {
+  return isStandaloneDesktop(scope) ? t("Updating DS Bot…") : t("Updating DSH…");
+}
+function engineInstalledRestartText(version2, scope) {
+  return isStandaloneDesktop(scope) ? t("Restart DS Bot to start using version {version}.", { version: version2 }) : t("Restart DSH to start using DSH {version}.", { version: version2 });
+}
+function engineAvailableLabel(version2, scope) {
+  return isStandaloneDesktop(scope) ? t("DS Bot engine {version} is available", { version: version2 }) : t("DSH {version} is available", { version: version2 });
+}
+function engineVersionHeading(version2, scope) {
+  return isStandaloneDesktop(scope) ? t("DS Bot engine {version}", { version: version2 }) : t("DSH {version}", { version: version2 });
+}
+function runtimeBrand(scope) {
+  const standalone = isStandaloneDesktop(scope);
+  return {
+    standalone,
+    hostName: hostName(scope),
+    shortHostName: shortHostName(scope),
+    agentName: agentDisplayName(scope),
+    addAgentLabel: addAgentLabel(scope),
+    removeAgentLabel: removeAgentLabel(scope),
+    plainAgentSessionSubtitle: plainAgentSessionSubtitle(scope),
+    emptyModelsHint: emptyModelsHint(scope),
+    noModelsSetUpHint: noModelsSetUpHint(scope),
+    defaultPresetName: defaultPresetName(scope),
+    defaultPresetDescription: defaultPresetDescription(scope),
+    engineRowLabel: engineRowLabel(scope),
+    engineUpdateDialogLabel: engineUpdateDialogLabel(scope),
+    engineUpdatingLabel: engineUpdatingLabel(scope)
+  };
+}
 
 // src/client/bot-draft.js
 init_i18n();
@@ -70533,7 +71340,7 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
       (0, import_react44.createElement)("span", { className: "bt-menu-label" }, unsetLabel),
       (0, import_react44.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react44.createElement)(CheckIcon) : null)
     ) : null,
-    models2.length > 0 ? (0, import_react44.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local && !allowEngineSwitch ? null : (0, import_react44.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
+    models2.length > 0 ? (0, import_react44.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local && !allowEngineSwitch ? null : (0, import_react44.createElement)("div", { className: "bt-model-none" }, noModelsSetUpHint()),
     reading && !allowEngineSwitch ? (0, import_react44.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
   );
 };
@@ -71112,7 +71919,7 @@ function defaultPreset(presets, dsBotDefault) {
     }
     return {
       name,
-      description: fallbackReason ? t("Standard is unavailable ({reason}); DeepSeek Harness will choose the preset.", { reason: cleanReason(fallbackReason) }) : t("Standard is unavailable; DeepSeek Harness will choose the preset."),
+      description: presetFallbackDescription(fallbackReason ? cleanReason(fallbackReason) : ""),
       fallback: true,
       error: false
     };
@@ -71122,8 +71929,8 @@ function defaultPreset(presets, dsBotDefault) {
     return { name, description: t("The standard agent preset"), fallback: false, error: false };
   }
   return {
-    name: t("DSH default"),
-    description: t("The default for new tasks in DeepSeek Harness."),
+    name: defaultPresetName(),
+    description: defaultPresetDescription(),
     fallback: false,
     error: false
   };
@@ -83824,8 +84631,9 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const running = sessions2.some((session) => session.running);
   const unread = sessions2.some((session) => session.unread) || marked2 && !active;
   useMarkedUnread(agent.id, active, marked2, actions);
+  const agentLabel = agentDisplayName();
   const preview = sessions2[0] === void 0 ? t("New session") : agentSessionTitle(sessions2[0]);
-  const label = ["DSH Agent", running ? t("Working") : "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const label = [agentLabel, running ? t("Working") : "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   const open = active && wide;
   const pinned = agent.pinned === true;
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
@@ -83841,7 +84649,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         "aria-label": label,
         "aria-current": active ? "page" : void 0,
         "data-agent-id": agent.id,
-        title: wide ? void 0 : "DSH Agent",
+        title: wide ? void 0 : agentLabel,
         "data-dragging": dragging ? "true" : void 0,
         "data-drop-pos": dropPos || void 0,
         draggable: draggable ? true : void 0,
@@ -83859,7 +84667,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
       wide ? (0, import_react69.createElement)(
         "span",
         { className: "bt-row-body" },
-        (0, import_react69.createElement)("span", { className: "bt-row-name" }, "DSH Agent"),
+        (0, import_react69.createElement)("span", { className: "bt-row-name" }, agentLabel),
         preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
       ) : null,
       wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
@@ -85166,10 +85974,10 @@ function UpdateButton({ useUpdate, actions }) {
     setDshError("");
     void actions.installDshUpdate().catch((failure) => setDshError(hostText(failure?.message ?? String(failure))));
   };
-  const label = phase === "installing" ? t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : t("DSH {version} is available", { version: dsh?.verified });
+  const label = phase === "installing" ? t("Updating DS Bot…") : dshPhase === "installing" ? engineUpdatingLabel() : phase === "installed" ? botUpdateInstalledLabel(update.installed ?? update.latest) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : dshPhase === "installed" ? engineInstalledRestartText(dsh.installed ?? dsh.verified) : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : engineAvailableLabel(dsh?.verified);
   const message = error || (phase === "failed" ? update.error : "");
   const dshMessage = dshError || (dshPhase === "failed" ? dsh?.error : "");
-  const dshText = dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
+  const dshText = dshPhase === "installed" ? engineInstalledRestartText(dsh.installed ?? dsh.verified) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
   return (0, import_react69.createElement)(
     import_react69.Fragment,
     null,
@@ -85186,12 +85994,12 @@ function UpdateButton({ useUpdate, actions }) {
     }, (0, import_react69.createElement)(CloudDownloadIcon, { done: phase === "installed" || phase === "updated" }), phase === "failed" || dshPhase === "failed" ? (0, import_react69.createElement)("span", { className: "bt-update-dot", "aria-hidden": true }) : null),
     shown && box ? (0, import_react69.createElement)(
       Dialog,
-      { variant: "anchored", dismiss: "none", portal: true, leaving, label: update?.available || phase !== "idle" ? t("DS Bot update") : t("DSH update"), style: box, className: "bt-update-pop" },
+      { variant: "anchored", dismiss: "none", portal: true, leaving, label: update?.available || phase !== "idle" ? t("DS Bot update") : engineUpdateDialogLabel(), style: box, className: "bt-update-pop" },
       update?.available || phase !== "idle" ? (0, import_react69.createElement)(
         import_react69.Fragment,
         null,
         (0, import_react69.createElement)("div", { className: "bt-update-title" }, phase === "installed" || phase === "updated" ? t("Update installed") : t("DS Bot {version}", { version: update.latest })),
-        (0, import_react69.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : t("You have {version}.", { version: update.current })),
+        (0, import_react69.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? botUpdateRestartText(update.installed ?? update.latest) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : t("You have {version}.", { version: update.current })),
         message ? (0, import_react69.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: message })) : null,
         (0, import_react69.createElement)(
           "div",
@@ -85208,7 +86016,7 @@ function UpdateButton({ useUpdate, actions }) {
       dshRow ? (0, import_react69.createElement)(
         "div",
         { className: "bt-update-dsh" },
-        (0, import_react69.createElement)("div", { className: "bt-update-title" }, t("DSH {version}", { version: dsh.verified })),
+        (0, import_react69.createElement)("div", { className: "bt-update-title" }, engineVersionHeading(dsh.verified)),
         (0, import_react69.createElement)("div", { className: "bt-update-text" }, dshText),
         dshMessage ? (0, import_react69.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: dshMessage })) : null,
         (0, import_react69.createElement)(
@@ -88623,7 +89431,7 @@ var CHEER_MS = 1800;
 var starCount = (count) => new Intl.NumberFormat(dateLocale(), { notation: "compact", maximumFractionDigits: 1 }).format(count);
 function botHint(update) {
   if (update.phase === "installing") return t("Updating DS Bot…");
-  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest });
+  if (update.phase === "installed") return botUpdateRestartText(update.installed ?? update.latest);
   if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: update.installed ?? update.latest });
   if (update.phase === "failed") return t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
   if (update.available) return t("DS Bot {version} is available", { version: update.latest });
@@ -88661,11 +89469,11 @@ function ownAppRow(ownApp) {
   }
 }
 function dshHint(dsh, shown) {
-  if (dsh.phase === "installing") return t("Updating DSH…");
-  if (dsh.phase === "installed") return t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified });
+  if (dsh.phase === "installing") return engineUpdatingLabel();
+  if (dsh.phase === "installed") return engineInstalledRestartText(dsh.installed ?? dsh.verified);
   if (dsh.phase === "failed") return t("The update did not finish: {reason}", { reason: hostText(dsh.error ?? "") });
   if (dsh.available === false && dsh.blockedBy) return t("Update DS Bot {version} first.", { version: dsh.blockedBy });
-  if (shown) return t("DSH {version} is available", { version: dsh.verified });
+  if (shown) return engineAvailableLabel(dsh.verified);
   return t("Version {version}", { version: dsh.current });
 }
 var linkProps = (href) => ({ className: "bt-soft bt-soft-sm bt-about-link", href, target: "_blank", rel: "noopener noreferrer" });
@@ -88781,7 +89589,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
           }
         })
       ) : null,
-      dsh?.current ? (0, import_react76.createElement)(Row4, { label: "DeepSeek Harness", hint: dshHint(dsh, dshShown) }, dshControl) : null
+      dsh?.current ? (0, import_react76.createElement)(Row4, { label: engineRowLabel(), hint: dshHint(dsh, dshShown) }, dshControl) : null
     ),
     (0, import_react76.createElement)(
       Section2,
@@ -91870,7 +92678,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
             setEffort(void 0);
           }
         }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
-        !chosen ? (0, import_react83.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
+        !chosen ? (0, import_react83.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : emptyModelsHint()) : null
       ) : null,
       !local ? (0, import_react83.createElement)(
         "div",
@@ -113381,6 +114189,7 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
 var import_react119 = require("react");
 var import_react_dom22 = require("react-dom");
 init_i18n();
+init_copy();
 var speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var desktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
@@ -113866,7 +114675,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
     syncHostAncestors(button.current);
     const card = button.current?.closest("[data-bt-composer]");
     if (!ready || !running && isRoom || card === null || card === void 0) return void 0;
-    const next = JSON.stringify(running ? t("Press Enter to steer queued messages") : t("Press Enter to send queued messages"));
+    const next = JSON.stringify(composerSendQueuedPlaceholder({ running, enterToSend: true }));
     if (card.style.getPropertyValue("--bt-placeholder") !== next) card.style.setProperty("--bt-placeholder", next);
     return () => {
       if (card.style.getPropertyValue("--bt-placeholder") === next) card.style.removeProperty("--bt-placeholder");
@@ -115801,21 +116610,22 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
     out.sort((a, b2) => b2.at - a.at || b2.order - a.order);
     return JSON.stringify(out);
   });
+  const agentLabel = agentDisplayName();
   const classicItems = JSON.parse(classicSessionRows);
-  const agents = classicItems.length > 0 ? classicItems.filter((entry) => matchesName(entry.title, "DSH Agent")).map((entry) => ({
+  const agents = classicItems.length > 0 ? classicItems.filter((entry) => matchesName(entry.title, agentLabel)).map((entry) => ({
     key: `agent-session:${entry.id}`,
     avatar: (0, import_react125.createElement)("span", { className: "bt-palette-agent" }, (0, import_react125.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 18 })),
     title: entry.title,
-    subtitle: "DSH Agent",
+    subtitle: agentLabel,
     run: () => typeof actions.openAgentSession === "function" ? actions.openAgentSession(entry.id) : actions.openAgent(entry.agentId)
-  })) : (roster.agents ?? []).filter(() => matchesName("DSH Agent")).map((agent) => ({
+  })) : (roster.agents ?? []).filter(() => matchesName(agentLabel)).map((agent) => ({
     key: agent.id,
     avatar: (0, import_react125.createElement)("span", { className: "bt-palette-agent" }, (0, import_react125.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 18 })),
-    title: "DSH Agent",
-    subtitle: t("Plain dsh session"),
+    title: agentLabel,
+    subtitle: plainAgentSessionSubtitle(),
     run: () => actions.openAgent(agent.id)
   }));
-  if (agents.length) sections.push(["DSH Agent", agents]);
+  if (agents.length) sections.push([agentLabel, agents]);
   const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId]) => {
     const bot = roster.byId[id];
     const room2 = rooms.get(id);
@@ -116536,7 +117346,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
       inputRef.current?.focus();
     } });
     if ((roster.agents ?? []).length === 0 && actions.addAgent) {
-      options.push({ key: "agent", icon: (0, import_react129.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 16 }), label: t("Add DSH Agent"), run: () => run2(async () => {
+      options.push({ key: "agent", icon: (0, import_react129.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: 16 }), label: addAgentLabel(), run: () => run2(async () => {
         await actions.addAgent();
         close();
       }) });
@@ -119023,7 +119833,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
       moveEntry
     ],
     [
-      [t("Remove DSH Agent"), TrashIcon, () => actions.removeAgent(agent.id), true]
+      [removeAgentLabel(), TrashIcon, () => actions.removeAgent(agent.id), true]
     ]
   ].map((group) => group.filter(Boolean)).filter((group) => group.length > 0) : [
     [
@@ -119036,7 +119846,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   ];
   const mainMenu = (0, import_react133.createElement)(
     "div",
-    { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? "DSH Agent" : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
+    { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? agentDisplayName() : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
     groups.map((group, index) => (0, import_react133.createElement)(
       import_react133.Fragment,
       { key: index },
@@ -124709,6 +125519,7 @@ registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE });
 
 // src/client/command-actions.js
 init_i18n();
+init_copy();
 init_new_part_syntax();
 init_text();
 var SCHEDULED_TASK = "scheduled-task";
@@ -124748,8 +125559,8 @@ function commandEntries({ roster, actions }) {
       }
     }, {
       name: NEW_PART,
-      label: () => t("Start a new part"),
-      description: () => t("Start a clean conversation part; earlier messages stay searchable"),
+      label: () => freshConversationLabel(),
+      description: () => freshConversationDescription(false),
       aliases: [...NEW_PART_ALIASES],
       icon: RefreshIcon,
       available: (session) => canStartNewPart(session?.sessionId),
@@ -124827,7 +125638,7 @@ function installCommandActions(ctx, { roster, actions }) {
 }
 
 // src/client/new-part-source.js
-init_i18n();
+init_copy();
 init_new_part_model();
 init_text();
 var NEW_PART2 = "new-part";
@@ -124873,8 +125684,8 @@ function newPartSource({ roster, actions }) {
       const isGroup2 = snap.roomsById?.[session.sessionId] !== void 0;
       return [{
         name: NEW_PART2,
-        label: t("Start a new part"),
-        description: isGroup2 ? t("Start a clean part for idle Bots here, or add @Bot") : t("Start a clean conversation part; earlier messages stay searchable"),
+        label: freshConversationLabel(),
+        description: freshConversationDescription(isGroup2),
         icon: RefreshIcon,
         ...isGroup2 ? { hint: "@Bot" } : {},
         value: NEW_PART2
@@ -125041,6 +125852,7 @@ function installBotMentionRule(userText, roster) {
 // src/client/queue-dock.js
 var import_react145 = require("react");
 init_i18n();
+init_copy();
 var OWN_QUEUE_KINDS = /* @__PURE__ */ new Set(["user", "schedule", "user-question-reply"]);
 var EMPTY_QUEUE = [];
 var QUEUE_TEXT_FACTS = { collapseWhitespace: true, trimWhitespace: true };
@@ -125235,14 +126047,14 @@ function QueueDockPresenter({
                   void applyAction(row.id, { kind: "remove" }, t("Couldn’t delete the queued message — it may have started already."));
                 } }, (0, import_react145.createElement)(TrashIcon)),
                 (0, import_react145.createElement)(RowButton, {
-                  label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"),
-                  title: running || canSendIdle ? void 0 : t("Only while a turn is running"),
+                  label: queueSendNowLabel(running, canSendIdle),
+                  title: queueSendNowTitle(running, canSendIdle),
                   disabled: busy !== null || !running && !canSendIdle,
                   onClick: () => {
                     void applyAction(
                       row.id,
                       { kind: running ? "steer" : "send" },
-                      running ? t("Couldn’t steer the queued message. Try again.") : t("Couldn’t send the queued message. Try again.")
+                      queueSendNowError(running)
                     );
                   }
                 }, (0, import_react145.createElement)(ArrowUpIcon))
@@ -125267,7 +126079,7 @@ function QueueDockPresenter({
             typeof onWithdraw === "function" && (0, import_react145.createElement)(RowButton, { label: t("Withdraw to input"), title: t("Sending…"), disabled: true }, (0, import_react145.createElement)(WithdrawIcon)),
             (0, import_react145.createElement)(RowButton, { label: t("Edit queued message"), title: t("Sending…"), disabled: true }, (0, import_react145.createElement)(PencilIcon)),
             (0, import_react145.createElement)(RowButton, { label: t("Delete queued message"), title: t("Sending…"), disabled: true }, (0, import_react145.createElement)(TrashIcon)),
-            (0, import_react145.createElement)(RowButton, { label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"), title: t("Sending…"), disabled: true }, (0, import_react145.createElement)(ArrowUpIcon))
+            (0, import_react145.createElement)(RowButton, { label: queueSendNowLabel(running, canSendIdle), title: t("Sending…"), disabled: true }, (0, import_react145.createElement)(ArrowUpIcon))
           )
         ))
       )
