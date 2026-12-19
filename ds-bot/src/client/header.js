@@ -437,6 +437,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     enabled: !away,
   })
   const showWatches = !away && chatWatches.visible
+  const watchesExpandable = !away && (chatWatches.active + chatWatches.paused + chatWatches.error) > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -447,9 +448,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
-    else if (activeExtraPod === 'watches' && !showWatches) setOpenExtraPod(null)
+    else if (activeExtraPod === 'watches' && (!showWatches || !watchesExpandable)) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showWatches, memberWorkExpandable])
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showWatches, watchesExpandable, memberWorkExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -465,7 +466,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const learningOpen = activeExtraPod === 'learning' && showLearning
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
-  const watchesOpen = activeExtraPod === 'watches' && showWatches
+  const watchesOpen = activeExtraPod === 'watches' && showWatches && watchesExpandable
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
@@ -493,7 +494,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         actions,
         readOnly: Boolean(roster.readOnly),
         open: watchesOpen,
-        onToggle: () => toggleExtraPod('watches'),
+        onToggle: watchesExpandable ? () => toggleExtraPod('watches') : undefined,
         onClose: () => setOpenExtraPod(null),
       }),
       open: watchesOpen,

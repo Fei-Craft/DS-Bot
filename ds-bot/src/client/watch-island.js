@@ -1,6 +1,6 @@
 // DynamicIsland pod for persistent Watches attached to the active Bot or Group chat.
 // Zero polling: reads from the shared events store refreshed only on chat switch or host revision.
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
 import { PauseIcon, ResumeIcon, TrashIcon } from './icons.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
 import { hostText, t } from './i18n.js'
@@ -12,6 +12,7 @@ import {
 } from './events-format.js'
 import {
   clearDisabledWatchUndo,
+  DISABLED_UNDO_MS,
   getEventsSnapshot,
   refreshWatches,
   removeWatchFromStore,
@@ -69,7 +70,7 @@ export function WatchIslandPod({
   active = 0,
   paused = 0,
   errorCount = 0,
-  undo = null,
+  undo,
   roster,
   targetKey = '',
   actions,
@@ -82,6 +83,26 @@ export function WatchIslandPod({
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [localUndo, setLocalUndo] = useState(null)
   const [error, setError] = useState('')
+  const localUndoAbsentRef = useRef({ id: null, absent: false })
+  const isControlledUndo = undo !== undefined
+  const items = Array.isArray(watches) ? watches : []
+
+  if (!isControlledUndo && localUndo) {
+    if (localUndoAbsentRef.current.id !== localUndo.id) {
+      localUndoAbsentRef.current = { id: localUndo.id, absent: false }
+    }
+    if (!items.some(w => w?.id === localUndo.id)) {
+      localUndoAbsentRef.current.absent = true
+    }
+  } else {
+    localUndoAbsentRef.current = { id: null, absent: false }
+  }
+  const localUndoReenabled = Boolean(
+    !isControlledUndo
+    && localUndo
+    && localUndoAbsentRef.current.absent
+    && items.some(w => w?.id === localUndo.id),
+  )
 
   useEffect(() => {
     if (!confirmDeleteId) return undefined
@@ -97,8 +118,21 @@ export function WatchIslandPod({
     }
   }, [open])
 
-  const items = Array.isArray(watches) ? watches : []
-  const activeUndo = undo ?? localUndo
+  useEffect(() => {
+    if (isControlledUndo || !localUndo) return undefined
+    const id = localUndo.id
+    const timer = setTimeout(() => {
+      setLocalUndo(prev => (prev?.id === id ? null : prev))
+    }, DISABLED_UNDO_MS)
+    timer?.unref?.()
+    return () => clearTimeout(timer)
+  }, [isControlledUndo, localUndo])
+
+  useEffect(() => {
+    if (localUndoReenabled) setLocalUndo(null)
+  }, [localUndoReenabled])
+
+  const activeUndo = isControlledUndo ? undo : (localUndoReenabled ? null : localUndo)
   const total = active + paused + errorCount
   if (total <= 0 && !activeUndo) return null
 
@@ -140,7 +174,10 @@ export function WatchIslandPod({
           targetKey: targetKey || targetKeyOf(watch.target),
         }
         setDisabledWatchUndo(entry)
-        setLocalUndo(entry)
+        if (!isControlledUndo) {
+          localUndoAbsentRef.current = { id: entry.id, absent: false }
+          setLocalUndo(entry)
+        }
       },
     )
   }
@@ -153,7 +190,7 @@ export function WatchIslandPod({
       () => actions.eventsWatchToggle(entry.id, true),
       () => {
         clearDisabledWatchUndo(entry.id)
-        setLocalUndo(prev => (prev?.id === entry.id ? null : prev))
+        if (!isControlledUndo) setLocalUndo(prev => (prev?.id === entry.id ? null : prev))
       },
     )
   }
@@ -178,7 +215,7 @@ export function WatchIslandPod({
       () => {
         setBusyId(null)
         removeWatchFromStore(watch.id)
-        setLocalUndo(prev => (prev?.id === watch.id ? null : prev))
+        if (!isControlledUndo) setLocalUndo(prev => (prev?.id === watch.id ? null : prev))
       },
       (failure) => {
         setBusyId(null)

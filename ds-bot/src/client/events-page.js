@@ -30,6 +30,7 @@ import {
   GITHUB_WATCH_OPTIONS,
   HTTP_METHOD_OPTIONS,
   HTTP_MODE_OPTIONS,
+  isExternalEventTrust,
   kindLabel,
   modeLabel,
   POLLING_KINDS,
@@ -506,7 +507,7 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
       ...(watch?.id ? { id: watch.id } : {}),
       name: draft.name.trim(),
       kind: draft.kind,
-      enabled: draft.enabled,
+      enabled: watch?.id ? watch.enabled !== false : draft.enabled,
       persistent: draft.persistent,
       mode: draft.mode,
       target,
@@ -1098,7 +1099,7 @@ function TimelineRow({ item, roster, actions }) {
   }
 
   const env = detail ?? item
-  const isExternal = env.trust === 'external_untrusted' || env.source?.actorTrusted === false
+  const isExternal = isExternalEventTrust(env)
   const trustTone = isExternal ? 'external_untrusted' : 'internal'
   const sourceLabel = [
     env.source?.name || (env.source?.kind ? kindLabel(env.source.kind) : ''),
@@ -1145,7 +1146,7 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const env = item.event ?? item.envelope ?? item
-  const isExternal = env?.trust === 'external_untrusted' || env?.source?.actorTrusted === false
+  const isExternal = isExternalEventTrust(env)
   const title = env?.title ?? item.title ?? item.eventType ?? item.id
   const reason = item.error ?? item.reason ?? item.lastError ?? ''
   const attempts = Number(item.attempts ?? item.retryCount ?? 0)
@@ -1197,7 +1198,14 @@ export function EventsPage({ roster, actions, start = null }) {
   const [ownerFilter, setOwnerFilter] = useState(() => (isFilterStart ? start : null))
   const [tab, setTab] = useState('watches')
   const [adding, setAdding] = useState(() => start === 'new' && !readOnly)
-  const [editing, setEditing] = useState(null)
+  const [editingId, setEditingId] = useState(null)
+  const editing = useMemo(
+    () => (editingId ? (store.watches ?? []).find(w => w.id === editingId) ?? null : null),
+    [editingId, store.watches],
+  )
+  useEffect(() => {
+    if (editingId !== null && editing === null) setEditingId(null)
+  }, [editingId, editing])
 
   const [events, setEvents] = useState([])
   const [eventsLoaded, setEventsLoaded] = useState(false)
@@ -1218,8 +1226,9 @@ export function EventsPage({ roster, actions, start = null }) {
         setEventsLoaded(true)
       },
       (failure) => {
+        if (isEventsUnavailableError(failure)) return
         setEventsLoaded(true)
-        if (!isEventsUnavailableError(failure)) setEventsError(hostText(failure?.message ?? String(failure)))
+        setEventsError(hostText(failure?.message ?? String(failure)))
       },
     )
   }
@@ -1233,8 +1242,9 @@ export function EventsPage({ roster, actions, start = null }) {
         setDlqLoaded(true)
       },
       (failure) => {
+        if (isEventsUnavailableError(failure)) return
         setDlqLoaded(true)
-        if (!isEventsUnavailableError(failure)) setDlqError(hostText(failure?.message ?? String(failure)))
+        setDlqError(hostText(failure?.message ?? String(failure)))
       },
     )
   }
@@ -1259,9 +1269,11 @@ export function EventsPage({ roster, actions, start = null }) {
     return [...seen]
   }, [events])
 
+  const activeKindFilter = kindFilter === 'all' || timelineKinds.includes(kindFilter) ? kindFilter : 'all'
+
   const visibleEvents = useMemo(
-    () => (kindFilter === 'all' ? events : events.filter(ev => ev?.source?.kind === kindFilter)),
-    [events, kindFilter],
+    () => (activeKindFilter === 'all' ? events : events.filter(ev => ev?.source?.kind === activeKindFilter)),
+    [events, activeKindFilter],
   )
 
   const handleRefresh = () => {
@@ -1299,7 +1311,7 @@ export function EventsPage({ roster, actions, start = null }) {
                 type: 'button',
                 className: 'bt-soft bt-soft-sm bt-with-icon',
                 disabled: readOnly,
-                onClick: () => { if (!readOnly) { setEditing(null); setAdding(true) } },
+                onClick: () => { if (!readOnly) { setEditingId(null); setAdding(true) } },
               }, h(PlusIcon), t('New watch'))
             : null)
       : null)
@@ -1341,8 +1353,8 @@ export function EventsPage({ roster, actions, start = null }) {
                 roster,
                 actions,
                 readOnly,
-                onSaved: () => { setAdding(false); setEditing(null) },
-                onCancel: () => { setAdding(false); setEditing(null) },
+                onSaved: () => { setAdding(false); setEditingId(null) },
+                onCancel: () => { setAdding(false); setEditingId(null) },
               })
             : null,
           filteredWatches.length === 0
@@ -1357,19 +1369,19 @@ export function EventsPage({ roster, actions, start = null }) {
                   roster,
                   actions,
                   readOnly,
-                  onEdit: (targetWatch) => { setAdding(false); setEditing(targetWatch) },
+                  onEdit: (targetWatch) => { setAdding(false); setEditingId(targetWatch.id) },
                 }))))
       : null,
     tab === 'timeline'
       ? h(Fragment, null,
           timelineKinds.length > 1
             ? h('div', { className: 'bt-ev-filters', role: 'group', 'aria-label': t('Filter by source') },
-                h('button', { type: 'button', className: 'bt-ev-filter', 'aria-pressed': kindFilter === 'all', onClick: () => setKindFilter('all') }, t('All')),
+                h('button', { type: 'button', className: 'bt-ev-filter', 'aria-pressed': activeKindFilter === 'all', onClick: () => setKindFilter('all') }, t('All')),
                 timelineKinds.map(kind => h('button', {
                   key: kind,
                   type: 'button',
                   className: 'bt-ev-filter',
-                  'aria-pressed': kindFilter === kind,
+                  'aria-pressed': activeKindFilter === kind,
                   onClick: () => setKindFilter(kind),
                 }, kindLabel(kind))))
             : null,

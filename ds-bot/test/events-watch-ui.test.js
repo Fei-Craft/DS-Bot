@@ -19,14 +19,19 @@ async function loadEventsBundle() {
     stdin: {
       contents: `
         export { EventsPage, EVENTS_CSS } from './src/client/events-page.js'
+        export { HeaderPill } from './src/client/header.js'
         export { WatchIslandPod } from './src/client/watch-island.js'
         export { EventMessageRow, parseEventTrigger } from './src/client/event-message.js'
-        export { watchSourceSummary } from './src/client/events-format.js'
+        export { isExternalEventTrust, watchSourceSummary } from './src/client/events-format.js'
         export {
+          DISABLED_UNDO_MS,
+          getEventsSnapshot,
           isEventsUnavailableError,
           resetEventsStore,
           refreshWatches,
           publishWatchesPayload,
+          upsertWatchInStore,
+          removeWatchFromStore,
           setDisabledWatchUndo,
           clearDisabledWatchUndo,
           watchesForChat,
@@ -102,7 +107,14 @@ function makeReact() {
     useMemo(fn) { return fn() },
     useCallback(fn) { return fn },
     useId() { return `id-${path}-${idx++}` },
+    createContext(defaultValue) {
+      const ctx = { _currentValue: defaultValue }
+      ctx.Provider = ({ children }) => children
+      return ctx
+    },
+    useContext(ctx) { return ctx?._currentValue },
   }
+  React.default = React
 
   function render(node, here = 'root') {
     if (node === null || node === undefined || typeof node === 'boolean') return null
@@ -185,6 +197,10 @@ const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve))
 function stubBrowserGlobals(t) {
   const prevWin = globalThis.window
   const prevDoc = globalThis.document
+  const prevMO = globalThis.MutationObserver
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const styleProps = new Map()
   globalThis.window = {
     addEventListener() {},
     removeEventListener() {},
@@ -195,14 +211,34 @@ function stubBrowserGlobals(t) {
   globalThis.document = {
     addEventListener() {},
     removeEventListener() {},
-    body: {},
-    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    querySelector: () => null,
+    body: {
+      dataset: {},
+      style: {
+        getPropertyValue: key => styleProps.get(key) ?? '',
+        setProperty: (key, val) => { styleProps.set(key, String(val)) },
+        removeProperty: (key) => { styleProps.delete(key) },
+      },
+    },
+    documentElement: { clientWidth: 1200, clientHeight: 800, hasAttribute: () => false },
   }
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = () => {}
   t.after(() => {
     if (prevWin === undefined) delete globalThis.window
     else globalThis.window = prevWin
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc
+    if (prevMO === undefined) delete globalThis.MutationObserver
+    else globalThis.MutationObserver = prevMO
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame
+    else globalThis.cancelAnimationFrame = prevCaf
   })
 }
 
@@ -363,13 +399,39 @@ test('EventsPage renders empty state cleanly and registers events in SETTINGS_PA
   const actions = { eventsWatchesList: async () => ({ watches: [], summary: { total: 0, active: 0, paused: 0, error: 0, byTarget: {} } }) }
   const { renderPage, mod, cleanup } = mountHarness(actions)
   assert.equal(mod.SETTINGS_PANEL_IDS.has('events'), true)
-  const wired = mod.teamActions(() => Promise.resolve({}))
-  for (const fn of [
-    'eventsWatchesList', 'eventsWatchSave', 'eventsWatchToggle', 'eventsWatchResume',
-    'eventsWatchDelete', 'eventsWatchPoll', 'eventsList', 'eventsRead', 'eventsDlqList', 'eventsDlqReplay',
-  ]) {
-    assert.equal(typeof wired[fn], 'function', `teamActions.${fn} must exist`)
-  }
+  const rpcCalls = []
+  const wired = mod.teamActions({
+    call: (endpoint, body) => {
+      rpcCalls.push([endpoint, body])
+      return Promise.resolve({ ok: true })
+    },
+    after: p => p,
+    partFor: id => id,
+    roster: { getSnapshot: () => ROSTER, set: () => {} },
+    ui: { getSnapshot: () => ({}), set: () => {} },
+  })
+  await wired.eventsWatchesList()
+  await wired.eventsWatchSave({ name: 'CI', kind: 'github' })
+  await wired.eventsWatchToggle('w-1', false)
+  await wired.eventsWatchResume('w-1')
+  await wired.eventsWatchDelete('w-1')
+  await wired.eventsWatchPoll('w-1')
+  await wired.eventsList({ limit: 25 })
+  await wired.eventsRead('ev-1')
+  await wired.eventsDlqList({ limit: 10 })
+  await wired.eventsDlqReplay('dlq-1')
+  assert.deepEqual(rpcCalls, [
+    ['events-watches-list', undefined],
+    ['events-watch-save', { name: 'CI', kind: 'github' }],
+    ['events-watch-toggle', { id: 'w-1', enabled: false }],
+    ['events-watch-resume', { id: 'w-1' }],
+    ['events-watch-delete', { id: 'w-1' }],
+    ['events-watch-poll', { id: 'w-1' }],
+    ['events-list', { limit: 25 }],
+    ['events-read', { id: 'ev-1' }],
+    ['events-dlq-list', { limit: 10 }],
+    ['events-dlq-replay', { id: 'dlq-1' }],
+  ])
   let tree = renderPage()
   await flushMicrotasks()
   tree = renderPage()
@@ -1060,5 +1122,347 @@ test('Conversation role:"event" renders internal and external untrusted events c
   assert.equal(intRoot.props['data-trust'], 'internal')
   assert.match(textOf(intTree), /Internal event/)
   assert.doesNotMatch(textOf(intTree), /Untrusted external content/)
+  cleanup()
+})
+
+test('events-store ignores stale in-flight refreshWatches after local mutation/reset and queues one trailing refresh', async () => {
+  const { React, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+
+  // 1. Local delete & upsert while R1 is in-flight must not be overwritten when stale R1 resolves.
+  mod.resetEventsStore()
+  mod.publishWatchesPayload({ watches: [SAMPLE_WATCHES[0], SAMPLE_WATCHES[1]] })
+  let resolveR1
+  const actions1 = {
+    eventsWatchesList: () => new Promise((resolve) => { resolveR1 = resolve }),
+  }
+  const p1 = mod.refreshWatches(actions1)
+  mod.removeWatchFromStore('w-gh')
+  mod.upsertWatchInStore({ ...SAMPLE_WATCHES[1], name: 'Updated live name', status: 'active' })
+  resolveR1({ watches: [SAMPLE_WATCHES[0], SAMPLE_WATCHES[1]] })
+  await p1
+  const afterMutation = mod.getEventsSnapshot()
+  assert.deepEqual(afterMutation.watches.map(w => w.id), ['w-http'], 'stale in-flight refresh must not resurrect deleted watch')
+  assert.equal(afterMutation.watches[0].name, 'Updated live name', 'stale in-flight refresh must not revert concurrent upsert')
+
+  // 2. resetEventsStore() during an in-flight refresh drops both late success and late error.
+  let resolveReset
+  const pResetOk = mod.refreshWatches({
+    eventsWatchesList: () => new Promise((resolve) => { resolveReset = resolve }),
+  })
+  mod.resetEventsStore()
+  resolveReset({ watches: [SAMPLE_WATCHES[0]] })
+  await pResetOk
+  assert.equal(mod.getEventsSnapshot().loaded, false, 'stale resolve must not leak into reset store')
+  assert.equal(mod.getEventsSnapshot().watches.length, 0)
+
+  let rejectReset
+  const pResetErr = mod.refreshWatches({
+    eventsWatchesList: () => new Promise((_resolve, reject) => { rejectReset = reject }),
+  })
+  mod.resetEventsStore()
+  rejectReset({ code: 'HTTP_404', status: 404, message: 'Not Found' })
+  await pResetErr
+  assert.equal(mod.getEventsSnapshot().unavailable, false, 'stale 404 must not poison reset store')
+
+  // 3. Mid-flight refreshWatches calls coalesce into one trailing refresh and resolve with fresh data.
+  mod.resetEventsStore()
+  const deferreds = []
+  const actions2 = {
+    eventsWatchesList: () => new Promise((resolve) => { deferreds.push(resolve) }),
+  }
+  const first = mod.refreshWatches(actions2)
+  const second = mod.refreshWatches(actions2)
+  const third = mod.refreshWatches(actions2)
+  assert.equal(deferreds.length, 1, 'concurrent calls must wait for active in-flight request')
+  deferreds[0]({ watches: [SAMPLE_WATCHES[0]] })
+  await first
+  await flushMicrotasks()
+  assert.equal(deferreds.length, 2, 'mid-flight refresh requests must coalesce into exactly one trailing refresh')
+  deferreds[1]({ watches: [SAMPLE_WATCHES[0], SAMPLE_WATCHES[2]] })
+  const [snap2, snap3] = await Promise.all([second, third])
+  assert.deepEqual(snap2.watches.map(w => w.id), ['w-gh', 'w-session'])
+  assert.deepEqual(snap3.watches.map(w => w.id), ['w-gh', 'w-session'])
+
+  mod.resetEventsStore()
+  cleanup()
+})
+
+test('HeaderPill collapses DynamicIsland when disabling the last watch and does not reopen panel on Undo', async (t) => {
+  stubBrowserGlobals(t)
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  mod.resetEventsStore()
+
+  const singleWatch = { ...SAMPLE_WATCHES[0] }
+  let currentWatch = singleWatch
+  const actions = {
+    beginVisit() {},
+    endVisit() {},
+    clearLive() {},
+    toggleDetails() {},
+    eventsWatchesList: async () => ({ watches: [currentWatch] }),
+    eventsWatchToggle: async (id, enabled) => {
+      currentWatch = { ...currentWatch, id, enabled, status: enabled ? 'active' : 'disabled' }
+      return { watch: currentWatch }
+    },
+  }
+  const emptyStatusMap = new Map()
+  const renderHeader = () => {
+    const tree = render(React.createElement(mod.HeaderPill, {
+      sessionId: 'chief',
+      useRoster: select => select(ROSTER),
+      useSessions: select => select({ byId: {}, projectionsBySession: {} }),
+      useSessionStatus: select => select(emptyStatusMap),
+      useSession: select => select({}),
+      useActivity: select => select({}),
+      useTurnClock: select => select({}),
+      useUi: select => select({ visits: {} }),
+      useLive: select => select({}),
+      useWork: select => select({ bots: {}, rooms: {}, approvals: [] }),
+      actions,
+    }))
+    flushEffects()
+    return tree
+  }
+
+  let tree = renderHeader()
+  await flushMicrotasks()
+  tree = renderHeader()
+
+  // Open the Watch pod in DynamicIsland.
+  const openBar = findAll(tree, n => n.type === 'button' && n.props?.['data-watch-island'] !== undefined)[0]
+  assert.ok(openBar, 'WatchIslandPod bar button must render for active watch')
+  openBar.props.onClick()
+  tree = renderHeader()
+  const islandOpen = findAll(tree, n => /\bbt-island\b/.test(String(n.props?.className ?? '')))[0]
+  assert.equal(islandOpen.props['data-open'], true, 'DynamicIsland must expand when Watch pod is opened')
+
+  // Disable the last active watch inside the open panel.
+  const disableBtn = findAll(tree, n => n.type === 'button' && n.props['aria-label'] === 'Disable watch')[0]
+  assert.ok(disableBtn, 'Disable watch button must exist inside open panel')
+  disableBtn.props.onClick()
+  await flushMicrotasks()
+  tree = renderHeader()
+
+  const islandAfterDisable = findAll(tree, n => /\bbt-island\b/.test(String(n.props?.className ?? '')))[0]
+  assert.equal(islandAfterDisable.props['data-open'], undefined, 'DynamicIsland must drop data-open when last watch becomes compact undo bar')
+  const undoBar = findAll(tree, n => n.props?.['data-watch-undo'] === 'w-gh')[0]
+  assert.ok(undoBar, 'compact undo bar must remain visible after disabling last watch')
+
+  // Clicking Undo re-enables the watch while keeping the island collapsed.
+  const undoBtn = findAll(undoBar, n => n.type === 'button' && textOf(n) === 'Undo')[0]
+  assert.ok(undoBtn, 'Undo button must exist on compact undo bar')
+  undoBtn.props.onClick()
+  await flushMicrotasks()
+  tree = renderHeader()
+
+  const islandAfterUndo = findAll(tree, n => /\bbt-island\b/.test(String(n.props?.className ?? '')))[0]
+  assert.equal(islandAfterUndo.props['data-open'], undefined, 'clicking Undo must not snap the Watch panel back open')
+  assert.equal(findAll(tree, n => n.props?.['data-watch-undo'] !== undefined).length, 0)
+
+  mod.resetEventsStore()
+  cleanup()
+})
+
+test('WatchIslandPod respects controlled undo:null and enforces TTL + re-enable reconciliation when uncontrolled', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  mod.resetEventsStore()
+
+  const actions = {
+    eventsWatchToggle: async (id, enabled) => ({
+      watch: { ...SAMPLE_WATCHES[0], id, enabled, status: enabled ? 'active' : 'disabled' },
+    }),
+  }
+
+  // 1. Controlled mode (`undo` passed explicitly): disabling must NOT fall back to localUndo when `undo` becomes null.
+  let controlledUndo = null
+  const renderControlled = (items = [SAMPLE_WATCHES[1], SAMPLE_WATCHES[0]]) => {
+    const tree = render(React.createElement(mod.WatchIslandPod, {
+      watches: items,
+      active: items.filter(w => w.status === 'active').length,
+      paused: items.filter(w => w.status === 'paused').length,
+      errorCount: 0,
+      undo: controlledUndo,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: true,
+      onToggle: () => {},
+    }))
+    flushEffects()
+    return tree
+  }
+  let ctrlTree = renderControlled()
+  findAll(ctrlTree, n => n.type === 'button' && n.props['aria-label'] === 'Disable watch')[0].props.onClick()
+  await flushMicrotasks()
+  // Store sets disabledUndo, parent passes it -> visible; when TTL expires or Settings re-enables -> parent passes null.
+  controlledUndo = mod.getEventsSnapshot().disabledUndo
+  ctrlTree = renderControlled([SAMPLE_WATCHES[1]])
+  assert.equal(findAll(ctrlTree, n => n.props?.['data-watch-undo'] === 'w-gh').length, 1)
+  controlledUndo = null
+  ctrlTree = renderControlled([SAMPLE_WATCHES[1], SAMPLE_WATCHES[0]])
+  assert.equal(findAll(ctrlTree, n => n.props?.['data-watch-undo'] !== undefined).length, 0, 'controlled undo:null must never fall back to stale localUndo')
+
+  // 2. Uncontrolled mode (`undo` omitted): localUndo clears after DISABLED_UNDO_MS TTL.
+  const u1 = makeReact()
+  const mod1 = loadFromBundle(bundleCode, u1.React)
+  mod1.resetEventsStore()
+  const renderUncontrolled1 = (items) => {
+    const tree = u1.render(u1.React.createElement(mod1.WatchIslandPod, {
+      watches: items,
+      active: items.filter(w => w.status === 'active').length,
+      paused: items.filter(w => w.status === 'paused').length,
+      errorCount: 0,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: true,
+      onToggle: () => {},
+    }))
+    u1.flushEffects()
+    return tree
+  }
+  let uTree1 = renderUncontrolled1([SAMPLE_WATCHES[1], SAMPLE_WATCHES[0]])
+  findAll(uTree1, n => n.type === 'button' && n.props['aria-label'] === 'Disable watch')[0].props.onClick()
+  await flushMicrotasks()
+  uTree1 = renderUncontrolled1([SAMPLE_WATCHES[1]])
+  assert.equal(findAll(uTree1, n => n.props?.['data-watch-undo'] === 'w-gh').length, 1)
+  t.mock.timers.tick(mod1.DISABLED_UNDO_MS + 10)
+  uTree1 = renderUncontrolled1([SAMPLE_WATCHES[1]])
+  assert.equal(findAll(uTree1, n => n.props?.['data-watch-undo'] !== undefined).length, 0, 'uncontrolled localUndo must expire after DISABLED_UNDO_MS')
+  u1.cleanup()
+
+  // 3. Uncontrolled mode (`undo` omitted): localUndo clears immediately when watch reappears in items.
+  const u2 = makeReact()
+  const mod2 = loadFromBundle(bundleCode, u2.React)
+  mod2.resetEventsStore()
+  const renderUncontrolled2 = (items) => {
+    const tree = u2.render(u2.React.createElement(mod2.WatchIslandPod, {
+      watches: items,
+      active: items.filter(w => w.status === 'active').length,
+      paused: items.filter(w => w.status === 'paused').length,
+      errorCount: 0,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: true,
+      onToggle: () => {},
+    }))
+    u2.flushEffects()
+    return tree
+  }
+  let uTree2 = renderUncontrolled2([SAMPLE_WATCHES[1], SAMPLE_WATCHES[0]])
+  findAll(uTree2, n => n.type === 'button' && n.props['aria-label'] === 'Disable watch')[0].props.onClick()
+  await flushMicrotasks()
+  uTree2 = renderUncontrolled2([SAMPLE_WATCHES[1]])
+  assert.equal(findAll(uTree2, n => n.props?.['data-watch-undo'] === 'w-gh').length, 1)
+  uTree2 = renderUncontrolled2([SAMPLE_WATCHES[1], SAMPLE_WATCHES[0]])
+  assert.equal(findAll(uTree2, n => n.props?.['data-watch-undo'] !== undefined).length, 0, 'uncontrolled localUndo must clear when watch is re-enabled and returns to items')
+  u2.cleanup()
+
+  mod.resetEventsStore()
+  cleanup()
+})
+
+test('EventsPage reconciles live WatchForm state, external trust fallback, and timeline filter reset', async (t) => {
+  stubBrowserGlobals(t)
+  const saved = []
+  let timelineBatch = [
+    {
+      id: 'ev-gh-notrust',
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      watchId: 'w-gh',
+      source: { kind: 'github', name: 'Fei-Craft/DS-Bot' },
+      eventType: 'check_suite.completed',
+      title: 'GitHub event without explicit trust',
+    },
+    {
+      id: 'ev-http-1',
+      createdAt: new Date(Date.now() - 30_000).toISOString(),
+      watchId: 'w-http',
+      source: { kind: 'http', name: 'status.example.com' },
+      eventType: 'http.health',
+      title: 'HTTP check ok',
+    },
+  ]
+  const dlqWithoutTrust = [
+    {
+      id: 'dlq-notrust',
+      createdAt: new Date(Date.now() - 120_000).toISOString(),
+      watchId: 'w-gh',
+      attempts: 2,
+      error: 'Timeout',
+      event: { id: 'ev-dlq-gh', title: 'External DLQ item', source: { kind: 'github', name: 'Fei-Craft/DS-Bot' } },
+    },
+  ]
+  const actions = {
+    eventsWatchesList: async () => ({ watches: [SAMPLE_WATCHES[0], SAMPLE_WATCHES[3]] }),
+    eventsWatchToggle: async (id, enabled) => ({
+      watch: { ...SAMPLE_WATCHES[0], id, enabled, status: enabled ? 'active' : 'disabled' },
+    }),
+    eventsWatchSave: async (payload) => {
+      saved.push(payload)
+      return { watch: { ...SAMPLE_WATCHES[0], ...payload } }
+    },
+    eventsWatchDelete: async (id) => ({ ok: true, id }),
+    eventsList: async () => ({ events: timelineBatch }),
+    eventsDlqList: async () => ({ items: dlqWithoutTrust }),
+  }
+  const { renderPage, cleanup } = mountHarness(actions)
+  renderPage()
+  await flushMicrotasks()
+  let tree = renderPage()
+
+  // Open Edit form for w-gh, then toggle w-gh off in the list below, then submit the form -> enabled must stay false!
+  const ghRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0]
+  findAll(ghRow, n => n.type === 'button' && n.props['aria-label'] === 'Edit watch')[0].props.onClick()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.props?.['data-watch-form'] !== undefined).length, 1)
+  findAll(findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0], n => n.props?.role === 'switch')[0].props.onClick()
+  await flushMicrotasks()
+  tree = renderPage()
+  findAll(tree, n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.equal(saved[0].enabled, false, 'saving WatchForm after toggling row switch must preserve live enabled state')
+
+  // Re-open Edit form for w-gh, then delete w-gh -> WatchForm must close automatically.
+  findAll(findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0], n => n.type === 'button' && n.props['aria-label'] === 'Edit watch')[0].props.onClick()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.props?.['data-watch-form'] !== undefined).length, 1)
+  findAll(findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0], n => n.type === 'button' && /bt-ev-del-btn/.test(String(n.props.className ?? '')))[0].props.onClick()
+  tree = renderPage()
+  findAll(findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0], n => n.type === 'button' && /bt-ev-del-btn/.test(String(n.props.className ?? '')))[0].props.onClick()
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.props?.['data-watch-form'] !== undefined).length, 0, 'deleting edited watch must close WatchForm')
+
+  // Timeline: missing trust on github/http source falls back to external_untrusted; disappearing kind filter resets to All.
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Timeline')[0].props.onClick()
+  tree = renderPage()
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.props?.['data-event-id'] === 'ev-gh-notrust')[0].props['data-trust'], 'external_untrusted')
+  // Filter to HTTP, then refresh with only GitHub events -> must still show GitHub event (not trapped empty!).
+  findAll(tree, n => n.type === 'button' && n.props.className === 'bt-ev-filter' && textOf(n) === 'HTTP')[0].props.onClick()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.props?.['data-event-id'] === 'ev-gh-notrust').length, 0)
+  timelineBatch = [timelineBatch[0]]
+  findAll(tree, n => n.type === 'button' && n.props['aria-label'] === 'Refresh')[0].props.onClick()
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.equal(findAll(tree, n => n.props?.['data-event-id'] === 'ev-gh-notrust').length, 1, 'stale kindFilter must fall back to All when filtered kind disappears')
+
+  // Dead letters: missing trust on github source falls back to external_untrusted warning pill.
+  findAll(tree, n => n.type === 'button' && /Dead letters/.test(textOf(n)))[0].props.onClick()
+  tree = renderPage()
+  await flushMicrotasks()
+  tree = renderPage()
+  const dlqRow = findAll(tree, n => n.props?.['data-dlq-id'] === 'dlq-notrust')[0]
+  assert.match(textOf(dlqRow), /External source/)
+
   cleanup()
 })

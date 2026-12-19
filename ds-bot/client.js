@@ -51054,6 +51054,14 @@ var HTTP_METHOD_OPTIONS = [
   ["HEAD", "HEAD"]
 ];
 var POLLING_KINDS = /* @__PURE__ */ new Set(["github", "http", "folder", "mail", "watchdog"]);
+var EXTERNAL_SOURCE_KINDS = /* @__PURE__ */ new Set(["github", "http", "mail", "push"]);
+function isExternalEventTrust(env) {
+  if (!env || typeof env !== "object") return false;
+  if (env.trust === "external_untrusted") return true;
+  if (env.source?.actorTrusted === false || env.actorTrusted === false) return true;
+  const kind = String(env.source?.kind ?? env.sourceKind ?? env.watchKind ?? "").trim();
+  return env.trust !== "internal" && EXTERNAL_SOURCE_KINDS.has(kind);
+}
 var DEFAULT_WATCH_INTERVALS = Object.freeze({
   github: 90,
   http: 60,
@@ -51192,7 +51200,6 @@ function watchSourceSummary(watch2, roster) {
 var import_react18 = require("react");
 init_i18n();
 init_text();
-var EXTERNAL_SOURCE_KINDS = /* @__PURE__ */ new Set(["github", "http", "mail", "push"]);
 function cleanRawText(raw) {
   const text = String(raw ?? "").trim();
   if (text === "") return "";
@@ -51209,7 +51216,7 @@ function parseEventTrigger(source = {}, content = null) {
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? "").trim();
   const rawTrust = env.trust ?? src.trust;
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted;
-  const isExternal = rawTrust === "external_untrusted" || actorTrusted === false || rawTrust !== "internal" && EXTERNAL_SOURCE_KINDS.has(sourceKind);
+  const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind });
   const title = String(env.title ?? src.title ?? lines[0] ?? t("Event")).trim() || t("Event");
   const explicitSummary = String(env.summary ?? src.summary ?? "").trim();
   const fallbackSummary = lines.length > 1 ? lines[1] : "";
@@ -90218,6 +90225,11 @@ var state = {
   disabledUndo: null
 };
 var inFlight = null;
+var pendingRefresh = null;
+var pendingRefreshPromise = null;
+var pendingRefreshResolve = null;
+var mutationEpoch = 0;
+var resetEpoch = 0;
 var unavailableAt = 0;
 var unavailableActions = null;
 var disabledUndoTimer = null;
@@ -90225,6 +90237,13 @@ var listeners5 = /* @__PURE__ */ new Set();
 function emit(next) {
   state = next;
   for (const fn2 of listeners5) fn2(state);
+}
+function clearPendingRefresh(resolveWith = null) {
+  pendingRefresh = null;
+  const resolvePending = pendingRefreshResolve;
+  pendingRefreshPromise = null;
+  pendingRefreshResolve = null;
+  if (resolvePending && resolveWith !== null) resolvePending(resolveWith);
 }
 function clearUndoTimer() {
   if (disabledUndoTimer !== null) {
@@ -90242,6 +90261,8 @@ function subscribeEventsStore(fn2) {
   };
 }
 function resetEventsStore() {
+  mutationEpoch += 1;
+  resetEpoch += 1;
   inFlight = null;
   unavailableAt = 0;
   unavailableActions = null;
@@ -90254,6 +90275,7 @@ function resetEventsStore() {
     error: "",
     disabledUndo: null
   });
+  clearPendingRefresh(state);
 }
 function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
   clearUndoTimer();
@@ -90286,6 +90308,7 @@ function clearDisabledWatchUndo(id = null) {
   return state;
 }
 function publishWatchesPayload(payload) {
+  mutationEpoch += 1;
   unavailableAt = 0;
   unavailableActions = null;
   const watches = Array.isArray(payload?.watches) ? payload.watches : [];
@@ -90302,6 +90325,7 @@ function publishWatchesPayload(payload) {
 }
 function upsertWatchInStore(watch2) {
   if (!watch2 || typeof watch2 !== "object" || !watch2.id) return state;
+  mutationEpoch += 1;
   unavailableAt = 0;
   unavailableActions = null;
   const prev = state.watches;
@@ -90323,6 +90347,7 @@ function upsertWatchInStore(watch2) {
   return state;
 }
 function removeWatchFromStore(id) {
+  mutationEpoch += 1;
   const watches = state.watches.filter((item) => item.id !== id);
   let disabledUndo = state.disabledUndo;
   if (disabledUndo && disabledUndo.id === id) {
@@ -90339,12 +90364,18 @@ function removeWatchFromStore(id) {
   });
   return state;
 }
-function refreshWatches(actions, { retryUnavailable = false, nowMs = Date.now(), cooldownMs = UNAVAILABLE_RETRY_COOLDOWN_MS } = {}) {
+function refreshWatches(actions, opts = {}) {
+  const { retryUnavailable = false, cooldownMs = UNAVAILABLE_RETRY_COOLDOWN_MS } = opts;
+  const hasExplicitNow = Object.prototype.hasOwnProperty.call(opts, "nowMs");
+  const nowMs = hasExplicitNow ? opts.nowMs : Date.now();
   if (typeof actions?.eventsWatchesList !== "function") {
+    mutationEpoch += 1;
+    inFlight = null;
     unavailableAt = nowMs;
     unavailableActions = actions ?? null;
     clearUndoTimer();
     emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: "", disabledUndo: null });
+    clearPendingRefresh(state);
     return Promise.resolve(state);
   }
   if (state.unavailable && !retryUnavailable) {
@@ -90352,10 +90383,38 @@ function refreshWatches(actions, { retryUnavailable = false, nowMs = Date.now(),
     const coolingDown = sameActions && unavailableAt > 0 && nowMs - unavailableAt < cooldownMs;
     if (coolingDown) return Promise.resolve(state);
   }
-  if (inFlight) return inFlight;
-  const request2 = Promise.resolve(actions.eventsWatchesList()).then(
-    (payload) => publishWatchesPayload(payload),
+  if (inFlight) {
+    pendingRefresh = {
+      actions,
+      opts: {
+        retryUnavailable: Boolean(pendingRefresh?.opts?.retryUnavailable || retryUnavailable),
+        cooldownMs,
+        ...hasExplicitNow ? { nowMs } : {}
+      }
+    };
+    if (!pendingRefreshPromise) {
+      pendingRefreshPromise = new Promise((resolve2) => {
+        pendingRefreshResolve = resolve2;
+      });
+    }
+    return pendingRefreshPromise;
+  }
+  const startEpoch = mutationEpoch;
+  const startResetEpoch = resetEpoch;
+  let raw;
+  try {
+    raw = actions.eventsWatchesList();
+  } catch (failure) {
+    raw = Promise.reject(failure);
+  }
+  const request2 = Promise.resolve(raw).then(
+    (payload) => {
+      if (resetEpoch !== startResetEpoch || mutationEpoch !== startEpoch) return state;
+      return publishWatchesPayload(payload);
+    },
     (failure) => {
+      if (resetEpoch !== startResetEpoch || mutationEpoch !== startEpoch) return state;
+      mutationEpoch += 1;
       if (isEventsUnavailableError(failure)) {
         unavailableAt = nowMs;
         unavailableActions = actions;
@@ -90371,8 +90430,20 @@ function refreshWatches(actions, { retryUnavailable = false, nowMs = Date.now(),
       }
       return state;
     }
-  ).finally(() => {
+  ).then((result) => {
     if (inFlight === request2) inFlight = null;
+    if (resetEpoch === startResetEpoch && pendingRefresh) {
+      const next = pendingRefresh;
+      const resolvePending = pendingRefreshResolve;
+      pendingRefresh = null;
+      pendingRefreshPromise = null;
+      pendingRefreshResolve = null;
+      const trailing = refreshWatches(next.actions, next.opts);
+      if (resolvePending) {
+        void trailing.then(resolvePending, () => resolvePending(state));
+      }
+    }
+    return result;
   });
   inFlight = request2;
   return request2;
@@ -90853,7 +90924,7 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
       ...watch2?.id ? { id: watch2.id } : {},
       name: draft.name.trim(),
       kind: draft.kind,
-      enabled: draft.enabled,
+      enabled: watch2?.id ? watch2.enabled !== false : draft.enabled,
       persistent: draft.persistent,
       mode: draft.mode,
       target,
@@ -91628,7 +91699,7 @@ function TimelineRow({ item, roster, actions }) {
     }
   };
   const env = detail ?? item;
-  const isExternal = env.trust === "external_untrusted" || env.source?.actorTrusted === false;
+  const isExternal = isExternalEventTrust(env);
   const trustTone = isExternal ? "external_untrusted" : "internal";
   const sourceLabel = [
     env.source?.name || (env.source?.kind ? kindLabel(env.source.kind) : ""),
@@ -91692,7 +91763,7 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const [busy, setBusy] = (0, import_react85.useState)(false);
   const [error, setError] = (0, import_react85.useState)("");
   const env = item.event ?? item.envelope ?? item;
-  const isExternal = env?.trust === "external_untrusted" || env?.source?.actorTrusted === false;
+  const isExternal = isExternalEventTrust(env);
   const title = env?.title ?? item.title ?? item.eventType ?? item.id;
   const reason = item.error ?? item.reason ?? item.lastError ?? "";
   const attempts = Number(item.attempts ?? item.retryCount ?? 0);
@@ -91753,7 +91824,14 @@ function EventsPage({ roster, actions, start = null }) {
   const [ownerFilter, setOwnerFilter] = (0, import_react85.useState)(() => isFilterStart ? start : null);
   const [tab, setTab] = (0, import_react85.useState)("watches");
   const [adding, setAdding] = (0, import_react85.useState)(() => start === "new" && !readOnly);
-  const [editing, setEditing] = (0, import_react85.useState)(null);
+  const [editingId, setEditingId] = (0, import_react85.useState)(null);
+  const editing = (0, import_react85.useMemo)(
+    () => editingId ? (store.watches ?? []).find((w) => w.id === editingId) ?? null : null,
+    [editingId, store.watches]
+  );
+  (0, import_react85.useEffect)(() => {
+    if (editingId !== null && editing === null) setEditingId(null);
+  }, [editingId, editing]);
   const [events, setEvents] = (0, import_react85.useState)([]);
   const [eventsLoaded, setEventsLoaded] = (0, import_react85.useState)(false);
   const [eventsError, setEventsError] = (0, import_react85.useState)("");
@@ -91771,8 +91849,9 @@ function EventsPage({ roster, actions, start = null }) {
         setEventsLoaded(true);
       },
       (failure) => {
+        if (isEventsUnavailableError(failure)) return;
         setEventsLoaded(true);
-        if (!isEventsUnavailableError(failure)) setEventsError(hostText(failure?.message ?? String(failure)));
+        setEventsError(hostText(failure?.message ?? String(failure)));
       }
     );
   };
@@ -91785,8 +91864,9 @@ function EventsPage({ roster, actions, start = null }) {
         setDlqLoaded(true);
       },
       (failure) => {
+        if (isEventsUnavailableError(failure)) return;
         setDlqLoaded(true);
-        if (!isEventsUnavailableError(failure)) setDlqError(hostText(failure?.message ?? String(failure)));
+        setDlqError(hostText(failure?.message ?? String(failure)));
       }
     );
   };
@@ -91807,9 +91887,10 @@ function EventsPage({ roster, actions, start = null }) {
     }
     return [...seen];
   }, [events]);
+  const activeKindFilter = kindFilter === "all" || timelineKinds.includes(kindFilter) ? kindFilter : "all";
   const visibleEvents = (0, import_react85.useMemo)(
-    () => kindFilter === "all" ? events : events.filter((ev) => ev?.source?.kind === kindFilter),
-    [events, kindFilter]
+    () => activeKindFilter === "all" ? events : events.filter((ev) => ev?.source?.kind === activeKindFilter),
+    [events, activeKindFilter]
   );
   const handleRefresh = () => {
     void store.refresh();
@@ -91854,7 +91935,7 @@ function EventsPage({ roster, actions, start = null }) {
         disabled: readOnly,
         onClick: () => {
           if (!readOnly) {
-            setEditing(null);
+            setEditingId(null);
             setAdding(true);
           }
         }
@@ -91917,11 +91998,11 @@ function EventsPage({ roster, actions, start = null }) {
         readOnly,
         onSaved: () => {
           setAdding(false);
-          setEditing(null);
+          setEditingId(null);
         },
         onCancel: () => {
           setAdding(false);
-          setEditing(null);
+          setEditingId(null);
         }
       }) : null,
       filteredWatches.length === 0 ? !adding && !editing ? (0, import_react85.createElement)(
@@ -91939,7 +92020,7 @@ function EventsPage({ roster, actions, start = null }) {
           readOnly,
           onEdit: (targetWatch) => {
             setAdding(false);
-            setEditing(targetWatch);
+            setEditingId(targetWatch.id);
           }
         }))
       )
@@ -91950,12 +92031,12 @@ function EventsPage({ roster, actions, start = null }) {
       timelineKinds.length > 1 ? (0, import_react85.createElement)(
         "div",
         { className: "bt-ev-filters", role: "group", "aria-label": t("Filter by source") },
-        (0, import_react85.createElement)("button", { type: "button", className: "bt-ev-filter", "aria-pressed": kindFilter === "all", onClick: () => setKindFilter("all") }, t("All")),
+        (0, import_react85.createElement)("button", { type: "button", className: "bt-ev-filter", "aria-pressed": activeKindFilter === "all", onClick: () => setKindFilter("all") }, t("All")),
         timelineKinds.map((kind) => (0, import_react85.createElement)("button", {
           key: kind,
           type: "button",
           className: "bt-ev-filter",
-          "aria-pressed": kindFilter === kind,
+          "aria-pressed": activeKindFilter === kind,
           onClick: () => setKindFilter(kind)
         }, kindLabel(kind)))
       ) : null,
@@ -111812,7 +111893,7 @@ function WatchIslandPod({
   active = 0,
   paused = 0,
   errorCount = 0,
-  undo = null,
+  undo,
   roster,
   targetKey = "",
   actions,
@@ -111825,6 +111906,22 @@ function WatchIslandPod({
   const [confirmDeleteId, setConfirmDeleteId] = (0, import_react120.useState)(null);
   const [localUndo, setLocalUndo] = (0, import_react120.useState)(null);
   const [error, setError] = (0, import_react120.useState)("");
+  const localUndoAbsentRef = (0, import_react120.useRef)({ id: null, absent: false });
+  const isControlledUndo = undo !== void 0;
+  const items = Array.isArray(watches) ? watches : [];
+  if (!isControlledUndo && localUndo) {
+    if (localUndoAbsentRef.current.id !== localUndo.id) {
+      localUndoAbsentRef.current = { id: localUndo.id, absent: false };
+    }
+    if (!items.some((w) => w?.id === localUndo.id)) {
+      localUndoAbsentRef.current.absent = true;
+    }
+  } else {
+    localUndoAbsentRef.current = { id: null, absent: false };
+  }
+  const localUndoReenabled = Boolean(
+    !isControlledUndo && localUndo && localUndoAbsentRef.current.absent && items.some((w) => w?.id === localUndo.id)
+  );
   (0, import_react120.useEffect)(() => {
     if (!confirmDeleteId) return void 0;
     const timer3 = setTimeout(() => setConfirmDeleteId(null), 3e3);
@@ -111837,8 +111934,19 @@ function WatchIslandPod({
       setLocalUndo(null);
     }
   }, [open]);
-  const items = Array.isArray(watches) ? watches : [];
-  const activeUndo = undo ?? localUndo;
+  (0, import_react120.useEffect)(() => {
+    if (isControlledUndo || !localUndo) return void 0;
+    const id = localUndo.id;
+    const timer3 = setTimeout(() => {
+      setLocalUndo((prev) => prev?.id === id ? null : prev);
+    }, DISABLED_UNDO_MS);
+    timer3?.unref?.();
+    return () => clearTimeout(timer3);
+  }, [isControlledUndo, localUndo]);
+  (0, import_react120.useEffect)(() => {
+    if (localUndoReenabled) setLocalUndo(null);
+  }, [localUndoReenabled]);
+  const activeUndo = isControlledUndo ? undo : localUndoReenabled ? null : localUndo;
   const total = active + paused + errorCount;
   if (total <= 0 && !activeUndo) return null;
   const badgeCount = items.length > 0 ? items.length : total;
@@ -111877,7 +111985,10 @@ function WatchIslandPod({
           targetKey: targetKey || targetKeyOf(watch2.target)
         };
         setDisabledWatchUndo(entry);
-        setLocalUndo(entry);
+        if (!isControlledUndo) {
+          localUndoAbsentRef.current = { id: entry.id, absent: false };
+          setLocalUndo(entry);
+        }
       }
     );
   };
@@ -111889,7 +112000,7 @@ function WatchIslandPod({
       () => actions.eventsWatchToggle(entry.id, true),
       () => {
         clearDisabledWatchUndo(entry.id);
-        setLocalUndo((prev) => prev?.id === entry.id ? null : prev);
+        if (!isControlledUndo) setLocalUndo((prev) => prev?.id === entry.id ? null : prev);
       }
     );
   };
@@ -111912,7 +112023,7 @@ function WatchIslandPod({
       () => {
         setBusyId(null);
         removeWatchFromStore(watch2.id);
-        setLocalUndo((prev) => prev?.id === watch2.id ? null : prev);
+        if (!isControlledUndo) setLocalUndo((prev) => prev?.id === watch2.id ? null : prev);
       },
       (failure) => {
         setBusyId(null);
@@ -112427,6 +112538,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     enabled: !away
   });
   const showWatches = !away && chatWatches.visible;
+  const watchesExpandable = !away && chatWatches.active + chatWatches.paused + chatWatches.error > 0;
   const [openExtraPod, setOpenExtraPod] = (0, import_react121.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
@@ -112437,9 +112549,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     if (activeExtraPod === "learning" && !showLearning) setOpenExtraPod(null);
     else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
     else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
-    else if (activeExtraPod === "watches" && !showWatches) setOpenExtraPod(null);
+    else if (activeExtraPod === "watches" && (!showWatches || !watchesExpandable)) setOpenExtraPod(null);
     else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showWatches, memberWorkExpandable]);
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showWatches, watchesExpandable, memberWorkExpandable]);
   (0, import_react121.useEffect)(() => {
     if (externalPodOpen) setOpenExtraPod(null);
   }, [externalPodOpen]);
@@ -112455,7 +112567,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const learningOpen = activeExtraPod === "learning" && showLearning;
   const todoOpen = activeExtraPod === "todo" && showTodos;
   const computerOpen = activeExtraPod === "computer" && showComputer;
-  const watchesOpen = activeExtraPod === "watches" && showWatches;
+  const watchesOpen = activeExtraPod === "watches" && showWatches && watchesExpandable;
   const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react121.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
@@ -112483,7 +112595,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         actions,
         readOnly: Boolean(roster.readOnly),
         open: watchesOpen,
-        onToggle: () => toggleExtraPod("watches"),
+        onToggle: watchesExpandable ? () => toggleExtraPod("watches") : void 0,
         onClose: () => setOpenExtraPod(null)
       }),
       open: watchesOpen,

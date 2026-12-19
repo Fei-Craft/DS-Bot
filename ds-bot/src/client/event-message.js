@@ -5,9 +5,7 @@ import { createElement as h } from 'react'
 import { ChevronRightIcon, ShieldIcon } from './icons.js'
 import { t } from './i18n.js'
 import { clockLabel, contentText, messageClock } from './text.js'
-import { kindLabel, WatchIcon } from './events-format.js'
-
-const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'mail', 'push'])
+import { isExternalEventTrust, kindLabel, WatchIcon } from './events-format.js'
 
 function cleanRawText(raw) {
   const text = String(raw ?? '').trim()
@@ -33,9 +31,7 @@ export function parseEventTrigger(source = {}, content = null) {
   const actor = String(env.source?.actor ?? src.source?.actor ?? src.actor ?? '').trim()
   const rawTrust = env.trust ?? src.trust
   const actorTrusted = env.source?.actorTrusted ?? src.source?.actorTrusted ?? src.actorTrusted
-  const isExternal = rawTrust === 'external_untrusted'
-    || actorTrusted === false
-    || (rawTrust !== 'internal' && EXTERNAL_SOURCE_KINDS.has(sourceKind))
+  const isExternal = isExternalEventTrust({ trust: rawTrust, actorTrusted, sourceKind })
 
   const title = String(env.title ?? src.title ?? lines[0] ?? t('Event')).trim() || t('Event')
   const explicitSummary = String(env.summary ?? src.summary ?? '').trim()

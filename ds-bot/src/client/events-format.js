@@ -81,6 +81,16 @@ export const HTTP_METHOD_OPTIONS = [
 
 export const POLLING_KINDS = new Set(['github', 'http', 'folder', 'mail', 'watchdog'])
 
+export const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'mail', 'push'])
+
+export function isExternalEventTrust(env) {
+  if (!env || typeof env !== 'object') return false
+  if (env.trust === 'external_untrusted') return true
+  if (env.source?.actorTrusted === false || env.actorTrusted === false) return true
+  const kind = String(env.source?.kind ?? env.sourceKind ?? env.watchKind ?? '').trim()
+  return env.trust !== 'internal' && EXTERNAL_SOURCE_KINDS.has(kind)
+}
+
 export const DEFAULT_WATCH_INTERVALS = Object.freeze({
   github: 90,
   http: 60,

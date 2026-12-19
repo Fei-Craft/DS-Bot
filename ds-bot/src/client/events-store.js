@@ -61,6 +61,11 @@ let state = {
   disabledUndo: null,
 }
 let inFlight = null
+let pendingRefresh = null
+let pendingRefreshPromise = null
+let pendingRefreshResolve = null
+let mutationEpoch = 0
+let resetEpoch = 0
 let unavailableAt = 0
 let unavailableActions = null
 let disabledUndoTimer = null
@@ -69,6 +74,14 @@ const listeners = new Set()
 function emit(next) {
   state = next
   for (const fn of listeners) fn(state)
+}
+
+function clearPendingRefresh(resolveWith = null) {
+  pendingRefresh = null
+  const resolvePending = pendingRefreshResolve
+  pendingRefreshPromise = null
+  pendingRefreshResolve = null
+  if (resolvePending && resolveWith !== null) resolvePending(resolveWith)
 }
 
 function clearUndoTimer() {
@@ -88,6 +101,8 @@ export function subscribeEventsStore(fn) {
 }
 
 export function resetEventsStore() {
+  mutationEpoch += 1
+  resetEpoch += 1
   inFlight = null
   unavailableAt = 0
   unavailableActions = null
@@ -100,6 +115,7 @@ export function resetEventsStore() {
     error: '',
     disabledUndo: null,
   })
+  clearPendingRefresh(state)
 }
 
 export function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
@@ -135,6 +151,7 @@ export function clearDisabledWatchUndo(id = null) {
 }
 
 export function publishWatchesPayload(payload) {
+  mutationEpoch += 1
   unavailableAt = 0
   unavailableActions = null
   const watches = Array.isArray(payload?.watches) ? payload.watches : []
@@ -154,6 +171,7 @@ export function publishWatchesPayload(payload) {
 
 export function upsertWatchInStore(watch) {
   if (!watch || typeof watch !== 'object' || !watch.id) return state
+  mutationEpoch += 1
   unavailableAt = 0
   unavailableActions = null
   const prev = state.watches
@@ -178,6 +196,7 @@ export function upsertWatchInStore(watch) {
 }
 
 export function removeWatchFromStore(id) {
+  mutationEpoch += 1
   const watches = state.watches.filter(item => item.id !== id)
   let disabledUndo = state.disabledUndo
   if (disabledUndo && disabledUndo.id === id) {
@@ -195,12 +214,18 @@ export function removeWatchFromStore(id) {
   return state
 }
 
-export function refreshWatches(actions, { retryUnavailable = false, nowMs = Date.now(), cooldownMs = UNAVAILABLE_RETRY_COOLDOWN_MS } = {}) {
+export function refreshWatches(actions, opts = {}) {
+  const { retryUnavailable = false, cooldownMs = UNAVAILABLE_RETRY_COOLDOWN_MS } = opts
+  const hasExplicitNow = Object.prototype.hasOwnProperty.call(opts, 'nowMs')
+  const nowMs = hasExplicitNow ? opts.nowMs : Date.now()
   if (typeof actions?.eventsWatchesList !== 'function') {
+    mutationEpoch += 1
+    inFlight = null
     unavailableAt = nowMs
     unavailableActions = actions ?? null
     clearUndoTimer()
     emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: '', disabledUndo: null })
+    clearPendingRefresh(state)
     return Promise.resolve(state)
   }
   if (state.unavailable && !retryUnavailable) {
@@ -208,11 +233,39 @@ export function refreshWatches(actions, { retryUnavailable = false, nowMs = Date
     const coolingDown = sameActions && unavailableAt > 0 && (nowMs - unavailableAt) < cooldownMs
     if (coolingDown) return Promise.resolve(state)
   }
-  if (inFlight) return inFlight
-  const request = Promise.resolve(actions.eventsWatchesList())
+  if (inFlight) {
+    pendingRefresh = {
+      actions,
+      opts: {
+        retryUnavailable: Boolean(pendingRefresh?.opts?.retryUnavailable || retryUnavailable),
+        cooldownMs,
+        ...(hasExplicitNow ? { nowMs } : {}),
+      },
+    }
+    if (!pendingRefreshPromise) {
+      pendingRefreshPromise = new Promise((resolve) => {
+        pendingRefreshResolve = resolve
+      })
+    }
+    return pendingRefreshPromise
+  }
+  const startEpoch = mutationEpoch
+  const startResetEpoch = resetEpoch
+  let raw
+  try {
+    raw = actions.eventsWatchesList()
+  } catch (failure) {
+    raw = Promise.reject(failure)
+  }
+  const request = Promise.resolve(raw)
     .then(
-      payload => publishWatchesPayload(payload),
+      (payload) => {
+        if (resetEpoch !== startResetEpoch || mutationEpoch !== startEpoch) return state
+        return publishWatchesPayload(payload)
+      },
       (failure) => {
+        if (resetEpoch !== startResetEpoch || mutationEpoch !== startEpoch) return state
+        mutationEpoch += 1
         if (isEventsUnavailableError(failure)) {
           unavailableAt = nowMs
           unavailableActions = actions
@@ -229,8 +282,20 @@ export function refreshWatches(actions, { retryUnavailable = false, nowMs = Date
         return state
       },
     )
-    .finally(() => {
+    .then((result) => {
       if (inFlight === request) inFlight = null
+      if (resetEpoch === startResetEpoch && pendingRefresh) {
+        const next = pendingRefresh
+        const resolvePending = pendingRefreshResolve
+        pendingRefresh = null
+        pendingRefreshPromise = null
+        pendingRefreshResolve = null
+        const trailing = refreshWatches(next.actions, next.opts)
+        if (resolvePending) {
+          void trailing.then(resolvePending, () => resolvePending(state))
+        }
+      }
+      return result
     })
   inFlight = request
   return request
