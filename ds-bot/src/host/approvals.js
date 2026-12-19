@@ -910,11 +910,23 @@ export function install(rt) {
   rt.groupTurnApprovalIds = (sessionId, turn) => [...pending.values()]
     .filter(entry => entry.sessionId === sessionId && entry.activityTurn === turn && entry.answer && !entry.privacy)
     .map(entry => entry.id)
+  const approvalSources = new Set()
+  const registerApprovalSource = (source) => {
+    if (!source || typeof source !== 'object') return () => {}
+    approvalSources.add(source)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      approvalSources.delete(source)
+    }
+  }
   const approvalReviewsView = () => rt.state.approvalReviews ?? []
   const waitsForApproval = (sessionId) => {
     if ([...pending.values()].some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
-    if (rt.readOnly?.() !== undefined) {
-      return readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))
+    if (rt.readOnly?.() !== undefined && readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
+    for (const source of [...approvalSources]) {
+      if (source.waitsForApproval?.(sessionId) === true) return true
     }
     return false
   }
@@ -1061,14 +1073,18 @@ export function install(rt) {
   const cancelApprovals = (sessionId, turnOrOptions) => {
     const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
     const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
-    if (scopedIds !== undefined && scopedIds.size === 0) return false
     let cancelled = false
-    for (const [id, entry] of pending) {
-      if (scopedIds !== undefined && !scopedIds.has(id)) continue
-      if (!entry.lineageSessionIds.includes(sessionId)) continue
-      if (turn !== undefined && (entry.sessionId !== sessionId || entry.activityTurn !== turn)) continue
-      entry.cancel()
-      cancelled = true
+    if (scopedIds === undefined || scopedIds.size > 0) {
+      for (const [id, entry] of pending) {
+        if (scopedIds !== undefined && !scopedIds.has(id)) continue
+        if (!entry.lineageSessionIds.includes(sessionId)) continue
+        if (turn !== undefined && (entry.sessionId !== sessionId || entry.activityTurn !== turn)) continue
+        entry.cancel()
+        cancelled = true
+      }
+    }
+    for (const source of [...approvalSources]) {
+      if (source.cancelApprovals?.(sessionId, turnOrOptions) === true) cancelled = true
     }
     return cancelled
   }
@@ -1082,6 +1098,7 @@ export function install(rt) {
     for (const entry of Array.from(pending.values())) entry.cancel?.()
     pending.clear()
     approvalListeners.clear()
+    approvalSources.clear()
     executions.clear()
     actionScope.disable()
   }, 'ds-bot: approval review')
@@ -1115,5 +1132,5 @@ export function install(rt) {
       return false
     }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, registerApprovalSource, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
 }

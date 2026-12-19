@@ -214,7 +214,7 @@ export interface HostRuntime {
   canBackgroundView: any
   /** @owner src/host/approvals.js */
   cancelApprovalReviews: any
-  /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
+  /** @owner src/host/approvals.js */
   cancelApprovals: any
   /** @owner src/host/models.js */
   cancelEffortReplay: any
@@ -244,9 +244,9 @@ export interface HostRuntime {
   canUseSecret: any
   /** @owner src/host/capabilities.js */
   capabilitiesStateSaved: any
-  /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
+  /** @owner src/host/capabilities.js */
   capabilityDelete: any
-  /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
+  /** @owner src/host/capabilities.js */
   capabilityEndpoint: any
   /** @owner src/host/capabilities.js */
   capabilityLibraryView: any
@@ -448,7 +448,7 @@ export interface HostRuntime {
   defaults: any
   /** @owner src/host/folders.js */
   defaultTeamFolder: any
-  /** @owner src/host/browser-plugins.js, src/host/roster.js (legacy overwrite) */
+  /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */
   deleteRoom: any
@@ -982,7 +982,7 @@ export interface HostRuntime {
   liveOf: any
   /** @owner src/host/turns.js */
   liveRoomActivityJobTurn: any
-  /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
+  /** @owner src/host/store.js */
   load: any
   /** @owner src/host/capabilities.js */
   loadedPacksOf: any
@@ -1144,10 +1144,14 @@ export interface HostRuntime {
   onApproval: any
   /** @owner src/host/roster.js */
   onBotDelete: any
+  /** @owner src/host/capabilities.js */
+  onCapabilityDelete: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
   onInboxChanged: any
+  /** @owner src/host/store.js */
+  onLoad: any
   /** @owner src/host/extra-folders.js */
   onLocalAgent: any
   /** @owner src/host/feed.js */
@@ -1162,6 +1166,8 @@ export interface HostRuntime {
   onLocalFeedReconnected: any
   /** @owner src/host/plugins/index.js */
   onPluginsStoreSync: any
+  /** @owner src/host/store.js */
+  onRefresh: any
   /** @owner src/host/roster.js */
   onRoomDelete: any
   /** @owner src/host/groups.js */
@@ -1170,6 +1176,8 @@ export interface HostRuntime {
   onSaved: any
   /** @owner src/host/secrets.js */
   onSecretPrefsChanged: any
+  /** @owner src/host/secrets.js */
+  onSecretsChanged: any
   /** @owner src/host/session-lifecycle.js */
   onSessionReleased: any
   /** @owner src/host/session-lifecycle.js */
@@ -1212,7 +1220,7 @@ export interface HostRuntime {
   partLines: any
   /** @owner src/host/parts.js */
   partsOf: any
-  /** @owner src/host/chat-index.js, src/host/parts.js (legacy overwrite) */
+  /** @owner src/host/parts.js */
   partsOfTask: any
   /** @owner src/host/parts.js */
   partsOfThread: any
@@ -1392,7 +1400,7 @@ export interface HostRuntime {
   redactSecrets: any
   /** @owner src/host/parts.js */
   redriveInbox: any
-  /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
+  /** @owner src/host/store.js */
   refresh: any
   /** @owner src/host/computer/index.js */
   refreshComputer: any
@@ -1402,6 +1410,8 @@ export interface HostRuntime {
   refreshShellShadows: any
   /** @owner src/host/builtin-packs.js */
   refreshToolScopeForSession: any
+  /** @owner src/host/approvals.js */
+  registerApprovalSource: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
   /** @owner src/host/dsh-adapter.js */
@@ -1614,7 +1624,7 @@ export interface HostRuntime {
   secretEnvForSession: any
   /** @owner src/host/secrets.js */
   secrets: any
-  /** @owner src/host/capabilities.js, src/host/connectors/index.js, src/host/local-agents/index.js (legacy overwrite) */
+  /** @owner src/host/secrets.js */
   secretsChanged: any
   /** @owner src/host/secrets.js */
   secretStoreStatus: any
@@ -1910,7 +1920,7 @@ export interface HostRuntime {
   waitForUserMessagePersisted: any
   /** @owner src/host/handoffs.js */
   waitingView: any
-  /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
+  /** @owner src/host/approvals.js */
   waitsForApproval: any
   /** @owner src/host/handoffs.js */
   waitsWork: any

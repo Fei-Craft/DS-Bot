@@ -421,6 +421,18 @@ export function install(rt) {
     adoptListeners.add(listener)
     return () => adoptListeners.delete(listener)
   }
+  const loadHooks = new Set()
+  const refreshHooks = new Set()
+  const onRefresh = (hook) => {
+    if (typeof hook !== 'function') return () => {}
+    refreshHooks.add(hook)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      refreshHooks.delete(hook)
+    }
+  }
   // The stamp is the file IDENTITY, not just its content shape: dev:ino pin the
   // inode, so a same-length, same-mtime replacement written by an outside actor
   // (copy + rename + utimes to restore the original mtime) can never collide
@@ -1077,7 +1089,7 @@ export function install(rt) {
     return tracked
   }
 
-  const load = () => loaded ??= (async () => {
+  const baseLoad = () => loaded ??= (async () => {
     claimLock()
     if (holder !== undefined) warn('ds-bot: %s', readOnly())
     const { migrated, stale } = adopt(readFileState())
@@ -1116,6 +1128,56 @@ export function install(rt) {
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
   })()
+
+  const runLoadHook = (entry) => {
+    if (entry.done) return Promise.resolve()
+    if (entry.inflight !== undefined) return entry.inflight
+    const job = Promise.resolve()
+      .then(() => entry.hook())
+      .then(() => {
+        entry.done = true
+      })
+      .finally(() => {
+        if (entry.inflight === job) entry.inflight = undefined
+      })
+    entry.inflight = job
+    return job
+  }
+
+  const onLoad = (hook) => {
+    if (typeof hook !== 'function') return () => {}
+    const entry = { hook, done: false, inflight: undefined }
+    loadHooks.add(entry)
+    // Early callers (e.g. memory.js during install) can start rt.load() before
+    // later modules register their hydration hooks; trigger them once baseLoad settles.
+    if (loaded !== null && !stopped) {
+      void baseLoad().then(() => {
+        if (!stopped && loadHooks.has(entry)) return runLoadHook(entry)
+      }).catch(() => {})
+    }
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      loadHooks.delete(entry)
+    }
+  }
+
+  const load = () => {
+    const base = baseLoad()
+    let hasPending = false
+    for (const entry of loadHooks) {
+      if (!entry.done) { hasPending = true; break }
+    }
+    if (!hasPending) return base
+    return (async () => {
+      await base
+      for (const entry of [...loadHooks]) {
+        if (!loadHooks.has(entry) || entry.done) continue
+        await runLoadHook(entry)
+      }
+    })()
+  }
 
   // An outside edit of state.json while this host held the lock, found at a
   // reclaim or by a queued write that saw the file change: this host's in-memory
@@ -1170,7 +1232,7 @@ export function install(rt) {
   }
 
   // A reading host follows the file and takes over once the other host has gone.
-  const refresh = async () => {
+  const refreshCore = async () => {
     await load()
     const hadHolder = holder !== undefined
     let synced = false
@@ -1231,6 +1293,16 @@ export function install(rt) {
       }
     }
     if (synced) notifyStoreSync()
+  }
+
+  const refresh = async () => {
+    const wasWritable = readOnly() === undefined
+    await refreshCore()
+    const isWritable = readOnly() === undefined
+    const tookOver = !wasWritable && isWritable
+    for (const hook of [...refreshHooks]) {
+      await hook({ wasWritable, writable: isWritable, tookOver })
+    }
   }
 
   const warnReadOnly = () => {
@@ -1549,6 +1621,8 @@ export function install(rt) {
 
   ctx.effect(() => () => {
     stopped = true
+    loadHooks.clear()
+    refreshHooks.clear()
     clearTimeout(waitingForSchedules)
     return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
       lockOwned = false
@@ -1852,7 +1926,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onSaved, onAdopted, closeCard,
+    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own, onLoad, onRefresh, onSaved, onAdopted, closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
