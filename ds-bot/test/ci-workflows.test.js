@@ -346,6 +346,18 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.docker.outputs.image_sha }}')
     assert.match(String(pubStep?.run || ''), /compare\/\$GHCR_SHA\.\.\.dev/)
     assert.match(String(pubStep?.run || ''), /compare\/\$current_sha\.\.\.\$GHCR_SHA/)
+    assert.equal(testWf.permissions?.contents, 'read')
+    assert.equal(testWf.jobs.docker.permissions?.attestations, undefined)
+    assert.equal(testWf.jobs.docker.permissions?.['id-token'], undefined)
+    assert.equal(pub.permissions?.['id-token'], 'write')
+    assert.equal(pub.permissions?.attestations, 'write')
+    assert.equal(pubStep?.id, 'publish')
+    assert.match(String(pubStep?.run || ''), /docker inspect[\s\S]*RepoDigests[\s\S]*GITHUB_OUTPUT/u)
+    const dockerAttestStep = pub.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(dockerAttestStep, 'test.yml publish-docker must attest pushed GHCR images with actions/attest-build-provenance')
+    assert.equal(dockerAttestStep.with?.['subject-name'], '${{ steps.publish.outputs.image }}')
+    assert.equal(dockerAttestStep.with?.['subject-digest'], '${{ steps.publish.outputs.digest }}')
+    assert.equal(dockerAttestStep.with?.['push-to-registry'], true)
 
     // Every non-publish job in test.yml is checked by Test result.
     const testJobs = Object.keys(testWf.jobs).filter((k) => k !== 'result' && k !== 'publish-docker')
@@ -359,8 +371,24 @@ describe('CI workflow separation and path classification', () => {
     // pre-release only, never Latest, no inline ${{ }} in run:, alpha update metadata, and detached tag without pushing to dev/main.
     assert.equal(alphaWf.permissions.contents, 'read')
     assert.equal(alphaWf.jobs.publish.permissions?.contents, 'write')
+    assert.equal(alphaWf.jobs.publish.permissions?.['id-token'], 'write')
+    assert.equal(alphaWf.jobs.publish.permissions?.attestations, 'write')
     assert.equal(alphaWf.jobs['publish-npm'].permissions?.['id-token'], 'write')
     assert.equal(alphaWf.jobs['publish-macos-x64'].permissions?.contents, 'write')
+    assert.equal(alphaWf.jobs['publish-macos-x64'].permissions?.['id-token'], 'write')
+    assert.equal(alphaWf.jobs['publish-macos-x64'].permissions?.attestations, 'write')
+    for (const buildJob of ['pack-plugin', 'app-windows', 'app-macos-arm64', 'app-macos-x64', 'app-linux', 'app-android']) {
+      assert.equal(alphaWf.jobs[buildJob].permissions?.attestations, undefined, `alpha-release.yml ${buildJob} must not grant attestations: write`)
+      assert.equal(alphaWf.jobs[buildJob].permissions?.['id-token'], undefined, `alpha-release.yml ${buildJob} must not grant id-token: write`)
+    }
+    const alphaPubAttest = alphaWf.jobs.publish.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(alphaPubAttest, 'alpha-release.yml publish must attest uploaded binaries')
+    assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /ds-bot-\*\.tgz/u)
+    assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.exe/u)
+    assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
+    const alphaX64Attest = alphaWf.jobs['publish-macos-x64'].steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(alphaX64Attest, 'alpha-release.yml publish-macos-x64 must attest macOS x64 archive')
+    assert.match(String(alphaX64Attest.with?.['subject-path'] || ''), /DS-Bot-\*-mac-x64\.zip/u)
     assert.deepEqual(alphaWf.on.schedule, [{ cron: '0 2 * * *' }, { cron: '30 10 * * *' }])
     for (const [jobName, job] of Object.entries(alphaWf.jobs)) {
       for (const step of job.steps || []) {

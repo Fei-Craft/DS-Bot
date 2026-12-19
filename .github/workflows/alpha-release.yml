@@ -683,6 +683,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       ALPHA_VERSION: ${{ needs.plan.outputs.version }}
@@ -787,6 +789,16 @@ jobs:
               --notes-file "$RUNNER_TEMP/body.md"
           fi
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/*
+      - name: Attest Alpha release binaries provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/packages/ds-bot-*.tgz
+            ${{ runner.temp }}/packages/DS-Bot-*.exe
+            ${{ runner.temp }}/packages/DS-Bot-*.zip
+            ${{ runner.temp }}/packages/DS-Bot-*.AppImage
+            ${{ runner.temp }}/packages/DS-Bot-*.deb
+            ${{ runner.temp }}/packages/DS-Bot-*.apk
 
   publish-npm:
     name: Publish ds-bot@alpha to npm
@@ -837,6 +849,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -878,3 +892,7 @@ jobs:
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/attach/*
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/*
           gh release edit "$ALPHA_TAG" --notes-file "$RUNNER_TEMP/body.md"
+      - name: Attest Alpha macOS x64 archive provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/packages/DS-Bot-*-mac-x64.zip
