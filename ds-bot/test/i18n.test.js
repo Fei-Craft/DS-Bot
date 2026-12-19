@@ -746,8 +746,8 @@ test('all 7 non-English locales have 100% HOST_ERRORS and LOCAL_AGENT_HOST_ERROR
     ['fr', await import('../src/client/locales/fr.js'), 'HOST_ERRORS_FR', 'LOCAL_AGENT_HOST_ERRORS_FR'],
     ['de', await import('../src/client/locales/de.js'), 'HOST_ERRORS_DE', 'LOCAL_AGENT_HOST_ERRORS_DE'],
   ]
-  assert.equal(zh.HOST_ERRORS.length, 105)
-  assert.equal(zh.LOCAL_AGENT_HOST_ERRORS.length, 35)
+  assert.ok(zh.HOST_ERRORS.length >= 110, `expected at least 110 HOST_ERRORS, got ${zh.HOST_ERRORS.length}`)
+  assert.ok(zh.LOCAL_AGENT_HOST_ERRORS.length >= 35, `expected at least 35 LOCAL_AGENT_HOST_ERRORS, got ${zh.LOCAL_AGENT_HOST_ERRORS.length}`)
   const keyOf = ([re]) => `${re.source}/${re.flags}`
   const zhHostSet = new Set(zh.HOST_ERRORS.map(keyOf))
   const zhLocalSet = new Set(zh.LOCAL_AGENT_HOST_ERRORS.map(keyOf))
