@@ -10,7 +10,7 @@ import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { install } from '../src/host/local-agents/index.js'
 import { ENGINES } from '../src/host/local-agents/engines.js'
-import { refreshSearchDirs } from '../src/host/local-agents/discover.js'
+import { probeSignIn as realProbeSignIn, refreshSearchDirs } from '../src/host/local-agents/discover.js'
 import { fakeContext } from './fake-ctx.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { install as modelsInstall } from '../src/host/models.js'
@@ -264,3 +264,58 @@ for (const kind of ['acp', 'codex']) {
     assert.notEqual(engine.child, child)
   })
 }
+
+test('a named Antigravity account is quota-eligible and its probe receives the profile directory', async (t) => {
+  const { rt } = await localHost(t)
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-agy-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  rt.home = home
+
+  const route = 'local-antigravity'
+  const seen = []
+  ENGINES[route].quota = {
+    ...ENGINES[route].quota,
+    async probe(path, options) {
+      seen.push(options)
+      return { status: 'ok', groups: [] }
+    },
+  }
+  install(rt, {
+    probeVersion: async () => ({ ok: true, version: 'agy 1.5.22' }),
+    // A profile's antigravityProfileDir check reads only the filesystem, so the real
+    // probe answers it; spawned CLI status checks stay mocked out of this test.
+    probeSignIn: async (path, check, options) => (check?.antigravityProfileDir !== undefined ? realProbeSignIn(path, check, options) : null),
+  })
+  const profileRouteName = 'local-antigravity@work'
+  await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: route, id: 'work', name: 'Work' })
+  // Sign the profile in with the exact file schema agy writes in an isolated profile.
+  const profileDir = join(home, 'cli-profiles', 'antigravity-work')
+  mkdirSync(join(profileDir, 'antigravity-acp'), { recursive: true })
+  writeFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+    token: { access_token: 'at-work', refresh_token: 'rt-work', token_type: 'Bearer' },
+    auth_method: 'oauth-personal',
+    id_token_email: 'work@example.invalid',
+  }))
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+
+  const agents = await rt.localAgentsEndpoint('local-agents', {})
+  const profile = agents.profiles.find(entry => entry.route === profileRouteName)
+  assert.ok(profile, 'the profile must appear in the local agents list')
+  assert.equal(profile.supportsQuota, true, 'a signed-in named Antigravity account must advertise quota support')
+  assert.equal(profile.signedIn, true)
+
+  const view = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName })
+  assert.equal(view.status, 'ok', 'the profile quota probe must run instead of reporting unsupported')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].profileDir, profileDir, 'the probe must receive the isolated profile directory')
+
+  // The Settings warm path (`local-agent-quotas` without explicit routes) must include
+  // the named account, or the usage strip and model page would open empty again.
+  const batch = await rt.localAgentsEndpoint('local-agent-quotas', {})
+  assert.equal(batch.quotas[profileRouteName]?.status, 'ok', 'the batch warm must probe the named Antigravity account')
+  const cached = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true })
+  assert.equal(cached.quotas[profileRouteName]?.status, 'ok', 'the cached batch must carry the named account too')
+})

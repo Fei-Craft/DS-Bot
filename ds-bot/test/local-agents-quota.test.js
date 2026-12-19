@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   QuotaProbes,
+  createWinSystemDirectoryProbe,
   parseClaudeRateLimitEvent,
   parseClaudeUsageResponse,
   parseCodexRateLimits,
@@ -12,7 +15,9 @@ import {
   probeClaudeQuota,
   probeCodexQuota,
   probeGrokQuota,
+  probeStagedProcessStart,
   resetQuotaLatches,
+  sweepOrphanStagedAntigravityHomes,
 } from '../src/host/local-agents/quota.js'
 
 function fakeCli(t, name, body) {
@@ -444,4 +449,899 @@ test('probeGrokQuota with socketDir rejecting flag does not permanently latch th
   const globalResult = await probeGrokQuota(cli.path)
   assert.equal(globalResult.status, 'ok')
   assert.equal(globalResult.groups[0].windows[0].remainingFraction, 0.9)
+})
+
+// ---------------------------------------------------------------------------
+// Antigravity named-profile probes: the token of exactly one account is copied
+// into a throwaway staged HOME so `agy usage` reads it and nothing else — never
+// the global Keychain account, never another profile, and the real profile
+// directory is only ever read, never written.
+
+const AGY_PROFILE_OK = {
+  status: 'SUCCESS',
+  command: { name: 'usage', data: { groups: [{ name: 'Gemini', buckets: [{ window: '5h', remaining_fraction: 0.8 }] }] } },
+}
+const AGY_PROFILE_TOKEN = JSON.stringify({
+  token: { access_token: 'at-profile', refresh_token: 'rt-profile', token_type: 'Bearer' },
+  auth_method: 'oauth-personal',
+  id_token_email: 'profile@example.invalid',
+})
+
+function agyProfileDir(t, { token = AGY_PROFILE_TOKEN, tokenName = 'antigravity-oauth-token' } = {}) {
+  const profileDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-prof-'))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true }))
+  if (token !== null) {
+    mkdirSync(join(profileDir, 'antigravity-acp'), { recursive: true })
+    writeFileSync(join(profileDir, 'antigravity-acp', tokenName), token)
+  }
+  return profileDir
+}
+
+// An `agy` double that reports everything the staged environment must prove:
+// the forced file-storage flags, an isolated HOME that is NOT the host home,
+// and the staged token copy the CLI would read under it.
+function capturingAgy(t, body = `console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`) {
+  const cli = fakeCli(t, 'agy-prof', 'PLACEHOLDER')
+  const capture = join(cli.dir, 'capture.json')
+  writeFileSync(cli.path, `#!/usr/bin/env node
+import { writeFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const home = process.env.HOME ?? process.env.USERPROFILE ?? ''
+const report = {
+  argv: process.argv.slice(2),
+  force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
+  autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
+  home,
+  hostHome: ${JSON.stringify(process.env.HOME ?? '')},
+  token: null,
+}
+try { report.token = readFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8') } catch {}
+writeFileSync(${JSON.stringify(capture)}, JSON.stringify(report))
+${body}
+`, { mode: 0o755 })
+  if (process.platform === 'win32') {
+    writeFileSync(`${cli.path}.cmd`, `@ECHO off\r\n"${process.execPath}" "${cli.path}" %*\r\n`)
+  }
+  return { ...cli, capture }
+}
+
+const readCapture = cli => JSON.parse(readFileSync(cli.capture, 'utf8'))
+
+function assertStagedIsolation(t, capture, profileDir) {
+  assert.equal(capture.force, '1', 'the probe must force file token storage so agy never falls back to the OS keychain')
+  assert.equal(capture.autoUpdate, 'true')
+  assert.ok(capture.home !== '', 'the child must see a staged HOME/USERPROFILE')
+  assert.notEqual(capture.home, capture.hostHome, 'the staged HOME must never be the host home')
+  assert.notEqual(capture.home, profileDir, 'the staged HOME is a throwaway copy, not the profile directory itself')
+  assert.equal(capture.token, AGY_PROFILE_TOKEN, 'the staged copy carries exactly this profile’s token bytes')
+  const homeStat = lstatSync(capture.home, { throwIfNoEntry: false })
+  assert.equal(homeStat, undefined, 'the staged HOME and the copied credentials must be removed after the probe')
+}
+
+test('Antigravity profile probe stages an isolated HOME with only that account’s token copy', async t => {
+  const profileDir = agyProfileDir(t)
+  const before = readFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), 'utf8')
+  const cli = capturingAgy(t)
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'ok')
+  assert.equal(view.groups[0].windows[0].remainingFraction, 0.8)
+  const capture = readCapture(cli)
+  assert.deepEqual(capture.argv, ['usage', '--json'])
+  assertStagedIsolation(t, capture, profileDir)
+  assert.equal(readFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), 'utf8'), before, 'the real profile token must never be modified')
+})
+
+test('Antigravity profile probe falls back to the legacy acp_token.json credential file', async t => {
+  const profileDir = agyProfileDir(t, { tokenName: 'acp_token.json' })
+  const cli = capturingAgy(t)
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'ok')
+  assert.equal(readCapture(cli).token, AGY_PROFILE_TOKEN)
+})
+
+test('Antigravity profile probe without a readable credential never spawns the CLI', async t => {
+  const cli = capturingAgy(t)
+  for (const [name, make] of [
+    ['missing', dir => dir],
+    ['a symlink', (dir) => {
+      const victim = join(dir, 'victim')
+      writeFileSync(victim, AGY_PROFILE_TOKEN)
+      rmSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      symlinkSync(victim, join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      return dir
+    }],
+    ['a directory', (dir) => {
+      rmSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      mkdirSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      return dir
+    }],
+    ['an empty token', (dir) => {
+      writeFileSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'), '')
+      return dir
+    }],
+    ['an oversized token', (dir) => {
+      writeFileSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'), 'x'.repeat(64 * 1024 + 1))
+      return dir
+    }],
+  ]) {
+    const profileDir = agyProfileDir(t, name === 'missing' ? { token: null } : {})
+    make(profileDir)
+    rmSync(cli.capture, { force: true })
+    const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+    assert.deepEqual(view, { status: 'unsupported', unsupportedReason: 'not-signed-in' }, `${name} credential must not be probed`)
+    assert.equal(existsSync(cli.capture), false, `${name} credential must never spawn the CLI`)
+  }
+})
+
+test('Antigravity profile probe cleans the staged HOME on CLI failure and on abort', async t => {
+  const failing = capturingAgy(t, `console.error('boom'); process.exit(1)`)
+  const profileDir = agyProfileDir(t)
+  const view = await probeAntigravityQuota(failing.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'error')
+  const failedCapture = readCapture(failing)
+  assert.equal(lstatSync(failedCapture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after a CLI failure')
+  assert.equal(readFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
+
+  const hanging = capturingAgy(t, 'setInterval(() => {}, 1000)')
+  const controller = new AbortController()
+  const probe = probeAntigravityQuota(hanging.path, { profileDir, version: 'agy 1.5.22', signal: controller.signal })
+  // Let the child write its capture (and thereby create its staged HOME) before aborting.
+  for (let i = 0; i < 100 && !existsSync(hanging.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(existsSync(hanging.capture), 'the hanging probe should have started and captured its staged HOME')
+  controller.abort()
+  const abortedView = await probe
+  assert.notEqual(abortedView.status, 'ok', 'an aborted probe must not report quota data')
+  const abortedCapture = readCapture(hanging)
+  await t.waitFor(() => {
+    assert.equal(lstatSync(abortedCapture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after an abort')
+  }, { timeout: 5_000 })
+})
+
+test('Antigravity profile probe times out and still cleans the staged HOME', async t => {
+  const hanging = capturingAgy(t, `process.on('SIGTERM', () => {})
+setInterval(() => {}, 1000)`)
+  const profileDir = agyProfileDir(t)
+  const view = await probeAntigravityQuota(hanging.path, { profileDir, version: 'agy 1.5.22', timeoutMs: 2000 })
+  assert.deepEqual(view, { status: 'error', error: 'timeout' })
+  const capture = readCapture(hanging)
+  assert.equal(lstatSync(capture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after a timeout')
+})
+
+// ---------------------------------------------------------------------------
+// Hardening regressions: symlinked parents, fd-level TOCTOU reads, staged-home
+// cleanup retries that never overwrite the probe result, and env pinning.
+
+test('Antigravity profile probe rejects symlinked profile and app directories without spawning', async t => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs elevated privileges on Windows')
+    return
+  }
+  const cli = capturingAgy(t)
+  for (const [name, arrange] of [
+    ['antigravity-acp is a symlink', (profileDir) => {
+      const real = agyProfileDir(t)
+      rmSync(join(profileDir, 'antigravity-acp'), { recursive: true, force: true })
+      symlinkSync(join(real, 'antigravity-acp'), join(profileDir, 'antigravity-acp'))
+    }],
+    ['the profile directory itself is a symlink', (profileDir) => {
+      // A shadow tree holding a perfectly valid credential layout — the symlink
+      // rejection (not the content checks) is what must stop the probe.
+      rmSync(join(profileDir, 'antigravity-acp'), { recursive: true, force: true })
+      const shadow = join(profileDir, 'shadow')
+      mkdirSync(join(shadow, 'antigravity-acp'), { recursive: true })
+      writeFileSync(join(shadow, 'antigravity-acp', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN)
+      symlinkSync(shadow, join(profileDir, 'linked'))
+    }],
+  ]) {
+    const profileDir = agyProfileDir(t)
+    arrange(profileDir)
+    // The symlinked-profile case probes through the link, not the real dir.
+    const target = name.startsWith('the profile') ? join(profileDir, 'linked') : profileDir
+    rmSync(cli.capture, { force: true })
+    const view = await probeAntigravityQuota(cli.path, { profileDir: target, version: 'agy 1.5.22' })
+    assert.deepEqual(view, { status: 'unsupported', unsupportedReason: 'not-signed-in' }, `${name} must not be probed`)
+    assert.equal(existsSync(cli.capture), false, `${name} must never spawn the CLI`)
+  }
+})
+
+test('Antigravity profile probe applies the token size cap to the bytes actually read through the fd', async t => {
+  // Exactly-at-cap must pass (the pre-read fstat gate uses `size > cap` to reject),
+  // one byte over must be rejected before the CLI ever spawns. The fd read loop
+  // itself reads at most cap+1 bytes and rejects empty/overflowing content, so a
+  // file swapped or grown after the checks still cannot slip a larger token through.
+  const cli = capturingAgy(t)
+  const exactCap = '{"t":"' + 'x'.repeat(64 * 1024 - 8) + '"}'
+  assert.equal(Buffer.byteLength(exactCap), 64 * 1024)
+  const profileDir = agyProfileDir(t, { token: exactCap })
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'ok')
+  assert.equal(readCapture(cli).token, exactCap, 'an exactly-at-cap token is staged byte-for-byte')
+
+  const overCap = exactCap + 'y'
+  writeFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), overCap)
+  rmSync(cli.capture, { force: true })
+  const rejected = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.deepEqual(rejected, { status: 'unsupported', unsupportedReason: 'not-signed-in' }, 'one byte over the cap must not be probed')
+  assert.equal(existsSync(cli.capture), false, 'one byte over the cap must never spawn the CLI')
+})
+
+test('Antigravity staged-home cleanup failure never overwrites the probe result and retry finishes cleanup', async t => {
+  const cli = capturingAgy(t)
+  const profileDir = agyProfileDir(t)
+  let tmpHomeRmCalls = 0
+  const failingOnce = (target, options) => {
+    if (typeof target === 'string' && target.includes('dsb-agy-quota-') && options?.recursive === true) {
+      tmpHomeRmCalls += 1
+      if (tmpHomeRmCalls === 1) {
+        const error = new Error('staged home is busy')
+        error.code = 'EBUSY'
+        throw error
+      }
+    }
+    return rmSync(target, options)
+  }
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22', cleanupRm: failingOnce })
+  assert.equal(view.status, 'ok', 'the original probe result survives a cleanup failure')
+  assert.equal(view.groups[0].windows[0].remainingFraction, 0.8)
+  const capture = readCapture(cli)
+  await t.waitFor(() => {
+    assert.equal(lstatSync(capture.home, { throwIfNoEntry: false }), undefined, 'the unref retry loop must finish cleaning the staged HOME')
+  }, { timeout: 5_000, interval: 50 })
+  assert.ok(tmpHomeRmCalls >= 2, 'cleanup must have been retried after the first EBUSY')
+})
+
+test('Antigravity staged HOME pinning removes every case variant of the home variables', async t => {
+  const cli = fakeCli(t, 'agy-env', `import { writeFileSync } from 'node:fs'
+writeFileSync(new URL('./envcapture.json', import.meta.url), JSON.stringify({
+  homeKeys: Object.keys(process.env).filter(key => /^(home|userprofile|homedrive|homepath)$/i.test(key)).sort(),
+  home: process.env.HOME ?? null,
+  userprofile: process.env.USERPROFILE ?? null,
+  homedrive: process.env.HOMEDRIVE ?? null,
+  homepath: process.env.HOMEPATH ?? null,
+  homeOdd: process.env.hOmE ?? null,
+}))
+console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
+  const profileDir = agyProfileDir(t)
+  const polluting = process.platform === 'win32'
+    ? { USERPROFILE: 'C:\\evil', UserProfile: 'C:\\evil2', HOMEDRIVE: 'D:', homedrive: 'E:', HOMEPATH: '\\evil', HomePath: '\\evil2' }
+    // Case-insensitive extra merging folds variants in INSERTION order: a canonical
+    // HOME written before odd-case variants would end up deleted, leaking the
+    // attacker's spelling instead of the staged pin.
+    : { HOME: '/evil-canonical', hOmE: '/evil', Home: '/evil2' }
+  const callerEnv = { ...polluting }
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22', env: callerEnv })
+  assert.equal(view.status, 'ok')
+  const report = JSON.parse(readFileSync(join(cli.dir, 'envcapture.json'), 'utf8'))
+  const expectedKeys = process.platform === 'win32' ? ['USERPROFILE'] : ['HOME']
+  assert.deepEqual(report.homeKeys, expectedKeys, 'exactly one canonical home variable reaches the child — no case duplicates, no HOMEDRIVE/HOMEPATH drift')
+  const pinned = process.platform === 'win32' ? report.userprofile : report.home
+  assert.ok(pinned !== null && pinned.includes('dsb-agy-quota-'), 'the canonical home variable is pinned to the staged HOME')
+  assert.equal(report.homedrive, null, 'HOMEDRIVE must never reach the staged child')
+  assert.equal(report.homepath, null, 'HOMEPATH must never reach the staged child')
+  if (process.platform !== 'win32') assert.equal(report.homeOdd, null, 'odd-case HOME variants must never reach the staged child')
+  // The pin is applied to the child environment only: the caller's object and
+  // the host process environment are never mutated.
+  assert.deepEqual(callerEnv, polluting)
+})
+
+test('Antigravity default-account probe never injects AGY_CLI_FORCE_FILE_TOKEN_STORAGE (preserves OS keychain / Credential Manager)', async t => {
+  const cli = capturingAgy(t)
+  const previousHostForce = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+  process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
+  t.after(() => {
+    if (previousHostForce === undefined) delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+    else process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = previousHostForce
+  })
+
+  const defaultView = await probeAntigravityQuota(cli.path, { version: 'agy 1.5.22' })
+  assert.equal(defaultView.status, 'ok')
+  const defaultCapture = readCapture(cli)
+  assert.equal(defaultCapture.force, null, 'default account must not force file token storage or inherit host AGY_* vars')
+  assert.equal(defaultCapture.autoUpdate, 'true')
+  const expectedHostHome = process.platform === 'win32' ? (process.env.USERPROFILE ?? '') : (process.env.HOME ?? '')
+  assert.equal(defaultCapture.home, expectedHostHome, 'default account uses the real user HOME/USERPROFILE')
+
+  // Contrast: a named-profile staged probe always forces file token storage even if
+  // caller env carries a conflicting or odd-cased spelling.
+  const profileDir = agyProfileDir(t)
+  rmSync(cli.capture, { force: true })
+  const profileView = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    env: { agy_cli_force_file_token_storage: '0' },
+  })
+  assert.equal(profileView.status, 'ok')
+  const profileCapture = readCapture(cli)
+  assert.equal(profileCapture.force, '1', 'staged profile probe must force file token storage regardless of caller env overrides')
+  assertStagedIsolation(t, profileCapture, profileDir)
+})
+
+test('Antigravity profile probe rejects a FIFO token without blocking or falling through to legacy files', async t => {
+  if (process.platform === 'win32') {
+    t.skip('mkfifo is POSIX-only')
+    return
+  }
+  const profileDir = agyProfileDir(t, { token: null })
+  const appDir = join(profileDir, 'antigravity-acp')
+  mkdirSync(appDir, { recursive: true })
+  const fifoPath = join(appDir, 'antigravity-oauth-token')
+  execFileSync('mkfifo', [fifoPath])
+  // Place a valid fallback beside the FIFO: a present-but-invalid primary file must
+  // disqualify the profile rather than silently falling back.
+  writeFileSync(join(appDir, 'acp_token.json'), AGY_PROFILE_TOKEN)
+
+  const cli = capturingAgy(t)
+  const startedAt = Date.now()
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.deepEqual(view, { status: 'unsupported', unsupportedReason: 'not-signed-in' })
+  assert.equal(existsSync(cli.capture), false, 'FIFO credential must never spawn the CLI')
+  assert.ok(Date.now() - startedAt < 5_000, 'FIFO rejection must return immediately without blocking')
+})
+
+test('Antigravity staged HOME enforces owner-only permissions on POSIX and applies icacls ACL fail-closed on Windows', async t => {
+  if (process.platform !== 'win32') {
+    const cli = fakeCli(t, 'agy-perms', `import { statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const home = process.env.HOME
+const gemini = join(home, '.gemini')
+const cliDir = join(gemini, 'antigravity-cli')
+const token = join(cliDir, 'antigravity-oauth-token')
+writeFileSync(new URL('./perms.json', import.meta.url), JSON.stringify({
+  home: statSync(home).mode & 0o777,
+  gemini: statSync(gemini).mode & 0o777,
+  cliDir: statSync(cliDir).mode & 0o777,
+  token: statSync(token).mode & 0o777,
+}))
+console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
+    const profileDir = agyProfileDir(t)
+    const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+    assert.equal(view.status, 'ok')
+    const perms = JSON.parse(readFileSync(join(cli.dir, 'perms.json'), 'utf8'))
+    assert.deepEqual(perms, { home: 0o700, gemini: 0o700, cliDir: 0o700, token: 0o600 })
+  }
+
+  // Simulated win32 path: verifies whoami SID resolution + icacls owner-only ACL runs
+  // BEFORE any subdirectory or token bytes are written to the staged directory, using
+  // exclusively the trusted kernel32!GetSystemDirectoryW path.
+  const profileDir = agyProfileDir(t)
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-winacl-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const calls = []
+  let tokenPresentDuringIcacls = null
+  const hardenCommand = async (file, args, options) => {
+    calls.push({ file, args, options })
+    if (/whoami\.exe$/i.test(file)) {
+      return { stdout: '"CORP\\\\alice","S-1-5-21-100-200-300-1001"\r\n', stderr: '' }
+    }
+    if (/icacls\.exe$/i.test(file)) {
+      tokenPresentDuringIcacls = existsSync(join(args[0], '.gemini'))
+      return { stdout: 'processed 1 files\r\n', stderr: '' }
+    }
+    throw new Error(`unexpected harden command: ${file}`)
+  }
+  const winCli = fakeCli(t, 'agy-winacl', `import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const up = process.env.USERPROFILE ?? ''
+let token = null
+try { token = readFileSync(join(up, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8') } catch {}
+writeFileSync(new URL('./wincapture.json', import.meta.url), JSON.stringify({
+  userprofile: up,
+  homedrive: process.env.HOMEDRIVE ?? null,
+  homepath: process.env.HOMEPATH ?? null,
+  force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
+  token,
+}))
+console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
+  const winCapturePath = join(winCli.dir, 'wincapture.json')
+  const winView = await probeAntigravityQuota(winCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    platform: 'win32',
+    stagingBaseDir,
+    winSystemDir: () => 'C:\\Windows\\System32',
+    hardenCommand,
+  })
+  assert.equal(winView.status, 'ok')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].file, 'C:\\Windows\\System32\\whoami.exe')
+  assert.deepEqual(calls[0].args, ['/user', '/fo', 'csv', '/nh'])
+  assert.deepEqual(calls[0].options.env, {
+    SystemRoot: 'C:\\Windows',
+    WINDIR: 'C:\\Windows',
+    SystemDrive: 'C:',
+    PATH: 'C:\\Windows\\System32',
+  })
+  assert.equal(calls[1].file, 'C:\\Windows\\System32\\icacls.exe')
+  assert.equal(calls[1].args[1], '/inheritance:r')
+  assert.equal(calls[1].args[2], '/grant:r')
+  assert.equal(calls[1].args[3], '*S-1-5-21-100-200-300-1001:(OI)(CI)F')
+  assert.deepEqual(calls[1].options.env, {
+    SystemRoot: 'C:\\Windows',
+    WINDIR: 'C:\\Windows',
+    SystemDrive: 'C:',
+    PATH: 'C:\\Windows\\System32',
+  })
+  assert.equal(tokenPresentDuringIcacls, false, 'Windows ACL must be applied before creating .gemini or writing token bytes')
+  const winReport = JSON.parse(readFileSync(winCapturePath, 'utf8'))
+  assert.equal(winReport.userprofile, calls[1].args[0])
+  assert.equal(winReport.homedrive, null)
+  assert.equal(winReport.homepath, null)
+  assert.equal(winReport.force, '1')
+  assert.equal(winReport.token, AGY_PROFILE_TOKEN)
+  assert.deepEqual(readdirSync(stagingBaseDir), [], 'staged HOME must be removed after probe')
+
+  // Fail-closed: if icacls fails on Windows, no token is written, no CLI is spawned,
+  // and the empty staged directory is removed.
+  rmSync(winCapturePath, { force: true })
+  const failedWinView = await probeAntigravityQuota(winCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    platform: 'win32',
+    stagingBaseDir,
+    winSystemDir: () => 'C:\\Windows\\System32',
+    hardenPrincipal: async () => '*S-1-5-21-100-200-300-1001',
+    hardenCommand: async () => { throw new Error('icacls denied') },
+  })
+  assert.deepEqual(failedWinView, { status: 'error', error: 'probe-failed' })
+  assert.equal(existsSync(winCapturePath), false, 'ACL hardening failure must fail closed without spawning the CLI')
+  assert.deepEqual(readdirSync(stagingBaseDir), [], 'empty staged directory must still be cleaned up after ACL failure')
+})
+
+test('Antigravity Windows system tool resolution uses kernel32!GetSystemDirectoryW and never trusts SystemRoot/windir/PATH', async t => {
+  const prevSystemRoot = process.env.SystemRoot
+  const prevWindir = process.env.windir
+  process.env.SystemRoot = 'C:\\EvilSystemRoot'
+  process.env.windir = 'C:\\EvilWindir'
+  t.after(() => {
+    if (prevSystemRoot === undefined) delete process.env.SystemRoot
+    else process.env.SystemRoot = prevSystemRoot
+    if (prevWindir === undefined) delete process.env.windir
+    else process.env.windir = prevWindir
+  })
+
+  const makeFakeKoffi = (response) => {
+    let calls = 0
+    return {
+      get calls() { return calls },
+      koffi: {
+        load(dll) {
+          assert.equal(dll, 'kernel32.dll')
+          return {
+            func(sig) {
+              assert.match(sig, /\bGetSystemDirectoryW\b/)
+              return (buf, size) => {
+                calls += 1
+                if (typeof response === 'function') return response(buf, size, calls)
+                if (typeof response !== 'string') return response
+                if (response.length >= size) return response.length + 1
+                for (let i = 0; i < response.length; i += 1) buf[i] = response.charCodeAt(i)
+                buf[response.length] = 0
+                return response.length
+              }
+            },
+          }
+        },
+      },
+    }
+  }
+
+  // Standard System32 path (and trailing backslash normalization).
+  const std = makeFakeKoffi('C:\\Windows\\System32\\')
+  assert.equal(createWinSystemDirectoryProbe(std.koffi)(), 'C:\\Windows\\System32')
+  assert.equal(std.calls, 1)
+
+  // Long path exceeding initial 260-char MAX_PATH buffer triggers clean resize retry.
+  const longDir = `D:\\${'WinDirSegment\\'.repeat(22)}System32`
+  assert.ok(longDir.length > 260)
+  const longProbe = makeFakeKoffi(longDir)
+  assert.equal(createWinSystemDirectoryProbe(longProbe.koffi)(), longDir)
+  assert.equal(longProbe.calls, 2)
+
+  // Zero, out-of-range, UNC, relative, bare drive root, traversal, NUL, and ADS outputs all fail closed.
+  for (const bad of [
+    0,
+    -1,
+    100_000,
+    '',
+    '\\\\evil\\share\\System32',
+    'Windows\\System32',
+    'C:\\',
+    'C:\\Windows\\..\\Evil\\System32',
+    'C:\\Windows\\.\\System32',
+    'C:\\Windows\\System32\0evil',
+    'C:\\Windows\\System32\nevil',
+    'C:\\Windows\\System32:ads',
+  ]) {
+    const probe = makeFakeKoffi(bad)
+    assert.equal(createWinSystemDirectoryProbe(probe.koffi)(), null, `bad GetSystemDirectoryW result ${JSON.stringify(bad)} must return null`)
+  }
+
+  // Poisoned SystemRoot/windir must NEVER be used when GetSystemDirectoryW succeeds...
+  const profileDir = agyProfileDir(t)
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-winsysdir-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const winCli = capturingAgy(t)
+  const okCalls = []
+  const okView = await probeAntigravityQuota(winCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    platform: 'win32',
+    stagingBaseDir,
+    winSystemDir: createWinSystemDirectoryProbe(makeFakeKoffi('D:\\Windows\\System32').koffi),
+    hardenCommand: async (file, args, options) => {
+      okCalls.push({ file, args, options })
+      if (/whoami\.exe$/i.test(file)) return { stdout: '"CORP\\alice","S-1-5-21-100-200-300-1001"\r\n', stderr: '' }
+      if (/icacls\.exe$/i.test(file)) return { stdout: 'processed 1 files\r\n', stderr: '' }
+      throw new Error(`unexpected tool: ${file}`)
+    },
+  })
+  assert.equal(okView.status, 'ok')
+  assert.equal(okCalls[0].file, 'D:\\Windows\\System32\\whoami.exe')
+  assert.equal(okCalls[1].file, 'D:\\Windows\\System32\\icacls.exe')
+  assert.equal(okCalls[0].options.env.SystemRoot, 'D:\\Windows')
+  assert.equal(okCalls[1].options.env.SystemRoot, 'D:\\Windows')
+  assert.equal(okCalls[0].options.env.PATH, 'D:\\Windows\\System32')
+  assert.deepEqual(readdirSync(stagingBaseDir), [])
+
+  // ...and when GetSystemDirectoryW is unavailable or invalid, it MUST fail closed instead
+  // of falling back to SystemRoot, windir, or bare binary names on PATH.
+  const badSystemDirProbes = [
+    ['returns null', () => null],
+    ['returns empty string', () => ''],
+    ['returns UNC path', () => '\\\\evil\\share\\System32'],
+    ['returns traversal path', () => 'C:\\Windows\\..\\Evil\\System32'],
+    ['throws (koffi unavailable)', () => { throw new Error('koffi unavailable') }],
+    ...(process.platform !== 'win32' ? [['omitted probe on non-win32', undefined]] : []),
+  ]
+  for (const [label, probeFn] of badSystemDirProbes) {
+    rmSync(winCli.capture, { force: true })
+    let commandInvoked = false
+    const view = await probeAntigravityQuota(winCli.path, {
+      profileDir,
+      version: 'agy 1.5.22',
+      platform: 'win32',
+      stagingBaseDir,
+      ...(probeFn !== undefined ? { winSystemDir: probeFn } : {}),
+      hardenCommand: async () => {
+        commandInvoked = true
+        return { stdout: '', stderr: '' }
+      },
+    })
+    assert.deepEqual(view, { status: 'error', error: 'probe-failed' }, `${label} must fail closed`)
+    assert.equal(commandInvoked, false, `${label} must never invoke whoami/icacls via env or PATH`)
+    assert.equal(existsSync(winCli.capture), false, `${label} must never spawn agy`)
+    assert.deepEqual(readdirSync(stagingBaseDir), [], `${label} must leave no residual staged directory`)
+  }
+
+  // Even when a valid principal is pre-supplied, icacls still requires a trusted System32 dir.
+  rmSync(winCli.capture, { force: true })
+  let icaclsCalled = false
+  const blockedIcacls = await probeAntigravityQuota(winCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    platform: 'win32',
+    stagingBaseDir,
+    winSystemDir: () => null,
+    hardenPrincipal: async () => '*S-1-5-21-100-200-300-1001',
+    hardenCommand: async () => {
+      icaclsCalled = true
+      return { stdout: '', stderr: '' }
+    },
+  })
+  assert.deepEqual(blockedIcacls, { status: 'error', error: 'probe-failed' })
+  assert.equal(icaclsCalled, false, 'icacls must never run without a trusted System32 directory')
+  assert.equal(existsSync(winCli.capture), false)
+  assert.deepEqual(readdirSync(stagingBaseDir), [])
+})
+
+test('Antigravity Windows ACL fails closed on whoami error, timeout, or invalid output without falling back to USERDOMAIN/username', async t => {
+  const previousUserDomain = process.env.USERDOMAIN
+  process.env.USERDOMAIN = 'CORP'
+  t.after(() => {
+    if (previousUserDomain === undefined) delete process.env.USERDOMAIN
+    else process.env.USERDOMAIN = previousUserDomain
+  })
+
+  const profileDir = agyProfileDir(t)
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-winfail-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const winCli = capturingAgy(t)
+
+  const badWhoamiCases = [
+    ['whoami error', async () => { throw new Error('whoami ENOENT') }],
+    ['whoami timeout', async () => {
+      const error = new Error('Command timed out')
+      error.code = 'ETIMEDOUT'
+      error.killed = true
+      throw error
+    }],
+    ['empty stdout', async () => ({ stdout: '', stderr: '' })],
+    ['non-SID second column', async () => ({ stdout: '"CORP\\alice","not-a-sid"\r\n', stderr: '' })],
+    ['SID-like username with non-SID second column', async () => ({ stdout: '"CORP\\S-1-5-21-1-2-3-999","CORP\\alice"\r\n', stderr: '' })],
+    ['trailing text in SID column', async () => ({ stdout: '"CORP\\alice","S-1-5-21-1-2-3-1001 extra"\r\n', stderr: '' })],
+    ['single column only', async () => ({ stdout: '"S-1-5-21-1-2-3-1001"\r\n', stderr: '' })],
+    ['multi-line output', async () => ({ stdout: '"CORP\\alice","S-1-5-21-1-2-3-1001"\r\n"CORP\\bob","S-1-5-21-1-2-3-1002"\r\n', stderr: '' })],
+    ['unclosed CSV quote', async () => ({ stdout: '"CORP\\alice","S-1-5-21-1-2-3-1001\r\n', stderr: '' })],
+  ]
+
+  for (const [label, respondWhoami] of badWhoamiCases) {
+    rmSync(winCli.capture, { force: true })
+    let icaclsCalled = false
+    let sawTokenInStaging = false
+    const view = await probeAntigravityQuota(winCli.path, {
+      profileDir,
+      version: 'agy 1.5.22',
+      platform: 'win32',
+      stagingBaseDir,
+      winSystemDir: () => 'C:\\Windows\\System32',
+      hardenCommand: async (file) => {
+        if (/icacls\.exe$/i.test(file)) {
+          icaclsCalled = true
+          throw new Error('icacls must never be invoked without a verified SID')
+        }
+        if (/whoami\.exe$/i.test(file)) {
+          for (const entry of readdirSync(stagingBaseDir)) {
+            if (existsSync(join(stagingBaseDir, entry, '.gemini'))) sawTokenInStaging = true
+          }
+          return respondWhoami()
+        }
+        throw new Error(`unexpected harden command: ${file}`)
+      },
+    })
+    assert.deepEqual(view, { status: 'error', error: 'probe-failed' }, `${label} must fail closed`)
+    assert.equal(icaclsCalled, false, `${label} must never invoke icacls or fall back to USERDOMAIN/username`)
+    assert.equal(sawTokenInStaging, false, `${label} must never write token bytes before ACL succeeds`)
+    assert.equal(existsSync(winCli.capture), false, `${label} must never spawn agy`)
+    assert.deepEqual(readdirSync(stagingBaseDir), [], `${label} must leave no residual staged directory`)
+  }
+
+  // Non-*SID principal values are also rejected before icacls is ever called.
+  for (const badPrincipal of ['CORP\\alice', 'alice', 'S-1-5-21-100-200-300-1001', '*S-1-5', '']) {
+    rmSync(winCli.capture, { force: true })
+    let icaclsCalled = false
+    const view = await probeAntigravityQuota(winCli.path, {
+      profileDir,
+      version: 'agy 1.5.22',
+      platform: 'win32',
+      stagingBaseDir,
+      winSystemDir: () => 'C:\\Windows\\System32',
+      hardenPrincipal: async () => badPrincipal,
+      hardenCommand: async () => {
+        icaclsCalled = true
+        return { stdout: '', stderr: '' }
+      },
+    })
+    assert.deepEqual(view, { status: 'error', error: 'probe-failed' })
+    assert.equal(icaclsCalled, false, `principal "${badPrincipal}" must be rejected before icacls`)
+    assert.equal(existsSync(winCli.capture), false)
+    assert.deepEqual(readdirSync(stagingBaseDir), [])
+  }
+
+  // Recovery after failure: prior whoami failures are never cached, and a quoted CSV
+  // username containing commas/escaped quotes still resolves the verified second-column SID.
+  rmSync(winCli.capture, { force: true })
+  const recoveryCalls = []
+  const recovered = await probeAntigravityQuota(winCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    platform: 'win32',
+    stagingBaseDir,
+    winSystemDir: () => 'C:\\Windows\\System32',
+    hardenCommand: async (file, args) => {
+      recoveryCalls.push({ file, args })
+      if (/whoami\.exe$/i.test(file)) {
+        return { stdout: '\uFEFF"CORP\\alice, ""ops""","S-1-5-21-100-200-300-1001"\r\n', stderr: '' }
+      }
+      if (/icacls\.exe$/i.test(file)) {
+        return { stdout: 'processed 1 files\r\n', stderr: '' }
+      }
+      throw new Error(`unexpected harden command: ${file}`)
+    },
+  })
+  assert.equal(recovered.status, 'ok')
+  assert.equal(recoveryCalls.length, 2)
+  assert.equal(recoveryCalls[1].args[3], '*S-1-5-21-100-200-300-1001:(OI)(CI)F')
+  assert.deepEqual(readdirSync(stagingBaseDir), [])
+})
+
+test('Antigravity staged-home cleanup retry refuses to follow a symlink swap into a victim directory', async t => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs elevated privileges on Windows')
+    return
+  }
+  const victimDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-victim-home-'))
+  t.after(() => rmSync(victimDir, { recursive: true, force: true }))
+  const victimToken = join(victimDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+  mkdirSync(join(victimDir, '.gemini', 'antigravity-cli'), { recursive: true })
+  writeFileSync(victimToken, 'victim-secret-keep')
+
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-swap-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+  let swappedPath = null
+  let rmCalls = 0
+  const swappingRm = (target, options) => {
+    if (typeof target === 'string' && target.includes('dsb-agy-quota-') && options?.recursive === true) {
+      rmCalls += 1
+      if (rmCalls === 1) {
+        swappedPath = target
+        rmSync(target, { recursive: true, force: true })
+        symlinkSync(victimDir, target)
+        const error = new Error('staged home is busy')
+        error.code = 'EBUSY'
+        throw error
+      }
+    }
+    return rmSync(target, options)
+  }
+
+  const view = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    stagingBaseDir,
+    cleanupRm: swappingRm,
+  })
+  assert.equal(view.status, 'ok')
+  assert.ok(swappedPath !== null)
+  // Wait past the first 200ms retry attempt so the retry callback actually runs against the symlink.
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(readFileSync(victimToken, 'utf8'), 'victim-secret-keep', 'cleanup retry must never traverse a swapped symlink to unlink victim files')
+  assert.ok(lstatSync(swappedPath).isSymbolicLink(), 'cleanup retry must leave the unexpected symlink untouched')
+})
+
+test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving live peers, active probes, and symlinks', async t => {
+  const startTagOf = identity => createHash('sha256').update(identity).digest('hex').slice(0, 12)
+  const baseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-sweep-'))
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }))
+  const makeStaged = (name, ageMs = 0) => {
+    const dir = join(baseDir, name)
+    mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
+    writeFileSync(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN)
+    if (ageMs > 0) {
+      const past = new Date(Date.now() - ageMs)
+      utimesSync(dir, past, past)
+    }
+    return dir
+  }
+
+  const deadPidDir = makeStaged('dsb-agy-quota-999999-dead01', 0)
+  const invalidPidFreshDir = makeStaged('dsb-agy-quota-0-invalid01', 0)
+  const liveFreshDir = makeStaged('dsb-agy-quota-424242-live01', 0)
+  const liveStaleLegacyDir = makeStaged('dsb-agy-quota-424242-old01', 10 * 60_000)
+  const liveStaleSameStartDir = makeStaged(`dsb-agy-quota-424242-s${startTagOf('peer-start-A')}-old02`, 10 * 60_000)
+  const liveStaleUnreadableStartDir = makeStaged(`dsb-agy-quota-424243-s${startTagOf('peer-start-B')}-old03`, 10 * 60_000)
+  const liveReusedPidDir = makeStaged(`dsb-agy-quota-424244-s${startTagOf('old-crashed-owner')}-reused1`, 0)
+  const zombiePidDir = makeStaged(`dsb-agy-quota-424245-s${startTagOf('exited-zombie')}-zombie1`, 0)
+  const legacyFreshDir = makeStaged('dsb-agy-quota-legnew', 0)
+  const legacyStaleDir = makeStaged('dsb-agy-quota-legold', 10 * 60_000)
+  const unrelatedDir = makeStaged('unrelated-dir', 10 * 60_000)
+  const victimDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-victim-'))
+  t.after(() => rmSync(victimDir, { recursive: true, force: true }))
+  writeFileSync(join(victimDir, 'keep.txt'), 'safe')
+  const symlinkCandidate = join(baseDir, 'dsb-agy-quota-999999-link01')
+  if (process.platform !== 'win32') symlinkSync(victimDir, symlinkCandidate)
+
+  const livePids = new Set([424242, 424243, 424244, 424245])
+  const startByPid = new Map([
+    [424242, 'peer-start-A'],
+    [424243, undefined],
+    [424244, 'new-unrelated-process'],
+    [424245, null],
+  ])
+  const removed = sweepOrphanStagedAntigravityHomes({
+    baseDir,
+    isPidAlive: pid => livePids.has(pid),
+    getProcessStart: pid => startByPid.get(pid),
+  })
+  assert.equal(removed, 4)
+  assert.equal(existsSync(deadPidDir), false, 'dead PID staged HOME must be reaped immediately')
+  assert.equal(existsSync(invalidPidFreshDir), true, 'fresh directory with invalid PID 0 must fall back to age-based reaping')
+  assert.equal(existsSync(liveFreshDir), true, 'fresh staged HOME owned by a live peer PID must be preserved')
+  assert.equal(existsSync(liveStaleLegacyDir), true, 'stale staged HOME owned by a live peer PID must NEVER be reaped on age alone')
+  assert.equal(existsSync(liveStaleSameStartDir), true, 'stale staged HOME whose live owner matches recorded start identity must be preserved')
+  assert.equal(existsSync(liveStaleUnreadableStartDir), true, 'live owner whose start identity cannot be read must be preserved fail-closed')
+  assert.equal(existsSync(liveReusedPidDir), false, 'staged HOME whose owner PID was reused by a different process start identity must be reaped')
+  assert.equal(existsSync(zombiePidDir), false, 'staged HOME whose owner PID is a confirmed exited zombie must be reaped')
+  assert.equal(existsSync(legacyFreshDir), true, 'fresh legacy non-PID staged HOME must be preserved')
+  assert.equal(existsSync(legacyStaleDir), false, 'stale legacy non-PID staged HOME must be reaped')
+  assert.equal(existsSync(unrelatedDir), true, 'unrelated temp directories must never be touched')
+  if (process.platform !== 'win32') {
+    assert.equal(existsSync(join(victimDir, 'keep.txt')), true, 'symlink targets must never be deleted')
+    assert.ok(lstatSync(symlinkCandidate).isSymbolicLink(), 'symlink entries must be skipped')
+  }
+
+  // Active in-flight staged HOME belonging to THIS process must survive a concurrent sweep,
+  // even when swept through a canonicalized or unnormalized alias of stagingBaseDir, and
+  // embeds the host process start tag when kernel start identity is available.
+  const activeBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-active-'))
+  t.after(() => rmSync(activeBaseDir, { recursive: true, force: true }))
+  const profileDir = agyProfileDir(t)
+  const releaseFile = join(activeBaseDir, 'release-probe')
+  const slowCli = capturingAgy(t, `import { existsSync as ex } from 'node:fs'
+const wait = setInterval(() => {
+  if (!ex(${JSON.stringify(releaseFile)})) return
+  clearInterval(wait)
+  console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))
+}, 20)`)
+  const probe = probeAntigravityQuota(slowCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    stagingBaseDir: activeBaseDir,
+  })
+  for (let i = 0; i < 100 && !existsSync(slowCli.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(existsSync(slowCli.capture), 'slow probe should have staged its HOME')
+  const activeHome = readCapture(slowCli).home
+  const selfStart = probeStagedProcessStart(process.pid)
+  if (typeof selfStart === 'string' && selfStart !== '') {
+    assert.ok(activeHome.includes(`dsb-agy-quota-${process.pid}-s${startTagOf(selfStart)}-`), 'staged HOME directory name should embed current process start tag')
+  }
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: activeBaseDir, maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must not be swept')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: realpathSync(activeBaseDir), maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via realpath alias')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: `${activeBaseDir}/.`, maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via unnormalized alias')
+  assert.equal(existsSync(activeHome), true, 'in-flight staged HOME remains intact until probe exits')
+  writeFileSync(releaseFile, 'go')
+  const view = await probe
+  assert.equal(view.status, 'ok')
+  assert.equal(existsSync(activeHome), false, 'staged HOME is cleaned up once the probe finishes')
+})
+
+test('sweepOrphanStagedAntigravityHomes preserves an aged staged HOME owned by another real live OS process until it exits', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-twoproc-'))
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }))
+  const peer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: 'ignore' })
+  t.after(() => {
+    if (peer.exitCode === null && peer.signalCode === null) {
+      try { peer.kill('SIGKILL') } catch {}
+    }
+  })
+  assert.ok(Number.isSafeInteger(peer.pid) && peer.pid > 0 && peer.pid !== process.pid)
+
+  const peerStart = probeStagedProcessStart(peer.pid)
+  const peerTag = typeof peerStart === 'string' && peerStart !== ''
+    ? createHash('sha256').update(peerStart).digest('hex').slice(0, 12)
+    : null
+  const agePast = new Date(Date.now() - 2 * 60 * 60_000)
+  const makeAgedPeerDir = (name) => {
+    const dir = join(baseDir, name)
+    mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
+    writeFileSync(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN)
+    utimesSync(dir, agePast, agePast)
+    return dir
+  }
+
+  const legacyPeerDir = makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-sleep01`)
+  const taggedPeerDir = peerTag !== null ? makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-s${peerTag}-sleep02`) : null
+  const mismatchedPeerDir = peerTag !== null
+    ? makeAgedPeerDir(`dsb-agy-quota-${peer.pid}-s${peerTag === '000000000000' ? '111111111111' : '000000000000'}-reused1`)
+    : null
+
+  // Zero mocks: real OS PID liveness + real kernel process start identity.
+  const removedWhileAlive = sweepOrphanStagedAntigravityHomes({ baseDir, maxAgeMs: 60_000 })
+  assert.equal(removedWhileAlive, mismatchedPeerDir !== null ? 1 : 0)
+  assert.equal(existsSync(legacyPeerDir), true, 'aged legacy dir for another live OS process must NOT be deleted')
+  assert.equal(readFileSync(join(legacyPeerDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
+  if (taggedPeerDir !== null) {
+    assert.equal(existsSync(taggedPeerDir), true, 'aged start-tagged dir for another live OS process must NOT be deleted (sleep/suspend safe)')
+    assert.equal(readFileSync(join(taggedPeerDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
+  }
+  if (mismatchedPeerDir !== null) {
+    assert.equal(existsSync(mismatchedPeerDir), false, 'mismatched start-tag dir for reused PID must be reaped immediately')
+  }
+
+  // Once the peer process exits, its remaining staged directories are reaped immediately.
+  const exited = new Promise(resolve => peer.once('exit', resolve))
+  peer.kill('SIGKILL')
+  await exited
+  const removedAfterExit = sweepOrphanStagedAntigravityHomes({ baseDir, maxAgeMs: 60_000 })
+  assert.equal(removedAfterExit, taggedPeerDir !== null ? 2 : 1)
+  assert.equal(existsSync(legacyPeerDir), false)
+  if (taggedPeerDir !== null) assert.equal(existsSync(taggedPeerDir), false)
+})
+
+test('probeStagedProcessStart on win32 uses only native kernel32 probe without PowerShell/SystemRoot fallback', () => {
+  assert.equal(probeStagedProcessStart(101, { platform: 'win32', winNative: () => '133820577300000000' }), 'win:133820577300000000')
+  assert.equal(probeStagedProcessStart(101, { platform: 'win32', winNative: () => null }), null)
+  assert.equal(probeStagedProcessStart(101, { platform: 'win32', winNative: () => undefined }), undefined)
+  assert.equal(probeStagedProcessStart(0, { platform: 'win32', winNative: () => '133820577300000000' }), undefined)
 })
