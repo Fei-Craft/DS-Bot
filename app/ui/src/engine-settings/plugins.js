@@ -1,5 +1,5 @@
 import { call } from '../../../../ds-bot/src/client/api.js'
-import { MAIN_LOOK } from '../../../../ds-bot/src/client/characters.js'
+import { MAIN_LOOK } from '../../../../ds-bot/src/shared/characters.js'
 import { hostText, language, t } from '../../../../ds-bot/src/client/i18n.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CodeIcon, FolderIcon, PaletteIcon, PlusIcon, PuzzleIcon, RefreshIcon } from '../../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../../ds-bot/src/client/mark.js'

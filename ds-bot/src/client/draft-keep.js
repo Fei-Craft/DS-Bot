@@ -1,5 +1,5 @@
 import { STORAGE } from './storage.js'
-import { lruGet, lruSet } from './lru.js'
+import { lruGet, lruSet } from '../shared/lru.js'
 import { currentPart } from './text.js'
 
 // -------------------------------------------------------------------------

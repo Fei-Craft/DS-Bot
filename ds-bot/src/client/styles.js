@@ -1,5 +1,5 @@
-import { INKS } from './inks.js'
-import { DEFAULT_MASK } from './characters.js'
+import { INKS } from '../shared/inks.js'
+import { DEFAULT_MASK } from '../shared/characters.js'
 import { MENTION_ORIGIN } from './text.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_STRETCH, SPRING_POP, spring } from './motion.js'
 import { DSH_NARROW } from './frame-layout.js'
