@@ -213,6 +213,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/execute',
     'on agent/inbox/inserted',
     'on agent/created',
+    'effect ds-bot: backup scheduler',
     'effect ds-bot: browser plugin',
     'on agent/status',
     'on agent/created',

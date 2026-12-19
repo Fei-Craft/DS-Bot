@@ -1,0 +1,413 @@
+// Backup storage targets: Local folder, WebDAV (compatible with Nutstore), and S3-compatible HTTP.
+// Remote credentials are stored in secrets.json via the host secrets vault, never in plain-text config.
+import { createHash, createHmac } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { access, constants as fsConstants, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { replaceFile, writeFileFlushed } from './files.js'
+import { BACKUP_ARCHIVE_PREFIX } from './backup.js'
+
+export const BACKUP_SECRET_NAMES = Object.freeze({
+  webdavPassword: 'DS_BOT_BACKUP_WEBDAV_PASSWORD',
+  s3AccessKey: 'DS_BOT_BACKUP_S3_ACCESS_KEY',
+  s3SecretKey: 'DS_BOT_BACKUP_S3_SECRET_KEY',
+})
+
+const isBackupArchiveName = name => typeof name === 'string'
+  && name.startsWith(BACKUP_ARCHIVE_PREFIX)
+  && name.endsWith('.zip')
+
+function sha256Hex(data) {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function hmacSha256(key, data) {
+  return createHmac('sha256', key).update(data).digest()
+}
+
+function encodeUriPath(pathStr) {
+  return pathStr
+    .split('/')
+    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .join('/')
+}
+
+/**
+ * Prune oldest backup archives beyond `maxBackups` (0 = keep all).
+ * Returns the list of pruned filenames.
+ */
+export async function pruneRetention({ list, remove, maxBackups }) {
+  const limit = Number(maxBackups)
+  if (!Number.isInteger(limit) || limit <= 0) return []
+  const items = await list()
+  // Sort newest first by filename (ISO UTC timestamp) or mtime.
+  const sorted = [...items].sort((a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0) || b.name.localeCompare(a.name))
+  const toDelete = sorted.slice(limit)
+  const pruned = []
+  for (const item of toDelete) {
+    await remove(item.name)
+    pruned.push(item.name)
+  }
+  return pruned
+}
+
+// --- Local folder target ---
+
+export function createLocalTarget({ dir }) {
+  if (typeof dir !== 'string' || dir.trim() === '') {
+    throw new Error('Local backup folder path is required')
+  }
+  const root = resolve(dir.trim())
+  return {
+    type: 'local',
+    async test() {
+      await mkdir(root, { recursive: true })
+      await access(root, fsConstants.W_OK | fsConstants.R_OK)
+      return { ok: true, detail: root }
+    },
+    async upload(filename, buffer) {
+      await mkdir(root, { recursive: true })
+      const dest = join(root, filename)
+      const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
+      await writeFileFlushed(temp, buffer)
+      await replaceFile(temp, dest)
+      return { location: dest, sizeBytes: buffer.length }
+    },
+    async list() {
+      if (!existsSync(root)) return []
+      const names = await readdir(root)
+      const out = []
+      for (const name of names) {
+        if (!isBackupArchiveName(name)) continue
+        const full = join(root, name)
+        const st = await stat(full).catch(() => null)
+        if (!st || !st.isFile()) continue
+        out.push({ name, sizeBytes: st.size, mtimeMs: st.mtimeMs, location: full })
+      }
+      return out.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
+    },
+    async download(filename) {
+      const dest = join(root, filename)
+      return await readFile(dest)
+    },
+    async remove(filename) {
+      const dest = join(root, filename)
+      await rm(dest, { force: true })
+    },
+  }
+}
+
+// --- WebDAV target (standard WebDAV, including Nutstore) ---
+
+function webdavHeaders(username, password, extra = {}) {
+  const headers = { ...extra }
+  if (username || password) {
+    const token = Buffer.from(`${username ?? ''}:${password ?? ''}`, 'utf8').toString('base64')
+    headers.Authorization = `Basic ${token}`
+  }
+  return headers
+}
+
+function parseWebdavPropfind(xmlText) {
+  const out = []
+  const responseRe = /<(?:\w+:)?response\b[^>]*>([\s\S]*?)<\/(?:\w+:)?response>/gi
+  let match
+  while ((match = responseRe.exec(xmlText)) !== null) {
+    const block = match[1]
+    const hrefMatch = /<(?:\w+:)?href\b[^>]*>([^<]+)<\/(?:\w+:)?href>/i.exec(block)
+    if (!hrefMatch) continue
+    const decodedHref = decodeURIComponent(hrefMatch[1].trim()).replace(/\/+$/, '')
+    const name = decodedHref.split('/').pop() ?? ''
+    if (!isBackupArchiveName(name)) continue
+    const sizeMatch = /<(?:\w+:)?getcontentlength\b[^>]*>(\d+)<\/(?:\w+:)?getcontentlength>/i.exec(block)
+    const modMatch = /<(?:\w+:)?getlastmodified\b[^>]*>([^<]+)<\/(?:\w+:)?getlastmodified>/i.exec(block)
+    const sizeBytes = sizeMatch ? Number(sizeMatch[1]) : 0
+    const mtimeMs = modMatch ? Date.parse(modMatch[1].trim()) || 0 : 0
+    out.push({ name, sizeBytes, mtimeMs })
+  }
+  return out.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
+}
+
+export function createWebdavTarget({ url, username = '', password = '', fetchImpl = fetch }) {
+  if (typeof url !== 'string' || url.trim() === '') {
+    throw new Error('WebDAV server URL is required')
+  }
+  const baseUrl = url.trim().replace(/\/+$/, '')
+  let parsedUrl
+  try {
+    parsedUrl = new URL(baseUrl)
+  } catch {
+    throw new Error('Invalid WebDAV server URL')
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('WebDAV server URL must use http:// or https://')
+  }
+
+  return {
+    type: 'webdav',
+    async test() {
+      const res = await fetchImpl(`${baseUrl}/`, {
+        method: 'PROPFIND',
+        headers: webdavHeaders(username, password, { Depth: '0' }),
+      })
+      if (!res.ok && res.status !== 207) {
+        throw new Error(`WebDAV connection failed (HTTP ${res.status})`)
+      }
+      return { ok: true, detail: baseUrl }
+    },
+    async upload(filename, buffer) {
+      const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
+      const res = await fetchImpl(targetUrl, {
+        method: 'PUT',
+        headers: webdavHeaders(username, password, {
+          'Content-Type': 'application/zip',
+          'Content-Length': String(buffer.length),
+        }),
+        body: buffer,
+      })
+      if (!res.ok) {
+        throw new Error(`WebDAV upload failed (HTTP ${res.status})`)
+      }
+      return { location: targetUrl, sizeBytes: buffer.length }
+    },
+    async list() {
+      const res = await fetchImpl(`${baseUrl}/`, {
+        method: 'PROPFIND',
+        headers: webdavHeaders(username, password, { Depth: '1' }),
+      })
+      if (!res.ok && res.status !== 207) {
+        throw new Error(`WebDAV list failed (HTTP ${res.status})`)
+      }
+      const xml = await res.text()
+      return parseWebdavPropfind(xml)
+    },
+    async download(filename) {
+      const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
+      const res = await fetchImpl(targetUrl, {
+        method: 'GET',
+        headers: webdavHeaders(username, password),
+      })
+      if (!res.ok) {
+        throw new Error(`WebDAV download failed (HTTP ${res.status})`)
+      }
+      return Buffer.from(await res.arrayBuffer())
+    },
+    async remove(filename) {
+      const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
+      const res = await fetchImpl(targetUrl, {
+        method: 'DELETE',
+        headers: webdavHeaders(username, password),
+      })
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`WebDAV delete failed (HTTP ${res.status})`)
+      }
+    },
+  }
+}
+
+// --- S3-compatible HTTP target (AWS SigV4 via node:crypto, zero external SDK) ---
+
+export function signAwsV4Request({
+  method,
+  url,
+  region,
+  accessKeyId,
+  secretAccessKey,
+  payload = Buffer.alloc(0),
+  headers = {},
+  now = new Date(),
+}) {
+  const parsed = new URL(url)
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+  const dateStamp = amzDate.slice(0, 8)
+  const payloadHash = sha256Hex(payload)
+
+  const canonicalHeadersMap = new Map()
+  canonicalHeadersMap.set('host', parsed.host)
+  canonicalHeadersMap.set('x-amz-content-sha256', payloadHash)
+  canonicalHeadersMap.set('x-amz-date', amzDate)
+  for (const [k, v] of Object.entries(headers)) {
+    canonicalHeadersMap.set(k.toLowerCase(), String(v).trim())
+  }
+  const sortedKeys = [...canonicalHeadersMap.keys()].sort()
+  const canonicalHeaders = sortedKeys.map(k => `${k}:${canonicalHeadersMap.get(k)}\n`).join('')
+  const signedHeaders = sortedKeys.join(';')
+
+  const queryPairs = [...parsed.searchParams.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&')
+
+  const canonicalRequest = [
+    method.toUpperCase(),
+    parsed.pathname || '/',
+    queryPairs,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join('\n')
+
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join('\n')
+
+  const kDate = hmacSha256(`AWS4${secretAccessKey}`, dateStamp)
+  const kRegion = hmacSha256(kDate, region)
+  const kService = hmacSha256(kRegion, 's3')
+  const kSigning = hmacSha256(kService, 'aws4_request')
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+
+  const outHeaders = { ...headers }
+  outHeaders['x-amz-content-sha256'] = payloadHash
+  outHeaders['x-amz-date'] = amzDate
+  outHeaders.Authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+  return outHeaders
+}
+
+function parseS3ListXml(xmlText, prefix) {
+  const out = []
+  const itemRe = /<Contents>([\s\S]*?)<\/Contents>/gi
+  let match
+  while ((match = itemRe.exec(xmlText)) !== null) {
+    const block = match[1]
+    const keyMatch = /<Key>([^<]+)<\/Key>/i.exec(block)
+    if (!keyMatch) continue
+    const key = keyMatch[1].trim()
+    const name = prefix && key.startsWith(prefix) ? key.slice(prefix.length) : key.split('/').pop()
+    if (!isBackupArchiveName(name)) continue
+    const sizeMatch = /<Size>(\d+)<\/Size>/i.exec(block)
+    const modMatch = /<LastModified>([^<]+)<\/LastModified>/i.exec(block)
+    out.push({
+      name,
+      key,
+      sizeBytes: sizeMatch ? Number(sizeMatch[1]) : 0,
+      mtimeMs: modMatch ? Date.parse(modMatch[1].trim()) || 0 : 0,
+    })
+  }
+  return out.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
+}
+
+export function createS3Target({
+  endpoint,
+  bucket,
+  region = 'us-east-1',
+  prefix = 'ds-bot/',
+  accessKeyId = '',
+  secretAccessKey = '',
+  fetchImpl = fetch,
+}) {
+  if (typeof endpoint !== 'string' || endpoint.trim() === '') {
+    throw new Error('S3 endpoint URL is required')
+  }
+  if (typeof bucket !== 'string' || bucket.trim() === '') {
+    throw new Error('S3 bucket name is required')
+  }
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error('S3 access key and secret key are required')
+  }
+  const cleanEndpoint = endpoint.trim().replace(/\/+$/, '')
+  const cleanBucket = bucket.trim().replace(/^\/+|\/+$/g, '')
+  const cleanPrefix = prefix ? `${prefix.trim().replace(/^\/+|\/+$/g, '')}/` : ''
+
+  const objectUrl = (filename) => {
+    const key = `${cleanPrefix}${filename}`
+    return `${cleanEndpoint}/${encodeURIComponent(cleanBucket)}/${encodeUriPath(key)}`
+  }
+  const listUrl = () => {
+    const u = new URL(`${cleanEndpoint}/${encodeURIComponent(cleanBucket)}`)
+    u.searchParams.set('list-type', '2')
+    if (cleanPrefix) u.searchParams.set('prefix', cleanPrefix)
+    return u.toString()
+  }
+
+  return {
+    type: 's3',
+    async test() {
+      const url = listUrl()
+      const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
+      const res = await fetchImpl(url, { method: 'GET', headers })
+      if (!res.ok) {
+        throw new Error(`S3 connection failed (HTTP ${res.status})`)
+      }
+      return { ok: true, detail: `${cleanEndpoint}/${cleanBucket}` }
+    },
+    async upload(filename, buffer) {
+      const url = objectUrl(filename)
+      const headers = signAwsV4Request({
+        method: 'PUT',
+        url,
+        region,
+        accessKeyId,
+        secretAccessKey,
+        payload: buffer,
+        headers: { 'Content-Type': 'application/zip' },
+      })
+      const res = await fetchImpl(url, { method: 'PUT', headers, body: buffer })
+      if (!res.ok) {
+        throw new Error(`S3 upload failed (HTTP ${res.status})`)
+      }
+      return { location: url, sizeBytes: buffer.length }
+    },
+    async list() {
+      const url = listUrl()
+      const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
+      const res = await fetchImpl(url, { method: 'GET', headers })
+      if (!res.ok) {
+        throw new Error(`S3 list failed (HTTP ${res.status})`)
+      }
+      const xml = await res.text()
+      return parseS3ListXml(xml, cleanPrefix)
+    },
+    async download(filename) {
+      const url = objectUrl(filename)
+      const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
+      const res = await fetchImpl(url, { method: 'GET', headers })
+      if (!res.ok) {
+        throw new Error(`S3 download failed (HTTP ${res.status})`)
+      }
+      return Buffer.from(await res.arrayBuffer())
+    },
+    async remove(filename) {
+      const url = objectUrl(filename)
+      const headers = signAwsV4Request({ method: 'DELETE', url, region, accessKeyId, secretAccessKey })
+      const res = await fetchImpl(url, { method: 'DELETE', headers })
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`S3 delete failed (HTTP ${res.status})`)
+      }
+    },
+  }
+}
+
+/**
+ * Instantiate the active backup target from config + resolved secret values.
+ */
+export function buildBackupTarget(config, secrets = {}, { fetchImpl = fetch } = {}) {
+  const kind = config?.target ?? 'local'
+  if (kind === 'local') {
+    return createLocalTarget({ dir: config?.local?.dir ?? '' })
+  }
+  if (kind === 'webdav') {
+    return createWebdavTarget({
+      url: config?.webdav?.url ?? '',
+      username: config?.webdav?.username ?? '',
+      password: secrets.webdavPassword ?? '',
+      fetchImpl,
+    })
+  }
+  if (kind === 's3') {
+    return createS3Target({
+      endpoint: config?.s3?.endpoint ?? '',
+      bucket: config?.s3?.bucket ?? '',
+      region: config?.s3?.region || 'us-east-1',
+      prefix: config?.s3?.prefix ?? 'ds-bot/',
+      accessKeyId: secrets.s3AccessKey ?? '',
+      secretAccessKey: secrets.s3SecretKey ?? '',
+      fetchImpl,
+    })
+  }
+  throw new Error(`Unknown backup target "${kind}"`)
+}

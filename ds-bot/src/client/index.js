@@ -71,6 +71,7 @@ import { PERMISSION_CSS } from './permission-picker.js'
 import { USAGE_CSS } from './usage-page.js'
 import { SCHEDULE_CSS } from './schedules.js'
 import { APPEARANCE_PAGE_CSS } from './appearance-page.js'
+import { BACKUP_PAGE_CSS } from './backup-page.js'
 import { SHORTCUTS_PAGE_CSS } from './shortcuts-page.js'
 import { registerPluginShortcuts } from './plugin-shortcuts.js'
 import { resolveMouseShortcutEvent } from './shortcuts-model.js'
@@ -1226,6 +1227,7 @@ export function apply(ctx) {
     [USAGE_CSS, 'usage'],
     [SCHEDULE_CSS, 'schedules'],
     [APPEARANCE_PAGE_CSS, 'appearance-page'],
+    [BACKUP_PAGE_CSS, 'backup-page'],
     [SHORTCUTS_PAGE_CSS, 'shortcuts-page'],
     [FEEDBACK_CSS, 'feedback'],
     [PRIVACY_CSS, 'privacy'],

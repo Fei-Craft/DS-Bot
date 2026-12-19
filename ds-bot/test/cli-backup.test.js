@@ -1,0 +1,107 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readZipBuffer } from '../src/shared/zip.js'
+
+const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
+
+function runCli(args, env = {}) {
+  return execFileSync(process.execPath, [CLI_PATH, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  })
+}
+
+function makeCliHome() {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-home-'))
+  mkdirSync(join(dir, 'memory'), { recursive: true })
+  mkdirSync(join(dir, 'ledger'), { recursive: true })
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-cli-source',
+    bots: {
+      'bot-cli': { id: 'bot-cli', name: 'CliBot', role: 'Tester', model: 'deepseek-chat', parts: ['part-cli'] },
+    },
+    rooms: {
+      'room-cli': { id: 'room-cli', name: 'CliGroup', members: ['bot-cli'] },
+    },
+  }, null, 2))
+  writeFileSync(join(dir, 'memory', 'MEMORY.md'), '# CLI Memory\n')
+  writeFileSync(join(dir, 'ledger', 'group-room-cli.jsonl'), [
+    JSON.stringify({ role: 'user', who: 'User', text: 'Ping group', at: '2026-01-15T10:00:00Z' }),
+    JSON.stringify({ role: 'assistant', who: 'bot-cli', text: 'Pong group', at: '2026-01-15T10:00:02Z' }),
+  ].join('\n') + '\n')
+  return dir
+}
+
+test('ds-bot CLI backup and restore (--merge and replace) work end-to-end with --json', () => {
+  const srcHome = makeCliHome()
+  const destDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dest-'))
+  const dstHome = mkdtempSync(join(tmpdir(), 'ds-bot-cli-restore-'))
+  try {
+    // 1. Backup to local directory
+    const backupOut = runCli(['backup', '--home', srcHome, '--target', 'local', '--dir', destDir, '--json'])
+    const backupJson = JSON.parse(backupOut)
+    assert.equal(backupJson.ok, true)
+    assert.ok(existsSync(backupJson.location))
+
+    // 2. Seed existing bot in dstHome and restore with --merge
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-dst-existing',
+      bots: { 'bot-existing': { id: 'bot-existing', name: 'ExistingBot' } },
+      rooms: {},
+    }, null, 2))
+
+    const mergeOut = runCli(['restore', backupJson.location, '--home', dstHome, '--merge', '--json'])
+    const mergeJson = JSON.parse(mergeOut)
+    assert.equal(mergeJson.ok, true)
+    assert.equal(mergeJson.report.mode, 'merge')
+    assert.deepEqual(mergeJson.report.addedBots, ['bot-cli'])
+
+    const mergedState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.deepEqual(Object.keys(mergedState.bots).sort(), ['bot-cli', 'bot-existing'])
+
+    // 3. Replace mode restore
+    const replaceOut = runCli(['restore', backupJson.location, '--home', dstHome, '--json'])
+    const replaceJson = JSON.parse(replaceOut)
+    assert.equal(replaceJson.ok, true)
+    assert.equal(replaceJson.report.mode, 'replace')
+    const replacedState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.deepEqual(Object.keys(replacedState.bots), ['bot-cli'])
+  } finally {
+    rmSync(srcHome, { recursive: true, force: true })
+    rmSync(destDir, { recursive: true, force: true })
+    rmSync(dstHome, { recursive: true, force: true })
+  }
+})
+
+test('ds-bot CLI export supports md, json, and docx formats', () => {
+  const home = makeCliHome()
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-export-'))
+  try {
+    const mdPath = join(outDir, 'group.md')
+    const mdRes = JSON.parse(runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'md', '--out', mdPath, '--json']))
+    assert.equal(mdRes.ok, true)
+    assert.match(readFileSync(mdPath, 'utf8'), /Ping group/)
+
+    const jsonPath = join(outDir, 'group.json')
+    const jsonRes = JSON.parse(runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'json', '--out', jsonPath, '--json']))
+    assert.equal(jsonRes.ok, true)
+    const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'))
+    assert.equal(parsed.messages.length, 2)
+
+    const docxPath = join(outDir, 'group.docx')
+    const docxRes = JSON.parse(runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'docx', '--out', docxPath, '--json']))
+    assert.equal(docxRes.ok, true)
+    const zipEntries = readZipBuffer(readFileSync(docxPath))
+    assert.ok(zipEntries.has('word/document.xml'))
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})

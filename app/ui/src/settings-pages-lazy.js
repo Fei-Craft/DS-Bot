@@ -74,6 +74,11 @@ export const AppearancePage = lazyPage(
   'AppearancePage',
   { chunkPattern: /\/appearance-page(?:-[^/?#]+)?\.js(?:$|[?#])/i, styles: [['appearance', 'APPEARANCE_PAGE_CSS']] },
 )
+export const BackupPage = lazyPage(
+  () => import('../../../ds-bot/src/client/backup-page.js'),
+  'BackupPage',
+  { chunkPattern: /\/backup-page(?:-[^/?#]+)?\.js(?:$|[?#])/i, styles: [['backup', 'BACKUP_PAGE_CSS']] },
+)
 export const BotModelsPage = lazyPage(
   () => import('../../../ds-bot/src/client/bot-models-page.js'),
   'BotModelsPage',

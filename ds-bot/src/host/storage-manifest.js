@@ -258,6 +258,23 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Backup scheduler configuration & recent backup history ---
+  entry({
+    name: 'backup-config.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/backup-scheduler.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Atomic backup destination, schedule, retention, and recent history metadata (never stores remote passwords or S3 keys, which live in secrets.json); falls back to disabled defaults when absent.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
   // --- Conversation ledger ---
   entry({
     name: 'ledger',

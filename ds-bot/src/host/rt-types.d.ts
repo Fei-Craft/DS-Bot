@@ -154,6 +154,10 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/backup-scheduler.js */
+  backupEndpoint: any
+  /** @owner src/host/backup-scheduler.js */
+  backupScheduler: any
   /** @owner src/host/turns.js */
   beginPreparing: any
   /** @owner src/host/capabilities.js */

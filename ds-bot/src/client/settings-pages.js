@@ -4,6 +4,7 @@
 export { AboutPage } from './about.js'
 export { ApiPage } from './api-page.js'
 export { AppearancePage } from './appearance-page.js'
+export { BackupPage } from './backup-page.js'
 export { BotModelsPage } from './bot-models-page.js'
 export { BotSettingsForm } from './bot-settings.js'
 export { BrowserPage } from './browser-settings.js'

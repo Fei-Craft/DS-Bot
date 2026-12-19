@@ -1,0 +1,701 @@
+// Settings → Backup & export page.
+// Configures local, WebDAV, and S3-compatible scheduled backups, manual backup & restore,
+// recent backup history, and full-conversation export (Markdown, JSON, Word .docx).
+import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { call } from './api.js'
+import { t } from './i18n.js'
+import { Choice, Segmented, SelectMenu, SettingRow, SettingSection, StatusAlert, Switch } from './ui/controls.js'
+import { Dialog } from './ui/dialog.js'
+
+export const BACKUP_PAGE_CSS = `
+.bt-bk-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.bt-bk-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bt-bk-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.bt-bk-input {
+  width: min(320px, 100%);
+}
+.bt-bk-field-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  width: min(320px, 100%);
+}
+.bt-bk-field-col .bt-input {
+  width: 100%;
+}
+.bt-bk-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bt-bk-status-line {
+  font-variant-numeric: tabular-nums;
+  margin-top: 8px;
+}
+.bt-bk-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+.bt-bk-history-row + .bt-bk-history-row {
+  border-top: 1px solid var(--bt-line);
+}
+.bt-bk-history-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bt-bk-history-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bt-bk-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.bt-bk-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 12px;
+}
+.bt-bk-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+}
+.bt-bk-file-input {
+  width: 100%;
+}
+`
+
+const TARGET_OPTIONS = [
+  ['local', 'Local folder'],
+  ['webdav', 'WebDAV'],
+  ['s3', 'S3'],
+]
+
+const INTERVAL_OPTIONS = [
+  { value: 'daily', label: 'Daily at 02:00' },
+  { value: '12h', label: 'Every 12 hours' },
+  { value: 'weekly', label: 'Weekly on Sunday' },
+]
+
+const RETENTION_OPTIONS = [
+  { value: '10', label: 'Keep last 10 backups' },
+  { value: '30', label: 'Keep last 30 backups' },
+  { value: '0', label: 'Keep all backups' },
+]
+
+const FORMAT_OPTIONS = [
+  ['md', 'Markdown (.md)'],
+  ['json', 'JSON (.json)'],
+  ['docx', 'Word (.docx)'],
+]
+
+const RESTORE_MODE_OPTIONS = [
+  ['merge', 'Merge (keep existing Bots)'],
+  ['replace', 'Replace (overwrite team data)'],
+]
+
+function formatBytes(bytes) {
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n < 0) return '0 B'
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatDate(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return String(iso)
+  try {
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ')
+  }
+}
+
+function targetLabel(kind) {
+  if (kind === 'webdav') return t('WebDAV')
+  if (kind === 's3') return t('S3')
+  return t('Local folder')
+}
+
+export function triggerBase64Download({ dataBase64, mime, filename }) {
+  const binary = atob(dataBase64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  const blob = new Blob([bytes], { type: mime || 'application/octet-stream' })
+  const url = URL.createObjectURL(blob)
+  const link = Object.assign(document.createElement('a'), { href: url, download: filename || 'export' })
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error(t('Could not read the archive file.')))
+    reader.onload = () => {
+      const result = String(reader.result ?? '')
+      const comma = result.indexOf(',')
+      resolve(comma >= 0 ? result.slice(comma + 1) : result)
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+export function BackupPage({ roster, actions, run, Section = SettingSection, Row = SettingRow, readOnly = false }) {
+  const [status, setStatus] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [testResult, setTestResult] = useState('')
+
+  // Destination draft fields
+  const [target, setTarget] = useState('local')
+  const [localDir, setLocalDir] = useState('')
+  const [webdavUrl, setWebdavUrl] = useState('')
+  const [webdavUser, setWebdavUser] = useState('')
+  const [webdavPassword, setWebdavPassword] = useState('')
+  const [s3Endpoint, setS3Endpoint] = useState('')
+  const [s3Bucket, setS3Bucket] = useState('')
+  const [s3Region, setS3Region] = useState('us-east-1')
+  const [s3Prefix, setS3Prefix] = useState('ds-bot/')
+  const [s3AccessKey, setS3AccessKey] = useState('')
+  const [s3SecretKey, setS3SecretKey] = useState('')
+  const [includeSecrets, setIncludeSecrets] = useState(false)
+  const [passphrase, setPassphrase] = useState('')
+
+  // Schedule fields
+  const [autoEnabled, setAutoEnabled] = useState(false)
+  const [interval, setIntervalValue] = useState('daily')
+  const [retention, setRetention] = useState('10')
+
+  // Conversation export fields
+  const [exportTarget, setExportTarget] = useState('all')
+  const [exportFormat, setExportFormat] = useState('docx')
+
+  // Restore modal state
+  const [restoreOpen, setRestoreOpen] = useState(false)
+  const [restoreHistoryItem, setRestoreHistoryItem] = useState(null)
+  const [restoreMode, setRestoreMode] = useState('merge')
+  const [restorePassphrase, setRestorePassphrase] = useState('')
+  const [restoreFile, setRestoreFile] = useState(null)
+  const fileInputRef = useRef(null)
+
+  const applyStatus = (next) => {
+    if (!next) return
+    setStatus(next)
+    const cfg = next.config ?? {}
+    setTarget(cfg.target ?? 'local')
+    setLocalDir(cfg.local?.dir ?? '')
+    setWebdavUrl(cfg.webdav?.url ?? '')
+    setWebdavUser(cfg.webdav?.username ?? '')
+    setS3Endpoint(cfg.s3?.endpoint ?? '')
+    setS3Bucket(cfg.s3?.bucket ?? '')
+    setS3Region(cfg.s3?.region ?? 'us-east-1')
+    setS3Prefix(cfg.s3?.prefix ?? 'ds-bot/')
+    setIncludeSecrets(cfg.includeSecrets === true)
+    setAutoEnabled(cfg.schedule?.enabled === true)
+    setIntervalValue(cfg.schedule?.interval ?? 'daily')
+    setRetention(String(cfg.schedule?.retention ?? 10))
+  }
+
+  const refresh = () => call('backup-status').then((next) => {
+    applyStatus(next)
+    return next
+  })
+
+  useEffect(() => {
+    void (run ? run(refresh()) : refresh().catch(err => setError(err?.message ?? String(err))))
+  }, [])
+
+  const saveConfigPatch = async (patch) => {
+    setError('')
+    setNotice('')
+    setBusy('save')
+    try {
+      const next = await call('backup-config', patch)
+      applyStatus(next)
+      if (patch.webdavPassword) setWebdavPassword('')
+      if (patch.s3AccessKey) setS3AccessKey('')
+      if (patch.s3SecretKey) setS3SecretKey('')
+      setNotice(t('Backup settings saved.'))
+    } catch (err) {
+      setError(err?.message ?? String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const buildConfigPatch = (overrides = {}) => ({
+    target,
+    local: { dir: localDir },
+    webdav: { url: webdavUrl, username: webdavUser },
+    s3: { endpoint: s3Endpoint, bucket: s3Bucket, region: s3Region, prefix: s3Prefix },
+    includeSecrets,
+    schedule: {
+      enabled: autoEnabled,
+      interval,
+      retention: Number(retention),
+    },
+    ...(webdavPassword ? { webdavPassword } : {}),
+    ...(s3AccessKey ? { s3AccessKey } : {}),
+    ...(s3SecretKey ? { s3SecretKey } : {}),
+    ...overrides,
+  })
+
+  const onTestConnection = async () => {
+    setError('')
+    setTestResult('')
+    setBusy('test')
+    try {
+      await call('backup-test', buildConfigPatch())
+      setTestResult(t('Connection verified'))
+    } catch (err) {
+      setError(err?.message ?? String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const onBackupNow = async () => {
+    setError('')
+    setNotice('')
+    setBusy('backup')
+    try {
+      await call('backup-config', buildConfigPatch())
+      const result = await call('backup-now', {
+        target,
+        ...(includeSecrets && passphrase ? { passphrase } : {}),
+      })
+      if (result?.deferred) {
+        setNotice(t('Backup deferred: {reason}', { reason: result.detail || result.reason }))
+      } else {
+        setNotice(t('Backup completed: {name}', { name: result?.entry?.filename ?? '' }))
+      }
+      await refresh()
+    } catch (err) {
+      setError(err?.message ?? String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const openRestoreModal = (historyItem = null) => {
+    setRestoreHistoryItem(historyItem)
+    setRestoreFile(null)
+    setRestoreMode('merge')
+    setRestorePassphrase('')
+    setError('')
+    setRestoreOpen(true)
+  }
+
+  const onConfirmRestore = async () => {
+    setError('')
+    setNotice('')
+    setBusy('restore')
+    try {
+      let payload = {
+        mode: restoreMode,
+        ...(restorePassphrase ? { passphrase: restorePassphrase } : {}),
+      }
+      if (restoreHistoryItem) {
+        payload = { ...payload, filename: restoreHistoryItem.filename, target: restoreHistoryItem.target }
+      } else if (restoreFile) {
+        const archiveBase64 = await readFileAsBase64(restoreFile)
+        payload = { ...payload, archiveBase64 }
+      } else {
+        throw new Error(t('Choose a backup archive file first.'))
+      }
+      const res = await call('backup-restore', payload)
+      setRestoreOpen(false)
+      const r = res?.report ?? {}
+      setNotice(t('Restore complete: +{added} Bots, {skipped} skipped.', {
+        added: r.addedBots?.length ?? 0,
+        skipped: r.skippedBots?.length ?? 0,
+      }))
+      await actions?.reload?.()
+      await refresh()
+    } catch (err) {
+      setError(err?.message ?? String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const onExportConversation = async () => {
+    setError('')
+    setNotice('')
+    setBusy('export')
+    try {
+      const selected = exportOptions.find(opt => opt.value === exportTarget)
+      const res = await call('chat-export', {
+        targetId: exportTarget,
+        kind: selected?.kind ?? 'all',
+        format: exportFormat,
+      })
+      triggerBase64Download(res)
+      setNotice(t('Exported {name}', { name: res.filename }))
+    } catch (err) {
+      setError(err?.message ?? String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const exportOptions = useMemo(() => {
+    const bots = status?.exportTargets?.bots ?? Object.values(roster?.byId ?? {}).map(b => ({ id: b.id, name: b.name, kind: 'bot' }))
+    const rooms = status?.exportTargets?.rooms ?? Object.values(roster?.roomsById ?? {}).map(r => ({ id: r.id, name: r.name, kind: 'group' }))
+    const opts = []
+    for (const room of rooms) opts.push({ value: room.id, label: room.name || room.id, kind: 'group' })
+    for (const bot of bots) opts.push({ value: bot.id, label: bot.name || bot.id, kind: 'bot' })
+    opts.push({ value: 'all', label: t('All workspaces'), kind: 'all' })
+    return opts
+  }, [status, roster])
+
+  const lastBackup = status?.config?.lastBackup
+  const history = status?.config?.history ?? []
+  const creds = status?.credentials ?? {}
+
+  return [
+    h('div', { key: 'head', className: 'bt-bk-head' },
+      h('div', { className: 'bt-bk-head-copy' },
+        h('span', { className: 'bt-set-hint' }, t('Schedule automatic team backups and export full conversations.'))),
+      h('div', { className: 'bt-bk-head-actions' },
+        h('button', {
+          type: 'button',
+          className: 'bt-soft',
+          disabled: readOnly || busy !== '',
+          onClick: () => openRestoreModal(null),
+        }, t('Restore archive')),
+        h('button', {
+          type: 'button',
+          className: 'bt-send',
+          disabled: readOnly || busy !== '',
+          onClick: onBackupNow,
+        }, busy === 'backup' ? t('Backing up…') : t('Back up now')))),
+
+    h(StatusAlert, { key: 'alert', error, notice }),
+
+    // Section 1: Backup destination
+    h(Section, {
+      key: 'dest',
+      title: t('Backup destination'),
+      action: h(Choice, {
+        label: t('Backup destination'),
+        value: target,
+        options: TARGET_OPTIONS,
+        disabled: readOnly,
+        pick: (nextTarget) => {
+          setTarget(nextTarget)
+          setTestResult('')
+          void saveConfigPatch(buildConfigPatch({ target: nextTarget }))
+        },
+      }),
+    },
+      target === 'local' ? h(Row, { label: t('Folder path') },
+        h('input', {
+          className: 'bt-input bt-bk-input',
+          type: 'text',
+          value: localDir,
+          disabled: readOnly,
+          placeholder: '~/.ds-bot/bot/backups',
+          'aria-label': t('Folder path'),
+          onChange: e => setLocalDir(e.target.value),
+          onBlur: () => void saveConfigPatch(buildConfigPatch()),
+        })) : null,
+
+      target === 'webdav' ? [
+        h(Row, { key: 'url', label: t('Server URL') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'url',
+            value: webdavUrl,
+            disabled: readOnly,
+            placeholder: 'https://dav.example.com/ds-bot',
+            'aria-label': t('Server URL'),
+            onChange: e => setWebdavUrl(e.target.value),
+            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+          })),
+        h(Row, { key: 'user', label: t('Username') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'text',
+            value: webdavUser,
+            disabled: readOnly,
+            placeholder: 'ds-bot-backup',
+            'aria-label': t('Username'),
+            onChange: e => setWebdavUser(e.target.value),
+            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+          })),
+        h(Row, { key: 'pass', label: t('Password'), hint: t('Stored in Secrets') },
+          h('div', { className: 'bt-bk-field-col' },
+            h('input', {
+              className: 'bt-input',
+              type: 'password',
+              value: webdavPassword,
+              disabled: readOnly,
+              placeholder: creds.hasWebdavPassword ? '••••••••••••' : t('Enter password'),
+              'aria-label': t('Password'),
+              onChange: e => setWebdavPassword(e.target.value),
+              onBlur: () => { if (webdavPassword) void saveConfigPatch(buildConfigPatch()) },
+            }))),
+      ] : null,
+
+      target === 's3' ? [
+        h(Row, { key: 'endpoint', label: t('Endpoint URL') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'url',
+            value: s3Endpoint,
+            disabled: readOnly,
+            placeholder: 'https://s3.amazonaws.com',
+            'aria-label': t('Endpoint URL'),
+            onChange: e => setS3Endpoint(e.target.value),
+            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+          })),
+        h(Row, { key: 'bucket', label: t('Bucket') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'text',
+            value: s3Bucket,
+            disabled: readOnly,
+            placeholder: 'my-ds-bot-backups',
+            'aria-label': t('Bucket'),
+            onChange: e => setS3Bucket(e.target.value),
+            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+          })),
+        h(Row, { key: 'region', label: t('Region') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'text',
+            value: s3Region,
+            disabled: readOnly,
+            placeholder: 'us-east-1',
+            'aria-label': t('Region'),
+            onChange: e => setS3Region(e.target.value),
+            onBlur: () => void saveConfigPatch(buildConfigPatch()),
+          })),
+        h(Row, { key: 'access', label: t('Access key ID'), hint: t('Stored in Secrets') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'password',
+            value: s3AccessKey,
+            disabled: readOnly,
+            placeholder: creds.hasS3AccessKey ? '••••••••••••' : t('Enter access key ID'),
+            'aria-label': t('Access key ID'),
+            onChange: e => setS3AccessKey(e.target.value),
+            onBlur: () => { if (s3AccessKey) void saveConfigPatch(buildConfigPatch()) },
+          })),
+        h(Row, { key: 'secret', label: t('Secret access key'), hint: t('Stored in Secrets') },
+          h('input', {
+            className: 'bt-input bt-bk-input',
+            type: 'password',
+            value: s3SecretKey,
+            disabled: readOnly,
+            placeholder: creds.hasS3SecretKey ? '••••••••••••' : t('Enter secret access key'),
+            'aria-label': t('Secret access key'),
+            onChange: e => setS3SecretKey(e.target.value),
+            onBlur: () => { if (s3SecretKey) void saveConfigPatch(buildConfigPatch()) },
+          })),
+      ] : null,
+
+      h(Row, { label: t('Connection') },
+        h('div', { className: 'bt-bk-test-row' },
+          h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            disabled: busy !== '',
+            onClick: onTestConnection,
+          }, busy === 'test' ? t('Testing…') : t('Test connection')),
+          testResult ? h('span', { className: 'bt-set-hint', role: 'status' }, testResult) : null)),
+
+      h(Row, {
+        label: t('Include encrypted secrets'),
+        hint: t('Excludes secrets.json by default unless an archive passphrase is set.'),
+      },
+        h(Switch, {
+          label: t('Include encrypted secrets'),
+          on: includeSecrets,
+          disabled: readOnly,
+          onChange: (next) => {
+            setIncludeSecrets(next)
+            void saveConfigPatch(buildConfigPatch({ includeSecrets: next }))
+          },
+        })),
+
+      includeSecrets ? h(Row, { label: t('Archive passphrase') },
+        h('input', {
+          className: 'bt-input bt-bk-input',
+          type: 'password',
+          value: passphrase,
+          disabled: readOnly,
+          placeholder: t('At least 8 characters'),
+          'aria-label': t('Archive passphrase'),
+          onChange: e => setPassphrase(e.target.value),
+        })) : null),
+
+    // Section 2: Automatic schedule
+    h(Section, { key: 'schedule', title: t('Automatic schedule') },
+      h(Row, { label: t('Auto backup') },
+        h(Switch, {
+          label: t('Auto backup'),
+          on: autoEnabled,
+          disabled: readOnly,
+          onChange: (next) => {
+            setAutoEnabled(next)
+            void saveConfigPatch(buildConfigPatch({ schedule: { enabled: next, interval, retention: Number(retention) } }))
+          },
+        })),
+      h(Row, { label: t('Interval') },
+        h(SelectMenu, {
+          label: t('Interval'),
+          value: interval,
+          disabled: readOnly,
+          options: INTERVAL_OPTIONS.map(opt => ({ value: opt.value, label: t(opt.label) })),
+          onChange: (next) => {
+            setIntervalValue(next)
+            void saveConfigPatch(buildConfigPatch({ schedule: { enabled: autoEnabled, interval: next, retention: Number(retention) } }))
+          },
+        })),
+      h(Row, { label: t('Retention') },
+        h(SelectMenu, {
+          label: t('Retention'),
+          value: retention,
+          disabled: readOnly,
+          options: RETENTION_OPTIONS.map(opt => ({ value: opt.value, label: t(opt.label) })),
+          onChange: (next) => {
+            setRetention(next)
+            void saveConfigPatch(buildConfigPatch({ schedule: { enabled: autoEnabled, interval, retention: Number(next) } }))
+          },
+        })),
+      lastBackup ? h('div', { className: 'bt-set-row bt-bk-status-line' },
+        h('span', { className: 'bt-set-hint' },
+          t('Last backup: {time} · {size} · Verified', {
+            time: formatDate(lastBackup.createdAt),
+            size: formatBytes(lastBackup.sizeBytes),
+          }))) : null),
+
+    // Section 3: Recent backups
+    h(Section, { key: 'recent', title: t('Recent backups') },
+      history.length === 0
+        ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No backups yet.')))
+        : history.map(item => h('div', { key: item.filename, className: 'bt-bk-history-row' },
+          h('div', { className: 'bt-bk-history-main' },
+            h('span', { className: 'bt-bk-history-name' }, item.filename),
+            h('span', { className: 'bt-tag' }, targetLabel(item.target))),
+          h('div', { className: 'bt-bk-history-meta' },
+            h('span', { className: 'bt-set-hint' }, formatDate(item.createdAt)),
+            h('span', { className: 'bt-set-hint' }, formatBytes(item.sizeBytes)),
+            h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              disabled: readOnly || busy !== '',
+              onClick: () => openRestoreModal(item),
+            }, t('Restore')))))),
+
+    // Section 4: Conversation export
+    h(Section, { key: 'export', title: t('Conversation export') },
+      h(Row, { label: t('Bot or group') },
+        h(SelectMenu, {
+          label: t('Bot or group'),
+          value: exportTarget,
+          options: exportOptions.map(opt => ({ value: opt.value, label: opt.label })),
+          onChange: setExportTarget,
+        })),
+      h(Row, { label: t('Format') },
+        h(Segmented, { label: t('Format'), value: exportFormat },
+          FORMAT_OPTIONS.map(([id, text]) => h('button', {
+            key: id,
+            type: 'button',
+            'aria-pressed': exportFormat === id,
+            onClick: () => setExportFormat(id),
+          }, t(text))))),
+      h(Row, { label: t('Export') },
+        h('button', {
+          type: 'button',
+          className: 'bt-soft',
+          disabled: busy !== '',
+          onClick: onExportConversation,
+        }, busy === 'export' ? t('Exporting…') : t('Export conversation')))),
+
+    // Restore modal (canonical Dialog)
+    restoreOpen ? h(Dialog, {
+      key: 'restore-dialog',
+      variant: 'modal',
+      size: 'md',
+      title: t('Restore archive'),
+      label: t('Restore archive'),
+      onClose: () => setRestoreOpen(false),
+    },
+      h('div', { className: 'bt-bk-modal-body' },
+        restoreHistoryItem
+          ? h('div', { className: 'bt-set-hint' }, t('Archive: {name}', { name: restoreHistoryItem.filename }))
+          : h('input', {
+            ref: fileInputRef,
+            type: 'file',
+            accept: '.zip,application/zip',
+            className: 'bt-bk-file-input',
+            'aria-label': t('Select backup archive'),
+            onChange: e => setRestoreFile(e.target.files?.[0] ?? null),
+          }),
+        h(Choice, {
+          label: t('Restore mode'),
+          value: restoreMode,
+          options: RESTORE_MODE_OPTIONS,
+          pick: setRestoreMode,
+        }),
+        h('div', { className: 'bt-set-hint' },
+          restoreMode === 'merge'
+            ? t('Keeps existing Bots and re-binds workspaceId automatically for this computer.')
+            : t('Replaces team data atomically while re-binding workspaceId for this computer.')),
+        h('input', {
+          className: 'bt-input',
+          type: 'password',
+          value: restorePassphrase,
+          placeholder: t('Archive passphrase (only if secrets were encrypted)'),
+          'aria-label': t('Archive passphrase'),
+          onChange: e => setRestorePassphrase(e.target.value),
+        }),
+        h('div', { className: 'bt-bk-modal-actions' },
+          h('button', { type: 'button', className: 'bt-soft', onClick: () => setRestoreOpen(false) }, t('Cancel')),
+          h('button', {
+            type: 'button',
+            className: 'bt-send',
+            disabled: busy === 'restore' || (!restoreHistoryItem && !restoreFile),
+            onClick: onConfirmRestore,
+          }, busy === 'restore' ? t('Restoring…') : t('Restore'))))) : null,
+  ]
+}
