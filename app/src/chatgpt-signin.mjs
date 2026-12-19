@@ -16,11 +16,12 @@ const REASONING_LEVELS = {
   max: ['max', 'max'],
 }
 const INPUT_MODALITIES = new Set(['text', 'image'])
+const MAX_UNSUPPORTED_EFFORT_MODELS = 256
 const random = () => randomBytes(32).toString('base64url')
 const equal = (a, b) => typeof a === 'string' && typeof b === 'string'
   && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
-function reasoningEffortsOf(model) {
+function reasoningEffortsOf(model, unsupportedSet) {
   const raw = Array.isArray(model?.supported_reasoning_levels)
     ? model.supported_reasoning_levels
     : Array.isArray(model?.supported_reasoning_efforts)
@@ -40,9 +41,11 @@ function reasoningEffortsOf(model) {
   const efforts = {}
   for (const item of raw) {
     const value = typeof item === 'string' ? item : item?.effort
-    const mapped = typeof value === 'string' ? REASONING_LEVELS[value.trim().toLowerCase()] : undefined
+    const normalized = typeof value === 'string' ? value.trim().toLowerCase() : ''
+    const mapped = normalized ? REASONING_LEVELS[normalized] : undefined
     if (!mapped) continue
     recognized += 1
+    if (unsupportedSet?.has(normalized) || unsupportedSet?.has(mapped[1])) continue
     if (mapped[0] === 'off' && defaultLevel !== 'none') continue
     efforts[mapped[0]] = mapped[1]
   }
@@ -50,12 +53,12 @@ function reasoningEffortsOf(model) {
   return recognized > 0 ? false : undefined
 }
 
-function modelSummary(model) {
+function modelSummary(model, unsupportedSet) {
   const contextWindow = Number.isInteger(model.context_window) && model.context_window > 0 ? model.context_window : undefined
   const inputModalities = Array.isArray(model.input_modalities)
     ? [...new Set(model.input_modalities.filter(kind => INPUT_MODALITIES.has(kind)))]
     : []
-  const reasoningEfforts = reasoningEffortsOf(model)
+  const reasoningEfforts = reasoningEffortsOf(model, unsupportedSet)
   return {
     id: model.slug,
     name: model.display_name,
@@ -97,6 +100,11 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
   // capture it and must not apply state transitions or cache updates once it moved on.
   let authEpoch = 0
   const modelReasoning = new Map()
+  const unsupportedEfforts = new Map()
+  const bumpAuthEpoch = () => {
+    authEpoch += 1
+    unsupportedEfforts.clear()
+  }
   let queue = Promise.resolve()
   const exclusive = work => {
     const result = queue.then(work)
@@ -110,7 +118,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
   // Entering sign-in, a lockout or a sign-out invalidates every operation still holding
   // credentials or catalog data minted before it.
   const applyState = next => {
-    if ((next === 'needs-sign-in' || next === 'signed-out' || next === 'signing-in') && state !== next) authEpoch += 1
+    if ((next === 'needs-sign-in' || next === 'signed-out' || next === 'signing-in') && state !== next) bumpAuthEpoch()
     setState(next)
   }
   const checkSupported = () => {
@@ -329,7 +337,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         combined.throwIfAborted()
         await save({ ...record, clientId, issuer: config.issuer, subject: claims.sub,
           account: { ...(typeof claims.email === 'string' ? { email: claims.email } : {}), ...(typeof claims.name === 'string' ? { name: claims.name } : {}) }, tokens, needsSignIn: false })
-        authEpoch += 1
+        bumpAuthEpoch()
         setState(connectionState())
         return status()
       } catch (error) {
@@ -424,6 +432,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
       } catch {}
       await clearTokens(false)
       modelReasoning.clear()
+      unsupportedEfforts.clear()
       applyState('signed-out')
       return { ...status(), remoteRevocationConfirmed: revoked }
     }).finally(() => { signingOutCount -= 1 })
@@ -445,13 +454,13 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         for (const model of body.models) {
           const slug = typeof model?.slug === 'string' ? model.slug.trim().toLowerCase() : ''
           if (!slug) continue
-          const efforts = reasoningEffortsOf(model)
+          const efforts = reasoningEffortsOf(model, unsupportedEfforts.get(slug))
           if (efforts === false) modelReasoning.set(slug, false)
           else if (efforts !== undefined) modelReasoning.set(slug, true)
         }
       }
       return body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string' && typeof model.display_name === 'string')
-        .map(modelSummary)
+        .map(model => modelSummary(model, epoch === authEpoch ? unsupportedEfforts.get(model.slug.trim().toLowerCase()) : undefined))
     } catch (error) {
       // The caller still receives the failure; only the global state transition is
       // suppressed when the credentials this request ran under were since invalidated.
@@ -460,5 +469,30 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
     }
   }
   const isReasoningModel = id => (typeof id === 'string' ? modelReasoning.get(id.trim().toLowerCase()) : undefined)
-  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, status }
+  const isEffortUnsupported = (id, effort) => {
+    const slug = typeof id === 'string' ? id.trim().toLowerCase() : ''
+    const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+    return Boolean(slug && level && unsupportedEfforts.get(slug)?.has(level))
+  }
+  const recordUnsupportedEffort = (id, effort, { epoch } = {}) => {
+    if (signingOutCount > 0 || state !== 'connected') return false
+    if (epoch !== undefined && epoch !== authEpoch) return false
+    const slug = typeof id === 'string' ? id.trim().toLowerCase() : ''
+    const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+    if (!slug || !level || !Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level)) return false
+    let levels = unsupportedEfforts.get(slug)
+    if (levels?.has(level)) return false
+    if (!levels) {
+      if (unsupportedEfforts.size >= MAX_UNSUPPORTED_EFFORT_MODELS) {
+        const oldest = unsupportedEfforts.keys().next().value
+        if (oldest !== undefined) unsupportedEfforts.delete(oldest)
+      }
+      levels = new Set()
+      unsupportedEfforts.set(slug, levels)
+    }
+    levels.add(level)
+    try { onChange({ ...status(), unsupportedEffort: { model: slug, effort: level } }) } catch {}
+    return true
+  }
+  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, isEffortUnsupported, recordUnsupportedEffort, authEpoch: () => authEpoch, status }
 }

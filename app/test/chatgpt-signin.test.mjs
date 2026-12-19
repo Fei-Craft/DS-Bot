@@ -772,3 +772,121 @@ test('macOS with existing chatgpt-signin.enc fails closed as temporarily-unavail
   assert.equal(availabilityChecks, checksAfterInit, 'status() polling must not re-invoke safeStorage.isEncryptionAvailable()')
   assert.deepEqual(await fs.readFile(file), savedBytes, 'existing encrypted credential file must remain untouched')
 })
+
+test('recordUnsupportedEffort filters rejected effort from listModels, notifies once without polluting status, and clears on signOut', async t => {
+  const changes = []
+  const f = await fixture(t, {
+    client: { onChange: status => changes.push(status) },
+    models: [
+      {
+        slug: 'gpt-6.3-astra',
+        display_name: 'GPT-6.3 Astra',
+        visibility: 'list',
+        default_reasoning_level: 'none',
+        supported_reasoning_levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    ],
+  })
+  await f.login()
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+  assert.deepEqual((await f.client.listModels())[0].reasoningEfforts, {
+    off: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+  })
+
+  const beforeChanges = changes.length
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), false, 'duplicate record must be idempotent')
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), true)
+  assert.equal(changes.length, beforeChanges + 1)
+  assert.deepEqual(changes.at(-1).unsupportedEffort, { model: 'gpt-6.3-astra', effort: 'none' })
+  assert.equal('unsupportedEffort' in f.client.status(), false, 'status() must not carry unsupportedEffort')
+  assert.equal('modelsChanged' in f.client.status(), false, 'status() must not carry modelsChanged')
+  assert.deepEqual((await f.client.listModels())[0].reasoningEfforts, {
+    low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+  })
+
+  await f.client.signOut()
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false, 'signOut must clear learned unsupported efforts')
+})
+
+test('recordUnsupportedEffort enforces authEpoch and connected/non-signOut state guards', async t => {
+  const changes = []
+  const f = await fixture(t, {
+    client: { onChange: status => changes.push(status) },
+  })
+  await f.login()
+  assert.equal(typeof f.client.authEpoch, 'function', 'signIn must expose read-only authEpoch()')
+  const firstEpoch = f.client.authEpoch()
+
+  // Sign out and sign back in to advance authEpoch.
+  await f.client.signOut()
+  const changesWhileSignedOut = changes.length
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), false, 'must reject while signed-out')
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+  assert.equal(changes.length, changesWhileSignedOut, 'must not emit onChange while signed-out')
+
+  await f.login()
+  const secondEpoch = f.client.authEpoch()
+  assert.notEqual(secondEpoch, firstEpoch)
+  const changesAfterRelogin = changes.length
+  assert.equal(
+    f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none', { epoch: firstEpoch }),
+    false,
+    'stale epoch must not pollute new session unsupportedEfforts',
+  )
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+  assert.equal(changes.length, changesAfterRelogin, 'stale epoch must not broadcast onChange')
+
+  // Current epoch succeeds and emits structured unsupportedEffort delta.
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none', { epoch: secondEpoch }), true)
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), true)
+  assert.deepEqual(changes.at(-1).unsupportedEffort, { model: 'gpt-6.3-astra', effort: 'none' })
+})
+
+test('in-flight relay 400 racing real signOut never repopulates unsupportedEfforts or broadcasts stale delta', async t => {
+  const changes = []
+  const f = await fixture(t, { client: { onChange: status => changes.push(status) } })
+  await f.login()
+
+  let upstreamArrived
+  const arrived = new Promise(resolve => { upstreamArrived = resolve })
+  let release400
+  const hold400 = new Promise(resolve => { release400 = resolve })
+  const upstream = createServer(async (req, res) => {
+    for await (const _chunk of req) {}
+    upstreamArrived()
+    await hold400
+    res.writeHead(400, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      error: {
+        code: 'unsupported_value',
+        message: "Unsupported value: 'none' is not supported with the 'gpt-6.3-astra' model.",
+        param: 'reasoning.effort',
+        type: 'invalid_request_error',
+      },
+    }))
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
+
+  const relay = await createChatGPTRelay({
+    signIn: f.client,
+    responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
+  })
+  t.after(() => relay.close())
+  const { baseURL, secret } = relay.route()
+
+  const pendingReq = fetch(`${baseURL}/responses`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } }),
+  })
+  await arrived
+  await f.client.signOut()
+  const changesAfterSignOut = changes.length
+  release400()
+  const res = await pendingReq
+  assert.equal(res.status, 401)
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false, 'delayed 400 after signOut must not write unsupportedEfforts')
+  assert.equal(changes.length, changesAfterSignOut, 'delayed 400 after signOut must not broadcast unsupportedEffort')
+})

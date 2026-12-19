@@ -878,6 +878,7 @@ export function install(rt) {
     previewPending = undefined
     catalogPreview = undefined
     reasoningCache.clear()
+    syncedKey = undefined
   }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
   // key removed or a sign-out is not. A provider added or removed changes whether a
@@ -1352,7 +1353,6 @@ export function install(rt) {
   }
 
   async function needsEffortReset(sessionId, ref, modelScope) {
-    if (!isLocal(ref)) return false
     const agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
     let current = agent?.model?.current?.()
     if (current === undefined) {
@@ -1615,8 +1615,11 @@ export function install(rt) {
           && (fallback.cwd ?? rt.teamFolder?.()) !== destination.cwd
         const picked = sessionId === currentChat ? foreground : await botSessionRoute(bot, ref, sessionId, fallback, destination, fixedFolder)
         if (picked === undefined) continue
-        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
-        if (!sessionForced && !owesWrite(sessionId, picked.route)) continue
+        const needsWrite = owesWrite(sessionId, picked.route)
+        if (!sessionForced && (!needsWrite || state.sessionModelSelections?.[sessionId] !== undefined)) {
+          sessionForced = await needsEffortReset(sessionId, ref, picked.modelScope)
+        }
+        if (!sessionForced && !needsWrite) continue
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
         if (llm() === undefined || readOnly()) return
         settleSessionRetry(sessionId, sessionForced)
@@ -1652,9 +1655,12 @@ export function install(rt) {
         const fallback = owner === undefined ? modelScope : { cwd: rt.workDirOf?.(owner) }
         const picked = await botSessionRoute(bot, ref, sessionId, fallback, destination)
         if (picked === undefined) continue
-        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
         const applied = sessionSelections.get(sessionId)
-        if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) { settleSessionRetry(sessionId, false); continue }
+        const needsWrite = applied === undefined || !sameSelection(applied, picked.route)
+        if (!sessionForced && (!needsWrite || state.sessionModelSelections?.[sessionId] !== undefined)) {
+          sessionForced = await needsEffortReset(sessionId, ref, picked.modelScope)
+        }
+        if (!sessionForced && !needsWrite) { settleSessionRetry(sessionId, false); continue }
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
         if (llm() === undefined || readOnly()) return
         settleSessionRetry(sessionId, sessionForced)

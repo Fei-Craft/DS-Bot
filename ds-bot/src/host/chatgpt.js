@@ -5,6 +5,7 @@ import { isPrefixReusableCompaction } from './cache-prefix.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
+const MAX_DROPPED_OFF_MODELS = 256
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
 
@@ -30,9 +31,95 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   const enabled = env.DS_BOT_APP === '1'
   const call = (method, body) => enabled ? request(method, body) : Promise.resolve(unsupported())
   let pending = Promise.resolve()
+  const droppedOffModels = new Set()
+  let lastAccountKey
+  const accountKeyOf = (status) => {
+    const email = typeof status?.account?.email === 'string' ? status.account.email.trim().toLowerCase() : ''
+    const name = typeof status?.account?.name === 'string' ? status.account.name.trim().toLowerCase() : ''
+    return email || name ? `${email}\0${name}` : undefined
+  }
+  const trackAccount = (status) => {
+    if (!status || typeof status !== 'object') return
+    const nextKey = accountKeyOf(status)
+    if (status.state === 'signed-out' || status.state === 'needs-sign-in' || status.state === 'signing-in') {
+      droppedOffModels.clear()
+      if (status.state === 'signed-out') lastAccountKey = undefined
+    } else if (lastAccountKey !== undefined && nextKey !== undefined && nextKey !== lastAccountKey) {
+      droppedOffModels.clear()
+    }
+    if (nextKey !== undefined) lastAccountKey = nextKey
+  }
+  const recordDroppedOff = (model) => {
+    const slug = typeof model === 'string' ? model.trim().toLowerCase() : ''
+    if (!slug || droppedOffModels.has(slug)) return false
+    if (droppedOffModels.size >= MAX_DROPPED_OFF_MODELS) {
+      const oldest = droppedOffModels.values().next().value
+      if (oldest !== undefined) droppedOffModels.delete(oldest)
+    }
+    droppedOffModels.add(slug)
+    return true
+  }
+  const stripDroppedOffFromModels = (models, savedList = []) => {
+    if (droppedOffModels.size === 0 || !Array.isArray(models) || models.length === 0) return models
+    const savedById = new Map(
+      (Array.isArray(savedList) ? savedList : []).map((entry) => {
+        const item = typeof entry === 'string' ? { id: entry } : entry
+        const id = typeof item?.id === 'string' ? item.id.trim().toLowerCase() : ''
+        return [id, item]
+      }).filter(([id]) => id !== ''),
+    )
+    return models.map((entry) => {
+      const item = typeof entry === 'string' ? { id: entry } : entry
+      const slug = typeof item?.id === 'string' ? item.id.trim().toLowerCase() : ''
+      if (!slug || !droppedOffModels.has(slug)) return item
+      const sourceEfforts = item.reasoningEfforts !== undefined
+        ? item.reasoningEfforts
+        : savedById.get(slug)?.reasoningEfforts
+      if (!sourceEfforts || typeof sourceEfforts !== 'object' || Array.isArray(sourceEfforts)
+        || !Object.prototype.hasOwnProperty.call(sourceEfforts, 'off')) {
+        return item
+      }
+      const { off: _off, ...rest } = sourceEfforts
+      return { ...item, reasoningEfforts: rest }
+    })
+  }
   const section = settings => settings.describe({ redactSecrets: true }).find(item => item.ns === 'llm-pi-ai')
+  const dropOffLocally = (modelSlug) => {
+    const work = async () => {
+      const settings = serviceOf(rt.ctx, 'settings')
+      if (!settings) return
+      const current = section(settings)
+      const stored = current?.value?.providers?.[CHATGPT_PROVIDER]
+      const list = Array.isArray(stored?.models) ? stored.models : []
+      if (list.length === 0) return
+      let changed = false
+      const nextModels = list.map((entry) => {
+        const item = typeof entry === 'string' ? { id: entry } : entry
+        const id = typeof item?.id === 'string' ? item.id.trim().toLowerCase() : ''
+        if (id !== modelSlug) return item
+        const efforts = item?.reasoningEfforts
+        if (!efforts || typeof efforts !== 'object' || Array.isArray(efforts)
+          || !Object.prototype.hasOwnProperty.call(efforts, 'off')) {
+          return item
+        }
+        changed = true
+        const { off: _off, ...rest } = efforts
+        return { ...item, reasoningEfforts: rest }
+      })
+      if (changed) {
+        await rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: nextModels })
+      } else {
+        rt.dropCatalog()
+      }
+      await rt.syncModels?.()
+    }
+    const result = pending.then(work)
+    pending = result.catch(() => {})
+    return result
+  }
   const synchronize = (status, refreshModels = false) => {
     const work = async () => {
+      trackAccount(status)
       const settings = serviceOf(rt.ctx, 'settings')
       const credentials = serviceOf(rt.ctx, 'credentials')
       if (!settings || !credentials) throw unavailable()
@@ -68,7 +155,10 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       if (!previous && models.length) {
         await write(models.map(({ id, name }) => ({ id, ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}) })))
       }
-      if (models.length) await rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models })
+      if (models.length) {
+        const sanitized = stripDroppedOffFromModels(models, previous?.models)
+        await rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: sanitized })
+      }
       return models
     }
     const result = pending.then(work)
@@ -101,36 +191,69 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // registered in `affinityOriginal`, so this listener passes it straight through while
   // every earlier DS Bot hook skips on `isCacheAffinityRewritten`, and `usage` (the
   // last listener) still journals the real child session via `originalSessionId`.
+  const waitPendingSync = (signal) => {
+    if (signal?.aborted) return Promise.resolve()
+    if (!signal) return pending.catch(() => {})
+    return new Promise((resolve) => {
+      const onAbort = () => resolve()
+      signal.addEventListener('abort', onAbort, { once: true })
+      void pending.catch(() => {}).finally(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      })
+    })
+  }
+  const wrapChatGPTStream = (options, stream) => {
+    if (!enabled || options?.provider !== CHATGPT_PROVIDER || !stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
+    return (async function* () {
+      try {
+        yield* stream
+      } finally {
+        await waitPendingSync(options.signal)
+      }
+    })()
+  }
   rt.ctx.on?.('llm/stream', function cacheAffinitySession(options, next) {
     if (affinityOriginal.has(options)) return next()
-    if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
-    if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
-    if (rt.isLocalAgentRoute?.(options.provider) === true) return next()
-    const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
+    const stripOff = enabled
+      && options?.provider === CHATGPT_PROVIDER
+      && options?.reasoningEffort === 'off'
+      && typeof options?.model === 'string'
+      && droppedOffModels.has(options.model.trim().toLowerCase())
     let cacheSessionId
-    if (options.purpose === 'session-title') {
-      cacheSessionId = stableCacheKey('title', options.sessionId)
-    } else if (options.purpose === 'aside' || (['compaction', 'handoff'].includes(options.purpose) && isPrefixReusableCompaction(options))) {
-      // A compaction checkpoint or handoff note written on the conversation's exact
-      // byte prefix shares the live session's cache key; every other checkpoint,
-      // handoff retry, or steward decision stays inside the isolated compact namespace.
-      cacheSessionId = stableCacheKey('session', affinity)
-    } else if (['compaction', 'handoff', 'steward'].includes(options.purpose)) {
-      cacheSessionId = stableCacheKey('compact', options.sessionId)
-    } else if (options.purpose !== undefined) {
-      return next()
-    } else {
-      cacheSessionId = stableCacheKey('session', affinity)
+    if (typeof options.sessionId === 'string' && options.sessionId !== ''
+      && !(rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose))
+      && rt.isLocalAgentRoute?.(options.provider) !== true) {
+      const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
+      if (options.purpose === 'session-title') {
+        cacheSessionId = stableCacheKey('title', options.sessionId)
+      } else if (options.purpose === 'aside' || (['compaction', 'handoff'].includes(options.purpose) && isPrefixReusableCompaction(options))) {
+        // A compaction checkpoint or handoff note written on the conversation's exact
+        // byte prefix shares the live session's cache key; every other checkpoint,
+        // handoff retry, or steward decision stays inside the isolated compact namespace.
+        cacheSessionId = stableCacheKey('session', affinity)
+      } else if (['compaction', 'handoff', 'steward'].includes(options.purpose)) {
+        cacheSessionId = stableCacheKey('compact', options.sessionId)
+      } else if (options.purpose === undefined) {
+        cacheSessionId = stableCacheKey('session', affinity)
+      }
     }
-    if (cacheSessionId === undefined || cacheSessionId === options.sessionId) return next()
+    const rewriteSession = cacheSessionId !== undefined && cacheSessionId !== options.sessionId
+    if (!rewriteSession && !stripOff) return wrapChatGPTStream(options, next())
     if (!Object.isFrozen(options)) {
-      affinityOriginal.set(options, options.sessionId)
-      options.sessionId = cacheSessionId
-      return next()
+      if (rewriteSession) {
+        affinityOriginal.set(options, options.sessionId)
+        options.sessionId = cacheSessionId
+      }
+      if (stripOff) delete options.reasoningEffort
+      return wrapChatGPTStream(options, next())
     }
-    const rewritten = Object.freeze({ ...options, sessionId: cacheSessionId })
+    const { reasoningEffort: _droppedEffort, ...baseOptions } = options
+    const nextOptions = stripOff ? baseOptions : { ...options }
+    if (rewriteSession) nextOptions.sessionId = cacheSessionId
+    const rewritten = Object.freeze(nextOptions)
     affinityOriginal.set(rewritten, options.sessionId)
-    return rt.ctx.llm.stream(rewritten)
+    return wrapChatGPTStream(options, rt.ctx.llm.stream(rewritten))
   })
   // Contribute standard session-affinity routing headers (`x-session-affinity`,
   // `x-session-id`) through DSH's official `llm-pi-ai/request-headers` waterfall
@@ -159,7 +282,29 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   })
   if (enabled) rt.ctx.effect(() => {
     const changed = message => {
-      if (message?.type === 'chatgpt:changed') rt.chatgptStatus = message.status
+      if (message?.type !== 'chatgpt:changed') return
+      const status = message.status
+      trackAccount(status)
+      if (status && typeof status === 'object' && ('unsupportedEffort' in status || 'modelsChanged' in status)) {
+        const { unsupportedEffort, modelsChanged, ...publicStatus } = status
+        rt.chatgptStatus = publicStatus
+        if (publicStatus.state === 'connected') {
+          if (unsupportedEffort && typeof unsupportedEffort === 'object'
+            && typeof unsupportedEffort.model === 'string'
+            && typeof unsupportedEffort.effort === 'string'
+            && unsupportedEffort.effort.trim().toLowerCase() === 'none') {
+            const slug = unsupportedEffort.model.trim().toLowerCase()
+            if (slug) {
+              recordDroppedOff(slug)
+              void dropOffLocally(slug).catch(() => rt.warn?.('ds-bot: ChatGPT models could not be refreshed.'))
+            }
+          } else if (modelsChanged === true) {
+            void synchronize(publicStatus, true).catch(() => rt.warn?.('ds-bot: ChatGPT models could not be refreshed.'))
+          }
+        }
+        return
+      }
+      rt.chatgptStatus = status
     }
     ipc.on('message', changed)
     void chatgpt().then(status => synchronize(status)).catch(() => rt.warn?.('ds-bot: ChatGPT route could not be refreshed.'))

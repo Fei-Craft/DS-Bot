@@ -10,6 +10,7 @@ const TOOL_NAMESPACE = 'ds_bot'
 const ENCRYPTED_REASONING = 'reasoning.encrypted_content'
 const AFFINITY_HEADERS = ['session-id', 'x-client-request-id']
 const VALID_HEADER_VALUE = /^[\x21-\x7E]{1,256}$/
+const MAX_ERROR_INSPECT_BYTES = 64 * 1024
 const localTool = item => ['function', 'custom'].includes(item?.type)
 const toolCall = item => ['function_call', 'custom_tool_call'].includes(item?.type)
 
@@ -169,7 +170,14 @@ async function* plainEvents(source) {
   if (pending) yield plainEvent(pending)
 }
 
-export function previewRequest(body, { reasoningModel } = {}) {
+export function isUnsupportedReasoningEffortError(status, text) {
+  if (status !== 400 || typeof text !== 'string' || text === '') return false
+  let parsed
+  try { parsed = JSON.parse(text) } catch { return false }
+  return parsed?.error?.code === 'unsupported_value' && parsed?.error?.param === 'reasoning.effort'
+}
+
+export function previewRequest(body, { reasoningModel, isEffortUnsupported } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
   const next = { ...body, store: false, stream: true }
   for (const key of OMIT) delete next[key]
@@ -180,7 +188,14 @@ export function previewRequest(body, { reasoningModel } = {}) {
   if (body.tools !== undefined) {
     next.tools = namespaceTools(body.tools)
   }
-  if (shouldIncludeEncryptedReasoning(body, reasoningModel)) {
+  if (next.reasoning && typeof next.reasoning === 'object' && !Array.isArray(next.reasoning)
+    && typeof next.reasoning.effort === 'string' && typeof body.model === 'string') {
+    const effort = next.reasoning.effort.trim().toLowerCase()
+    if (effort !== '' && isEffortUnsupported?.(body.model, effort) === true) {
+      delete next.reasoning
+    }
+  }
+  if (shouldIncludeEncryptedReasoning(next, reasoningModel)) {
     const include = body.include ?? []
     if (!include.includes(ENCRYPTED_REASONING)) next.include = [...include, ENCRYPTED_REASONING]
   }
@@ -231,25 +246,98 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         chunks.push(chunk)
       }
       let parsed
+      let prepared
       let body
+      const isEffortUnsupported = (id, effort) => signIn.isEffortUnsupported?.(id, effort) === true
       try {
         parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         const reasoningModel = typeof parsed?.model === 'string' ? signIn.isReasoningModel?.(parsed.model) : undefined
-        body = JSON.stringify(previewRequest(parsed, { reasoningModel }))
+        prepared = previewRequest(parsed, { reasoningModel, isEffortUnsupported })
+        body = JSON.stringify(prepared)
       } catch { throw invalid() }
       const headers = {
         'content-type': 'application/json',
         ...affinityHeaders(req.headers, parsed),
       }
-      const forward = async () => fetcher(responsesUrl, {
-        method: 'POST', headers: { ...headers, authorization: `Bearer ${await signIn.getAccessToken()}` },
-        body, redirect: 'manual', signal: controller.signal,
-      })
-      let upstream = await forward()
-      if (upstream.status === 401) {
-        await upstream.body?.cancel()
-        await signIn.refresh()
-        upstream = await forward()
+      let requestEpoch
+      const sendWithAuthRetry = async (payload) => {
+        const forward = async () => {
+          requestEpoch = signIn.authEpoch?.()
+          const token = await signIn.getAccessToken()
+          return fetcher(responsesUrl, {
+            method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` },
+            body: payload, redirect: 'manual', signal: controller.signal,
+          })
+        }
+        let response = await forward()
+        if (response.status === 401) {
+          await response.body?.cancel()
+          await signIn.refresh()
+          response = await forward()
+        }
+        return response
+      }
+      let upstream = await sendWithAuthRetry(body)
+      const sentEffort = typeof prepared?.reasoning?.effort === 'string'
+        ? prepared.reasoning.effort.trim().toLowerCase()
+        : ''
+      if (upstream.status === 400 && sentEffort === 'none' && typeof parsed?.model === 'string' && upstream.body) {
+        const reader = upstream.body.getReader()
+        const errorChunks = []
+        let errorBytes = 0
+        let overflowed = false
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+            errorChunks.push(chunk)
+            errorBytes += chunk.length
+            if (errorBytes > MAX_ERROR_INSPECT_BYTES) {
+              overflowed = true
+              break
+            }
+          }
+        } catch (error) {
+          await reader.cancel().catch(() => {})
+          reader.releaseLock()
+          throw error
+        }
+        if (overflowed) {
+          res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream' })
+          res.flushHeaders()
+          const replay = Readable.from((async function* () {
+            for (const chunk of errorChunks) yield chunk
+            try {
+              for (;;) {
+                const { done, value } = await reader.read()
+                if (done) break
+                yield Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+              }
+            } finally {
+              await reader.cancel().catch(() => {})
+              reader.releaseLock()
+            }
+          })())
+          await pipeline(replay, res, { signal: controller.signal })
+          return
+        }
+        reader.releaseLock()
+        const errorBuffer = Buffer.concat(errorChunks)
+        if (isUnsupportedReasoningEffortError(upstream.status, errorBuffer.toString('utf8'))) {
+          signIn.recordUnsupportedEffort?.(parsed.model, 'none', { epoch: requestEpoch })
+          if (controller.signal.aborted) return
+          const reasoningModel = signIn.isReasoningModel?.(parsed.model)
+          const retryBody = JSON.stringify(previewRequest(parsed, {
+            reasoningModel,
+            isEffortUnsupported: (id, effort) => (id === parsed.model && effort === 'none') || isEffortUnsupported(id, effort),
+          }))
+          upstream = await sendWithAuthRetry(retryBody)
+        } else {
+          res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream' })
+          res.end(errorBuffer)
+          return
+        }
       }
       if (upstream.status >= 300 && upstream.status < 400) {
         await upstream.body?.cancel()
