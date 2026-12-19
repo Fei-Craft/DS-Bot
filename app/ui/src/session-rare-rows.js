@@ -39,7 +39,7 @@ export const CompactionRow = memo(function CompactionRow({ row }) {
       : null)
 })
 
-export const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions }) {
+export const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions, classic = false }) {
   switch (row.eventKind) {
     case 'update': return h('div', { className: 'bt-event' }, t('Profile updated'))
     case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
@@ -48,7 +48,7 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
     case 'schedule': {
       const label = row.text ? t('Scheduled task: {text}', { text: row.text }) : t('Routine started')
       const body = typeof row.fullText === 'string' ? row.fullText.trim() : ''
-      if (body === '') return h('div', { className: 'bt-event' }, label)
+      if (!classic || body === '') return h('div', { className: 'bt-event' }, label)
       return h('details', { className: 'dsb-trigger-row dsb-schedule-trigger', 'data-turn-trigger': 'schedule' },
         h('summary', { className: 'dsb-trigger-head' },
           h('span', { className: 'dsb-trigger-title' }, label),
