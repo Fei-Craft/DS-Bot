@@ -4,6 +4,7 @@
 import { Arch } from 'electron-builder'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DS_BOT_GENERATED_BUNDLES } from './build-ds-bot.mjs'
 import { preparePrimaryRuntime, runtimeTarget } from './prepare-runtime.mjs'
 
 const WHERE = {
@@ -48,8 +49,16 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   const problem = archProblem({ target: Arch[context.arch], platform: context.electronPlatformName, targets })
   if (problem !== undefined) throw new Error(problem)
   const appDir = context.packager?.appDir ?? context.packager?.projectDir
-  if (typeof appDir === 'string' && !exists(join(appDir, 'ui', 'dist', 'index.html'))) {
-    throw new Error('The built frontend (ui/dist/index.html) is missing. Run `npm run build` before packaging.')
+  if (typeof appDir === 'string') {
+    if (!exists(join(appDir, 'ui', 'dist', 'index.html'))) {
+      throw new Error('The built frontend (ui/dist/index.html) is missing. Run `npm run build` before packaging.')
+    }
+    const missingBundles = DS_BOT_GENERATED_BUNDLES.filter(
+      relPath => !exists(join(appDir, 'node_modules', 'ds-bot', relPath)),
+    )
+    if (missingBundles.length > 0) {
+      throw new Error(`Built ds-bot bundle(s) missing from node_modules/ds-bot: ${missingBundles.join(', ')}. Run \`npm run build\` before packaging.`)
+    }
   }
   await prepare(officeRuntimeRequest(context))
 }

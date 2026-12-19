@@ -325,10 +325,11 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
-      - name: Install ds-bot and link build dependencies
+      - name: Install ds-bot and link build dependencies and build ds-bot bundles
         run: |
           npm ci --no-fund --no-audit --prefix ../link
           npm ci --no-fund --no-audit --prefix ../ds-bot
+          npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -403,10 +404,11 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
-      - name: Install ds-bot and link build dependencies
+      - name: Install ds-bot and link build dependencies and build ds-bot bundles
         run: |
           npm ci --no-fund --no-audit --prefix ../link
           npm ci --no-fund --no-audit --prefix ../ds-bot
+          npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -480,10 +482,11 @@ jobs:
             ~/Library/Caches/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
-      - name: Install ds-bot and link build dependencies
+      - name: Install ds-bot and link build dependencies and build ds-bot bundles
         run: |
           npm ci --no-fund --no-audit --prefix ../link
           npm ci --no-fund --no-audit --prefix ../ds-bot
+          npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -557,10 +560,11 @@ jobs:
             ~/.cache/electron-builder
           key: ${{ steps.downloads-key.outputs.key }}
           restore-keys: ${{ steps.downloads-key.outputs.prefix }}
-      - name: Install ds-bot and link build dependencies
+      - name: Install ds-bot and link build dependencies and build ds-bot bundles
         run: |
           npm ci --no-fund --no-audit --prefix ../link
           npm ci --no-fund --no-audit --prefix ../ds-bot
+          npm --prefix ../ds-bot run build
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
