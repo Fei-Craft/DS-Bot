@@ -896,7 +896,9 @@ export function install(rt) {
             const id = header?.id
             if (typeof id !== 'string' || id === '') continue
             let cached
-            if (typeof projectionCache?.cachedSnapshot === 'function') {
+            if (typeof projectionRegistry?.getProjectionsFromCache === 'function') {
+              try { cached = projectionRegistry.getProjectionsFromCache(header, summaryKeys) } catch { /* ignore unready cache */ }
+            } else if (typeof projectionCache?.cachedSnapshot === 'function') {
               try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore unready cache */ }
             }
             const metadata = cached?.values?.sessionListMetadata

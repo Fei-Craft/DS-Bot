@@ -65,6 +65,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: coordination db',
     'effect ds-bot: ledger',
     'on session/event',
+    'on workspace/session-archived',
     'on agent/pre-step',
     'effect ds-bot: dsh adapter',
     'on agent/pre-step (prepend)',
@@ -100,6 +101,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'on workspace/session-archived',
     'effect ds-bot: session pool',
+    'effect ds-bot: delivery',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
@@ -129,6 +131,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: group rounds',
     'on session/event',
     'effect ds-bot: group step lines',
+    'effect ds-bot: clean room scan cache on agent dispose',
+    'on agent/disposed',
     // groups.js: group inbox-to-ledger ownership handover, dispatch recovery, and pre-step backstop.
     'on agent/created',
     'on session/event',
@@ -158,6 +162,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: memory review',
     'effect ds-bot: memory tidy',
+    'on agent/inbox/inserted',
+    'effect ds-bot: idle compaction cleanup',
     'effect ds-bot: Bot compaction',
     'on agent/created',
     'on session/event',
@@ -186,6 +192,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'effect ds-bot: images cleanup',
     'effect ds-bot: unused background pictures',
+    // mcp-calls.js: the MCP call log. It runs outside the secrets wrapper, so it
+    // measures what the model is given, not what the tool returned before redaction.
+    'on tools/execute',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
@@ -207,6 +216,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/execute',
     'on agent/inbox/inserted',
     'on agent/created',
+    'effect ds-bot: browser plugin',
     'on agent/status',
     'on agent/created',
     'on agent/disposed',
@@ -365,11 +375,14 @@ const TEAM = {
   questions: {},
 }
 
-test('in the Desktop profile open_browser is the last tool and read_browser reads through the window', async (t) => {
+test('in the Desktop profile read_browser and open_browser are registered alongside default Bot Browser and read_browser reads through the window', async (t) => {
   const { ctx, call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
-  assert.equal(rt.teamTools.at(-1).name, 'open_browser')
-  assert.equal(rt.teamTools.at(-2).name, 'read_browser')
+  const readIdx = rt.teamTools.findIndex(d => d.name === 'read_browser')
+  const openIdx = rt.teamTools.findIndex(d => d.name === 'open_browser')
+  assert.ok(readIdx >= 0, 'read_browser must be registered in the Desktop profile')
+  assert.equal(openIdx, readIdx + 1, 'open_browser immediately follows read_browser')
+  assert.ok(rt.teamTools.some(d => d.name === 'browser_open'), 'default Bot Browser tools are registered too')
   assert.ok(ctx.calls.indexOf('effect ds-bot: browser channel') < ctx.calls.indexOf('effect ds-bot: api route'))
   const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
 
@@ -401,6 +414,27 @@ test('in the Desktop profile open_browser is the last tool and read_browser read
   assert.equal(openResponse.requests[0].open, true)
   assert.equal((await call('browser-result', { id: openResponse.requests[0].id, ok: true, opened: true })).value, true)
   assert.match(await opening, /Opened http:\/\/localhost:5173\/demo in your browser panel/)
+})
+
+test('read_browser with a connected desktop window but no readable page does not claim the panel is missing', async (t) => {
+  const { call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
+  t.after(stop)
+  await call('state')
+  const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
+  // No window connected at all: the panel only exists in the desktop apps.
+  const absent = await read({})
+  assert.match(absent, /browser panel is not open/)
+  assert.match(absent, /exists only in the desktop apps/)
+  // A desktop window is connected and polling, but Writer has no readable page: the
+  // answer must not send the user hunting for a panel that is already there.
+  const poll = call('browser-wait', { clientId: 'w-no-page', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const connected = await read({})
+  assert.doesNotMatch(connected, /browser panel is not open/)
+  assert.doesNotMatch(connected, /exists only in the desktop apps/)
+  assert.match(connected, /open_browser/)
+  await stop()
+  await poll
 })
 
 test('browser takeover and give-back are user-only and publish hold state', async t => {
