@@ -90,7 +90,12 @@ Options go in the profile's `cordis.patch.yml`, under the `bot` entry. All of th
     updateCheck: true               # look for a newer DS Bot when a window opens; default true
     updateRegistry: https://registry.example/   # ask only this npm registry for updates
     github: false                   # hide the GitHub connector; default shown in Connectors
+    cacheAffinity: 'off'            # model-request session identity; default digest. Quote it: some YAML tools read bare off as false
 ```
+
+**Cache identity (`cacheAffinity`)**: the default `digest` keeps DS Bot's existing behaviour — outgoing requests carry `h:session:<digest>`, so raw session ids stay off the wire. `passthrough` sends the real session id for ordinary turns, `/btw` asides and compaction checkpoints that reuse the conversation's exact byte prefix, so a host plugin that routes model traffic by `sessionId` still recognises the conversation; session titles, non-prefix-reusable compactions/handoffs and steward decisions stay digests, while prefix-reusable compaction/handoff checkpoints follow the live session key. `off` rewrites nothing at all. `false` is accepted as an alias for `'off'` (some YAML 1.1 tools parse an unquoted `off` as false); quote the value to avoid the dialect. Invalid values fall back to `digest` with one warning per distinct normalised value.
+
+The tradeoff: `passthrough` still has a limit — a forked child's traffic may carry its parent's id while that child's tool calls keep using the child id, so host plugins routing by `sessionId` can still mismatch. `off` is the full identity restore, but it exposes the original session id on the wire, including to providers.
 
 **Updates**: when a window opens, DS Bot asks where it was installed from for a newer release: the npm registry (the one the DSH plugin manager installs from, then its fallbacks), or the latest GitHub release for a `github:…#vX.Y.Z` install. A newer version shows a cloud button at the top right of the sidebar; **Update** reinstalls DS Bot through the DSH plugin manager, and the new version runs from the next DSH start. A linked or local checkout is never offered an update. Settings → About DS Bot shows the same state, with **Check for updates** to ask again at once.
 
