@@ -556,7 +556,7 @@ test('killed plugins refuse activation with explicit reason and fall back safely
   assert.equal(res.value.slots.browser.status, 'killed')
   assert.match(res.value.slots.browser.error, /kill list/i)
   assert.match(res.value.slots.browser.error, /Critical vulnerability/)
-  // The slot falls back to the safe built-in instead of running the killed plugin.
+  // The slot fails closed to read-only instead of running the killed plugin or expanding writes.
   assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly')
 
   // The killed plugin is visibly marked in the unified view.
@@ -744,7 +744,7 @@ test('dsh bundle version drift breaks the fast path and invalidates consent', as
   const retry = await call('plugins-retry', {})
   assert.equal(retry.ok, true)
   assert.equal(retry.value.slots.browser.status, 'consent-required')
-  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly', 'falls back instead of running upgraded code')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly', 'fails closed to read-only instead of running upgraded code')
   const item = retry.value.plugins.find(p => p.id === 'dsh:drifting-browser')
   assert.equal(item.consentRequired, true)
 
@@ -757,18 +757,35 @@ test('dsh bundle version drift breaks the fast path and invalidates consent', as
 })
 
 test('plugins view exposes execution tiers and defaults legacy entries to trusted-worker', async (t) => {
-  const { rt, call, stop } = startRuntime()
+  const { rt, call, stop } = startRuntime({
+    config: {
+      pluginFetch: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        plugins: [{
+          id: 'mcp:sample-browser',
+          name: 'Sample Browser MCP',
+          kind: 'mcp',
+          slot: 'browser',
+          category: 'browser',
+          install: { mcp: { transport: 'stdio', packageSpec: '@example/browser-mcp@latest', args: [] } },
+        }],
+      }), { status: 200 }),
+    },
+  })
   t.after(stop)
   await rt.load()
 
   const list = await call('plugins-list', {})
   assert.equal(list.ok, true)
+  const botBrowser = list.value.plugins.find(p => p.id === 'builtin:bot-browser')
+  assert.equal(botBrowser.execution, 'trusted-worker')
+  assert.equal(botBrowser.consentRequired, false)
   const readonly = list.value.plugins.find(p => p.id === 'builtin:readonly')
   assert.equal(readonly.execution, 'trusted-worker')
   assert.equal(readonly.consentRequired, false)
-  const pw = list.value.plugins.find(p => p.id === 'mcp:playwright-mcp')
-  assert.equal(pw.execution, 'trusted-worker')
-  assert.deepEqual(pw.capabilities ?? undefined, undefined) // view exposes tier only; capabilities stay in fingerprints
+  const mcpEntry = list.value.plugins.find(p => p.id === 'mcp:sample-browser')
+  assert.equal(mcpEntry.execution, 'trusted-worker')
+  assert.deepEqual(mcpEntry.capabilities ?? undefined, undefined) // view exposes tier only; capabilities stay in fingerprints
 })
 
 // --- 7. Pin analysis, nullification overlay, and spawn contract ---
@@ -1043,7 +1060,7 @@ test('unverifiable plugin trees (symlink escape) fail closed instead of binding 
   assert.equal(res.ok, true)
   assert.equal(res.value.slots.browser.status, 'unverifiable')
   assert.match(res.value.slots.browser.error, /cannot be verified/)
-  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly', 'unverifiable bytes never activate')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly', 'unverifiable bytes fail closed to read-only')
 
   // The consent endpoint refuses outright: approval can never be recorded for bytes
   // that cannot be verified — that is the whole point of failing closed.
@@ -2571,7 +2588,7 @@ test('browser bundle disabled directly in Engine plugins stays disabled across r
   await rt.plugins.reconcileAll()
   assert.equal(bundles.get('eng-browser').enabled, false, 'reconcile must not undo a manual Engine plugins disable')
   assert.equal(pmEvents.length, 0)
-  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly', 'fallback stays active while disabled in Engine plugins')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly', 'fails closed to read-only while disabled in Engine plugins')
 })
 
 test('approving a drifted package-only non-slot bundle clears consentRequired so users can disable it again', async (t) => {

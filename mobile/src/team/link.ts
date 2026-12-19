@@ -127,6 +127,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const confirmed = useRef<TeamState | null>(null)
   const readOnly = useRef(false)
   const liveKey = useRef<string | undefined>(undefined)
+  const modelsKey = useRef<string | undefined>(undefined)
   const pollRef = useRef<() => void>(() => {})
   const feedHandlers = useRef(new Set<FeedHandler>())
   const hostRef = useRef(computer.hostDeviceId)
@@ -145,6 +146,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     confirmed.current = null
     readOnly.current = false
     liveKey.current = undefined
+    modelsKey.current = undefined
     setTeam(null)
     setOnline(false)
     setLinked(false)
@@ -198,6 +200,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     revision.current = next.revision
     if (freshFull) forceFull.current = false
     if (typeof next.liveKey === 'string') liveKey.current = next.liveKey
+    if (typeof next.modelsKey === 'string') modelsKey.current = next.modelsKey
     const merged = mergeTeamState(confirmed.current, next)
     confirmed.current = merged
     readOnly.current = Boolean(merged.readOnly)
@@ -269,7 +272,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           throw Object.assign(new Error(t('Opened in another window')), { code: 'READ_ONLY' })
         }
         const asked = ask()
-        const answer = await callBotState<unknown>(client, endpoint, payload, { since: asked.since, avatars: 'ref', live: liveKey.current })
+        const answer = await callBotState<unknown>(client, endpoint, payload, { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         writes.current = writes.current.filter(entry => entry !== write)
         if (clientRef.current === client) {
           if (answer.state !== undefined) {
@@ -371,6 +374,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     confirmed.current = null
     readOnly.current = false
     liveKey.current = undefined
+    modelsKey.current = undefined
     clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
     setTeam(null)
@@ -452,7 +456,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       reading = true
       try {
         const asked = ask()
-        const next = await callBot<TeamState>(client, 'state', { since: asked.since, avatars: 'ref', live: liveKey.current })
+        const next = await callBot<TeamState>(client, 'state', { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         if (stopped || clientRef.current !== client) return
         apply(next, asked)
         setError(null)

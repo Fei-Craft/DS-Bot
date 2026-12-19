@@ -423,15 +423,37 @@ export function learningTitle(proposal: LearningProposal): string {
 export { blockedActions, failureText, offersModelFix } from './failure-copy.ts'
 import { blockedActions, blockedFailureMessage, failureCardActions, failureText } from './failure-copy.ts'
 
-export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, p }: {
+export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, call, p }: {
   bot: Bot
   onOpenProviders: () => void
   onOpenBotDetails: () => void
   onTopUp: () => void
+  call?: Call
   p: Palette
 }) {
   const blocked = bot.blocked!
   const actions = blockedActions(blocked, blocked.provider ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
+  const canNewPart = actions.newPart && call !== undefined && canCallEndpoint('new-part', Platform.OS)
+  const startNewPart = async () => {
+    if (!canNewPart || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await call('new-part', { botId: bot.id, ...(bot.sessionId !== undefined ? { sessionId: bot.sessionId } : {}) })
+    } catch (failure) {
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
+    }
+  }
+  const hasPrimary = actions.key || actions.topUp || canNewPart
   // The title already names the failure by its code; the reason line only earns its
   // place when the upstream message says more (its extracted/localized detail). A
   // later failure of the part has its own card: its message never lands under this title.
@@ -443,8 +465,10 @@ export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, p
       <View style={styles.answerRowNoMargin}>
         {actions.key ? <DeepViewButton label={actions.keyLabel} variant="primary" onPress={onOpenProviders} p={p} /> : null}
         {actions.topUp ? <DeepViewButton label={t('Top up ↗')} variant="primary" onPress={onTopUp} p={p} /> : null}
-        <DeepViewButton label={t('Pick another model')} variant="secondary" onPress={onOpenBotDetails} p={p} />
+        {canNewPart ? <DeepViewButton label={busy ? t('Starting a new part…') : t('Start a new part')} variant="primary" disabled={busy} onPress={() => void startNewPart()} p={p} /> : null}
+        <DeepViewButton label={t('Pick another model')} variant={hasPrimary ? 'secondary' : 'primary'} onPress={onOpenBotDetails} p={p} />
       </View>
+      {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
   )
 }
@@ -536,7 +560,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
       return (
         <DeepViewCard variant="active" tone="alert" indent={indent} p={p}
           title={failureText(spec.bot.blocked?.code ?? '', spec.bot.name, spec.providerName ?? spec.bot.blocked?.provider ?? '', spec.bot.blocked?.status)}>
-          <BlockedBody bot={spec.bot} p={p}
+          <BlockedBody bot={spec.bot} call={call} p={p}
             onOpenProviders={() => onOpenProviders?.()} onOpenBotDetails={() => onOpenBotDetails?.()} onTopUp={() => onTopUp?.()} />
         </DeepViewCard>
       )

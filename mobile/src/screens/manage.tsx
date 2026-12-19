@@ -26,6 +26,7 @@ import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } f
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
+import { isLocalRoute } from '../team/model-picker.ts'
 
 export const SHAPES = PICKER_SHAPES
 export const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray', 'aurora']
@@ -261,7 +262,7 @@ export function BotDetails({ route, navigation }: any) {
         </View>
         {error ? <Text style={[typeScale.small, { color: p.danger, marginTop: 10 }]}>{error}</Text> : null}
         <DetailTitle text={t('Model')} />
-        <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
+        <ModelMenu bot={bot} inlineEffort onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
         {permissions?.options && permissions.options.length > 0 ? (
           <>
             <DetailTitle text={t('Permissions')} />
@@ -552,7 +553,10 @@ export function NewBot({ navigation }: any) {
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
   const models = team?.models ?? []
-  const [model, setModel] = useState<string | undefined>(() => (models.find(m => m.ref === team?.defaultModel) ?? models[0])?.ref)
+  const [model, setModel] = useState<string | undefined>(() => {
+    const usable = models.filter(m => !isLocalRoute(m.ref) && !m.needsKey)
+    return (usable.find(m => m.ref === team?.defaultModel) ?? usable[0])?.ref
+  })
   const [busy, setBusy] = useState(false)
   const open = useOpenWhenListed(navigation)
   const finalName = name.trim() || t('New Bot')

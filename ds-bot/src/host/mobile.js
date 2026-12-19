@@ -15,7 +15,7 @@ import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
-import { isRelayRunCode } from './room-message.js'
+import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
@@ -501,7 +501,7 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
       }
       continue
     }
-    if (event.type === 'tool/call' && event.data?.name === 'group_relay') {
+    if (isRelayToolCall(event)) {
       relays.set(event.data.callId, items.length)
       continue
     }
@@ -1502,6 +1502,9 @@ export function install(rt) {
             if (info?.isFile() !== true) throw unavailable()
             if (chunked) {
               const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+              if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
+                return projectDownload({ unchanged: true, name: file.name || nameOf(file.path), mime: mimeOf(file.path), size: info.size, version })
+              }
               if (body.version !== undefined && body.version !== version) throw unavailable()
               if (offset > info.size) throw unavailable()
               const handle = await open(realPath ?? file.path, 'r')
@@ -1563,15 +1566,7 @@ export function install(rt) {
     ['.svg', 'image/svg+xml'],
   ])
 
-  function isRelayCall(event) {
-    if (event.type !== 'tool/call') return false
-    if (event.data?.name === 'group_relay') return true
-    if (event.data?.name !== 'run_code') return false
-    let args
-    try { args = JSON.parse(event.data.arguments) } catch { return false }
-    // Only the code that returns or inspects the relay itself can vouch for its result.
-    return isRelayRunCode(args?.code)
-  }
+  const isRelayCall = event => isRelayToolCall(event)
 
   async function roomHasImageReply(roomId, sessionId, botId, path, memberSession) {
     if (!memberSession && !rt.partsOf(undefined, roomId).some(part => part.sessionId === sessionId)) return false
