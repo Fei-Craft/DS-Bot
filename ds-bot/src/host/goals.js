@@ -36,6 +36,16 @@ const allPassed = room => `Every stage of "${room.name}" has passed. Call group_
 
 export const TASK_LABEL = { pending: 'not started', working: 'working', reported: 'reported', done: 'done' }
 
+// A failed turn is not an idle room: waking the admin with a [Goal check] it cannot
+// answer just repeats the failure and burns the idle check budget. The failure is
+// remembered per room and goal, and the check is held back for a bounded, growing
+// pause so a transient failure still recovers without the user doing anything.
+const GOAL_FAILURE_HOLD_MS = 60_000
+const GOAL_FAILURE_HOLD_MAX_MS = 10 * 60_000
+// Two signals report one failed turn (the turn's own end and the round it closes),
+// seconds apart: they must count once. Separate failures land further apart.
+const GOAL_FAILURE_MERGE_MS = 5_000
+
 const goalId = () => `goal-${randomUUID().replace(/-/g, '').slice(0, 8)}`
 
 // The goal's own stamp on every change: a new revision the client polls, the
@@ -665,6 +675,7 @@ export function install(rt) {
       if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
       const result = pauseGoal(room, 'user')
       announce(room, result.reply)
+      clearGoalTurnFailures(room.id)
       await rt.save()
       if (body.stopWork === true) await rt.stopRoomWork(room.id)
       else void rt.settleRoomReports?.(room.id).catch(() => {})
@@ -679,6 +690,7 @@ export function install(rt) {
       const result = resumeGoal(room, 'user')
       rt.clearRoomIdleStreak?.(room.id)
       announce(room, result.reply)
+      clearGoalTurnFailures(room.id)
       await rt.save()
       await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
       return {}
@@ -689,6 +701,7 @@ export function install(rt) {
       const mainWaiting = mainBotId !== undefined && rt.hasRoomReportFor?.(room.id, mainBotId) === true
       const result = stopGoal(room, 'Stopped by the user', 'user')
       announce(room, result.reply)
+      clearGoalTurnFailures(room.id)
       await rt.save()
       await rt.stopRoomWork(room.id)
       notifyMainGoalOutcome(room, result.goal, { by: 'user', skip: mainWaiting })
@@ -700,10 +713,131 @@ export function install(rt) {
       }
       if (goal.status === 'drafting') delete room.goal
       else archiveGoal(room)
+      clearGoalTurnFailures(room.id)
       await rt.save()
       return {}
     }
     return { error: 'Nothing to do', code: 'bot/invalid' }
+  }
+
+  // Failed turns of the admin, per room: the goal, the admin and the admin's session they
+  // belong to, how many arrived in a row, when the last one landed, and the timer that
+  // ends the pause. Kept in memory: a restart only loses the pause, never the goal.
+  /** @type {Map<string, {goalId:string, adminId:string, sessionId:string|undefined, count:number, at:number, timer?:any}>} */
+  const goalFailures = new Map()
+  let goalsDisposed = false
+
+  // The admin's Session, as the host maps it: `new-part` moves the admin to a new part,
+  // so a pause that keeps the old id must not outlive the turn that earned it.
+  const adminSessionIdOf = (room) => (room.admin === undefined || room.admin === null
+    ? undefined
+    : rt.own?.(room.sessions ?? {}, room.admin) ?? room.sessions?.[room.admin])
+
+  const failureHoldOf = (entry) => Math.min(GOAL_FAILURE_HOLD_MS * 2 ** (entry.count - 1), GOAL_FAILURE_HOLD_MAX_MS)
+
+  const stopFailureTimer = (entry) => {
+    if (entry?.timer === undefined) return
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+  }
+
+  // The pause ends on its own: the same goal, admin and session get one more check, so a
+  // transient failure recovers without the user and a persistent one keeps failing its
+  // way down to the idle park below. One timer per room, never left behind.
+  const armGoalFailureTimer = (room, entry) => {
+    if (goalsDisposed || entry.timer !== undefined) return
+    const remaining = Math.max(0, failureHoldOf(entry) - (Date.now() - entry.at))
+    const timer = setTimeout(() => {
+      if (goalFailures.get(room.id) !== entry) return
+      entry.timer = undefined
+      if (goalsDisposed) return
+      const current = rt.roomOf(room.id)
+      const goal = current?.goal
+      // The room, the goal, the admin or the admin's part moved on while the pause ran:
+      // the entry can never hold anything again, so it goes with the timer.
+      const stale = current === undefined || goal === undefined
+        || goal.id !== entry.goalId || goal.status !== 'active' || goal.idle === true
+        || current.admin !== entry.adminId || adminSessionIdOf(current) !== entry.sessionId
+      if (stale) {
+        goalFailures.delete(room.id)
+        return
+      }
+      void goalSettled(current).catch(error => rt.warn('ds-bot: goal failure wake in %s failed: %s', current.name, error))
+    }, remaining)
+    timer?.unref?.()
+    entry.timer = timer
+  }
+
+  const adminFailedRound = (room, admin, round) => round.slots.some(slot => slot.id === admin.id && slot.status === 'failed')
+    || (Array.isArray(round.failed) && round.failed.includes(admin.name))
+
+  // A round ends the pause only when it is real evidence the admin works again: its own
+  // posted/passed/working/waiting reply, a user message, or a member's actual work. A
+  // settlement, a member's failure or a bare [PASS] prove nothing and keep the pause.
+  const ADMIN_BACK_STATUSES = ['posted', 'working', 'waiting-approval', 'waiting-answer']
+  const roundClearsFailure = (admin, round) => round.userMessage === true
+    || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
+    || round.slots.some(slot => slot.id === admin.id && ADMIN_BACK_STATUSES.includes(slot.status))
+
+  // Only the admin's own failure holds the check: a member that failed cannot answer
+  // the admin's goal check either way, and a member's failure must not silence the room.
+  const noteGoalTurnFailure = (roomId, { by, sessionId } = {}) => {
+    const room = rt.roomOf(roomId)
+    const goal = room?.goal
+    if (room === undefined || goal === undefined || goal.status !== 'active') return
+    if (by !== undefined && by !== room.admin) return
+    const now = Date.now()
+    const adminId = room.admin
+    const adminSession = adminSessionIdOf(room)
+    // A turn of an archived part is not the admin's current turn: ignoring it keeps the
+    // entry, its count and its timer bound to the part that is actually serving the room.
+    if (sessionId !== undefined && sessionId !== adminSession) return
+    const prev = goalFailures.get(roomId)
+    const same = prev !== undefined && prev.goalId === goal.id
+      && prev.adminId === adminId && prev.sessionId === adminSession
+    // Two signals report one failed turn (the turn's own end and the round it closes),
+    // seconds apart: they must count once. Separate failures land further apart.
+    const count = same
+      ? (now - prev.at < GOAL_FAILURE_MERGE_MS ? prev.count : Math.min(prev.count + 1, 8))
+      : 1
+    if (prev !== undefined) stopFailureTimer(prev)
+    const entry = { goalId: goal.id, adminId, sessionId: adminSession, count, at: now }
+    goalFailures.set(roomId, entry)
+    armGoalFailureTimer(room, entry)
+  }
+
+  // Two callers: the host's own lifecycle (a state change, a deleted room, a user
+  // message) clears whatever is there; a turn names itself and is ignored when it is not
+  // the room's admin or not the admin's current part, so an archived part cannot wipe the
+  // pause the active one earned.
+  const clearGoalTurnFailures = (roomId, { by, sessionId } = {}) => {
+    if (by !== undefined || sessionId !== undefined) {
+      const current = rt.roomOf(roomId)
+      if (current === undefined) return
+      if (by !== undefined && by !== current.admin) return
+      if (sessionId !== undefined && sessionId !== adminSessionIdOf(current)) return
+    }
+    const entry = goalFailures.get(roomId)
+    if (entry === undefined) return
+    stopFailureTimer(entry)
+    goalFailures.delete(roomId)
+  }
+
+  // Held while a failed turn is recent, for a pause that doubles per repeated failure
+  // up to a ceiling, so a broken admin is not hammered and a transient one recovers.
+  // A pause earned by another goal, another admin or another admin part is dropped.
+  const goalFailureHeld = (room) => {
+    const entry = goalFailures.get(room.id)
+    const goal = room.goal
+    if (entry === undefined) return false
+    if (goal === undefined || entry.goalId !== goal.id
+      || entry.adminId !== room.admin || entry.sessionId !== adminSessionIdOf(room)) {
+      clearGoalTurnFailures(room.id)
+      return false
+    }
+    if (Date.now() - entry.at >= failureHoldOf(entry)) return false
+    armGoalFailureTimer(room, entry)
+    return true
   }
 
   // The idle driver: once a round ends with the goal active and nothing running,
@@ -717,11 +851,20 @@ export function install(rt) {
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
     // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
     if (round.stoppedOnly === true || round.slots.length === 0) return
+    // A failed admin turn gets no check now, and the settlement that follows the same
+    // turn must not add one either: the goal waits out the pause instead.
+    if (adminFailedRound(room, admin, round)) {
+      noteGoalTurnFailure(room.id, { by: admin.id })
+      return
+    }
+    if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
+    if (goalFailureHeld(room)) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
+      clearGoalTurnFailures(room.id)
       await rt.save()
       return
     }
@@ -732,6 +875,7 @@ export function install(rt) {
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
+      clearGoalTurnFailures(room.id)
       await rt.save()
       // The checks went unanswered. Parking the goal keeps the room quiet, which is the
       // point — but going quiet is not the same as being done, and nobody else in the
@@ -761,7 +905,7 @@ export function install(rt) {
   // A settlement event is not evidence of progress: turn/end and subagent/end
   // also fire after an admin [PASS] or a failed turn. Keep the slot non-empty
   // to allow the check, but do not reset the idle check budget.
-  const SETTLE_ROUND = Object.freeze({ stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
+  const SETTLE_ROUND = Object.freeze({ settle: true, stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
 
   async function goalSettled(room) {
     if (room === undefined) return
@@ -819,6 +963,7 @@ export function install(rt) {
     const goal = rt.roomOf(roomId)?.goal
     if (goal?.status !== 'active') return undefined
     if (Number.isInteger(expectedRevision) && goal.revision !== expectedRevision) return undefined
+    clearGoalTurnFailures(roomId)
     if (goal.idle === true) return persistGoalPark(roomId, goal)
     goal.idle = true
     goal.revision += 1
@@ -832,6 +977,7 @@ export function install(rt) {
   // out of its idle wait and resets the count of fruitless wakes.
   const goalUserMessage = (roomId) => {
     goalParkDurability.delete(roomId)
+    clearGoalTurnFailures(roomId)
     const goal = rt.roomOf(roomId)?.goal
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0
@@ -848,6 +994,7 @@ export function install(rt) {
   // goal cannot drive itself; auto-pause with a notice and settle any waiting roomReports.
   const goalAdminCleared = (room, reason = 'no admin is assigned') => {
     if (room?.goal?.status !== 'active') return false
+    clearGoalTurnFailures(room.id)
     const result = pauseGoal(room, 'system', Date.now(), reason)
     if (result.error !== undefined) return false
     announce(room, result.reply)
@@ -1027,6 +1174,7 @@ export function install(rt) {
       }
       if (result.error !== undefined) return result.error
       if (['start', 'revise', 'pass', 'resume'].includes(action) || (action === 'rework' && !result.autoPaused)) rt.clearRoomIdleStreak?.(room.id)
+      if (['start', 'pause', 'resume', 'stop', 'complete'].includes(action) || (action === 'rework' && result.autoPaused)) clearGoalTurnFailures(room.id)
       const mainBotId = rt.state?.mainBotIds?.[0]
       const mainWaiting = mainBotId !== undefined && rt.hasRoomReportFor?.(room.id, mainBotId) === true
       const fromOwnChat = !rt.groupOwners.has(exec.agent?.id) && !rt.taskOwners?.has(exec.agent?.id)
@@ -1046,9 +1194,18 @@ export function install(rt) {
 
   Object.assign(rt, {
     goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalUserMessage, goalUserStopped,
-    goalAdminCleared, goalMemberRemoved,
+    goalAdminCleared, goalMemberRemoved, noteGoalTurnFailure, clearGoalTurnFailures,
     goalTaskWorking: (roomId, botId) => mark(roomId, botId, 'pending', 'working'),
     goalTaskReported: (roomId, botId) => mark(roomId, botId, 'working', 'reported'),
     goalTaskReset: (roomId, botId, note, options) => mark(roomId, botId, 'working', 'pending', note, options),
   })
+
+  // A timer outliving the host would wake a room nothing serves any more.
+  if (typeof rt.ctx?.effect === 'function') {
+    rt.ctx.effect(() => () => {
+      goalsDisposed = true
+      for (const entry of goalFailures.values()) stopFailureTimer(entry)
+      goalFailures.clear()
+    }, 'ds-bot: goal failure timers')
+  }
 }

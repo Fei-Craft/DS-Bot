@@ -139,6 +139,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'on agent/pre-step',
     'on llm/stream',
+    'effect ds-bot: goal failure timers',
     'on agent/created',
     'on agent/disposed',
     'on commands/change',

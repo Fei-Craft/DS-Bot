@@ -24,6 +24,10 @@ export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL
 // Automatic loop/runaway pauses: stop visibly so the user can steer or click Continue,
 // without auto-waking queued inbox messages behind them.
 export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+// The pass forms a group turn can answer with, the same set `groups.js` accepts after
+// reasoning markup is stripped: a bare [PASS] hands the turn back, so it is never proof
+// that a failed admin works again.
+const PASS_REPLY = /^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i
 // Host-originated structural recovery failures that require user intervention or retry
 // once bounded automatic retries are exhausted (e.g. a stalled part rollover).
 export const HOST_BLOCKING_CODES = new Set(['PART_SWITCH_FAILED'])
@@ -3530,6 +3534,11 @@ export function install(rt) {
           entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, localSideEffectTools: entry.localSideEffectTools ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
+        // A turn the room's own stop cancelled, and whether the turn produced anything a
+        // working admin would have produced: both decide whether this turn may touch the
+        // goal pause at its end (#3871).
+        const roomTurnStopped = info?.role === 'room' && info.exchangeId !== undefined && stoppedRoomTurns.has(info.exchangeId)
+        let goalTurnRealOutput = false
         const joined = entry.joined ?? []
         const later = entry.later ?? []
         const claimed = entry.claimed ?? []
@@ -3702,7 +3711,17 @@ export function install(rt) {
           // Reasoning markup a gateway inlined comes off before the pass test:
           // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
           const rawReply = stripReasoning(texts.join('\n\n').trim())
-          const explicitPassOnly = workToolCount === 0 && rawReply !== '' && (/^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i.test(rawReply))
+          const explicitPassOnly = workToolCount === 0 && rawReply !== '' && PASS_REPLY.test(rawReply)
+          // A resumed turn continues work it was already given; a bare [PASS] or an empty
+          // reply is the admin waiting, not the admin working again.
+          goalTurnRealOutput = info?.resumed !== true && (
+            workToolCount > 0
+            || uiToolCount > 0
+            || shown === true
+            || state.questions?.[id] !== undefined
+            || state.views?.[id] !== undefined
+            || (rawReply !== '' && !PASS_REPLY.test(rawReply))
+          )
           if (groupOwner !== undefined && info?.resumed === true) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'restarted' }, since)
           else if (groupOwner !== undefined && !explicitPassOnly) rt.unblockTasks?.(groupOwner.roomId, groupOwner.botId)
           if (owner !== undefined && !rt.taskOwners?.has(id) && (info === undefined || info.role === 'continue' || userInput)) rt.userAnswered(owner)
@@ -4230,7 +4249,22 @@ export function install(rt) {
         if (!echoed && !retry) rt.dropRoomStepEcho?.(id)
         if (rt.groupOwners.has(id)) {
           const roomId = rt.groupOwners.get(id).roomId
-          void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+          // A group admin's failed turn pauses its goal checks, and its next good turn
+          // ends the pause. Both are recorded before the settle below, so the settlement
+          // this turn triggers can never wake the admin into the same failure (#3871).
+          // A turn the user stopped proves nothing either way and changes neither.
+          const goalOwner = rt.groupOwners.get(id)
+          const goalRoom = rt.roomOf(roomId)
+          // A retried or suppressed turn, one the room stopped, one the user aborted and a
+          // continuation of work already given prove nothing about the admin working
+          // again: only a plain completed turn may record or end the pause. The goals
+          // module still checks the admin and the admin's part this turn belongs to.
+          if (goalRoom !== undefined && goalOwner.botId === goalRoom.admin
+            && !retry && !suppressed && !roomTurnStopped && reason?.kind !== 'aborted') {
+            if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
+            else if (goalTurnRealOutput) rt.clearGoalTurnFailures?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
+          }
+          void rt.goalSettled?.(goalRoom).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
           void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
         }
         break

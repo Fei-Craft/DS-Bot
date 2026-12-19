@@ -334,6 +334,8 @@ export interface HostRuntime {
   clearCorruptSession: any
   /** @owner src/host/roster.js */
   clearDoneRoomTodos: any
+  /** @owner src/host/goals.js */
+  clearGoalTurnFailures: any
   /** @owner src/host/groups.js */
   clearGroupPresented: any
   /** @owner src/host/im/index.js */
@@ -1094,6 +1096,8 @@ export interface HostRuntime {
   noteDefaultPresetPending: any
   /** @owner src/host/diagnostics.js */
   noteFailure: any
+  /** @owner src/host/goals.js */
+  noteGoalTurnFailure: any
   /** @owner src/host/groups.js */
   noteGroupFailure: any
   /** @owner src/host/dsh-adapter.js */
