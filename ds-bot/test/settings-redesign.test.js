@@ -1573,9 +1573,101 @@ test('General Locations shows Data location from folders() fallback when dsBotAp
       const text = textOf(tree)
       assert.match(text, /Data location/)
       assert.match(text, /\/tmp\/dsh-data/)
+      assert.doesNotMatch(text, /DeepSeek Harness team/)
       harness.unmount()
     } finally {
       if (prevApp !== undefined) globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations renders DeepSeek Harness team import row when detected and invokes dsBotApp.importTeam', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    const imported = []
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: false }),
+      moveData: () => Promise.resolve(false),
+      importStatus: () => Promise.resolve({ available: true, from: '/tmp/user-dsh', bots: 4, rooms: 2, fixed: false }),
+      importTeam: (workspace) => { imported.push(workspace); return Promise.resolve(true) },
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = (roster = baseRoster) => harness.render(harness.React.createElement(SettingsDialog, {
+        page: 'general', id: null, roster, actions, useUpdate: sel => sel({}),
+      }))
+      draw()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const tree = draw()
+      const text = textOf(tree)
+      assert.match(text, /DeepSeek Harness team/)
+      assert.match(text, /Found 4 Bots, 2 group chats in \/tmp\/user-dsh/)
+      const importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.ok(importBtn, 'Import… button rendered')
+      assert.equal(importBtn.props.disabled, false)
+      importBtn.props.onClick()
+      assert.deepEqual(imported, ['/tmp/team-ws'])
+
+      // Read-only roster disables the Import… button.
+      const roTree = draw({ ...baseRoster, readOnly: true })
+      const roImportBtn = findAll(roTree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.equal(roImportBtn.props.disabled, true)
+      harness.unmount()
+    } finally {
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations omits DeepSeek Harness team row when no source team exists', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: false }),
+      moveData: () => Promise.resolve(false),
+      importStatus: () => Promise.resolve({ available: false, fixed: false }),
+      importTeam: () => Promise.resolve(false),
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+        page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      }))
+      draw()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const tree = draw()
+      assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
+      harness.unmount()
+    } finally {
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
     }
   })
 })
