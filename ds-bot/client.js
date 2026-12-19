@@ -50,6 +50,7 @@ var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      Preferences: "偏好设置",
       "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
       "Sign in to DeepSeek to use cloud speech recognition": "请登录 DeepSeek 账号以使用云端语音识别",
       "Session is busy. Try again shortly.": "当前会话正在运行中，请稍后再试。",
@@ -4298,6 +4299,7 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      Preferences: "環境設定",
       "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
       "Sign in to DeepSeek to use cloud speech recognition": "クラウド音声認識を使うには DeepSeek にサインインしてください",
       "Session is busy. Try again shortly.": "セッションが処理中です。しばらくしてから再試行してください。",
@@ -8946,6 +8948,7 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      Preferences: "환경설정",
       "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
       "Sign in to DeepSeek to use cloud speech recognition": "클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요",
       "Session is busy. Try again shortly.": "세션이 사용 중입니다. 잠시 후 다시 시도하세요.",
@@ -13639,6 +13642,7 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      Preferences: "Preferencias",
       "Image too large for {provider}. Send a smaller image or switch models.": "La imagen es demasiado grande para {provider}. Envía una más pequeña o cambia de modelo.",
       "Sign in to DeepSeek to use cloud speech recognition": "Inicia sesión en DeepSeek para usar el reconocimiento de voz en la nube",
       "Session is busy. Try again shortly.": "La sesión está ocupada. Inténtalo de nuevo en un momento.",
@@ -18332,6 +18336,7 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      Preferences: "Préférences",
       "Image too large for {provider}. Send a smaller image or switch models.": "Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.",
       "Sign in to DeepSeek to use cloud speech recognition": "Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud",
       "Session is busy. Try again shortly.": "La session est occupée. Réessayez dans un instant.",
@@ -22980,6 +22985,7 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      Preferences: "Voreinstellungen",
       "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
       "Sign in to DeepSeek to use cloud speech recognition": "Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen",
       "Session is busy. Try again shortly.": "Die Sitzung ist beschäftigt. Versuche es gleich noch einmal.",
@@ -44995,27 +45001,22 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-collapse-title{font-weight:500}
 .bt-collapse-chevron{transition:transform .18s ease,color .14s ease}
 .bt-collapse-chevron[data-open]{transform:rotate(180deg)}
-/* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
+/* Rail extras: a gap under Overview, About at the foot. */
 .bt-settings-gap{flex:none;height:8px}
 .bt-settings-fill{flex:1 0 12px}
-.bt-settings-heading{flex:none;padding:14px 10px 4px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-settings-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-settings-chip{flex:none;font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;background:var(--bt-accent-soft);color:var(--bt-ink)}
-/* Scroll-spy anchors under the title for multi-part domains. Outer wrap holds the hairline divider so inner scroll masks never fade it. */
+/* Discrete tab bar under the title for multi-part domains. Outer wrap holds the hairline divider so inner scroll masks never fade it. */
 .bt-settings-anchors-wrap{flex:none;border-bottom:.5px solid var(--bt-line)}
 .bt-settings-anchors{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 22px;scroll-padding-inline:22px;overflow-x:auto;scrollbar-width:none}
 .bt-settings-anchors::-webkit-scrollbar{display:none}
 .bt-settings-anchors>.bt-thumb{top:auto;bottom:0;height:2px;border-radius:999px;background:var(--bt-ink)}
 .bt-anchor{position:relative;z-index:1;flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 6px;margin:0 4px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
-.bt-anchor:hover,.bt-anchor:is([aria-selected=true],[aria-current=location]){color:var(--bt-ink)}
-.bt-anchor:is([aria-selected=true],[aria-current=location]){font-weight:500}
+.bt-anchor:hover,.bt-anchor[aria-selected=true]{color:var(--bt-ink)}
+.bt-anchor[aria-selected=true]{font-weight:500}
 .bt-anchor:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-4px;border-radius:8px}
 .bt-settings-page>*{width:100%;max-width:760px;box-sizing:border-box}
 .bt-settings-parts{padding-top:20px}
-.bt-set-part{display:flex;flex-direction:column;gap:24px}
-.bt-set-part+.bt-set-part{margin-top:12px;padding-top:32px;border-top:1px solid var(--bt-line)}
-.bt-part-head{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:0 4px;font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
-.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>.bt-la-sec-head>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-la-sec-head:first-child>h3{font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
 .bt-set-error-pin{position:sticky;top:0;z-index:2;margin:-20px 0 -16px;padding:10px 4px;background:var(--bt-main);box-shadow:0 .5px 0 var(--bt-line)}
 .bt-main-bots{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px}
 .bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),transform .14s cubic-bezier(.22,1,.36,1)}
@@ -46180,7 +46181,7 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
 /* CJK and multilingual typography refinements (progressively enhanced). */
-:is(.bt-settings-head h2,.bt-part-head,.bt-subhead-title,.bt-q-title,.bt-empty,.bt-hint,.bt-palette-empty){text-wrap:balance}
+:is(.bt-settings-head h2,.bt-subhead-title,.bt-q-title,.bt-empty,.bt-hint,.bt-palette-empty){text-wrap:balance}
 :is(.bt-bubble,.bt-ububble,.bt-q-detail,.bt-q-desc,.bt-set-hint,.bt-note,.bt-empty){text-wrap:pretty;text-autospace:normal;text-spacing-trim:trim-start}
 :is(.bt-bubble,.bt-ububble,.bt-md,.bt-q-detail,.bt-q-desc,.bt-set-hint,.bt-note,.bt-empty) :is(pre,code,kbd,samp),.bt-secret-name{text-autospace:no-autospace;text-spacing-trim:space-all}
 :is(.bt-mini,.bt-q-submit,.bt-q-btn,.bt-ov-link,.bt-more){white-space:nowrap}
@@ -103898,7 +103899,7 @@ var SEARCH_ENTRIES = [
   { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
   { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
   { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
-  { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
+  { id: "notifications", label: "Notifications", group: "General", section: "Preferences", page: "general", icon: "general", settingId: "notifications", requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
   // Shortcuts
   { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
   // Appearance
@@ -104004,6 +104005,7 @@ var DSH_KEYWORDS = {
   "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
   "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
 };
+var PREFERENCE_GENERAL_ITEMS = /* @__PURE__ */ new Set(["transcript-view", "link-opening", "performance-usage"]);
 var DSH_GENERAL_ITEM_META = {
   "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
   "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
@@ -104154,21 +104156,23 @@ function dynamicDshItemEntries(dsh) {
     }
     const label = known?.label || hostLabel || id;
     const title = hostLabel || prefTitle || t(label);
-    const meta = `${t("General")} › ${t("Advanced")}`;
+    const promoted = PREFERENCE_GENERAL_ITEMS.has(id);
+    const section = promoted ? "Preferences" : "Advanced";
+    const meta = `${t("General")} › ${t(section)}`;
     const keywords = known?.keywords ?? id;
     entries3.push({
       id: `dsh-item:${id}`,
       kind: "setting",
       label,
       group: "General",
-      section: "Advanced",
+      section,
       page: "general",
       icon: "general",
       settingId: id,
-      expandAdvanced: true,
+      ...promoted ? {} : { expandAdvanced: true },
       title,
       meta,
-      ...buildHaystack({ label, group: "General", section: "Advanced", keywords }, title, meta)
+      ...buildHaystack({ label, group: "General", section, keywords }, title, meta)
     });
   }
   return entries3;
@@ -106073,7 +106077,7 @@ var isMac2 = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(n
 var NAV_GROUPS = [
   { id: "overview", label: "Overview", icon: "overview", pages: [["overview", "Overview"]], section: "top" },
   { id: "account", label: "Account", icon: "account", pages: [["account", "Account"]], section: "main" },
-  { id: "general", label: "General", icon: "general", pages: [["general", "General"], ["shortcuts", "Shortcuts"]], tabbed: true, section: "main" },
+  { id: "general", label: "General", icon: "general", pages: [["general", "General"], ["shortcuts", "Shortcuts"]], section: "main" },
   { id: "appearance", label: "Appearance", icon: "appearance", pages: [["appearance", "Appearance"]], section: "main" },
   {
     id: "models",
@@ -106119,9 +106123,9 @@ var DIAGNOSTIC_TARGETS = /* @__PURE__ */ new Set(["shell", "agent-loop", "subage
 var LOOK_ITEMS = ["appearance", "font-size"];
 var NEW_BOT_ITEMS = ["permission"];
 var BASIC_ITEMS = ["language", "composer-enter"];
+var PREFERENCE_GENERAL_ITEMS2 = ["notifications", "transcript-view", "link-opening", "performance-usage"];
 var PRIVACY_ITEMS = ["session-log-deepseek"];
 var lookRows = (dsh) => LOOK_ITEMS.filter((id) => (dsh?.items ?? []).some((row) => row.id === id)).map((id) => dshItem(dsh, id));
-var DSH_ICONS = { account: import_dsh_client_ui_primitives.IconUserOutlineMedium, "agent-presets": import_dsh_client_ui_primitives.IconAgentPresetOutlineMedium, plugins: PuzzleIcon, "archived-sessions": import_dsh_client_ui_primitives.IconArchiveOutlineMedium };
 var dshPages = (dsh) => (dsh?.sections ?? []).filter((row) => row.id !== "" && !MERGED_SECTIONS.has(row.id));
 var hasSection = (dsh, id) => (dsh?.sections ?? []).some((row) => row.id === id);
 var dshItem = (dsh, id) => (0, import_react106.createElement)(
@@ -106166,7 +106170,8 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
   const items = (dsh?.items ?? []).map((row) => row.id).filter((id) => id !== "");
   const newBotDsh = NEW_BOT_ITEMS.filter((id) => items.includes(id));
   const basicDsh = BASIC_ITEMS.filter((id) => items.includes(id));
-  const more = items.filter((id) => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id));
+  const prefDsh = PREFERENCE_GENERAL_ITEMS2.filter((id) => items.includes(id));
+  const more = items.filter((id) => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PREFERENCE_GENERAL_ITEMS2.includes(id) && !PRIVACY_ITEMS.includes(id));
   const prefs = roster.prefs ?? {};
   const readOnly = Boolean(roster?.readOnly);
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
@@ -106240,6 +106245,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         })
       ) : dshItem(dsh, "composer-enter")
     ),
+    prefDsh.length > 0 ? (0, import_react106.createElement)(
+      SettingSection,
+      { key: "preferences", title: t("Preferences"), className: "bt-dsh-items" },
+      ...prefDsh.map((id) => dshItem(dsh, id))
+    ) : null,
     (0, import_react106.createElement)(
       SettingSection,
       { key: "approvals", title: t("Approvals") },
@@ -106675,18 +106685,7 @@ var PaletteBoundary = class extends import_react106.Component {
     return this.state.failed ? null : this.props.children;
   }
 };
-function partAt(box) {
-  const parts = [...box?.querySelectorAll?.("[data-part]") ?? []];
-  if (parts.length === 0) return null;
-  if (box.scrollTop > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) return parts.at(-1).dataset.part;
-  const top = box.getBoundingClientRect().top + 36;
-  let found = parts[0];
-  for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part;
-  return found.dataset.part;
-}
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
-var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
 function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
   (0, import_react106.useEffect)(() => {
     if (leaving) {
@@ -106854,14 +106853,14 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const usageFocus = shown === "usage" && id ? id : null;
   const depth = bot || creatingBot || room2 || enginePlugins || providerRoute ? 1 : 0;
   const atHome = shown === "overview";
-  const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
+  const label = section ? extra.length > 1 ? t("Engine") : section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
     pendingSettingRef.current = null;
     clearSearchHighlight();
     actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
   };
-  const navKey = section ? `dsh:${section.id}` : activeGroup.id;
+  const navKey = section ? "engine" : activeGroup.id;
   const lookPrefs = roster?.prefs?.appearance;
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ""}:${lookPrefs?.lineHeight ?? ""}:${lookPrefs?.density ?? ""}:${lookPrefs?.font ?? ""}:${t("Appearance")}`;
   const nav = useGlide(navKey, { axis: "y", syncKey: layoutSyncKey });
@@ -106891,28 +106890,28 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (hit.page === "dsh") go("dsh", hit.dshId);
     else go(hit.page, hit.target);
   };
-  const domainPages = !section && depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages : null;
-  const tabbed = Boolean(domainPages && activeGroup.tabbed);
-  const parts = domainPages && !tabbed ? domainPages : null;
-  const partKeys = domainPages ? domainPages.map(([key]) => key) : [];
-  const [spied, setSpied] = (0, import_react106.useState)(null);
-  const activePart = parts ? partKeys.includes(spied) ? spied : shown : tabbed ? shown : null;
-  const anchors = useGlide(activePart ?? "", { axis: "x", selector: '[aria-selected="true"], [aria-current="location"]', syncKey: layoutSyncKey });
-  useScrollFade(anchors.box, { axis: "x", active: Boolean(domainPages), syncKey: `${tabbed ? "t" : "n"}:${partKeys.join(",")}` });
+  const tabItems = section ? extra.length > 1 ? extra.map((row) => ({ key: row.id, label: row.label, dsh: true })) : null : depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages.map(([key, partLabel2]) => ({ key, label: t(partLabel2), dsh: false })) : null;
+  const tabbed = Boolean(tabItems);
+  const tabKeys = tabItems ? tabItems.map((item) => item.key) : [];
+  const activeTab = section ? tabbed ? section.id : null : tabbed ? shown : null;
+  const anchors = useGlide(activeTab ?? "", { axis: "x", selector: '[aria-selected="true"]', syncKey: layoutSyncKey });
+  useScrollFade(anchors.box, { axis: "x", active: tabbed, syncKey: `t:${tabKeys.join(",")}` });
   (0, import_react106.useEffect)(() => {
-    anchors.box.current?.querySelector?.('[aria-selected="true"], [aria-current=location]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activePart]);
-  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
-  const anchored = (0, import_react106.useRef)(null);
-  const requests = (0, import_react106.useRef)({ pageKey, route: null, parts: {} });
-  if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} };
+    anchors.box.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeTab]);
+  const pageKey = `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
+  const domainKey = section ? "engine" : activeGroup.id;
+  const tabSwitch = (0, import_react106.useRef)(null);
+  const requests = (0, import_react106.useRef)({ domainKey, route: null, parts: {} });
+  if (requests.current.domainKey !== domainKey) requests.current = { domainKey, route: null, parts: {} };
   const route = `${shown}|${id ?? ""}|${jump}`;
   if (requests.current.route !== route) {
     requests.current.route = route;
     if (shown === "bot-models" || shown === "schedules") {
       if (id) requests.current.parts[shown] = { key: `${shown}:${id}:${jump}`, id };
-      else if (anchored.current !== shown) delete requests.current.parts[shown];
+      else if (tabSwitch.current !== shown) delete requests.current.parts[shown];
     }
+    tabSwitch.current = null;
   }
   const request2 = (part) => requests.current.parts[part];
   (0, import_react106.useEffect)(() => {
@@ -106941,10 +106940,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const userScrolled = (0, import_react106.useRef)(false);
   const pendingAdvancedScroll = (0, import_react106.useRef)(false);
   const pendingSettingRef = (0, import_react106.useRef)(null);
-  const heading = (0, import_react106.useRef)(null);
-  const headingTimer = (0, import_react106.useRef)(0);
   (0, import_react106.useEffect)(() => () => {
-    clearTimeout(headingTimer.current);
     const cur = highlightedRef.current;
     clearTimeout(cur.fadeTimer);
     clearTimeout(cur.clearTimer);
@@ -107052,13 +107048,6 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     box.scrollTo?.({ top: Math.max(0, top), behavior: "auto" });
     return true;
   };
-  const scrollToPart = (key, smooth) => {
-    const box = scrollRef.current;
-    const target = box?.querySelector?.(`[data-part="${key}"]`);
-    if (!box || !target) return;
-    const top = key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-    box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion2() ? "smooth" : "auto" });
-  };
   const diagOpenToken = isDiagRoute ? jump + 1 : 0;
   (0, import_react106.useEffect)(() => {
     if (shown !== "plugins" || enginePlugins || !isDiagRoute) return void 0;
@@ -107122,10 +107111,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         }
         settle();
       });
-      const targets = [...box.querySelectorAll?.("[data-part]") ?? []];
-      if (targets.length > 0) {
-        for (const el of targets) observer2.observe(el);
-      } else if (box.firstElementChild) {
+      if (box.firstElementChild) {
         observer2.observe(box.firstElementChild);
       } else {
         observer2.observe(box);
@@ -107150,8 +107136,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   (0, import_react106.useEffect)(() => {
     if (settingFocusToken === 0 || !pendingSettingRef.current) return void 0;
     const req = pendingSettingRef.current;
-    const inTarget = shown === req.page || parts && parts.some(([key]) => key === req.page);
-    if (!inTarget) return void 0;
+    if (shown !== req.page) return void 0;
     userScrolled.current = false;
     const settle = () => {
       if (userScrolled.current || pendingSettingRef.current !== req) return;
@@ -107172,10 +107157,8 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         }
         settle();
       });
-      const observed = [...box.querySelectorAll?.("[data-part]") ?? []];
       const children = [...box.children ?? []];
-      if (observed.length > 0) for (const el of observed) observer2.observe(el);
-      else if (children.length > 0) for (const el of children) observer2.observe(el);
+      if (children.length > 0) for (const el of children) observer2.observe(el);
       else if (box.firstElementChild) observer2.observe(box.firstElementChild);
       else observer2.observe(box);
       stopObserve = setTimeout(() => {
@@ -107195,111 +107178,49 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       observer2?.disconnect();
     };
   }, [shown, pageKey, jump, settingFocusToken]);
-  (0, import_react106.useEffect)(() => {
-    userScrolled.current = false;
-    if (!parts) return void 0;
-    if (anchored.current === shown) {
-      anchored.current = null;
-      return void 0;
-    }
-    anchored.current = null;
-    heading.current = null;
-    setSpied(shown);
-    const settle = () => {
-      if (userScrolled.current) return;
-      if (pendingSettingRef.current && scrollToSetting()) return;
-      if (shown === "general" && pendingAdvancedScroll.current) {
-        if (scrollToAdvanced()) return;
-      }
-      scrollToPart(shown, false);
-    };
-    const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(settle) : 0;
-    const later = setTimeout(settle, 420);
-    let observer2 = null;
-    let stopObserve = 0;
-    const box = scrollRef.current;
-    if (box && typeof ResizeObserver === "function") {
-      observer2 = new ResizeObserver(() => {
-        if (userScrolled.current) {
-          observer2?.disconnect();
-          observer2 = null;
-          return;
-        }
-        settle();
-      });
-      for (const el of box.querySelectorAll?.("[data-part]") ?? []) observer2.observe(el);
-      stopObserve = setTimeout(() => {
-        observer2?.disconnect();
-        observer2 = null;
-        pendingAdvancedScroll.current = false;
-      }, 3e3);
-    }
-    return () => {
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
-      clearTimeout(later);
-      clearTimeout(stopObserve);
-      observer2?.disconnect();
-    };
-  }, [shown, pageKey, jump]);
-  const onPartsScroll = () => {
-    const next = partAt(scrollRef.current);
-    if (heading.current !== null) {
-      if (next !== heading.current) return;
-      heading.current = null;
-    }
-    if (next && next !== spied) setSpied(next);
-  };
   const takeOver = () => {
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
     pendingSettingRef.current = null;
-    heading.current = null;
   };
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
     clearSearchHighlight();
-    if (tabbed) {
-      userScrolled.current = false;
-      pendingAdvancedScroll.current = false;
-      if (key !== shown) actions.openSettings(key);
+    userScrolled.current = false;
+    pendingAdvancedScroll.current = false;
+    if (section) {
+      if (key !== section.id) actions.openSettings("dsh", key);
       return;
     }
-    userScrolled.current = true;
-    pendingAdvancedScroll.current = false;
-    heading.current = key;
-    clearTimeout(headingTimer.current);
-    headingTimer.current = setTimeout(() => {
-      heading.current = null;
-    }, 900);
-    setSpied(key);
-    scrollToPart(key, true);
     if (key !== shown) {
-      anchored.current = key;
-      hostActions.openSettings(key);
+      tabSwitch.current = key;
+      const savedId = requests.current.parts[key]?.id;
+      if (savedId) actions.openSettings(key, savedId);
+      else actions.openSettings(key);
     }
   };
   const onAnchorKeyDown = (event) => {
-    if (!domainPages) return;
-    const currentIndex = partKeys.indexOf(activePart ?? shown);
+    if (!tabItems) return;
+    const currentIndex = tabKeys.indexOf(activeTab);
     if (currentIndex < 0) return;
     let nextIndex = -1;
-    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % partKeys.length;
-    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + partKeys.length) % partKeys.length;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabKeys.length;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabKeys.length) % tabKeys.length;
     else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = partKeys.length - 1;
+    else if (event.key === "End") nextIndex = tabKeys.length - 1;
     if (nextIndex < 0) return;
     event.preventDefault();
-    const nextKey = partKeys[nextIndex];
+    const nextKey = tabKeys[nextIndex];
     goPart(nextKey);
-    anchors.box.current?.querySelector?.(`#bt-anchor-${nextKey}`)?.focus?.({ preventScroll: true });
+    anchors.box.current?.querySelectorAll?.('[role="tab"]')?.[nextIndex]?.focus?.({ preventScroll: true });
   };
   const railOrder = [
     ...groups.filter((group) => group.section !== "last").map((group) => group.id),
-    ...extra.map((row) => `dsh:${row.id}`),
+    ...extra.length > 0 ? ["engine"] : [],
     ...groups.filter((group) => group.section === "last").map((group) => group.id)
   ];
-  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? partKeys.indexOf(shown) : -1 };
+  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? tabKeys.indexOf(activeTab) : -1 };
   const moveRef = (0, import_react106.useRef)({ place, move: null, held: false });
   if (moveRef.current.place.key !== pageKey) {
     moveRef.current = { place, move: pageMove(moveRef.current.place, place), held: transition.pending() };
@@ -107316,7 +107237,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   if (shown === "usage" && !usageOpened) setUsageOpened(true);
   const errorLine = error ? (0, import_react106.createElement)(
     "div",
-    { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
+    { className: tabbed ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: tabbed ? void 0 : { padding: 0 } },
     (0, import_react106.createElement)("span", null, error),
     paletteFailures >= 2 ? (0, import_react106.createElement)("button", {
       type: "button",
@@ -107359,20 +107280,21 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       groupStatus(group.id)
     );
   };
-  const dshIcon = (row, size, active) => dsh.renderSlot("settings.section.icon", { size, active }, {
-    only: row.id,
-    fallback: (0, import_react106.createElement)(DSH_ICONS[row.id] ?? import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size })
-  });
   const topGroups = groups.filter((group) => group.section === "top");
   const mainGroups = groups.filter((group) => group.section === "main");
   const lastGroups = groups.filter((group) => group.section === "last");
-  const guideKey = activePart ?? shown;
+  const guideKey = activeTab ?? shown;
   const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey);
   const homeGroups = [
-    { key: "main", items: mainGroups.map((group) => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })) },
-    extra.length > 0 ? { key: "engine", items: extra.map((row) => ({ key: `dsh:${row.id}`, label: row.label, icon: (0, import_react106.createElement)("span", { className: "bt-settings-icon" }, dshIcon(row, 16, false)), page: "dsh", id: row.id })) } : null,
+    {
+      key: "main",
+      items: [
+        ...mainGroups.map((group) => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })),
+        ...extra.length > 0 ? [{ key: "engine", label: t("Engine"), icon: (0, import_react106.createElement)("span", { className: "bt-settings-icon" }, (0, import_react106.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })), page: "dsh", id: extra[0].id }] : []
+      ]
+    },
     { key: "last", items: lastGroups.map((group) => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })) }
-  ].filter(Boolean);
+  ];
   const partPage = (key) => {
     switch (key) {
       case "general":
@@ -107437,50 +107359,14 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const beta = (key) => key === "phone" ? (0, import_react106.createElement)("span", { className: "bt-tag bt-tab-tag" }, t("Beta")) : null;
   const body = () => {
     if (shown === "usage") return null;
-    if (parts) {
-      return (0, import_react106.createElement)(
-        "div",
-        {
-          key: pageKey,
-          ref: scrollRef,
-          className: "bt-settings-scroll bt-settings-page bt-settings-parts",
-          "data-move": dataMove,
-          "data-page": shown,
-          onScroll: onPartsScroll,
-          onWheel: takeOver,
-          onTouchMove: takeOver,
-          onKeyDown: (event) => {
-            if (SCROLL_KEYS.has(event.key) || event.key === "Enter") takeOver();
-          },
-          onPointerDownCapture: takeOver
-        },
-        errorLine,
-        parts.map(([key, partLabel2], index) => {
-          const ownHead = index === 0 || OWN_HEAD_PARTS.has(key);
-          return (0, import_react106.createElement)(
-            "section",
-            {
-              key,
-              className: "bt-set-part",
-              "data-part": key,
-              "data-own-head": ownHead ? "" : void 0,
-              "aria-label": ownHead ? t(partLabel2) : void 0,
-              "aria-labelledby": ownHead ? void 0 : `bt-part-${key}`
-            },
-            ownHead ? null : (0, import_react106.createElement)("h3", { id: `bt-part-${key}`, className: "bt-part-head" }, t(partLabel2), beta(key)),
-            (0, import_react106.createElement)(PageBoundary, { reset: `${pageKey}:${key}` }, partPage(key))
-          );
-        })
-      );
-    }
     return (0, import_react106.createElement)(
       "div",
       {
         key: pageKey,
         ref: scrollRef,
         role: tabbed ? "tabpanel" : void 0,
-        id: tabbed ? `bt-tabpanel-${shown}` : void 0,
-        "aria-labelledby": tabbed ? `bt-anchor-${shown}` : void 0,
+        id: tabbed ? `bt-tabpanel-${activeTab}` : void 0,
+        "aria-labelledby": tabbed ? `bt-anchor-${activeTab}` : void 0,
         className: tabbed ? "bt-settings-scroll bt-settings-page bt-settings-parts" : "bt-settings-scroll bt-settings-page",
         "data-move": dataMove,
         "data-page": shown,
@@ -107494,7 +107380,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       errorLine,
       (0, import_react106.createElement)(
         PageBoundary,
-        null,
+        { reset: pageKey },
         atHome ? (0, import_react106.createElement)(OverviewPage, {
           roster,
           actions,
@@ -107532,7 +107418,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         providerRoute ? (0, import_react106.createElement)(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? (0, import_react106.createElement)("div", { className: "bt-settings-form" }, (0, import_react106.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 })) : null,
         room2 ? (0, import_react106.createElement)("div", { className: "bt-settings-form" }, (0, import_react106.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 })) : null,
-        !parts && !atHome && !bot && !creatingBot && !room2 && !enginePlugins && !providerRoute && !section && !["account", "general", "appearance", "plugins", "usage"].includes(shown) ? partPage(shown) : null
+        !atHome && !bot && !creatingBot && !room2 && !enginePlugins && !providerRoute && !section && !["account", "general", "appearance", "plugins", "usage"].includes(shown) ? partPage(shown) : null
       )
     );
   };
@@ -107566,14 +107452,18 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         topGroups.map(groupButton),
         (0, import_react106.createElement)("span", { className: "bt-settings-gap", "aria-hidden": true }),
         mainGroups.map(groupButton),
-        extra.length > 0 ? (0, import_react106.createElement)("span", { className: "bt-settings-heading" }, t("Engine")) : null,
-        extra.map((row) => (0, import_react106.createElement)("button", {
-          key: `dsh:${row.id}`,
-          type: "button",
-          className: "bt-settings-item",
-          "aria-current": section?.id === row.id ? "page" : void 0,
-          onClick: () => goUser("dsh", row.id)
-        }, (0, import_react106.createElement)("span", { className: "bt-settings-icon", "aria-hidden": true }, dshIcon(row, 16, section?.id === row.id)), (0, import_react106.createElement)("span", { className: "bt-settings-label" }, row.label))),
+        extra.length > 0 ? (0, import_react106.createElement)(
+          "button",
+          {
+            key: "engine",
+            type: "button",
+            className: "bt-settings-item",
+            "aria-current": section ? "page" : void 0,
+            onClick: () => goUser("dsh", extra[0].id)
+          },
+          (0, import_react106.createElement)("span", { className: "bt-settings-icon", "aria-hidden": true }, (0, import_react106.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })),
+          (0, import_react106.createElement)("span", { className: "bt-settings-label" }, t("Engine"))
+        ) : null,
         (0, import_react106.createElement)("span", { className: "bt-settings-fill", "aria-hidden": true }),
         lastGroups.map(groupButton)
       )
@@ -107583,9 +107473,9 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       { className: "bt-settings-main" },
       (0, import_react106.createElement)(
         "div",
-        { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0 },
+        { className: "bt-settings-head", "data-parts": tabbed ? "" : void 0 },
         back ? (0, import_react106.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react106.createElement)(ChevronLeftIcon)) : null,
-        (0, import_react106.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
+        (0, import_react106.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? (section ? extra.length > 1 ? "engine" : section.id : null) ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
         (0, import_react106.createElement)(
           "div",
           { className: "bt-settings-head-end" },
@@ -107597,31 +107487,30 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
           }, (0, import_react106.createElement)(CompassIcon), t("Guide")) : null
         )
       ),
-      domainPages ? (0, import_react106.createElement)(
+      tabItems ? (0, import_react106.createElement)(
         "div",
         { className: "bt-settings-anchors-wrap" },
         (0, import_react106.createElement)(
-          tabbed ? "div" : "nav",
+          "div",
           {
             ref: anchors.box,
-            role: tabbed ? "tablist" : void 0,
+            role: "tablist",
             className: "bt-settings-anchors",
-            "aria-label": tabbed ? t(activeGroup.label) : t("On this page"),
+            "aria-label": section ? t("Engine") : t(activeGroup.label),
             onKeyDown: onAnchorKeyDown
           },
           (0, import_react106.createElement)("span", { ref: anchors.thumb, className: "bt-thumb", "aria-hidden": true }),
-          domainPages.map(([key, partLabel2]) => (0, import_react106.createElement)("button", {
-            key,
-            id: `bt-anchor-${key}`,
+          tabItems.map((item) => (0, import_react106.createElement)("button", {
+            key: item.key,
+            id: `bt-anchor-${item.key}`,
             type: "button",
-            role: tabbed ? "tab" : void 0,
-            tabIndex: tabbed ? activePart === key ? 0 : -1 : void 0,
+            role: "tab",
+            tabIndex: activeTab === item.key ? 0 : -1,
             className: "bt-anchor",
-            "aria-selected": tabbed ? activePart === key : void 0,
-            "aria-controls": tabbed && activePart === key ? `bt-tabpanel-${key}` : void 0,
-            "aria-current": !tabbed && activePart === key ? "location" : void 0,
-            onClick: () => goPart(key)
-          }, t(partLabel2), beta(key)))
+            "aria-selected": activeTab === item.key,
+            "aria-controls": activeTab === item.key ? `bt-tabpanel-${item.key}` : void 0,
+            onClick: () => goPart(item.key)
+          }, item.label, item.dsh ? null : beta(item.key)))
         )
       ) : null,
       body(),
@@ -107659,7 +107548,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     }) : null,
     leaving ? null : (0, import_react106.createElement)(SettingsTour, {
       tour,
-      currentPage: activePart ?? shown,
+      currentPage: activeTab ?? shown,
       dialogRef,
       hasProviders,
       onNavigate: navigateForTour,

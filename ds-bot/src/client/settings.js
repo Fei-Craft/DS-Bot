@@ -1,7 +1,7 @@
 import { Component, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
-import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
+import { IconSettingsOutlineMedium } from './dsh-primitives.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
@@ -68,7 +68,7 @@ const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(
 const NAV_GROUPS = [
   { id: 'overview', label: 'Overview', icon: 'overview', pages: [['overview', 'Overview']], section: 'top' },
   { id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' },
-  { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['shortcuts', 'Shortcuts']], tabbed: true, section: 'main' },
+  { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['shortcuts', 'Shortcuts']], section: 'main' },
   { id: 'appearance', label: 'Appearance', icon: 'appearance', pages: [['appearance', 'Appearance']], section: 'main' },
   {
     id: 'models',
@@ -115,13 +115,13 @@ const GROUP_ALIASES = { team: 'bots', connect: 'connectors', tools: 'computer', 
 // DSH sections DS Bot's own pages already hold.
 const MERGED_SECTIONS = new Set(['general', 'models', 'plugins', 'web-search', 'engine-diagnostics', 'account'])
 const DIAGNOSTIC_TARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inventory'])
-// DSH General rows placed in Appearance, New Bots, Basics, or Privacy; the rest go under Advanced.
+// DSH General rows placed in Appearance, New Bots, Basics, Preferences, or Privacy; the rest go under Advanced.
 const LOOK_ITEMS = ['appearance', 'font-size']
 const NEW_BOT_ITEMS = ['permission']
 const BASIC_ITEMS = ['language', 'composer-enter']
+const PREFERENCE_GENERAL_ITEMS = ['notifications', 'transcript-view', 'link-opening', 'performance-usage']
 const PRIVACY_ITEMS = ['session-log-deepseek']
 const lookRows = dsh => LOOK_ITEMS.filter(id => (dsh?.items ?? []).some(row => row.id === id)).map(id => dshItem(dsh, id))
-const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
 export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== '' && !MERGED_SECTIONS.has(row.id))
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
 const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
@@ -165,7 +165,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const newBotDsh = NEW_BOT_ITEMS.filter(id => items.includes(id))
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
-  const more = items.filter(id => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
+  const prefDsh = PREFERENCE_GENERAL_ITEMS.filter(id => items.includes(id))
+  const more = items.filter(id => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PREFERENCE_GENERAL_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
   const prefs = roster.prefs ?? {}
   const readOnly = Boolean(roster?.readOnly)
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
@@ -208,6 +209,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
         : dshItem(dsh, 'composer-enter')),
+    prefDsh.length > 0 ? h(SetSection, { key: 'preferences', title: t('Preferences'), className: 'bt-dsh-items' },
+      ...prefDsh.map(id => dshItem(dsh, id))) : null,
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
@@ -543,23 +546,7 @@ class PaletteBoundary extends Component {
   render() { return this.state.failed ? null : this.props.children }
 }
 
-// Where a part of a scrolling page sits, for the anchor row: the last part whose top
-// has passed the top of the box, or the last one once the box is scrolled to its end.
-function partAt(box) {
-  const parts = [...(box?.querySelectorAll?.('[data-part]') ?? [])]
-  if (parts.length === 0) return null
-  if (box.scrollTop > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) return parts.at(-1).dataset.part
-  const top = box.getBoundingClientRect().top + 36
-  let found = parts[0]
-  for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part
-  return found.dataset.part
-}
-
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
-const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-// Parts whose own top section heading already titles the part (promoted directly to
-// Level-2 typography so no duplicate outer heading ever stacks above it).
-const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
@@ -759,7 +746,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const usageFocus = shown === 'usage' && id ? id : null
   const depth = bot || creatingBot || room || enginePlugins || providerRoute ? 1 : 0
   const atHome = shown === 'overview'
-  const label = section ? section.label : creatingBot ? t('New Bot') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
+  const label = section ? (extra.length > 1 ? t('Engine') : section.label) : creatingBot ? t('New Bot') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => {
@@ -767,7 +754,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     clearSearchHighlight()
     actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
   }
-  const navKey = section ? `dsh:${section.id}` : activeGroup.id
+  const navKey = section ? 'engine' : activeGroup.id
   const lookPrefs = roster?.prefs?.appearance
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ''}:${lookPrefs?.lineHeight ?? ''}:${lookPrefs?.density ?? ''}:${lookPrefs?.font ?? ''}:${t('Appearance')}`
   const nav = useGlide(navKey, { axis: 'y', syncKey: layoutSyncKey })
@@ -800,42 +787,40 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     else go(hit.page, hit.target)
   }
 
-  // Multi-part domains show a top bar: stacked domains share one scrolling page with
-  // scroll-spy anchors, while `tabbed` domains (e.g. General / Shortcuts) switch discrete tabs.
-  const domainPages = !section && depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages : null
-  const tabbed = Boolean(domainPages && activeGroup.tabbed)
-  const parts = domainPages && !tabbed ? domainPages : null
-  const partKeys = domainPages ? domainPages.map(([key]) => key) : []
-  const [spied, setSpied] = useState(null)
-  const activePart = parts ? (partKeys.includes(spied) ? spied : shown) : tabbed ? shown : null
-  const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-selected="true"], [aria-current="location"]', syncKey: layoutSyncKey })
-  useScrollFade(anchors.box, { axis: 'x', active: Boolean(domainPages), syncKey: `${tabbed ? 't' : 'n'}:${partKeys.join(',')}` })
-  // Phone width: the anchor/tab row scrolls sideways, so the current one stays in view.
+  // Multi-part domains and multi-section Engine groups switch discrete tabs.
+  const tabItems = section
+    ? (extra.length > 1 ? extra.map(row => ({ key: row.id, label: row.label, dsh: true })) : null)
+    : (depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages.map(([key, partLabel]) => ({ key, label: t(partLabel), dsh: false })) : null)
+  const tabbed = Boolean(tabItems)
+  const tabKeys = tabItems ? tabItems.map(item => item.key) : []
+  const activeTab = section ? (tabbed ? section.id : null) : (tabbed ? shown : null)
+  const anchors = useGlide(activeTab ?? '', { axis: 'x', selector: '[aria-selected="true"]', syncKey: layoutSyncKey })
+  useScrollFade(anchors.box, { axis: 'x', active: tabbed, syncKey: `t:${tabKeys.join(',')}` })
+  // Phone width: the tab row scrolls sideways, so the current one stays in view.
   useEffect(() => {
-    anchors.box.current?.querySelector?.('[aria-selected="true"], [aria-current=location]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [activePart])
+    anchors.box.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activeTab])
 
   // A page enters from the right when it is one level in, from the left when it comes
-  // back out, and fades gently beside it. Parts of one domain share one scrolling page so
-  // moving between them scrolls smoothly without replaying the domain entrance. Usage keeps
-  // its own entrance and its data across its own levels, so they share one page.
-  const pageKey = parts
-    ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
-  // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
-  const anchored = useRef(null)
+  // back out, and fades gently beside it. Usage keeps its own entrance and its data across
+  // its own levels, so they share one page.
+  const pageKey = `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+  // The tab a user switched to; preserving any saved part request within the same domain.
+  const domainKey = section ? 'engine' : activeGroup.id
+  const tabSwitch = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
-  // with the part while the user moves between the domain's parts; a new request replaces it,
+  // with the part while the user moves between the domain's tabs; a new request replaces it,
   // and another domain or an explicit direct route (like "Show all") clears it.
-  const requests = useRef({ pageKey, route: null, parts: {} })
-  if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} }
+  const requests = useRef({ domainKey, route: null, parts: {} })
+  if (requests.current.domainKey !== domainKey) requests.current = { domainKey, route: null, parts: {} }
   const route = `${shown}|${id ?? ''}|${jump}`
   if (requests.current.route !== route) {
     requests.current.route = route
     if (shown === 'bot-models' || shown === 'schedules') {
       if (id) requests.current.parts[shown] = { key: `${shown}:${id}:${jump}`, id }
-      else if (anchored.current !== shown) delete requests.current.parts[shown]
+      else if (tabSwitch.current !== shown) delete requests.current.parts[shown]
     }
+    tabSwitch.current = null
   }
   const request = part => requests.current.parts[part]
   useEffect(() => {
@@ -863,16 +848,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     if (section || owner?.id !== activeGroup?.id || depth > 0) setTour(null)
   }, [tour, shown, section, depth])
 
-  // Opening a part scrolls to it, the first part to the top; a page's own data can still
-  // arrive and move it, so the jump repeats once the page has settled unless the user
-  // scrolled meanwhile. An anchor scrolls smoothly on its own and holds until arrival.
   const userScrolled = useRef(false)
   const pendingAdvancedScroll = useRef(false)
   const pendingSettingRef = useRef(null)
-  const heading = useRef(null)
-  const headingTimer = useRef(0)
   useEffect(() => () => {
-    clearTimeout(headingTimer.current)
     const cur = highlightedRef.current
     clearTimeout(cur.fadeTimer)
     clearTimeout(cur.clearTimer)
@@ -981,13 +960,6 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     box.scrollTo?.({ top: Math.max(0, top), behavior: 'auto' })
     return true
   }
-  const scrollToPart = (key, smooth) => {
-    const box = scrollRef.current
-    const target = box?.querySelector?.(`[data-part="${key}"]`)
-    if (!box || !target) return
-    const top = key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
-    box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' })
-  }
   const diagOpenToken = isDiagRoute ? jump + 1 : 0
   useEffect(() => {
     if (shown !== 'plugins' || enginePlugins || !isDiagRoute) return undefined
@@ -1041,10 +1013,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         if (userScrolled.current || !pendingAdvancedScroll.current) { observer?.disconnect(); observer = null; return }
         settle()
       })
-      const targets = [...(box.querySelectorAll?.('[data-part]') ?? [])]
-      if (targets.length > 0) {
-        for (const el of targets) observer.observe(el)
-      } else if (box.firstElementChild) {
+      if (box.firstElementChild) {
         observer.observe(box.firstElementChild)
       } else {
         observer.observe(box)
@@ -1067,8 +1036,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   useEffect(() => {
     if (settingFocusToken === 0 || !pendingSettingRef.current) return undefined
     const req = pendingSettingRef.current
-    const inTarget = shown === req.page || (parts && parts.some(([key]) => key === req.page))
-    if (!inTarget) return undefined
+    if (shown !== req.page) return undefined
     userScrolled.current = false
     const settle = () => {
       if (userScrolled.current || pendingSettingRef.current !== req) return
@@ -1085,10 +1053,8 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         if (userScrolled.current || pendingSettingRef.current !== req) { observer?.disconnect(); observer = null; return }
         settle()
       })
-      const observed = [...(box.querySelectorAll?.('[data-part]') ?? [])]
       const children = [...(box.children ?? [])]
-      if (observed.length > 0) for (const el of observed) observer.observe(el)
-      else if (children.length > 0) for (const el of children) observer.observe(el)
+      if (children.length > 0) for (const el of children) observer.observe(el)
       else if (box.firstElementChild) observer.observe(box.firstElementChild)
       else observer.observe(box)
       stopObserve = setTimeout(() => {
@@ -1108,97 +1074,42 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       observer?.disconnect()
     }
   }, [shown, pageKey, jump, settingFocusToken])
-  useEffect(() => {
-    userScrolled.current = false
-    if (!parts) return undefined
-    if (anchored.current === shown) { anchored.current = null; return undefined }
-    anchored.current = null
-    heading.current = null
-    setSpied(shown)
-    const settle = () => {
-      if (userScrolled.current) return
-      if (pendingSettingRef.current && scrollToSetting()) return
-      if (shown === 'general' && pendingAdvancedScroll.current) {
-        if (scrollToAdvanced()) return
-      }
-      scrollToPart(shown, false)
-    }
-    const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(settle) : 0
-    const later = setTimeout(settle, 420)
-    // Lazy sibling sections above the target part may resolve after 420 ms and grow;
-    // keep re-anchoring until the user takes over scrolling or the settle window ends.
-    let observer = null
-    let stopObserve = 0
-    const box = scrollRef.current
-    if (box && typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(() => {
-        if (userScrolled.current) { observer?.disconnect(); observer = null; return }
-        settle()
-      })
-      for (const el of box.querySelectorAll?.('[data-part]') ?? []) observer.observe(el)
-      stopObserve = setTimeout(() => {
-        observer?.disconnect()
-        observer = null
-        pendingAdvancedScroll.current = false
-      }, 3000)
-    }
-    return () => {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-      clearTimeout(later)
-      clearTimeout(stopObserve)
-      observer?.disconnect()
-    }
-  }, [shown, pageKey, jump])
-  const onPartsScroll = () => {
-    const next = partAt(scrollRef.current)
-    if (heading.current !== null) {
-      if (next !== heading.current) return
-      heading.current = null
-    }
-    if (next && next !== spied) setSpied(next)
-  }
   const takeOver = () => {
     userScrolled.current = true
     pendingAdvancedScroll.current = false
     pendingSettingRef.current = null
-    heading.current = null
   }
   const goPart = (key) => {
     if (tourRef.current) dismissTour()
     pendingSettingRef.current = null
     clearSearchHighlight()
-    if (tabbed) {
-      userScrolled.current = false
-      pendingAdvancedScroll.current = false
-      if (key !== shown) actions.openSettings(key)
+    userScrolled.current = false
+    pendingAdvancedScroll.current = false
+    if (section) {
+      if (key !== section.id) actions.openSettings('dsh', key)
       return
     }
-    userScrolled.current = true
-    pendingAdvancedScroll.current = false
-    heading.current = key
-    clearTimeout(headingTimer.current)
-    headingTimer.current = setTimeout(() => { heading.current = null }, 900)
-    setSpied(key)
-    scrollToPart(key, true)
     if (key !== shown) {
-      anchored.current = key
-      hostActions.openSettings(key)
+      tabSwitch.current = key
+      const savedId = requests.current.parts[key]?.id
+      if (savedId) actions.openSettings(key, savedId)
+      else actions.openSettings(key)
     }
   }
   const onAnchorKeyDown = (event) => {
-    if (!domainPages) return
-    const currentIndex = partKeys.indexOf(activePart ?? shown)
+    if (!tabItems) return
+    const currentIndex = tabKeys.indexOf(activeTab)
     if (currentIndex < 0) return
     let nextIndex = -1
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % partKeys.length
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + partKeys.length) % partKeys.length
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabKeys.length
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabKeys.length) % tabKeys.length
     else if (event.key === 'Home') nextIndex = 0
-    else if (event.key === 'End') nextIndex = partKeys.length - 1
+    else if (event.key === 'End') nextIndex = tabKeys.length - 1
     if (nextIndex < 0) return
     event.preventDefault()
-    const nextKey = partKeys[nextIndex]
+    const nextKey = tabKeys[nextIndex]
     goPart(nextKey)
-    anchors.box.current?.querySelector?.(`#bt-anchor-${nextKey}`)?.focus?.({ preventScroll: true })
+    anchors.box.current?.querySelectorAll?.('[role="tab"]')?.[nextIndex]?.focus?.({ preventScroll: true })
   }
 
   // Where the page sits: its rail entry, its level and its tab. A change of page takes
@@ -1206,10 +1117,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   // motion to it, so its own entrance below does not play twice.
   const railOrder = [
     ...groups.filter(group => group.section !== 'last').map(group => group.id),
-    ...extra.map(row => `dsh:${row.id}`),
+    ...(extra.length > 0 ? ['engine'] : []),
     ...groups.filter(group => group.section === 'last').map(group => group.id),
   ]
-  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? partKeys.indexOf(shown) : -1 }
+  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? tabKeys.indexOf(activeTab) : -1 }
   const moveRef = useRef({ place, move: null, held: false })
   if (moveRef.current.place.key !== pageKey) {
     moveRef.current = { place, move: pageMove(moveRef.current.place, place), held: transition.pending() }
@@ -1228,9 +1139,9 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   // rendered state off screen (content-visibility).
   const [usageOpened, setUsageOpened] = useState(shown === 'usage')
   if (shown === 'usage' && !usageOpened) setUsageOpened(true)
-  // Over a domain's parts the error stays at the top of the view, whichever part failed.
+  // Over a tabbed domain the error stays at the top of the view, whichever tab failed.
   const errorLine = error
-    ? h('div', { className: domainPages ? 'bt-error bt-set-error-pin' : 'bt-error', role: 'alert', style: domainPages ? undefined : { padding: 0 } },
+    ? h('div', { className: tabbed ? 'bt-error bt-set-error-pin' : 'bt-error', role: 'alert', style: tabbed ? undefined : { padding: 0 } },
       h('span', null, error),
       paletteFailures >= 2
         ? h('button', {
@@ -1271,22 +1182,23 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     h('span', { className: 'bt-settings-label' }, t(group.label)),
     groupStatus(group.id))
   }
-  const dshIcon = (row, size, active) => dsh.renderSlot('settings.section.icon', { size, active }, {
-    only: row.id, fallback: h(DSH_ICONS[row.id] ?? IconSettingsOutlineMedium, { size }),
-  })
-
   const topGroups = groups.filter(group => group.section === 'top')
   const mainGroups = groups.filter(group => group.section === 'main')
   const lastGroups = groups.filter(group => group.section === 'last')
-  const guideKey = activePart ?? shown
+  const guideKey = activeTab ?? shown
   const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey)
 
   // Phone width: Overview's list of pages, in the rail's order.
   const homeGroups = [
-    { key: 'main', items: mainGroups.map(group => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })) },
-    extra.length > 0 ? { key: 'engine', items: extra.map(row => ({ key: `dsh:${row.id}`, label: row.label, icon: h('span', { className: 'bt-settings-icon' }, dshIcon(row, 16, false)), page: 'dsh', id: row.id })) } : null,
+    {
+      key: 'main',
+      items: [
+        ...mainGroups.map(group => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })),
+        ...(extra.length > 0 ? [{ key: 'engine', label: t('Engine'), icon: h('span', { className: 'bt-settings-icon' }, h(IconSettingsOutlineMedium, { size: 16 })), page: 'dsh', id: extra[0].id }] : []),
+      ],
+    },
     { key: 'last', items: lastGroups.map(group => ({ key: group.id, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })) },
-  ].filter(Boolean)
+  ]
 
   const partPage = (key) => {
     switch (key) {
@@ -1326,40 +1238,12 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
 
   const body = () => {
     if (shown === 'usage') return null
-    if (parts) {
-      return h('div', {
-        key: pageKey,
-        ref: scrollRef,
-        className: 'bt-settings-scroll bt-settings-page bt-settings-parts',
-        'data-move': dataMove,
-        'data-page': shown,
-        onScroll: onPartsScroll,
-        onWheel: takeOver,
-        onTouchMove: takeOver,
-        onKeyDown: (event) => { if (SCROLL_KEYS.has(event.key) || event.key === 'Enter') takeOver() },
-        onPointerDownCapture: takeOver,
-      },
-      errorLine,
-      parts.map(([key, partLabel], index) => {
-        const ownHead = index === 0 || OWN_HEAD_PARTS.has(key)
-        return h('section', {
-          key,
-          className: 'bt-set-part',
-          'data-part': key,
-          'data-own-head': ownHead ? '' : undefined,
-          'aria-label': ownHead ? t(partLabel) : undefined,
-          'aria-labelledby': ownHead ? undefined : `bt-part-${key}`,
-        },
-        ownHead ? null : h('h3', { id: `bt-part-${key}`, className: 'bt-part-head' }, t(partLabel), beta(key)),
-        h(PageBoundary, { reset: `${pageKey}:${key}` }, partPage(key)))
-      }))
-    }
     return h('div', {
       key: pageKey,
       ref: scrollRef,
       role: tabbed ? 'tabpanel' : undefined,
-      id: tabbed ? `bt-tabpanel-${shown}` : undefined,
-      'aria-labelledby': tabbed ? `bt-anchor-${shown}` : undefined,
+      id: tabbed ? `bt-tabpanel-${activeTab}` : undefined,
+      'aria-labelledby': tabbed ? `bt-anchor-${activeTab}` : undefined,
       className: tabbed ? 'bt-settings-scroll bt-settings-page bt-settings-parts' : 'bt-settings-scroll bt-settings-page',
       'data-move': dataMove,
       'data-page': shown,
@@ -1369,7 +1253,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       onPointerDownCapture: takeOver,
     },
       errorLine,
-      h(PageBoundary, null,
+      h(PageBoundary, { reset: pageKey },
         atHome ? h(OverviewPage, {
           roster, actions, run, icons: PAGE_ICONS, hasProviders, needsModel, homeGroups,
           homeStatus: key => groupStatus(key),
@@ -1403,7 +1287,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
-        !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
+        !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
   return h(Dialog, {
@@ -1427,17 +1311,21 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
           topGroups.map(groupButton),
           h('span', { className: 'bt-settings-gap', 'aria-hidden': true }),
           mainGroups.map(groupButton),
-          extra.length > 0 ? h('span', { className: 'bt-settings-heading' }, t('Engine')) : null,
-          extra.map(row => h('button', {
-            key: `dsh:${row.id}`, type: 'button', className: 'bt-settings-item', 'aria-current': section?.id === row.id ? 'page' : undefined,
-            onClick: () => goUser('dsh', row.id),
-          }, h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, dshIcon(row, 16, section?.id === row.id)), h('span', { className: 'bt-settings-label' }, row.label))),
+          extra.length > 0 ? h('button', {
+            key: 'engine',
+            type: 'button',
+            className: 'bt-settings-item',
+            'aria-current': section ? 'page' : undefined,
+            onClick: () => goUser('dsh', extra[0].id),
+          },
+          h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, h(IconSettingsOutlineMedium, { size: 16 })),
+          h('span', { className: 'bt-settings-label' }, t('Engine'))) : null,
           h('span', { className: 'bt-settings-fill', 'aria-hidden': true }),
           lastGroups.map(groupButton))),
       h('div', { className: 'bt-settings-main' },
-        h('div', { className: 'bt-settings-head', 'data-parts': domainPages ? '' : undefined },
+        h('div', { className: 'bt-settings-head', 'data-parts': tabbed ? '' : undefined },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
-          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
+          h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? (section ? (extra.length > 1 ? 'engine' : section.id) : null) ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
             dsh ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {
@@ -1445,27 +1333,26 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
               className: 'bt-soft bt-soft-sm bt-with-icon bt-tour-trigger',
               onClick: () => startTour(guideKey),
             }, h(CompassIcon), t('Guide')) : null)),
-        domainPages ? h('div', { className: 'bt-settings-anchors-wrap' },
-          h(tabbed ? 'div' : 'nav', {
+        tabItems ? h('div', { className: 'bt-settings-anchors-wrap' },
+          h('div', {
             ref: anchors.box,
-            role: tabbed ? 'tablist' : undefined,
+            role: 'tablist',
             className: 'bt-settings-anchors',
-            'aria-label': tabbed ? t(activeGroup.label) : t('On this page'),
+            'aria-label': section ? t('Engine') : t(activeGroup.label),
             onKeyDown: onAnchorKeyDown,
           },
             h('span', { ref: anchors.thumb, className: 'bt-thumb', 'aria-hidden': true }),
-            domainPages.map(([key, partLabel]) => h('button', {
-              key,
-              id: `bt-anchor-${key}`,
+            tabItems.map(item => h('button', {
+              key: item.key,
+              id: `bt-anchor-${item.key}`,
               type: 'button',
-              role: tabbed ? 'tab' : undefined,
-              tabIndex: tabbed ? (activePart === key ? 0 : -1) : undefined,
+              role: 'tab',
+              tabIndex: activeTab === item.key ? 0 : -1,
               className: 'bt-anchor',
-              'aria-selected': tabbed ? activePart === key : undefined,
-              'aria-controls': tabbed && activePart === key ? `bt-tabpanel-${key}` : undefined,
-              'aria-current': !tabbed && activePart === key ? 'location' : undefined,
-              onClick: () => goPart(key),
-            }, t(partLabel), beta(key))))) : null,
+              'aria-selected': activeTab === item.key,
+              'aria-controls': activeTab === item.key ? `bt-tabpanel-${item.key}` : undefined,
+              onClick: () => goPart(item.key),
+            }, item.label, item.dsh ? null : beta(item.key))))) : null,
         body(),
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
           shown === 'usage' ? errorLine : null,
@@ -1492,7 +1379,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       }) : null,
       leaving ? null : h(SettingsTour, {
         tour,
-        currentPage: activePart ?? shown,
+        currentPage: activeTab ?? shown,
         dialogRef,
         hasProviders,
         onNavigate: navigateForTour,

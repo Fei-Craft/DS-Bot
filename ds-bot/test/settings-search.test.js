@@ -248,6 +248,42 @@ test('searchHits finds real granular settings across pages in both Chinese and E
   // Specific setting item outranks the broad page wrapper when searching by control name.
   const fontHits = searchHits('字号', { roster, dsh: dshDesktop })
   assert.equal(fontHits[0].id, 'font-size', 'Font size control must rank first for "字号"')
+
+  // Promoted General → Preferences items do not expand Advanced and report General › Preferences,
+  // while low-level Advanced items still set expandAdvanced: true.
+  setLocale('en')
+  const prefDsh = {
+    ownWindow: true,
+    items: [
+      { id: 'notifications' },
+      { id: 'transcript-view' },
+      { id: 'link-opening' },
+      { id: 'performance-usage' },
+      { id: 'developer-tools' },
+    ],
+  }
+  for (const [query, expectedId] of [
+    ['Notifications', 'notifications'],
+    ['Transcript view', 'dsh-item:transcript-view'],
+    ['Link opening', 'dsh-item:link-opening'],
+    ['Performance & usage', 'dsh-item:performance-usage'],
+  ]) {
+    const hit = searchHits(query, { roster, dsh: prefDsh }).find(h => h.id === expectedId)
+    assert.ok(hit, `expected hit "${expectedId}" for "${query}"`)
+    assert.equal(hit.meta, 'General › Preferences', `"${query}" should report General › Preferences`)
+    assert.ok(!hit.expandAdvanced, `"${query}" should not require expanding Advanced`)
+  }
+  for (const [query, expectedId] of [
+    ['Background commands after', 'background'],
+    ['Group memory size', 'memory-limit-group'],
+    ['Developer tools', 'dsh-item:developer-tools'],
+  ]) {
+    const hit = searchHits(query, { roster, dsh: prefDsh }).find(h => h.id === expectedId)
+    assert.ok(hit, `expected hit "${expectedId}" for "${query}"`)
+    assert.equal(hit.meta, 'General › Advanced', `"${query}" should report General › Advanced`)
+    assert.equal(hit.expandAdvanced, true, `"${query}" should require expanding Advanced`)
+  }
+  setLocale('zh')
   assert.ok(fontHits[0].meta.includes('›'), 'granular hit meta should show breadcrumb path')
 
   // Searching the exact page name still puts the page first.

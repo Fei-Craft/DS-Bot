@@ -1,6 +1,7 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  Preferences: 'Préférences',
   'Image too large for {provider}. Send a smaller image or switch models.': 'Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.',
   'Sign in to DeepSeek to use cloud speech recognition': 'Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud',
   'Session is busy. Try again shortly.': 'La session est occupée. Réessayez dans un instant.',

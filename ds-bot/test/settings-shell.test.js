@@ -695,15 +695,16 @@ function dialog({ page = 'general', id = null, sections, items = [], actions = {
 }
 const navLabels = tree => walk(walk(tree, node => node.type === 'nav')[0], node => node.type === 'button').map(textOf)
 
-test('one Settings: DS Bot\'s grouped pages (with Account promoted), then DSH\'s, then About DS Bot; no Harness settings', () => {
+test('one Settings: DS Bot\'s grouped pages (with Account promoted), then consolidated Engine, then About DS Bot; no Harness settings', () => {
   const labels = navLabels(dialog().tree)
   assert.ok(!labels.includes('Harness settings'))
   assert.deepEqual(labels.slice(0, 3), ['Overview', 'Account', 'General'])
-  assert.deepEqual(labels.slice(-2), ['Agent presets', 'About DS Bot'])
+  assert.deepEqual(labels.slice(-2), ['Engine', 'About DS Bot'])
   assert.equal(labels.filter(label => label === 'Account').length, 1)
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
   assert.equal(labels.filter(label => label === 'Plugins').length, 1)
+  assert.equal(labels.filter(label => label === 'Engine').length, 1)
   assert.equal(labels[0], 'Overview')
 })
 
@@ -719,13 +720,58 @@ test('Account opens directly from the top-level rail and via legacy dsh/account 
   assert.equal(textOf(walk(legacy.tree, node => node.type === 'h2')[0]), 'Account')
 })
 
-test('a DSH page opens in the dialog and draws that section', () => {
+test('a DSH page opens from the Engine rail item and draws that section', () => {
   const nav = dialog()
-  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'Agent presets')[0].props.onClick()
+  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'Engine')[0].props.onClick()
   assert.deepEqual(nav.calls, [['dsh', 'agent-presets']])
   const page = dialog({ page: 'dsh', id: 'agent-presets' })
   assert.ok(page.drawn.some(([name, only]) => name === 'settings.section' && only === 'agent-presets'))
   assert.equal(textOf(walk(page.tree, node => node.type === 'h2')[0]), 'Agent presets')
+  // Single unmerged DSH section does not need a redundant tab bar.
+  assert.equal(walk(page.tree, node => node.props?.role === 'tablist').length, 0)
+})
+
+test('multiple unmerged DSH sections consolidate into one Engine rail item with discrete tabs and keyboard navigation', () => {
+  const sections = [
+    { id: 'account', order: -10, label: 'Account' },
+    { id: 'general', order: 0, label: 'General' },
+    { id: 'models', order: 10, label: 'Models' },
+    { id: 'plugins', order: 15, label: 'Plugins' },
+    { id: 'agent-presets', order: 20, label: 'Agent presets' },
+    { id: 'sandbox-engine', order: 90, label: 'Sandbox' },
+  ]
+  const nav = dialog({ sections })
+  const labels = navLabels(nav.tree)
+  assert.equal(labels.filter(label => label === 'Engine').length, 1)
+  assert.ok(!labels.includes('Agent presets'))
+  assert.ok(!labels.includes('Sandbox'))
+  assert.deepEqual(labels.slice(-2), ['Engine', 'About DS Bot'])
+
+  const page = dialog({ page: 'dsh', id: 'agent-presets', sections })
+  assert.equal(textOf(walk(page.tree, node => node.type === 'h2')[0]), 'Engine')
+  const tablist = walk(page.tree, node => node.props?.role === 'tablist')[0]
+  assert.ok(tablist, 'multi-section Engine renders a tablist')
+  const tabs = walk(tablist, node => node.type === 'button' && node.props?.role === 'tab')
+  assert.deepEqual(tabs.map(textOf), ['Agent presets', 'Sandbox'])
+  assert.equal(tabs[0].props['aria-selected'], true)
+  assert.equal(tabs[1].props['aria-selected'], false)
+  const tabpanel = walk(page.tree, node => node.props?.role === 'tabpanel')[0]
+  assert.ok(tabpanel, 'multi-section Engine renders a discrete tabpanel')
+  assert.equal(tabpanel.props['aria-labelledby'], tabs[0].props.id)
+
+  // Clicking the second tab and keyboard navigation switch via openSettings('dsh', sectionId).
+  tabs[1].props.onClick()
+  assert.deepEqual(page.calls.at(-1), ['dsh', 'sandbox-engine'])
+  tablist.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
+  assert.deepEqual(page.calls.at(-1), ['dsh', 'sandbox-engine'])
+  tablist.props.onKeyDown({ key: 'End', preventDefault() {} })
+  assert.deepEqual(page.calls.at(-1), ['dsh', 'sandbox-engine'])
+  const second = dialog({ page: 'dsh', id: 'sandbox-engine', sections })
+  const secondTablist = walk(second.tree, node => node.props?.role === 'tablist')[0]
+  secondTablist.props.onKeyDown({ key: 'Home', preventDefault() {} })
+  assert.deepEqual(second.calls.at(-1), ['dsh', 'agent-presets'])
+  secondTablist.props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} })
+  assert.deepEqual(second.calls.at(-1), ['dsh', 'agent-presets'])
 })
 
 test('a DSH page that left the ledger falls back to Overview', () => {

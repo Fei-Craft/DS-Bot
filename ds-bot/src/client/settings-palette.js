@@ -43,7 +43,7 @@ export const SEARCH_ENTRIES = [
   { id: 'memory-limit-bot', label: 'Bot memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-bot', expandAdvanced: true, keywords: 'bot memory size limit characters Bot 记忆上限 记忆大小 容量' },
   { id: 'memory-limit-team', label: 'Team memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-team', expandAdvanced: true, keywords: 'team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量' },
   { id: 'background', label: 'Background commands after (seconds)', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'background-after', expandAdvanced: true, keywords: 'background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒' },
-  { id: 'notifications', label: 'Notifications', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'notifications', expandAdvanced: true, requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
+  { id: 'notifications', label: 'Notifications', group: 'General', section: 'Preferences', page: 'general', icon: 'general', settingId: 'notifications', requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
 
   // Shortcuts
   { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'General', page: 'shortcuts', icon: 'shortcuts', isPage: true, keywords: 'shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘' },
@@ -159,7 +159,8 @@ const DSH_KEYWORDS = {
   'archived-sessions': 'archived sessions history chats archive restore 归档 会话 历史 聊天 恢复',
 }
 
-// DSH general items dynamically placed under General → Advanced (when registered by host/plugins).
+// DSH general items dynamically placed under General → Preferences or General → Advanced (when registered by host/plugins).
+const PREFERENCE_GENERAL_ITEMS = new Set(['transcript-view', 'link-opening', 'performance-usage'])
 const DSH_GENERAL_ITEM_META = {
   'transcript-view': { label: 'Transcript view', localeNs: 'chat', localeKey: 'settings.transcript.title', keywords: 'transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示' },
   'link-opening': { label: 'Link opening', localeNs: 'chat', localeKey: 'settings.links.title', keywords: 'link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页' },
@@ -338,21 +339,23 @@ function dynamicDshItemEntries(dsh) {
     }
     const label = known?.label || hostLabel || id
     const title = hostLabel || prefTitle || t(label)
-    const meta = `${t('General')} › ${t('Advanced')}`
+    const promoted = PREFERENCE_GENERAL_ITEMS.has(id)
+    const section = promoted ? 'Preferences' : 'Advanced'
+    const meta = `${t('General')} › ${t(section)}`
     const keywords = known?.keywords ?? id
     entries.push({
       id: `dsh-item:${id}`,
       kind: 'setting',
       label,
       group: 'General',
-      section: 'Advanced',
+      section,
       page: 'general',
       icon: 'general',
       settingId: id,
-      expandAdvanced: true,
+      ...(promoted ? {} : { expandAdvanced: true }),
       title,
       meta,
-      ...buildHaystack({ label, group: 'General', section: 'Advanced', keywords }, title, meta),
+      ...buildHaystack({ label, group: 'General', section, keywords }, title, meta),
     })
   }
   return entries
