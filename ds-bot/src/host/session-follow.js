@@ -14,6 +14,7 @@
 //   POST api/bot `session-page` { sessionId, parent?, mode?, beforeSeq?, throughSeq?, maxMessages? }
 // Reading never wakes a Session: the follow is passive.
 import { randomUUID } from 'node:crypto'
+import { isCorruptSessionError } from '../shared/session-corruption.js'
 import { errorCode } from './errors.js'
 import { redactDeep, streamVaultText } from './secrets.js'
 import { CLASSIC_STATS_KEYS, classicStatsValue, requireClassicSession } from './classic-session.js'
@@ -23,6 +24,7 @@ import { stripReasoning } from './text.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
+const OPENING_SNAPSHOT_TIMEOUT_MS = 30_000
 // A window that stops reading is let go once this many frames wait for it; it opens again.
 const MAX_QUEUED = 512
 const SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown'])
@@ -150,6 +152,7 @@ export function windowError(error) {
   const message = error?.message ?? String(error)
   if (GONE.has(error?.code) || /^session ".*" not found$/.test(message)) return Object.assign(new Error(message), { code: 'bot/not-found' })
   if (TURNED_AWAY.has(error?.code)) return Object.assign(new Error(message), { code: 'bot/refused' })
+  if (isCorruptSessionError(error)) return Object.assign(new Error(message, { cause: error }), { code: 'bot/session-corrupt' })
   return error
 }
 
@@ -160,6 +163,7 @@ export function install(rt) {
   /** @type {Set<() => void>} */
   const open = new Set()
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
+  const targetSession = address => address.kind === 'session' ? address.sessionId : address.childSessionId
   const hiddenRoomMember = id => {
     if (rt.groupOwners.has(id)) return true
     const owner = rt.pastOwners.get(id)
@@ -394,23 +398,65 @@ export function install(rt) {
   }
 
   async function* resumedFollow(request, after, signal) {
-    const stream = controller().follow(request, signal)
+    const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
+    const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
+      ? rawOpeningTimeout
+      : OPENING_SNAPSHOT_TIMEOUT_MS
+    const followStop = new AbortController()
+    const onParentAbort = () => followStop.abort(signal?.reason)
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
+    let openingTimedOut = false
+    let openingTimer = null
+    const clearOpeningTimer = () => {
+      if (openingTimer !== null) {
+        clearTimeout(openingTimer)
+        openingTimer = null
+      }
+    }
+    const stream = controller().follow(request, followStop.signal)
     const iterator = stream[Symbol.asyncIterator]()
     try {
-      const first = await iterator.next()
-      if (first.done) return
-      const opening = first.value
-      if (opening?.type === 'snapshot' && after !== undefined) {
-        for (const frame of await gapBefore(request.address, after, opening, request.maxMessages, signal)) yield frame
-      }
-      yield opening
+      const openingPhase = await new Promise((resolve, reject) => {
+        openingTimer = setTimeout(() => {
+          openingTimer = null
+          openingTimedOut = true
+          const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+          followStop.abort(err)
+          reject(err)
+        }, openingTimeoutMs)
+        openingTimer.unref?.()
+        ;(async () => {
+          const first = await iterator.next()
+          if (first.done) return { done: true, gap: [], opening: undefined }
+          const opening = first.value
+          const gap = opening?.type === 'snapshot' && after !== undefined
+            ? await gapBefore(request.address, after, opening, request.maxMessages, followStop.signal)
+            : []
+          return { done: false, gap, opening }
+        })().then(
+          (res) => { clearOpeningTimer(); resolve(res) },
+          (err) => { clearOpeningTimer(); reject(err) },
+        )
+      })
+      if (openingPhase.done) return
+      for (const frame of openingPhase.gap) yield frame
+      yield openingPhase.opening
       for (;;) {
         const next = await iterator.next()
         if (next.done) return
         yield next.value
       }
+    } catch (error) {
+      if (openingTimedOut && !signal?.aborted) {
+        throw Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+      }
+      throw error
     } finally {
-      await iterator.return?.()
+      clearOpeningTimer()
+      signal?.removeEventListener?.('abort', onParentAbort)
+      if (openingTimedOut) void Promise.resolve(iterator.return?.()).catch(() => {})
+      else await iterator.return?.().catch?.(() => {})
     }
   }
 
@@ -583,7 +629,13 @@ export function install(rt) {
     requireGenericRead(request.address)
     if (groupAddress(request.address)) await rt.loadSecrets()
     // `events` is DSH's name for the page read (`page` stays for its own web client).
-    const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch((error) => { throw windowError(error) })
+    const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch(async (error) => {
+      if (rt.isCorruptSessionError?.(error)) {
+        await rt.noteCorruptSession?.(targetSession(request.address), error).catch(() => {})
+      }
+      throw windowError(error)
+    })
+    rt.clearCorruptSession?.(targetSession(request.address))
     return withMentionRecords(request.address, page)
   }
 
@@ -671,6 +723,7 @@ export function install(rt) {
                   : frame?.type === 'event' ? { ...frame, event: projectEvent(address, frame.event, { live }) } : projectStream(address, frame, projectText)
                 if (stop.signal.aborted || !write('frame', value, { live })) break
                 if (frame?.type === 'snapshot') {
+                  rt.clearCorruptSession?.(targetSession(address))
                   statsFollow?.baseline(frame)
                   live = true
                 }
@@ -678,6 +731,9 @@ export function install(rt) {
               if (!stop.signal.aborted) write('end', {})
             } catch (error) {
               if (!stop.signal.aborted) {
+                if (rt.isCorruptSessionError?.(error)) {
+                  await rt.noteCorruptSession?.(targetSession(follow.request.address), error).catch(() => {})
+                }
                 const mapped = windowError(error)
                 const code = errorCode(mapped)
                 if (code === 'bot/internal') rt.noteFailure?.({ source: 'api', text: `session follow: ${mapped.message}`, code: error?.code ?? error?.name, stack: error?.stack })

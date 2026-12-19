@@ -1,14 +1,15 @@
 # DS Bot UI 设计标准
 
-适用于 `ds-bot/src/client/` 中的全部界面（基于 `v0.3.10` 实现整理并作为活标准维护）。
+适用于 `ds-bot/src/client/` 与 `app/ui/src/` 中的全部桌面与插件界面（作为活标准随实现持续维护）。
 
 ## 0. 使用方式与自动化门禁
 
 - **等级**：「必须」不能违反；「应该」默认照做，有理由可以例外并在代码注释说明；「可以」是推荐做法。
 - **标杆界面**：顶部胶囊（灵动岛）与设置页用量视图。新表面的变形与动效手感以这两处为准。
-- **自动化检查**：`npm test` 会同时运行两道架构门禁：
-  1. **样式门禁**（`scripts/style-debt.mjs` / `test/style-debt.json`）：校验 `src/client/` 中的颜色变量（`--bt-*`）、圆角档位和弹簧常量，只减不增（清掉后运行 `node scripts/style-debt.mjs --write`）。
-  2. **统一载体门禁**（`scripts/ui-architecture-guard.mjs` / `test/ui-architecture-debt.json`）：跨 `ds-bot/src/client/` 与 `app/ui/src/` 强制要求开关、滑块、下拉、卡片、顶部弹窗与对话框全部复用 `ds-bot/src/client/ui/` 中的唯一交互载体，禁止新造裸控件或平行组件（清掉历史债后运行 `node scripts/ui-architecture-guard.mjs --write`）。
+- **自动化检查**：`npm test` 会同时运行三道架构门禁：
+  1. **样式门禁**（`scripts/style-debt.mjs` / `test/style-debt.json`）：校验 `ds-bot/src/client/` 与 `app/ui/src/**/*.css` 中的颜色变量（`--bt-*`）、圆角档位、弹簧常量、曲线与 `!important`，只减不增（清掉后运行 `node scripts/style-debt.mjs --write`）。
+  2. **统一载体门禁**（`scripts/ui-architecture-guard.mjs` / `test/ui-architecture-debt.json`）：跨 `ds-bot/src/client/` 与 `app/ui/src/` 强制要求开关、滑块、下拉、卡片、顶部弹窗、图层（`ui/layers.js`）与对话框全部复用 `ds-bot/src/client/ui/` 中的唯一交互载体，禁止新造裸控件或平行组件（清掉历史债后运行 `node scripts/ui-architecture-guard.mjs --write`）。
+  3. **输入框上方封闭白名单门禁**（`scripts/composer-slot-guard.mjs` / `test/composer-slot-allowlist.json`）：严禁在输入框上方新增状态条、业务卡或 Dock（由 `.github/workflows/pr-merge-guard.yml` 保护，修改门禁或扩大白名单须维护者 `ui-slot-approved` 签字）。
   `npm run lint` 在 `src/client/**/*.js` 强制执行 `react/rules-of-hooks` 规则，防止浮层与设置页出现 Hook 顺序崩溃。
 - **浮层隔离**：全局弹层与设置对话框由可复位的 `OverlayBoundary` 包裹，捕获异常后安全关闭出问题的浮层并弹出 toast，在下次打开或目标切换时复位，避免拖垮主聊天页。
 - **原创与多语言**：只用原创图形与自绘图标；界面源文案写英文，多语言翻译在 `i18n.js` 与 `locales/`（共 8 种语言：英、简中、繁中、日、韩、西、法、德）。
@@ -304,8 +305,8 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 | 交互族 | 唯一载体模块 | 导出组件 |
 |---|---|---|
 | **顶部弹窗 / 通知 / 状态胶囊** | `ui/island.js` | `DynamicIsland`、`IslandNotice`、`IslandPod`、`IslandPanel`、`IslandPager`（含 `ComputerIslandPod`、`MemberWorkIslandPod`、`TodoIslandPod`、`ClassicGoalIslandPod`、`LearningIslandPod`、`ApprovalIslandPod` 与带 action 的 `ErrorToast`） |
-| **所有卡片与行卡（请求 / 审批 / 确认 / 表单 / 发送失败 / 完成态 / 工具行）** | `ui/deep-view.js`（`deep-view-blueprint.js` 装配 `show_view` 蓝图） | **`DeepView`**、**`DeepViewRow`**、**`BlueprintSlot`**：全产品唯一卡片与行卡骨架，零业务依赖、零 `deep-view` 静态依赖。提问、审批、密钥、连接器、交接、应用授权、模型选择、学习提案、经典计划/提问、发送失败恢复、旁白（`/btw`）、压缩摘要都走 `DeepView`；通用工具行、变更卡、经典计划行、侧边应用卡、群失败事件都走 `DeepViewRow`。全部待处理卡留在对话流尾部（`RequestTail` + 无卸载稳定宿主 `IntoTranscript`），输入框上方只留排队消息 |
-| **声明式卡片块原语** | `ui/deep-view-blocks.js` | `DeepViewOptions`（平铺/分组/多选/自填 + 单卡字母快捷键 `useOptionKeys`）、`DeepViewFields`（含 `MaskedInput` 密码管理器防护）、`DeepViewCode`、`DeepViewDiff`、`DeepViewActions`（含异步锁 `useCardAction`）、`DeepViewFileRows`（统一群聊交付文件、DM 交付文件与变更文件列表） |
+| **所有卡片与行卡（请求 / 审批 / 确认 / 表单 / 发送失败 / 完成态 / 工具行）** | `ui/deep-view.js` + `ui/deep-view-row.js`（`deep-view-blueprint.js` 装配 `show_view` 蓝图） | **`DeepView`**、**`DeepViewRow`**、**`DeepViewFileRows`**、**`IntoTranscript`**、**`BlueprintSlot`**：全产品唯一卡片与行卡骨架，零业务依赖、零 `deep-view` 静态依赖。提问、审批、密钥、连接器、交接、应用授权、模型选择、学习提案、经典计划/提问、发送失败恢复、旁白（`/btw`）、压缩摘要都走 `DeepView`；通用工具行、变更卡、经典计划行、侧边应用卡、群失败事件都走 `DeepViewRow`。全部待处理卡留在对话流尾部（`RequestTail` + 无卸载稳定宿主 `IntoTranscript`），输入框上方只留排队消息 |
+| **声明式卡片块原语** | `ui/deep-view-blocks.js` | `DeepViewOptions`（平铺/分组/多选/自填 + 单卡字母快捷键 `useOptionKeys`）、`DeepViewFields`（含 `MaskedInput` 密码管理器防护）、`DeepViewCode`、`DeepViewDiff`、`DeepViewActions`（含异步锁 `useCardAction`） |
 | **统一请求注册表与尾宿主** | `request-registry.js` / `transcript-tail.js` | `defineRequestKinds`、`visibleKinds`、`makeTailContext`、`RequestTail`（每类独立错误边界）、`IntoTranscript`（单一持久 `display:contents` 宿主节点，blank→flow 迁移不卸载状态、不跨列全局查找、无 `.bt-tail-blank` 孤儿）。DSH 侧 `plugin-tail.js` 与桌面端 `chat-tail.js` 各自薄装配 |
 | **工具审批 / 应用授权** | `approval-card.js` / `approval-match.js` | `ToolApprovalCard`、`InlineToolApprovals`、`AppAccessCard`（基于 `DeepView` + `DeepViewCode` + `useCardAction`，统一风格与按钮条）；默认按 `callId`/`callTurn`/`sessionId` 精确内嵌在发起审批的工具调用下，通过 `approvalNoteKeys` 与 `RequestTail` / `HeaderPill` 去重（缺 `callId` 时 fail-open 画出） |
 | **连续与分档滑块** | `ui/slider.js` | `Slider`（内置弹簧轨迹、键盘、拖拽与重置） |
@@ -318,7 +319,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 - **菜单**：`.bt-menu`（圆角 12，最小宽 200，第 2 档阴影），`Esc` 关闭，支持 `stepMenuFocus` 键盘导航。
 - **设置总控台**（详见 [设置总控台](../plans/2026-11-22-settings-console.md)）：左侧 212px 分组导航 + 顶部搜索触发（`⌘K` / `Ctrl+K` 唤起 `SettingsPalette`）；默认打开 **Overview** 概览页；多子页大类在同一滚动页内以顶部锚点跳转；**Appearance** 带实时预览；页内统一采用「分区标题 `h3` + `.bt-set-card` + `.bt-set-row`」结构。
 - **连接器页**：搜索 + 自定义入口 + 已连接计数，分类胶囊与两列网格卡片；未连接图标置灰，首次连接成功时褪色转彩、图标轻弹并掠过一道淡光（打开页面时已连接行不重复播动画）。
-- **右侧面板**：详情（320px）与浏览器（默认 520px，可拖）共用右栏；顶部 52px 标签条与左栏顶行、中栏顶部胶囊共享同一水平中轴线（`y = 26px`），配 `useGlide` 滑块，依次放 Bot 详情、任务标签、浏览器页签与侧边对话页签。
+- **右侧面板**：详情（320px）与浏览器/工作台（默认 520px，可拖）共用右栏；顶部 52px 标签条与左栏顶行、中栏顶部胶囊共享同一水平中轴线（`y = 26px`），配 `useGlide` 滑块，承载 Bot 详情、任务标签、浏览器页签、侧边对话页签以及 Side App 工作台（Canvas、Reader、工作区文件预览与第三方插件面板）。
 - **顶部胶囊（灵动岛）**：高 40 胶囊，承载当前会话身份、记忆更新通知、电脑操控租约（`ComputerIslandPod`）、后台任务进度、群成员与跨群工作状态（`MemberWorkIslandPod`）、会话待办清单（`TodoIslandPod`）、经典模式目标状态（`ClassicGoalIslandPod`）与待审批/追问展开（支持卡片左右切换）；语音听写提示与缺模型引导走带动作按钮的岛下 `ErrorToast`；严禁在输入框上方新增状态、进度或业务卡 Dock（由 `composer-slot-guard` 与 `ui-architecture-guard` 强制拦截）。
 - **单卡字母快捷键语义（`useOptionKeys`）**：当页面同时存在多张待处理选项卡（如收件箱或并排卡片）时，单字母快捷键（`A`–`Z`）仅在当前只有一个活跃租约时生效，避免按键串卡；`deep-view-blueprint.js` 双向桥接 `ui/deep-view-blocks.js` 与 `deep-view/react` 的快捷键计数，保证普通选项卡与 `show_view` 蓝图卡共享同一租约。
 - **侧栏**：支持折叠分组（微缩角色簇与待处理状态透出）、分组头拖动排序、置顶区拖动排序、拖拽归组、88px 窄栏吸附与置顶图钉；无单 Bot 会话切换列表。

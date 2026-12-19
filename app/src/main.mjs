@@ -6,6 +6,7 @@
 // what the start window and the tray need is imported up front; the rest loads once the start
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
+import './install-h2-idle-guard.mjs'
 import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
@@ -49,7 +50,14 @@ import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, frameOptions, framelessOn, keepVibrancy, materialOf, nativeThemeSource } from './window-frame.mjs'
 import { deferMaximizeOnShow, isAllowedWindowTitle, readWindowBounds, resolveRestoredBounds, watchWindowBounds, WINDOW_BOUNDS_FILE } from './window-bounds.mjs'
 import { pickPreferredLanguageTag } from './locale-match.mjs'
-import { subframeNavigationAllowed } from './frame-navigation.mjs'
+import {
+  createSubframeNavigationGuard,
+  hasHostCookie,
+  installHostCookieIsolation,
+  isTrustedTopLevelFrame,
+  sweepHostCookieJar,
+  windowOpenAction,
+} from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
 import { appCommandHistoryDirection, matchBrowserViewSurfaceAction, matchForwardedShortcut } from './shortcut-match.mjs'
 import { clearDetectedAppsCache, detectInstalledAppsCached, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
@@ -227,6 +235,8 @@ function isActiveCustomProxyAuth(authInfo) {
 
 /** Match active custom proxy credentials with a 2 s retry guard so bad credentials cannot loop. */
 function resolveProxyLogin(details, authInfo) {
+  const bridgeCreds = proxyBridge?.answerLogin(authInfo)
+  if (bridgeCreds) return bridgeCreds
   if (!isActiveCustomProxyAuth(authInfo)) return null
   const key = `${authInfo.host}:${String(authInfo.port)}:${details?.url ?? ''}`
   const now = Date.now()
@@ -253,6 +263,14 @@ async function applySessionProxy(ses) {
 // environment and $DSH_HOME/.env in `system` mode, and SOCKS proxies with credentials, which
 // Chromium's own `system` and `fixed_servers` modes do not.
 const updaterSessionProxy = config => proxyBridge?.sessionProxy() ?? config
+const guestSessionProxy = config => proxyBridge?.guestSessionProxy() ?? config
+
+async function applyGuestSessionProxy(ses) {
+  if (!ses?.setProxy) return
+  const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
+  proxyChromiumAuth = auth
+  await ses.setProxy(guestSessionProxy(config))
+}
 
 async function applyProxyToAllSessions() {
   const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
@@ -265,7 +283,9 @@ async function applyProxyToAllSessions() {
     Promise.resolve(session.defaultSession?.setProxy?.(config)),
     Promise.resolve(updaterSession?.setProxy?.(updaterSessionProxy(config)))
       .then(() => updaterSession?.closeAllConnections?.()),
-    browserGuests ? browserGuests.applyProxy(ses => ses?.setProxy?.(config)) : Promise.resolve(),
+    browserGuests
+      ? browserGuests.applyProxy(ses => Promise.resolve(ses?.setProxy?.(guestSessionProxy(config))).then(() => ses?.closeAllConnections?.()))
+      : Promise.resolve(),
   ])
 }
 // The Host's loopback origin, which the window loads.
@@ -323,8 +343,9 @@ let bootstrap
 // The launch URL is good for one use only: once a browser has carried it, no browser
 // carries it again.
 let tokenSpent = false
-// The download handler of the app's session is bound once, not once per window.
+// The download handler and Host cookie isolation of the app's session are bound once, not once per window.
 let downloadsBound = false
+let cookieIsolationBound = false
 // Quitting during the first run's import (its card or its copy) or a data move waits for it to
 // stop at a safe point, so that it leaves no half team and no temporary copy.
 let copying
@@ -717,6 +738,9 @@ async function start() {
 async function prepare() {
   // Open the start window first so nothing async (port checks, dynamic imports, or OS keychain
   // access) blocks the first paint (#2415, #2436). ChatGPT sign-in initializes lazily on first use.
+  if (!cookieIsolationBound) {
+    cookieIsolationBound = installHostCookieIsolation(session.defaultSession, () => origin)
+  }
   const openAt = Date.now()
   startWindow.open(startKind())
   startupStep('startWindow.open', openAt)
@@ -749,6 +773,11 @@ async function prepare() {
         port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
         origin = `http://127.0.0.1:${String(port)}`
         startupStep('hostPort', portAt)
+        // The cookie watcher of installHostCookieIsolation only sees writes after it was
+        // wired, and it is wired before the origin is known: sweep the Host jar once here
+        // so a non-HttpOnly cookie planted before this build cannot persist (#4011).
+        await sweepHostCookieJar(session.defaultSession, origin)
+          .catch((error) => { console.error('DS Bot: Host cookie jar sweep failed:', error) })
       })()
     : Promise.resolve()
   const modulesWork = (modulesLoading ??= (async () => {
@@ -797,7 +826,7 @@ async function loadModules() {
     session,
     origin: () => origin,
     devTools: !app.isPackaged,
-    configureSession: applySessionProxy,
+    configureSession: applyGuestSessionProxy,
     onProxyLogin: resolveProxyLogin,
   })
   botViews = new BotViews({
@@ -2635,7 +2664,10 @@ function createWindow() {
       reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
     })
   })
-  // The session is the same for every window of the app, so the handler is bound once.
+  // The session is the same for every window of the app, so the handlers are bound once.
+  if (!cookieIsolationBound) {
+    cookieIsolationBound = installHostCookieIsolation(contents.session, () => origin)
+  }
   if (!downloadsBound) {
     downloadsBound = true
     contents.session.on('will-download', downloadSaver({
@@ -2672,14 +2704,31 @@ function createWindow() {
   contents.on('dom-ready', () => { void contents.insertCSS(fonts) })
   const card = readFileSync(join(here, 'page-card.css'), 'utf8')
   contents.on('dom-ready', () => { void contents.insertCSS(card) })
-  contents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler((details) => {
     // DSH's sign-in opens a blank window during the click and sends it to the sign-in page later.
-    if (url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { show: false, webPreferences: { sandbox: true, webviewTag: false } } }
-    openOutside(url)
+    // Electron 44's HandlerDetails carries no initiating frame, so `about:blank` may be
+    // reserved only when the referrer proves the exact Host origin; untrusted subframes
+    // (such as loopback preview iframes) produce a foreign or empty referrer and are
+    // denied outright, and `did-create-window` independently re-verifies the opener.
+    const action = windowOpenAction(details, origin)
+    if (action === 'allow-blank') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          show: false,
+          webPreferences: { sandbox: true, webviewTag: false, contextIsolation: true, nodeIntegration: false },
+        },
+      }
+    }
+    if (action === 'open-external') openOutside(details.url)
     return { action: 'deny' }
   })
   contents.on('did-create-window', (child) => {
     const destroyChild = () => { if (!child.isDestroyed()) child.destroy() }
+    if (!isTrustedTopLevelFrame(child.webContents?.opener, origin, contents.mainFrame)) {
+      destroyChild()
+      return
+    }
     const timer = setTimeout(destroyChild, 30_000)
     timer.unref?.()
     const cleanup = () => {
@@ -2688,22 +2737,48 @@ function createWindow() {
     }
     child.once('closed', cleanup)
     win.once('closed', destroyChild)
-    const away = (event, url) => {
+    child.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+    let handedOff = false
+    const awayMain = (event, url) => {
       if (url === 'about:blank') return
-      event.preventDefault()
-      openOutside(url)
+      event?.preventDefault?.()
+      if (!handedOff) {
+        handedOff = true
+        if (typeof url === 'string') openOutside(url)
+      }
       destroyChild()
     }
-    child.webContents.on('will-navigate', away)
-    child.webContents.on('will-redirect', away)
+    child.webContents.on('will-navigate', awayMain)
+    // Refuse every subframe navigation and redirect inside the temporary blank popup so it
+    // can never host an unguarded iframe; main-frame navigation hands off externally once.
+    child.webContents.on('will-frame-navigate', (navDetails) => {
+      if (navDetails?.isMainFrame !== true) {
+        navDetails?.preventDefault?.()
+        return
+      }
+      awayMain(navDetails, navDetails.url)
+    })
+    child.webContents.on('will-redirect', (redirDetails, legacyUrl, _isInPlace, legacyIsMainFrame) => {
+      const url = typeof redirDetails?.url === 'string' ? redirDetails.url : legacyUrl
+      const isMainFrame = typeof redirDetails?.isMainFrame === 'boolean'
+        ? redirDetails.isMainFrame
+        : legacyIsMainFrame === true
+      if (!isMainFrame) {
+        redirDetails?.preventDefault?.()
+        return
+      }
+      awayMain(redirDetails, url)
+    })
   })
+  const subframeGuard = createSubframeNavigationGuard(origin)
   contents.on('will-frame-navigate', (details) => {
-    if (details.isMainFrame || subframeNavigationAllowed(details.url, origin, details.frame, details)) return
+    if (details.isMainFrame || subframeGuard.allowNavigate(details.url, details.frame, details)) return
     details.preventDefault()
   })
   // Server-side redirects navigate the frame too, without ever firing will-frame-navigate:
-  // a subframe redirect answers the same subframe guard, a main-frame redirect the same
-  // same-origin rule as will-navigate, so neither can smuggle a navigation past them.
+  // a subframe redirect answers the same subframe guard (pinned to the approved loopback
+  // origin so a preview server cannot 302-pivot to another host/port), a main-frame redirect
+  // the same same-origin rule as will-navigate, so neither can smuggle a navigation past them.
   contents.on('will-redirect', (details, legacyUrl) => {
     // Electron 44 passes one details object; the positional url argument is the deprecated form.
     const url = typeof details?.url === 'string' ? details.url : legacyUrl
@@ -2714,7 +2789,7 @@ function createWindow() {
       openOutside(url)
       return
     }
-    if (subframeNavigationAllowed(url, origin, details.frame ?? null, details)) return
+    if (subframeGuard.allowRedirect(url, details.frame ?? null, details)) return
     details.preventDefault()
   })
   contents.on('will-navigate', (event, url) => {
@@ -2840,12 +2915,12 @@ async function connectHost(win) {
   await win.loadURL(`${origin}/`)
 }
 
-// The Host's cookie: the launch URL trades its token for it. The app does not need to know
-// its name, only whether the browser holds one for the Host's address.
+// The Host's cookie: the launch URL trades its token for it. Only genuine HttpOnly Host
+// cookies count — non-HttpOnly or Partitioned (CHIPS) cookies planted by a loopback
+// preview iframe via `document.cookie` must never be mistaken for a Host session.
 async function hostCookie() {
   try {
-    const cookies = await session.defaultSession.cookies.get({ url: `${origin}/` })
-    return cookies.length > 0
+    return await hasHostCookie(session.defaultSession, origin)
   } catch (error) {
     console.error(error)
     return false

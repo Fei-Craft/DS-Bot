@@ -3,6 +3,7 @@
 // in one JSON file under DSH_HOME so they survive restarts without new Session event types.
 import { join } from 'node:path'
 import { installSocketTosGuard } from './src/host/socket-tos-guard.js'
+import { installH2IdleGuard } from './src/host/h2-idle-guard.js'
 import * as diagnostics from './src/host/diagnostics.js'
 import * as branding from './src/host/branding.js'
 import * as telemetry from './src/host/telemetry.js'
@@ -105,10 +106,12 @@ const MODULES = [diagnostics, branding, store, sessionRecovery, sessionLifecycle
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')
+  ctx.effect(() => installH2IdleGuard(), 'ds-bot: undici h2 idle timeout')
   return createRuntime(ctx, config)
 }
 
 export function createRuntime(ctx, config = {}, codeMode) {
+  const bootStartedAt = performance.now()
   const dshHome = folders.dshHomeOf(process.env.DSH_HOME)
   const home = config.home ?? join(dshHome, 'bot')
   const rt = {
@@ -123,6 +126,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
     // False while MODULES are still installing so per-agent `tools/execute` hooks
     // (steer.js) defer until host-level privacy/secrets wrappers have registered.
     installed: false,
+    installMs: 0,
     defaults: {
       mainName: config.mainName ?? 'Chief',
       mainRole: config.mainRole ?? 'Chief of Staff',
@@ -131,6 +135,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
   rt.installed = true
+  rt.installMs = Math.max(0, Math.round(performance.now() - bootStartedAt))
   // A live Agent can be scoped before the last module has added its tools (the memory
   // module starts a load during install): complete the scope now that every tool is in.
   rt.syncScopedTools?.()

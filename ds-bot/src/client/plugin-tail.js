@@ -25,6 +25,7 @@ import {
   makeTailContext,
 } from './request-registry.js'
 import { SecretTail } from './secret-card.js'
+import { SessionRecoveryTail } from './session-recovery-card.js'
 import { IntoTranscript, RequestTail } from './transcript-tail.js'
 import { ViewTail } from './widget-cell.js'
 
@@ -70,6 +71,12 @@ export function InteractionTail({ ctx }) {
 }
 
 export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
+  {
+    kind: 'session-recovery',
+    order: TAIL_ORDER.SESSION_RECOVERY,
+    scope: 'any',
+    render: ctx => h(SessionRecoveryTail, { ctx }),
+  },
   {
     kind: 'model-choice',
     order: TAIL_ORDER.MODEL_CHOICE,
@@ -165,6 +172,7 @@ export function PluginTail({
   useSessionStatus,
   usePendingInteractions,
   useSessions,
+  useSession,
   pendingInteraction = null,
 }) {
   const isRoom = useRoster?.(value => value.roomsById?.[sessionId] !== undefined) === true
@@ -190,6 +198,7 @@ export function PluginTail({
       useSessionStatus,
       usePendingInteractions,
       useSessions,
+      useSession,
     },
   })
   return h(IntoTranscript, { key: sessionId, blank: true, selectors: DSH_COLUMN_SELECTORS },
