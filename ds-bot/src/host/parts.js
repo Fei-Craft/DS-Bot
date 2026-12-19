@@ -7079,7 +7079,9 @@ export function install(rt) {
         if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
         if (condensed === undefined) return
-        if (condensed !== false) {
+        const remaining = tokensOf(agent.session)
+        const madeRoom = remaining !== undefined && remaining < tokens && remaining < lines.hard
+        if (condensed !== false || (!outcome.overflow && madeRoom && !activeWorkSignals(agent).hasLiveActivity)) {
           roomRetry.delete(agent.id)
           return
         }

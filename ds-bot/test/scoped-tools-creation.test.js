@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
-const CuaSystemPointerRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
+const CuaSystemInputRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -57,6 +57,7 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   const liveAgents = shared.liveAgents ?? new Map()
   services.agents ??= { list: () => [...liveAgents.values()], get: id => liveAgents.get(id) }
   const ctx = fakeContext({ services })
+  if (services.setToolHosts) ctx.tools.setHosts = services.setToolHosts
   // Another plugin's global show_view, in place before ds-bot loads.
   ctx.tools.register({ name: 'show_view', description: 'global', execute: async () => 'global' })
   for (const tool of globals) ctx.tools.register(tool)
@@ -965,7 +966,7 @@ test('the real DSH loop strips recursive $ref/$defs from cua, Notion MCP, and bu
   root.on('llm/stream', listener)
   host.ctx.llm.stream = options => root.llm.stream(options)
 
-  const cuaParameters = { ...z.record(z.string(), z.json()).parse(z.toJSONSchema(CuaSystemPointerRequest)), type: 'object' }
+  const cuaParameters = { ...z.record(z.string(), z.json()).parse(z.toJSONSchema(CuaSystemInputRequest)), type: 'object' }
   const notionParameters = {
     type: 'object',
     $defs: {
@@ -1214,7 +1215,7 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
       execute: async () => 'ok',
     })
   }
-  host.ctx.tools.schemas = agent => root.tools.schemas(agent)
+  host.ctx.tools.getAll = agent => root.tools.getAll(agent)
 
   const seenBySession = new Map()
   class Adapter extends LlmAdapter {
@@ -1637,7 +1638,10 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
 test('a prompt assembled during nested tools/change excludes the second Bot’s disabled connector', async (t) => {
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
-  const host = start(TEAM, { systemPrompt: root.systemPrompt })
+  const host = start(TEAM, {
+    systemPrompt: root.systemPrompt,
+    setToolHosts: registry => root.tools.setHosts(registry),
+  })
   t.after(async () => {
     await root.fiber.dispose()
     await host.stop()
@@ -1665,7 +1669,7 @@ test('a prompt assembled during nested tools/change excludes the second Bot’s 
   await new Promise(resolve => setImmediate(resolve))
 
   const name = 'mcp__notion__search'
-  const seesConnector = agent => readNestedDefs(agent).some(tool => tool.name === name)
+  const seesConnector = agent => root.tools.registered(name, agent) !== undefined
   let pending
   const stopListening = root.on('tools/change', () => {
     // The first Bot's restrict() emits synchronously before the second is masked.
@@ -1710,7 +1714,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
     ...TEAM,
     bots: { ...TEAM.bots, b: { ...TEAM.bots.b, capabilities: ['shared'] } },
     capabilities: { items: { shared: { name: 'shared', kind: 'mcp', transport: 'stdio', command: 'test', approved: true } } },
-  }, { systemPrompt: root.systemPrompt, loader })
+  }, { systemPrompt: root.systemPrompt, loader, setToolHosts: registry => root.tools.setHosts(registry) })
   t.after(async () => {
     await root.fiber.dispose()
     await host.stop()
@@ -1739,7 +1743,8 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   await host.call('connector-set', { id: 'shared', offFor: ['b'] })
   assert.deepEqual(rt.connectorOffFor('b'), ['mcp__shared__'])
 
-  assert.ok(readCollisionDefs(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
+  assert.ok(root.tools.registered(name, agent), 'the capability stays registered while disabled')
+  assert.equal(root.tools.get(name, agent), undefined, 'the disabled capability cannot be admitted')
   const context = { agent, scope: agent }
   const assemble = () => root.systemPrompt.assemble(context)
   assert.equal((await assemble()).tools.some(tool => tool.name === name), false)

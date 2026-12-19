@@ -893,3 +893,142 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
   }])
   mod.resetExternalUiPluginsForTest()
 })
+
+test('DSH 0.3 client seeds materialize inline chunks and stylesheets and keep OwnPrimitives when the bundle is only a host stub', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  const h = mod.React.createElement
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    seedLoaders: {
+      '@deepseek-ai/dsh-client-ui-primitives': async ({ targetGlobal }) => {
+        targetGlobal.__ModuleLoader__.load({
+          id: '@deepseek-ai/dsh-client-ui-primitives',
+          chunk: 'client.rolldown-runtime.js',
+          factory: () => ({ marker: 'runtime' }),
+        })
+        targetGlobal.__ModuleLoader__.load({
+          id: '@deepseek-ai/dsh-client-ui-primitives',
+          meta: () => ({
+            stylesheets: {
+              'demo.css': {
+                text: ctx => `.demo{background:url(${ctx.asset('plugins/@deepseek-ai/dsh-client-ui-primitives/assets/demo.woff2')})}`,
+              },
+            },
+          }),
+          factory: (require) => ({
+            Button: 'from-client',
+            runtime: require('./client.rolldown-runtime.js').marker,
+          }),
+        })
+        return { apply() {} }
+      },
+      '@deepseek-ai/dsh-client-ui-slots': async () => ({ apply() {} }),
+    },
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'needs-primitives',
+        factory: (req) => {
+          const ui = req('@deepseek-ai/dsh-client-ui-primitives')
+          return {
+            apply(ctx) {
+              ctx.slots.register({
+                name: 'sidebar.entry',
+                id: 'needs-primitives',
+                component: () => h('span', { 'data-prim': `${ui.Button}:${ui.runtime}` }),
+              })
+            },
+          }
+        },
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:needs-primitives',
+          name: 'Needs Primitives',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'needs-primitives',
+          url: '/api/ui-plugins/files/needs-primitives/client.js',
+          assetsBase: '/api/ui-plugins/files/needs-primitives/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const html = mod.renderToStaticMarkup(h(mod.SidebarSlotRows, {
+    registry: slots,
+    wide: true,
+    activePanel: null,
+    onSelectPanel: () => {},
+  }))
+  assert.match(html, /data-prim="from-client:runtime"/)
+  const sheet = fakeDoc.styles.find(el => el.getAttribute('data-plugin') === '@deepseek-ai/dsh-client-ui-primitives')
+  assert.ok(sheet, 'meta().stylesheets must be mounted for the primitives seed')
+  assert.match(sheet.textContent, /\/api\/ui-plugins\/files\/%40deepseek-ai%2Fdsh-client-ui-primitives\/assets\/demo\.woff2/)
+  mod.resetExternalUiPluginsForTest()
+
+  const fallbackSandbox = { document: fakeDoc }
+  fallbackSandbox.window = fallbackSandbox
+  fallbackSandbox.globalThis = fallbackSandbox
+  const fallbackSlots = mod.createSlotRegistry()
+  const fallbackLoader = mod.createDshClientLoader({
+    targetGlobal: fallbackSandbox,
+    seedLoaders: {
+      '@deepseek-ai/dsh-client-ui-primitives': async () => ({ apply() {} }),
+      '@deepseek-ai/dsh-client-ui-slots': async () => ({ apply() {} }),
+    },
+    scriptLoader: async () => {
+      fallbackSandbox.__ModuleLoader__.load({
+        id: 'stub-only',
+        factory: (req) => {
+          const ui = req('@deepseek-ai/dsh-client-ui-primitives')
+          return {
+            apply(ctx) {
+              ctx.slots.register({
+                name: 'sidebar.entry',
+                id: 'stub-only',
+                component: () => h('span', { 'data-fallback': typeof ui.MarkdownText }),
+              })
+            },
+          }
+        },
+      })
+    },
+  })
+  const fallbackRuntime = mod.createPluginRuntime({ slots: fallbackSlots })
+  await mod.syncExternalUiPlugins(fallbackRuntime, {
+    dshLoader: fallbackLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:stub-only',
+          name: 'Stub Only',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'stub-only',
+          url: '/api/ui-plugins/files/stub-only/client.js',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const fallbackHtml = mod.renderToStaticMarkup(h(mod.SidebarSlotRows, {
+    registry: fallbackSlots,
+    wide: true,
+    activePanel: null,
+    onSelectPanel: () => {},
+  }))
+  assert.doesNotMatch(fallbackHtml, /data-fallback="undefined"/, 'a host stub must leave OwnPrimitives in place')
+  mod.resetExternalUiPluginsForTest()
+})

@@ -3,9 +3,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
+import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 
 import { parseScriptCall, ScriptCallError } from './code-mode/parser.js'
 import {
@@ -120,41 +119,6 @@ function shapeDispatchLog(ctx, payload) {
   }
 }
 
-function createProgramToolSet(ctx, input, { mode, filterTools }) {
-  const tools = ctx.tools
-  return {
-    dispose() {},
-    view(scope) {
-      if (scope !== input.agent) return new Map()
-      let admitted = input.toolSet?.view(scope)
-      if (admitted === undefined) {
-        // DSH 0.2.2 fallback when `input.toolSet` is omitted. DSH 0.2.3 replaces
-        // `definitions`/`executable`/`toolSet` with composable roots and `toolStep`,
-        // where `tools.getAll(scope)` returns only the selected root's model-facing
-        // entries (e.g. `run_code`), not program bindings. Fail closed rather than
-        // approximating bindings from `getAll()` until code-mode migrates to 0.2.3 roots.
-        if (typeof tools?.definitions !== 'function' || typeof tools?.executable !== 'function') {
-          return new Map()
-        }
-        admitted = new Map(
-          tools.definitions(scope)
-            .filter(tool => tools.executable(tool.name, scope) === tool)
-            .map(tool => [tool.name, tool]),
-        )
-      }
-      let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script')
-      if (mode === 'hybrid' || mode === 'script') {
-        entries = entries.filter(([, tool]) => isProgramTool(tool, mode))
-      }
-      if (typeof filterTools === 'function') {
-        const allowed = new Set(filterTools(entries.map(([, tool]) => tool)).map(tool => tool.name))
-        entries = entries.filter(([toolName]) => allowed.has(toolName))
-      }
-      return new Map(entries)
-    },
-  }
-}
-
 function capResultContent(result, maxChars) {
   if (!result || !Array.isArray(result.content)) return result
   const textBlocks = result.content.filter(block => block?.type === 'text')
@@ -168,8 +132,9 @@ function capResultContent(result, maxChars) {
   }
 }
 
-export class CodeModeExecutor {
+export class CodeModeRegistry extends NativeToolRegistry {
   constructor(ctx, config = {}, options = {}) {
+    super()
     this.ctx = ctx
     const parsed = Config(config)
     // Legacy `maxResultChars` overrides `sharedTextBudget` when explicitly supplied.
@@ -182,7 +147,6 @@ export class CodeModeExecutor {
     this.redactSecrets = typeof options.redactSecrets === 'function' ? options.redactSecrets : (s => s)
     this.getUnloadedPacks = typeof options.getUnloadedPacks === 'function' ? options.getUnloadedPacks : (() => [])
     this.logDir = options.logDir ?? join(tmpdir(), 'ds-bot-script-logs')
-    this.native = new NativeToolExecutor(ctx)
     this.workerPool = options.workerPool ?? new ScriptWorkerPool({ idleTtlMs: 30_000 })
     this.ownsWorkerPool = options.workerPool === undefined
     this.manager = options.manager ?? new ScriptRunManager({
@@ -200,48 +164,15 @@ export class CodeModeExecutor {
     this.runCodeTool = this.#createRunCodeTool()
     this.waitForScriptTool = this.#createWaitForScriptTool()
 
+    this.stepBindings = new WeakMap()
     this.pipeline = new ToolExecutionPipeline(ctx, {
-      get: (toolName, scope, toolSet) => {
-        if (toolName === 'run_code') return this.runCodeTool
-        if (toolName === 'wait_for_script') return this.waitForScriptTool
-        return ctx.tools.executable(toolName, scope, toolSet)
-      },
-      reject: (toolName, nested) => {
-        if (nested) {
-          if (toolName === 'run_code' || toolName === 'wait_for_script') {
-            return {
-              code: 'CODE_MODE_RECURSION',
-              message: `${toolName} cannot be called inside a running script.`,
-            }
-          }
-          return undefined
-        }
-        if (toolName === 'run_code' || toolName === 'wait_for_script') return undefined
-        if (this.config.mode === 'code-only') {
-          return {
-            code: 'UNKNOWN_TOOL',
-            message: `Tool "${toolName}" is not directly callable in code-only mode. Call it inside run_code via tools.${toolName}(args).`,
-          }
-        }
-        if (this.config.mode === 'script' && this.config.strictScriptDirectCalls) {
-          if (!TOP_LEVEL_ONLY_TOOLS.has(toolName)) {
-            return {
-              code: 'UNKNOWN_TOOL',
-              message: `Tool "${toolName}" is bound inside run_code in script mode. Call it via tools.${toolName}(args) inside run_code.`,
-            }
-          }
-        }
-        return undefined
+      get: (name, scope, step) => {
+        const current = super.get(name, scope)
+        return current !== undefined
+          && this.bindings(scope, step).get(name) === current
+          && this.visibleTools([current]).length > 0 ? current : undefined
       },
     })
-
-    // Keep executor tool names known to systemPrompt tool-order sorting without leaking schemas to unselected scopes.
-    if (typeof ctx.systemPrompt?.tools === 'function') {
-      this._disposeToolOrder = ctx.systemPrompt.tools(({ scope }) => {
-        if (ctx.tools.selectExecutor(scope) !== this) return { schemas: [], knownNames: [] }
-        return { schemas: [], knownNames: ['run_code', 'wait_for_script'] }
-      })
-    }
 
     // Pause active script foreground wait timers while a nested call waits on user approval
     // (both DSH `approval/request` waterfall waits and DS Bot's direct-local approval waits).
@@ -298,22 +229,6 @@ export class CodeModeExecutor {
         }
       })
     }
-
-    this.sections = [{
-      name: 'tools:code-mode',
-      order: typeof ctx.systemPrompt?.getSectionOrder === 'function'
-        ? ctx.systemPrompt.getSectionOrder('TOOLS_SDK')
-        : 5000,
-      interpolate: false,
-      text: tools => {
-        const visible = this.filterTools ? this.filterTools(tools) : tools
-        return renderScriptSdk(visible, {
-          mode: this.config.mode,
-          includeGuidance: true,
-          foldMcpInHybrid: this.config.foldMcpInHybrid,
-        })
-      },
-    }]
   }
 
   #bindSignalHooks(signal, entries) {
@@ -359,67 +274,98 @@ export class CodeModeExecutor {
     }
   }
 
-  #runCodeSchema() {
-    return {
-      name: 'run_code',
-      description: RUN_CODE_DESCRIPTION,
-      parameters: {
-        type: 'object',
-        properties: {
-          code: {
-            type: 'string',
-            description: 'JavaScript program with top-level await. Optional leading `// @script: {"startInBackground": true}` and leading/interleaved `// @input: name <<\'TAG\'` blocks are supported.',
-          },
-          inputs: {
-            type: 'object',
-            additionalProperties: { type: 'string' },
-            description: 'Optional named raw strings exposed as read-only `inputs.<name>` inside `code` to avoid JS string escaping for multiline patches, file bodies, or commands.',
-          },
-          description: {
-            type: 'string',
-            description: 'Optional short one-line summary of what this script does.',
-          },
-        },
-        required: ['code'],
-        additionalProperties: false,
-      },
-    }
+  visibleTools(tools) {
+    const filtered = this.filterTools ? this.filterTools(tools) : tools
+    return this.filterConnectorTools ? this.filterConnectorTools(filtered) : filtered
   }
 
-  programToolSet(input, { hybrid = true, mode } = {}) {
-    return createProgramToolSet(this.ctx, input, {
-      mode: mode ?? (hybrid ? 'hybrid' : 'code-only'),
-      filterTools: this.filterTools,
+  bindings(scope, step) {
+    const captured = step === undefined ? undefined : this.stepBindings.get(step)
+    if (captured !== undefined) return captured
+    const entries = this.visibleTools(this.registrations(scope))
+      .filter(tool => tool.name !== 'run_code' && tool.name !== 'wait_for_script'
+        && (this.config.mode === 'code-only' || isProgramTool(tool, this.config.mode)))
+    const bindings = new Map(entries.map(tool => [tool.name, tool]))
+    if (step !== undefined) this.stepBindings.set(step, bindings)
+    return bindings
+  }
+
+  registrations(scope) {
+    return [...new Set(super.getAll(scope).map(tool => tool.name))]
+      .map(name => super.get(name, scope))
+      .filter(Boolean)
+  }
+
+  getAll(scope) {
+    const direct = this.config.mode === 'code-only' ? [] : this.visibleTools(this.registrations(scope)).filter(tool =>
+      tool.name !== 'run_code' && tool.name !== 'wait_for_script'
+        && isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }))
+    return [...direct, this.runCodeTool, this.waitForScriptTool]
+  }
+
+  get(name, scope) {
+    if (name === 'run_code') return this.runCodeTool
+    if (name === 'wait_for_script') return this.waitForScriptTool
+    const tool = super.get(name, scope)
+    if (tool === undefined || this.config.mode === 'code-only' || this.visibleTools([tool]).length === 0) return undefined
+    if (this.config.mode === 'script' && !this.config.strictScriptDirectCalls) return tool
+    return isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }) ? tool : undefined
+  }
+
+  renderSdk({ toolStep, scope }) {
+    if (toolStep === undefined
+      ? this.ctx.tools.get('run_code', scope) !== this.runCodeTool
+      : !toolStep.declares(this.runCodeTool)) return ''
+    return renderScriptSdk([...this.bindings(toolStep?.agent ?? scope, toolStep).values()], {
+      mode: this.config.mode,
+      includeGuidance: true,
+      foldMcpInHybrid: this.config.foldMcpInHybrid,
     })
   }
 
-  #waitForScriptSchema() {
-    return {
-      name: 'wait_for_script',
-      description: WAIT_FOR_SCRIPT_DESCRIPTION,
-      parameters: {
-        type: 'object',
-        properties: {
-          toolCallId: {
-            type: 'string',
-            description: 'The toolCallId of the running run_code call (exact ID or unambiguous prefix).',
-          },
-          action: {
-            type: 'string',
-            enum: ['wait', 'status', 'kill'],
-            description: '"wait" (default) waits up to the foreground window, "status" returns immediately, "kill" stops the script and its active calls.',
-          },
-        },
-        required: ['toolCallId'],
-        additionalProperties: false,
-      },
-    }
+  install() {
+    const { ctx } = this
+    this._disposePrompt = ctx.systemPrompt.section({
+      name: 'tools:code-mode',
+      order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
+      interpolate: false,
+      text: context => this.renderSdk(context),
+    })
+    this._disposeResult = ctx.on('tools/post-execute', async (exec, result, next) => {
+      const decision = await next()
+      if (decision.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision
+      // The bus is shared. Only the registry that owns this step may annotate it,
+      // the same check renderSdk uses, or a script-mode Bot would note every sibling's tools.
+      const ownsStep = exec.toolStep !== undefined
+        ? exec.toolStep.declares(this.runCodeTool)
+        : exec.agent !== undefined && ctx.tools.get('run_code', exec.agent) === this.runCodeTool
+      if (!ownsStep) return decision
+      const definition = exec.definition
+      if (this.config.mode !== 'script' || this.config.strictScriptDirectCalls || exec.parent
+        || result.isError || TOP_LEVEL_ONLY_TOOLS.has(exec.name) || this.get(exec.name, exec.agent) !== definition) return decision
+      return {
+        ...decision,
+        additionalContexts: [...(decision.additionalContexts ?? []), createUserMessage({
+          content: [{
+            type: 'text',
+            text: `[code-mode] Note: "${exec.name}" is bound inside run_code as tools.${exec.name}(args). Next time, call it inside run_code to batch related steps in one turn.`,
+          }],
+          source: { kind: 'code-mode', internal: true },
+        })],
+      }
+    })
+  }
+
+  finalizeContent(result) {
+    const capped = capResultContent(result, this.config.maxResultChars ?? (this.config.sharedTextBudget + 1024))
+    return capped === result ? undefined : capped.content
   }
 
   #createRunCodeTool() {
     const self = this
     return defineTool({
       name: 'run_code',
+      finalizeContent: (_exec, result) => self.finalizeContent(result),
       description: RUN_CODE_DESCRIPTION,
       parameters: {
         code: { type: 'string', required: true, description: 'JavaScript program with top-level await.' },
@@ -450,14 +396,8 @@ export class CodeModeExecutor {
         }
 
         // 2. Snapshot admitted program tools and build deterministic bindings.
-        const programToolSet = self.programToolSet({ agent: exec.agent, toolSet: exec.toolSet }, {
-          mode: self.config.mode,
-        })
-        const admittedMap = programToolSet.view(exec.agent)
-        const admittedDefs = [...admittedMap.values()]
-        const admittedSchemas = typeof self.ctx.tools?.schemas === 'function' && exec.agent !== undefined
-          ? self.ctx.tools.schemas(exec.agent, programToolSet)
-          : admittedDefs.map(def => ({ name: def.name, description: def.description, parameters: def.parameters }))
+        const admittedMap = self.bindings(exec.agent, exec.toolStep)
+        const admittedSchemas = [...admittedMap.values()]
         const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
         const bindings = buildBindings(admittedSchemas, self.config.mode)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
@@ -524,12 +464,12 @@ export class CodeModeExecutor {
           }
           const nestedExec = {
             callId: subCallId,
-            parent: exec.callId,
+            parent: { token: exec.token, host: exec.host },
             rootCallId,
             name: toolName,
             arguments: toolArgs,
             ...(agent === undefined ? {} : { agent }),
-            toolSet: programToolSet,
+            toolStep: exec.toolStep,
             signal,
           }
           const scopedEntries = activeScopeEntries
@@ -702,6 +642,7 @@ export class CodeModeExecutor {
     const self = this
     return defineTool({
       name: 'wait_for_script',
+      finalizeContent: (_exec, result) => self.finalizeContent(result),
       description: WAIT_FOR_SCRIPT_DESCRIPTION,
       parameters: {
         toolCallId: { type: 'string', required: true, description: 'The toolCallId of the Script run (exact or unambiguous prefix).' },
@@ -760,111 +701,9 @@ export class CodeModeExecutor {
     }
   }
 
-  describe(tools) {
-    const filtered = this.filterTools ? this.filterTools(tools) : tools
-    const visible = this.filterConnectorTools ? this.filterConnectorTools(filtered) : filtered
-    const programSchemas = [this.#runCodeSchema(), this.#waitForScriptSchema()]
-    const programNames = ['run_code', 'wait_for_script']
-
-    if (this.config.mode === 'code-only') {
-      return { schemas: programSchemas }
-    }
-    const directDefs = visible.filter(tool => isDirectTool(tool, this.config.mode, {
-      foldMcpInHybrid: this.config.foldMcpInHybrid,
-    }))
-    const native = this.native.describe(directDefs)
-    const schemas = [...native.schemas, ...programSchemas]
-    if (native.knownNames === undefined) {
-      // Omit knownNames so dsh-tools fills all registered names (including restricted/inactive),
-      // while our scoped systemPrompt.tools provider adds run_code and wait_for_script.
-      return { schemas }
-    }
-    return {
-      schemas,
-      knownNames: [...new Set([...native.knownNames, ...programNames])],
-    }
-  }
-
-  canAppendToolEvent(agent, log) {
-    const session = agent?.session
-    if (session === undefined) return false
-    const hasEventLog = typeof session.eventAt === 'function' && Number.isInteger(session.seq)
-    if (!hasEventLog || session.seq === 0) return true
-    let sawLifecycle = false
-    for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
-      const ev = session.eventAt(seq)
-      if (ev?.type === 'step/end' || ev?.type === 'turn/end') return false
-      if (ev?.type === 'step/start') {
-        sawLifecycle = true
-        if (log?.turn !== undefined && ev.data?.turn !== log.turn) return false
-        if (log?.step !== undefined && ev.data?.step !== log.step) return false
-        break
-      }
-      if (ev?.type === 'turn/start') return false
-    }
-    if (!sawLifecycle) return true
-    const agents = this.ctx.get?.('agents')
-    if (typeof agents?.turnBoundaryOf === 'function') {
-      try {
-        const boundary = agents.turnBoundaryOf(session)
-        if (boundary?.openTurnStartSeq === null || boundary?.openTurnStartSeq === undefined) return false
-      } catch {
-        return false
-      }
-    }
-    return true
-  }
-
-  async execute(input) {
-    const refuseClosedTurn = (kind) => {
-      const err = new Error(`Refused to append ${kind} outside an open turn/step`)
-      err.code = 'CODE_MODE_CLOSED_TURN'
-      this.ctx.logger?.warn?.('ds-bot: %s (session=%s)', err.message, input.agent?.session?.id ?? 'unknown')
-      throw err
-    }
-    if (input.log !== undefined && Array.isArray(input.calls) && input.calls.length > 0 && !this.canAppendToolEvent(input.agent, input.log)) {
-      refuseClosedTurn('tool/call')
-    }
-    const outerCap = this.config.maxResultChars ?? (this.config.sharedTextBudget + 1024)
-    const pipeline = {
-      executionMode: exec => this.pipeline.executionMode(exec),
-      prepare: exec => this.pipeline.prepare(exec),
-      dispatch: exec => this.pipeline.dispatch(exec),
-      complete: async (exec, outcome) => {
-        const result = await this.pipeline.complete(exec, outcome)
-        if (input.log !== undefined && !this.canAppendToolEvent(input.agent, input.log)) {
-          refuseClosedTurn('tool/result')
-        }
-        if (exec.name === 'run_code' || exec.name === 'wait_for_script') {
-          return capResultContent(result, outerCap)
-        }
-        if (
-          this.config.mode === 'script'
-          && !this.config.strictScriptDirectCalls
-          && !exec.parent
-          && !result.isError
-          && !TOP_LEVEL_ONLY_TOOLS.has(exec.name)
-        ) {
-          const reminder = createUserMessage({
-            content: [{
-              type: 'text',
-              text: `[code-mode] Note: "${exec.name}" is bound inside run_code as tools.${exec.name}(args). Next time, call it inside run_code to batch related steps in one turn.`,
-            }],
-            source: { kind: 'code-mode', internal: true },
-          })
-          return {
-            ...result,
-            additionalContexts: [...(result.additionalContexts ?? []), reminder],
-          }
-        }
-        return result
-      },
-    }
-    return executeToolBatch(input, pipeline, () => input.maxParallelToolCalls ?? 10)
-  }
-
   dispose() {
-    this._disposeToolOrder?.()
+    this._disposePrompt?.()
+    this._disposeResult?.()
     this._disposeApproval?.()
     this._disposeLocalApproval?.()
     for (const paused of this.activeLocalApprovalWaits.values()) {
@@ -882,11 +721,11 @@ export class CodeModeExecutor {
   }
 }
 
-export const createFallbackExecutor = ctx => new NativeToolExecutor(ctx)
+export const createFallbackRegistry = () => new NativeToolRegistry()
 
 export function apply(ctx, config, options) {
-  const executor = new CodeModeExecutor(ctx, config, options)
-  const disposeExecutor = ctx.tools.setExecutor(executor)
+  const executor = new CodeModeRegistry(ctx, config, options)
+  const disposeExecutor = ctx.tools.setRoot(executor)
   let disposed = false
   const disposeAll = () => {
     if (disposed) return
@@ -895,6 +734,7 @@ export function apply(ctx, config, options) {
     disposeExecutor?.()
   }
   executor.disposeSync = disposeAll
-  ctx.effect(() => disposeAll, 'ds-bot: code-mode executor')
+  ctx.effect(() => disposeAll, 'ds-bot: code-mode registry')
+  executor.install()
   return executor
 }

@@ -38,8 +38,10 @@
       config:
         trustedHosts: []
 
-    # This package's own plugin (index.js): launch-token exchange and static
-    # asset server for DS Bot's built frontend (app/ui/dist).
+    - id: authentication-token
+      name: '@deepseek-ai/dsh-host-authentication-token'
+
+    # Static asset server for DS Bot's built frontend (app/ui/dist).
     - id: engine-index
       name: dsbot-engine
 
@@ -62,9 +64,6 @@
     # Host-only Cordis runtime & inspect providers for the cordis preset (Creator Mode).
     - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
-
-    - id: cordis-inspect-providers
-      name: '@deepseek-ai/dsh-tool-cordis/host'
 
     # Session projections read by DS Bot's own UI and sidebar.
     - id: session-stats

@@ -8,6 +8,9 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createRuntime } from '../index.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
@@ -384,16 +387,18 @@ test('model switch through real BasicCompactionEngine succeeds after boot repair
       measure: () => ({ totalTokens: 100, nodes: [] }),
       estimateMessage: message => TokenMeter.prototype.estimateMessage(message),
     })
-    root.provide('sessions', { flush: async () => {} })
     await root.plugin(LlmRuntime)
+    await root.plugin(SessionStore)
+    await root.plugin(PersistedSessionDataService)
+    await root.plugin(SessionProjectionRegistry)
     await root.plugin(PiAiPlugin, { providers: { gw: profile } })
     await root.plugin(BasicCompactionEngine)
     await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
     t.after(() => root.fiber.dispose())
     return root
   }
-  const switchTo = (root, model) => root.waterfall(
-    'agent/request',
+  const switchTo = async (root, model) => root.waterfall(
+    'agent/pre-step',
     {
       agent: {
         options: { provider: 'deepseek', model: 'v4' },
@@ -405,6 +410,7 @@ test('model switch through real BasicCompactionEngine succeeds after boot repair
         },
       },
       signal: new AbortController().signal,
+      modelSelection: { provider: 'gw', model },
     },
     () => ({ provider: 'gw', model }),
   )

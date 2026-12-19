@@ -32822,7 +32822,8 @@ function createQuestionDrafts({ storage = globalThis.localStorage, storageKey = 
     const results = [];
     for (const [key, entry] of active) {
       if (entry.kind !== "blocking") continue;
-      const interaction = sessionStatus.get(entry.sessionId)?.pendingInteraction;
+      const snapshot = sessionStatus.get(entry.sessionId);
+      const interaction = snapshot?.pendingInteraction ?? (snapshot?.kind ? snapshot : void 0);
       if (interaction?.kind === "question" && blockingQuestionId(interaction) === entry.id) {
         entry.missing = false;
         continue;
@@ -114928,8 +114929,8 @@ function probeBtw(roster, sessionId) {
 
 // src/shared/session-corruption.js
 var OFFLINE_REPAIR_DOCS_URL = "https://github.com/Fei-Craft/DS-Bot/blob/main/docs/known-issues.md#a-bot-session-will-not-open-toolresult-is-outside-an-open-turn-or-out-of-step-orphan-toolresult";
-var OFFLINE_REPAIR_DSH_VERSION = "0.2.2-rc.5";
-var OFFLINE_REPAIR_CORDIS_VERSION = "4.1.0";
+var OFFLINE_REPAIR_DSH_VERSION = "0.3.0-rc.2";
+var OFFLINE_REPAIR_CORDIS_VERSION = "4.2.0";
 var REMOTE_CORRUPT_SESSION_MESSAGE = "This session log is corrupt and quarantined read-only on your computer. Open DS Bot on your computer to view offline recovery instructions.";
 var CATALOG_PACKAGE = "@deepseek-ai/dsh-session-format-catalog";
 var DSH_REPAIR_PACKAGES = Object.freeze([
@@ -126921,7 +126922,7 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } });
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, sessionStatus: sessionStatus.source, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {

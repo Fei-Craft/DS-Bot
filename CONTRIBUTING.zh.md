@@ -108,7 +108,7 @@
 
 需要：
 
-- Node.js `22.19` 或更高（或 `24` 及以上）。
+- Node.js `24.22.3` 或更高（或 `26.13.1` 及以上）。
 - Git。
 - 仅测试台需要：pnpm `11`，以及插件测试所用 DSH 版本的 DeepSeek Harness 源码。
 
@@ -131,7 +131,7 @@ npm run harness
 ```sh
 cd ..
 git clone https://github.com/deepseek-ai/deepseek-harness.git
-git -C deepseek-harness checkout dsh-v0.2.2-rc.5
+git -C deepseek-harness checkout dsh-v0.3.0-rc.2
 (cd deepseek-harness && pnpm install)
 ```
 
@@ -185,7 +185,7 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`docker`，并对所有 PR 执行 `scan`，统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行泄漏与规范扫描，在仓库根目录执行：
+CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`docker`，并对所有 PR 执行 `scan`，统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Windows 跨平台测试、Node 26、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行泄漏与规范扫描，在仓库根目录执行：
 
 ```sh
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree

@@ -2,7 +2,7 @@
 
 The core [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that powers DS Bot—turning DSH into a team of long-lived Bots with group chats, memory, tools, local agents, connectors, IM/mobile bridges, and a local API/MCP gateway. For product overview, install steps, and screenshots, see the [root README](../README.md).
 
-Tested with DSH `0.2.2-rc.5` (Desktop app, DSH Desktop, and DSH Web).
+Tested with DSH `0.3.0-rc.2` (Desktop app, DSH Desktop, and DSH Web).
 
 - **Operations, diagnostics & recovery**: [Self-Maintenance & Operations Reference](../docs/self-maintenance.md) · bundled [`ds-bot-maintenance`](src/host/skills/ds-bot-maintenance/SKILL.md) skill
 - **Extensions, plugins, connectors & MCP**: [Plugin & Extension Development Reference](../docs/plugin-development.md) · bundled [`ds-bot-plugin-dev`](src/host/skills/ds-bot-plugin-dev/SKILL.md) skill

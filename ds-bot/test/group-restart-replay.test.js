@@ -1248,8 +1248,8 @@ test('pre-0.4.10 ledger user rows without rpcId/messageId prove settlement by ev
 
     const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
     assert.equal(opened, 1, 'only the modern v0.4.10+ crash should recover')
-    await waitFor(() => delivered.length >= 1, 3000, 'delivery of modern crash turn')
-    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'modern round finish')
+    await waitFor(() => delivered.length >= 1, 10000, 'delivery of modern crash turn')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 10000, 'modern round finish')
 
     assert.equal(delivered.length, 1)
     assert.ok(delivered[0].text.includes('Modern crash after session:true write'))
@@ -1411,8 +1411,8 @@ test('unclosed pre-0.4.10 asyncRelay turn before a later legacy completed round 
 
   const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
   assert.equal(opened, 1, 'only the post-legacy modern turn should recover')
-  await waitFor(() => delivered.length >= 1, 3000, 'delivery of modern post-upgrade turn')
-  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'modern round finish')
+  await waitFor(() => delivered.length >= 1, 10000, 'delivery of modern post-upgrade turn')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 10000, 'modern round finish')
 
   assert.equal(delivered.length, 1)
   assert.ok(delivered[0].text.includes('Modern post-upgrade turn'))

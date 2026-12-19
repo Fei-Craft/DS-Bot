@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
@@ -91,13 +92,13 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
-  const enumerate = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
+  const enumerate = typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+    : preferDefinitions && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
     ? () => tools.definitions(agent)
     : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
-      : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
-        : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
-          : undefined
+      : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
+        : undefined
   if (enumerate === undefined) return undefined
   let entries
   try {
@@ -2610,6 +2611,8 @@ export function install(rt) {
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
   })
+  // setHosts is installed below, after this effect. The cleanup runs on unload.
+  let disposeToolHosts = () => {}
   ctx.effect(() => () => {
     disposed = true
     reapplyScheduled = false
@@ -2618,6 +2621,9 @@ export function install(rt) {
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) unscope(id)
     }, { notify: false })
+    try { disposeToolHosts() } catch (error) {
+      rt.warn('ds-bot: connector tool host was not released: %s', error)
+    }
   }, 'ds-bot: scoped team tools')
 
   const retryBotTools = (agent, held) => {
@@ -2756,6 +2762,22 @@ export function install(rt) {
   const matchesConnectorPrefix = (name, prefixes) =>
     typeof name === 'string' && prefixes.some(prefix => prefix && name.startsWith(prefix))
   const isConnectorDeniedTool = (botId, name) => matchesConnectorPrefix(name, connectorPrefixesFor(botId))
+  if (typeof ctx.tools.setHosts === 'function') {
+    const denied = (scope, name) => {
+      const id = scope?.session?.id ?? scope?.id
+      return id !== undefined && rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)
+    }
+    const dispose = ctx.tools.setHosts(new class extends NativeToolRegistry {
+      get(name, scope) {
+        return denied(scope, name) ? undefined : super.get(name, scope)
+      }
+
+      getAll(scope) {
+        return super.getAll(scope).filter(tool => !denied(scope, tool.name))
+      }
+    }())
+    if (typeof dispose === 'function') disposeToolHosts = dispose
+  }
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.

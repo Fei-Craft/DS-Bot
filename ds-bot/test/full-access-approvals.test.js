@@ -15,10 +15,11 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import ApprovalService, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { createRuntime } from '../index.js'
 import { gateScope } from '../src/host/browser/gate.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
+import { CodeModeRegistry } from '../src/host/code-mode.js'
 import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
+import { createTestSession } from './test-session.js'
 
 // Timing knobs for the Code Mode foreground-timer pause tests. The dispatch
 // chain inside run_code — worker hand-off, nested tool dispatch, pipeline
@@ -76,7 +77,7 @@ async function createRealPermissionStack(t, { defaultPreset = 'workspace-write',
       }
     },
     async makeSession(id, preset, meta, { openTurn = true } = {}) {
-      const session = await ctx.sessions.create(SessionId(id), meta ? { meta } : undefined)
+      const session = await createTestSession(t, id, meta ? { meta } : undefined)
       if (preset !== undefined) ctx.permissionPresets.set(session, preset)
       if (openTurn) session.append('turn/start', { turn: 1 })
       return session
@@ -502,7 +503,12 @@ test('isFullAccessSession fails closed on broken presets and handles no-preset d
   // Mid-turn fork inheriting an unclosed parent turn/start must NOT be treated
   // as having an open turn of its own.
   const openParent = await stack.makeSession('s-open-parent', 'danger-full-access')
-  const forkedIdle = await stack.dsh.sessions.fork(openParent.id, undefined, SessionId('s-fork-idle'))
+  const openParentEvents = openParent.snapshotEvents()
+  const forkedIdle = await createTestSession(t, 's-fork-idle', {
+    header: { ...openParent.header, id: SessionId('s-fork-idle'), isSeeded: true },
+    events: openParentEvents,
+    inheritedEventCount: openParentEvents.length,
+  })
   assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-fork-idle', session: forkedIdle }), false, 'Fork inheriting parent turn/start without own turn/start must fail closed')
 
   // Defense-in-depth: even if turnBoundaryOf ever reported an open seq inside the
@@ -2175,7 +2181,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await ctx.sessions.create(SessionId('b-full'))
+  const session = await createTestSession(t, 'b-full')
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
@@ -2228,22 +2234,26 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   const manager = new ScriptRunManager({ foregroundWaitMs: cmTiming.foregroundWaitMs })
   let agentScope
   let executor
+  let disposeRoot
   const cmFiber = ctx.plugin({
     name: 'test-cm-direct-local-pause',
     inject: ['tools', 'systemPrompt'],
     apply(child) {
       agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
-      executor = new CodeModeExecutor(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+      executor = new CodeModeRegistry(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
         logDir,
         workerPool,
         manager,
       })
+      disposeRoot = agentScope.ctx.tools.setRoot(executor)
+      executor.install()
     },
   })
   await cmFiber
 
   t.after(async () => {
+    disposeRoot?.()
     executor?.dispose()
     manager.disposeAll()
     disposeGate()
@@ -2255,7 +2265,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
-  const runCode = (code, id) => executor.execute({
+  const runCode = (code, id) => ctx.tools.execute({
     calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify({ code }) }],
     agent,
     log: { turn: 1, step: 1 },
@@ -2539,12 +2549,12 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await ctx.sessions.create(SessionId('b-full'))
+  const session = await createTestSession(t, 'b-full')
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
-  const subSession = await ctx.sessions.create(SessionId('sub-cm'), {
+  const subSession = await createTestSession(t, 'sub-cm', {
     meta: { origin: 'subagent', parentSession: SessionId('b-full') },
   })
   ctx.permissionPresets.set(subSession, 'danger-full-access')
@@ -2643,22 +2653,26 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   const manager = new ScriptRunManager({ foregroundWaitMs: cmTiming.foregroundWaitMs })
   let agentScope
   let executor
+  let disposeRoot
   const cmFiber = ctx.plugin({
     name: 'test-cm-scoped-pause',
     inject: ['tools', 'systemPrompt'],
     apply(child) {
       agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
-      executor = new CodeModeExecutor(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+      executor = new CodeModeRegistry(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
         logDir,
         workerPool,
         manager,
       })
+      disposeRoot = agentScope.ctx.tools.setRoot(executor)
+      executor.install()
     },
   })
   await cmFiber
 
   t.after(async () => {
+    disposeRoot?.()
     executor?.dispose()
     manager.disposeAll()
     disposeThrowGate()
@@ -2672,7 +2686,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
-  const runCode = (code, id) => executor.execute({
+  const runCode = (code, id) => ctx.tools.execute({
     calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify({ code }) }],
     agent,
     log: { turn: 1, step: 1 },

@@ -162,6 +162,7 @@ export function install(rt) {
   const gateway = async () => {
     gateways.gw ??= createGateway({
       credential: upstreamOf,
+      reportExpiredToolCall: true,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
       onUnauthorized: id => refreshConnector(id),
       sessionRecovery: id => {

@@ -2,8 +2,8 @@
 // Kept dependency-free so both Node host/CLI modules and browser bundles can import it.
 
 export const OFFLINE_REPAIR_DOCS_URL = 'https://github.com/Fei-Craft/DS-Bot/blob/main/docs/known-issues.md#a-bot-session-will-not-open-toolresult-is-outside-an-open-turn-or-out-of-step-orphan-toolresult'
-export const OFFLINE_REPAIR_DSH_VERSION = '0.2.2-rc.5'
-export const OFFLINE_REPAIR_CORDIS_VERSION = '4.1.0'
+export const OFFLINE_REPAIR_DSH_VERSION = '0.3.0-rc.2'
+export const OFFLINE_REPAIR_CORDIS_VERSION = '4.2.0'
 export const REMOTE_CORRUPT_SESSION_MESSAGE = 'This session log is corrupt and quarantined read-only on your computer. Open DS Bot on your computer to view offline recovery instructions.'
 
 const CATALOG_PACKAGE = '@deepseek-ai/dsh-session-format-catalog'

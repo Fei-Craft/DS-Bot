@@ -908,6 +908,10 @@ export function install(rt) {
         let deliveryStatus
         try {
           deliveryStatus = await queryStartupDeliveryStatus(sessionId, query)
+          if (deliveryStatus?.restorableClaim === true) {
+            // Unlike group calls, startup coordination can adopt this exact delivery from the restored inbox.
+            deliveryStatus = { ...deliveryStatus, status: 'queued' }
+          }
         } catch (error) {
           if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
           const corrupt = rt.isCorruptSessionError?.(error)

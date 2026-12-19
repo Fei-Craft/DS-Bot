@@ -775,7 +775,7 @@ test('real DSH ToolsService + SystemPromptService + Cordis provide contract', as
   rt.hideBotUnusedTools(agentA)
   rt.hideBotUnusedTools(agentB)
 
-  const namesOf = agent => root.tools.schemas(agent).map(s => s.name)
+  const namesOf = agent => root.tools.getAll(agent).map(s => s.name)
 
   // Under builtin:readonly: `acme_b_open` (global) is masked, `read_browser` (scoped) is present.
   await rt.plugins.setSlot('browser', 'builtin:readonly')
