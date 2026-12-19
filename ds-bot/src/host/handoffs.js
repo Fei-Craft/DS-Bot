@@ -6,11 +6,11 @@
 // and no hardcoded WORK_ASK_BACK_LIMIT or WORK_REWORK_CHECKPOINT counters.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { access, mkdir, readdir, rm, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
-import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
+import { replaceFile, replaceFileSync, syncDir, syncDirSync, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
@@ -293,6 +293,7 @@ export function install(rt) {
   const heldAnswers = new Map()
   let disposed = false
   const activePrunes = new Set()
+  const activeResultWrites = new Set()
 
   let workRefSeq = null
   const resetWorkRefSeq = () => { workRefSeq = null }
@@ -353,9 +354,159 @@ export function install(rt) {
   let startupSweepDone = typeof ctx?.effect !== 'function'
   // A new file is not a crash orphan while its result is still being committed.
   const uncommittedStartupResults = new Set()
+  // Ref-counted filenames currently staged or being written asynchronously before SQLite commit.
+  const stagedResultFiles = new Map()
+  const retainStagedResult = (name) => {
+    stagedResultFiles.set(name, (stagedResultFiles.get(name) ?? 0) + 1)
+  }
+  const releaseStagedResult = (name) => {
+    const next = (stagedResultFiles.get(name) ?? 0) - 1
+    if (next <= 0) {
+      stagedResultFiles.delete(name)
+      return true
+    }
+    stagedResultFiles.set(name, next)
+    return false
+  }
   const finishStartupSweep = () => {
     startupSweepDone = true
     uncommittedStartupResults.clear()
+  }
+
+  function commitStagedResultFile(id, refOrName, text) {
+    const name = keptName(refOrName)
+    if (name !== undefined) {
+      releaseStagedResult(name)
+      uncommittedStartupResults.delete(name)
+      if (id !== undefined && text !== undefined) setWhole(id, String(text))
+    } else if (id !== undefined && text !== undefined) {
+      setUnbackedWhole(id, String(text))
+    }
+  }
+
+  function discardStagedResultFile(id, refOrName) {
+    const name = keptName(refOrName)
+    if (name === undefined) return Promise.resolve(false)
+    const unreferenced = releaseStagedResult(name)
+    uncommittedStartupResults.delete(name)
+    if (!unreferenced) return Promise.resolve(false)
+    if (id !== undefined && hasCoordDb()) {
+      try {
+        const work = rt.coordDb.getWork(id)
+        if (keptName(work?.resultRef) === name) return Promise.resolve(false)
+      } catch {}
+    }
+    const run = unlink(resultPath(name)).then(() => true, () => false)
+    activeResultWrites.add(run)
+    run.then(
+      () => activeResultWrites.delete(run),
+      () => activeResultWrites.delete(run),
+    )
+    return run
+  }
+
+  async function keepResultAsync(id, text, { stage = false } = {}) {
+    if (typeof rt.keepResultFile === 'function' && rt.keepResultFile !== keepResult) {
+      return rt.keepResultFile(id, text)
+    }
+    const body = String(text ?? '')
+    if (body.length <= TEXT_KEPT || !writes()) return undefined
+    const name = resultName(id)
+    const path = resultPath(name)
+    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    let deepestExisting = resultsDir
+    while (true) {
+      try {
+        await access(deepestExisting)
+        break
+      } catch {
+        const parent = dirname(deepestExisting)
+        if (parent === deepestExisting) break
+        deepestExisting = parent
+      }
+    }
+    if (!writes()) return undefined
+    if (deepestExisting !== resultsDir) {
+      for (let dir = homeDir; ;) {
+        syncedDirs.delete(dir)
+        pendingSyncDirs.add(dir)
+        if (dir === deepestExisting) break
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    let createdDir
+    try {
+      createdDir = await mkdir(resultsDir, { recursive: true })
+    } catch (error) {
+      rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      if (!stage) setUnbackedWhole(id, body)
+      return undefined
+    }
+    if (createdDir !== undefined) {
+      const stop = dirname(resolve(createdDir))
+      for (let dir = homeDir; ;) {
+        syncedDirs.delete(dir)
+        pendingSyncDirs.add(dir)
+        if (dir === stop) break
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    if (!ancestorChainSeeded) {
+      ancestorChainSeeded = true
+      for (let dir = homeDir; ;) {
+        if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    } else if (!syncedDirs.has(homeDir)) {
+      pendingSyncDirs.add(homeDir)
+    }
+    for (const dir of [...pendingSyncDirs]) {
+      if (!pendingSyncDirs.has(dir)) continue
+      try {
+        const proven = await syncDir(dir)
+        if (proven === true || process.platform === 'win32') {
+          pendingSyncDirs.delete(dir)
+          syncedDirs.add(dir)
+        } else {
+          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+      }
+    }
+    // Protect the target filename before publishing so concurrent orphan pruning
+    // cannot delete it between replaceFile and the subsequent SQLite commit.
+    retainStagedResult(name)
+    try {
+      await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
+      await replaceFile(temp, path)
+    } catch (error) {
+      releaseStagedResult(name)
+      rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      try { await rm(temp, { force: true }) } catch {}
+      if (!stage) setUnbackedWhole(id, body)
+      return undefined
+    }
+    try {
+      const resultsProven = await syncDir(resultsDir)
+      if (resultsProven !== true && process.platform !== 'win32') {
+        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
+    }
+    if (!startupSweepDone) uncommittedStartupResults.add(name)
+    if (!stage) {
+      setWhole(id, body)
+      releaseStagedResult(name)
+    }
+    return name
   }
 
   function keepResult(id, text) {
@@ -554,7 +705,7 @@ export function install(rt) {
       for (const file of entries) {
         if (disposed || !writes()) return
         const name = keptName(file)
-        if (name === undefined || used.has(name) || uncommittedStartupResults.has(name)) continue
+        if (name === undefined || used.has(name) || uncommittedStartupResults.has(name) || stagedResultFiles.has(name)) continue
         try { unlinkSync(resultPath(name)) } catch {}
       }
     })()
@@ -567,6 +718,7 @@ export function install(rt) {
   }
 
   async function waitForResultPrunes() {
+    if (activeResultWrites.size > 0) await Promise.allSettled(activeResultWrites)
     if (activePrunes.size > 0) await Promise.allSettled(activePrunes)
   }
 
@@ -1616,7 +1768,18 @@ export function install(rt) {
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
     const body = String(text ?? '')
-    const file = keepResult(work.workId, body)
+    const hasPreStaged = typeof extra?.resultRef === 'string' && extra.resultRef !== ''
+    const useAsyncPersist = !hasPreStaged && extra?.asyncPersist === true && body.length > TEXT_KEPT && writes()
+    let file
+    if (hasPreStaged) {
+      file = extra.resultRef
+    } else if (useAsyncPersist) {
+      file = resultName(work.workId)
+      retainStagedResult(file)
+      setUnbackedWhole(work.workId, body)
+    } else {
+      file = keepResult(work.workId, body)
+    }
     if (body.length > TEXT_KEPT) {
       try { rt.coordDb.updateApiMeta?.(work.workId, { resultLength: body.length }) } catch {}
     }
@@ -1654,21 +1817,84 @@ export function install(rt) {
         },
       }
     }
-    const res = rt.coordDb.settleWork({
-      workId: work.workId,
-      outcome,
-      force: true,
-      summary: headOf(body, TEXT_KEPT),
-      ...(file ? { resultRef: file } : {}),
-      ...(extra?.error ? { error: extra.error } : {}),
-      ...(resultMeta !== undefined ? { resultMeta } : {}),
-      ...(extra?.deliverDirect === true ? { notifyParents: false } : {}),
-    })
-    if (res.settled && file !== undefined) uncommittedStartupResults.delete(file)
+    let res
+    try {
+      res = rt.coordDb.settleWork({
+        workId: work.workId,
+        outcome,
+        force: true,
+        summary: headOf(body, TEXT_KEPT),
+        ...(file ? { resultRef: file } : {}),
+        ...(extra?.error ? { error: extra.error } : {}),
+        ...(resultMeta !== undefined ? { resultMeta } : {}),
+        ...(extra?.deliverDirect === true ? { notifyParents: false } : {}),
+      })
+    } catch (error) {
+      if (useAsyncPersist) {
+        releaseStagedResult(file)
+        deleteWhole(work.workId)
+      }
+      throw error
+    }
+    if (useAsyncPersist) {
+      if (res.settled) {
+        const write = keepResultAsync(work.workId, body, { stage: true })
+          .then((written) => {
+            if (written !== undefined) {
+              commitStagedResultFile(work.workId, written, body)
+            }
+            releaseStagedResult(file)
+            uncommittedStartupResults.delete(file)
+          })
+          .catch(() => {
+            releaseStagedResult(file)
+            uncommittedStartupResults.delete(file)
+          })
+        activeResultWrites.add(write)
+        write.then(
+          () => activeResultWrites.delete(write),
+          () => activeResultWrites.delete(write),
+        )
+      } else {
+        releaseStagedResult(file)
+        deleteWhole(work.workId)
+      }
+    } else if (res.settled && file !== undefined) {
+      uncommittedStartupResults.delete(file)
+    }
     if (res.wokenAskers?.length > 0 || (extra?.deliverDirect !== true && res.wokenParents?.length > 0)) {
       void rt.kickScheduler?.().catch(() => {})
     }
     return work.parentWorkId ?? undefined
+  }
+
+  async function closeWorkAsync(id, name, text, extra = {}) {
+    if (!writableCoordDb()) return undefined
+    const work = findDbWork(id)
+    if (work === undefined || TERMINAL_STATUSES.has(work.status) || work.kind === 'foreground') return undefined
+    const body = String(text ?? '')
+    let stagedRef
+    if (body.length > TEXT_KEPT && (typeof extra?.resultRef !== 'string' || extra.resultRef === '')) {
+      stagedRef = await keepResultAsync(work.workId, body, { stage: true })
+    }
+    try {
+      const parentWorkId = closeWork(work.workId, name, body, {
+        ...extra,
+        ...(stagedRef !== undefined ? { resultRef: stagedRef } : {}),
+      })
+      if (stagedRef !== undefined) {
+        const latest = hasCoordDb() ? rt.coordDb.getWork(work.workId) : undefined
+        if (latest !== undefined && TERMINAL_STATUSES.has(latest.status) && keptName(latest.resultRef) === stagedRef) {
+          commitStagedResultFile(work.workId, stagedRef, body)
+        } else {
+          void discardStagedResultFile(work.workId, stagedRef)
+        }
+      }
+      return parentWorkId
+    } catch (error) {
+      if (stagedRef !== undefined) void discardStagedResultFile(work.workId, stagedRef)
+      throw error
+    }
   }
 
   function dropWork(id) {
@@ -2381,7 +2607,7 @@ export function install(rt) {
       }
       return undefined
     }
-    return closeWork(work.workId, work.apiMeta?.name ?? work.meta?.name ?? 'subagent', text, { deliverDirect: true })
+    return closeWork(work.workId, work.apiMeta?.name ?? work.meta?.name ?? 'subagent', text, { deliverDirect: true, asyncPersist: true })
   }
   const subWorkRun = (childId, seen) => {
     const work = findSubWork(childId, { activeOnly: false, exclude: seen })
@@ -2460,6 +2686,7 @@ export function install(rt) {
       offWorkSettled?.()
       offAdopted?.()
       await waitForResultPrunes()
+      stagedResultFiles.clear()
       whole.clear()
     unbackedWhole.clear()
     wholeChars = 0
@@ -2478,6 +2705,7 @@ export function install(rt) {
     openWork,
     setWorkTargetSession,
     closeWork,
+    closeWorkAsync,
     dropWork,
     takenWork: taken,
     lateWork,
@@ -2524,6 +2752,9 @@ export function install(rt) {
     resetPairLoop,
     resetBotLoops,
     keepResultFile: keepResult,
+    keepResultAsync,
+    commitStagedResultFile,
+    discardStagedResultFile,
     waitForResultPrunes,
     readResultFile,
     // Atomically check admission dedup for `deliver_to: 'user'` delegations before

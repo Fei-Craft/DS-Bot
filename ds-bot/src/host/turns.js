@@ -92,7 +92,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     || (rt.deliveredReplyOf === undefined && rt.wasReplyDelivered?.(fromId, toId, source.exchangeId) === true)
   if (alreadySent) {
     if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
-      rt.closeWork?.(source.exchangeId, name, deliveredReply?.text || text)
+      rt.closeWork?.(source.exchangeId, name, deliveredReply?.text || text, { asyncPersist: true })
     }
     return false
   }
@@ -109,6 +109,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ...(options.aborted === true ? { abandoned: true } : {}),
     ...(options.failure !== undefined ? { failed: true, error: options.failure } : {}),
     deliverDirect: true,
+    asyncPersist: true,
   })
   if (workBeforeClose !== undefined && options.failure === undefined && options.aborted !== true) {
     rt.noteWorkCompleted?.(workBeforeClose.from, workBeforeClose.to, { worked: workWorked, id: source.exchangeId, text })
@@ -3824,7 +3825,7 @@ export function install(rt) {
               : undefined
             if (callerKey !== undefined && notifiedFailureCallers.has(callerKey)) {
               if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
-                rt.closeWork?.(source.exchangeId, name, failureText, { failed: true, error: failure, deliverDirect: true })
+                rt.closeWork?.(source.exchangeId, name, failureText, { failed: true, error: failure, deliverDirect: true, asyncPersist: true })
               }
               return
             }
