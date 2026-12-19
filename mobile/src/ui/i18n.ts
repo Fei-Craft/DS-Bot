@@ -360,6 +360,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Account': '账号',
   'Zhihu': '知乎',
   'Sign in': '登录',
+  'Remote MCP unavailable': '暂不支持远程连接',
   'Sign in required': '需要登录',
   'Signed in': '已登录',
   'Sign out': '退出登录',
