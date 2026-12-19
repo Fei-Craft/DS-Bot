@@ -26,6 +26,7 @@ import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
+import { previewQuoteFile } from './preview-quote.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
@@ -1321,6 +1322,14 @@ export const Composer = memo(function Composer({
   }, [disabled, buildAttachmentEntries, startAttachmentUpload])
 
   if (addFilesRef) addFilesRef.current = addFiles
+
+  useEffect(() => feed?.on((event, data) => {
+    if (event !== 'attach-preview-quote' || disabled || (data.sessionId !== sessionId && data.sessionId !== chatId)) return
+    const quote = previewQuoteFile(data.excerpt)
+    if (!quote) return
+    data.accept()
+    addFiles([quote.file], { pastedText: quote.text })
+  }), [feed, sessionId, chatId, disabled, addFiles])
 
   const removeAttachment = useCallback((id) => {
     draftEditSeqRef.current += 1
