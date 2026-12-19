@@ -22,8 +22,7 @@ const entryCode = `
   export {
     MarkdownText,
     Modal,
-    JsonBlock,
-    markdownUrlTransform,
+      markdownUrlTransform,
   } from './ui/src/primitives.js'
   export {
     tokenizeUserText,
@@ -34,15 +33,13 @@ const entryCode = `
   export { DesktopQueueDock } from './ui/src/queue-dock.js'
   export {
     buildSessionRows,
-    buildSessionRowParts,
-    isBareHandoffTurn,
+      isBareHandoffTurn,
   } from './ui/src/session-transcript.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
   export {
     ImageLightbox,
     ImageContextMenu,
-    ToolImageThumb,
-    defaultImageFilename,
+      defaultImageFilename,
     copyImageSource,
   } from './ui/src/image-lightbox.js'
   export {
@@ -62,8 +59,7 @@ const entryCode = `
   } from './ui/src/chat-transcript.js'
   export {
     ClassicFeedbackActions,
-    ClassicFeedbackDialog,
-  } from './ui/src/classic-feedback.js'
+    } from './ui/src/classic-feedback.js'
   export { ensureLanguage } from './ui/src/code-highlight.js'
 `
 
@@ -98,7 +94,7 @@ dom.window.removeEventListener = (type, fn) => {
   windowListeners.get(type)?.delete(fn)
 }
 dom.window.dispatchEvent = (ev) => {
-  for (const fn of [...(windowListeners.get(ev.type) ?? [])]) fn(ev)
+  for (const fn of Array.from((windowListeners.get(ev.type) ?? []))) fn(ev)
   return !ev.defaultPrevented
 }
 const React = await import('react')
@@ -166,18 +162,15 @@ runInNewContext(outputFiles[0].text, sandbox)
 const {
   MarkdownText,
   Modal,
-  JsonBlock,
   markdownUrlTransform,
   tokenizeUserText,
   decodeSessionRefPayload,
   UserMessageText,
   DesktopQueueDock,
   buildSessionRows,
-  buildSessionRowParts,
   isBareHandoffTurn,
   SessionTranscript,
   ImageLightbox,
-  ToolImageThumb,
   defaultImageFilename,
   copyImageSource,
   ChangesReview,
@@ -192,7 +185,6 @@ const {
   getCachedScrollPosition,
   clearScrollPositionCache,
   ClassicFeedbackActions,
-  ClassicFeedbackDialog,
   ensureLanguage,
 } = sandbox.module.exports
 

@@ -365,7 +365,7 @@ function sessionFinder(root, groups, probeFirst) {
   const start = probeFirst ? 1 : 0
   return (id) => {
     if (first !== undefined && existsSync(join(first, id))) return groups[0]
-    const key = id !== '' && id !== '.' && id !== '..' && !/[^\x01-\x7f]|[/\\]/u.test(id) ? id.toLowerCase() : undefined
+    const key = id !== '' && id !== '.' && id !== '..' && !new RegExp(`[^${String.fromCharCode(1)}-\x7f]|[/\\\\]`, 'u').test(id) ? id.toLowerCase() : undefined
     for (let i = start; i < groups.length; i++) {
       const path = paths[i] ??= join(root, groups[i])
       if (key !== undefined) {
@@ -387,7 +387,7 @@ function sessionIndex(path) {
   const index = new Set()
   for (const name of names) {
     // Native lookup can fold non-ASCII names differently on each filesystem.
-    if (/[^\x00-\x7f]/u.test(name)) return null
+    if (/[\u0080-\u{10ffff}]/u.test(name)) return null
     index.add(name.toLowerCase())
   }
   return index

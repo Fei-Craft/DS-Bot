@@ -1109,7 +1109,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       api,
       baseURL,
       ...(compat ? { compat } : {}),
-      ...(imageBudget ?? {}),
+      ...imageBudget,
       models,
       ...(retryPolicy !== undefined ? { retryPolicy } : {}),
     }
@@ -1131,7 +1131,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       api: body.api,
       baseURL,
       ...(compat ? { compat: { ...compat } } : {}),
-      ...(imageBudget ?? {}),
+      ...imageBudget,
       models,
     }
   }

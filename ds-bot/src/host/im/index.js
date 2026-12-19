@@ -2990,7 +2990,7 @@ export function install(rt) {
       let pruned = false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
         if (openCard(cardKey)) continue
-        const droppable = entries.length === 0 || entries.every(entry => entry.answer !== undefined
+        const droppable = entries.every(entry => entry.answer !== undefined
           && !inFlightCards.has(inFlightCardKey(conn.id, cardKey, entry.chatKey))
           && (entry.edited === true || entry.messageId === undefined || !editable || conn.chats?.[entry.chatKey] === undefined))
         const recentCode = entries.some(entry => entry.code !== undefined && Number(entry.code.slice(1)) > data.viewCodeSeq - RECENT_VIEW_CODES_KEEP)
@@ -3410,8 +3410,8 @@ export function install(rt) {
           await start(conn, { retryRecovery: allowRetry })
         } else if (!wants && runners.has(conn.id)) await stop(conn.id)
       }
-      for (const id of [...runners.keys()]) if (conns[id] === undefined) await stop(id)
-      for (const id of [...statuses.keys()]) if (conns[id] === undefined) { statuses.delete(id); sendStatuses.delete(id) }
+      for (const id of Array.from(runners.keys())) if (conns[id] === undefined) await stop(id)
+      for (const id of Array.from(statuses.keys())) if (conns[id] === undefined) { statuses.delete(id); sendStatuses.delete(id) }
       for (const conn of Object.values(conns)) {
         if (conn.enabled === false || !runners.has(conn.id)) {
           if (statuses.get(conn.id)?.state !== 'error') setStatus(conn.id, { state: 'off', at: Date.now() })
@@ -4948,7 +4948,7 @@ export function install(rt) {
         timer = setTimeout(resolve, left)
         timer.unref?.()
       })
-      await Promise.race([Promise.allSettled([...outboundWork]), timeout])
+      await Promise.race([Promise.allSettled(Array.from(outboundWork)), timeout])
       clearTimeout(timer)
     }
   }

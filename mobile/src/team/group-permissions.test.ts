@@ -288,7 +288,7 @@ test('a delete confirm left open when the host turns read-only deletes nothing',
 
 test('group details shows the preset label for a set permission and none for a cleared one', () => {
   for (const [permission, shown] of [['danger-full-access', 'Full access'], [null, null], ['', null], [undefined, null]] as const) {
-    const { render } = screen(settingsTeam({ ...(permission === undefined ? {} : { permission }) }))
+    const { render } = screen(settingsTeam(permission === undefined ? {} : { permission }))
     const tree = nodes(render('GroupDetails', groupProps))
     const labels = tree.map(node => node.props.children).flat().filter(child => typeof child === 'string')
     if (shown === null) {

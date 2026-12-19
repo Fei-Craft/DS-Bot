@@ -28,7 +28,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
 const expand = (node) => {
   if (node === null || node === undefined || typeof node !== 'object') return node
   if (Array.isArray(node)) return node.map(expand)
-  if (typeof node.type === 'function') return expand(node.type({ ...(node.props ?? {}), children: node.children }))
+  if (typeof node.type === 'function') return expand(node.type({ ...node.props, children: node.children }))
   return { ...node, children: (node.children ?? []).map(expand) }
 }
 const findAll = (node, pred, out = []) => {

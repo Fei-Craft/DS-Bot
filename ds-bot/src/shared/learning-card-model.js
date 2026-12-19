@@ -51,7 +51,7 @@ export function lineDiff(before, after) {
   if (midA.length * midB.length > DIFF_CELLS) {
     rows.push(...midA.map(line => ({ kind: 'removed', line })), ...midB.map((_, j) => added(j)))
   } else {
-    const keep = Array.from({ length: midA.length + 1 }, () => new Array(midB.length + 1).fill(0))
+    const keep = Array.from({ length: midA.length + 1 }, () => Array.from({ length: midB.length + 1 }, () => 0))
     for (let i = midA.length - 1; i >= 0; i--) {
       for (let j = midB.length - 1; j >= 0; j--) {
         keep[i][j] = midA[i] === midB[j] ? keep[i + 1][j + 1] + 1 : Math.max(keep[i + 1][j], keep[i][j + 1])

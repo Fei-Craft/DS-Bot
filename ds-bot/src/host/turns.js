@@ -800,7 +800,7 @@ export function install(rt) {
           queue.push(childId)
         }
       }
-      for (const [childId, recordedParent] of [...subagentJobParents.entries()]) {
+      for (const [childId, recordedParent] of Array.from(subagentJobParents.entries())) {
         if ((rt.runningJobs?.(childId)?.length ?? 0) === 0) {
           subagentJobParents.delete(childId)
           continue
@@ -3831,9 +3831,13 @@ export function install(rt) {
             if (callerKey !== undefined) notifiedFailureCallers.add(callerKey)
             tellSender(id, source, failureText, undefined, { failure })
           } else if (reply !== '' || reason?.kind === 'aborted') {
-            tellSender(id, source, reply !== '' ? reply : `${name} was stopped before it could answer your message.`, undefined, {
-              ...(reason?.kind === 'aborted' ? { aborted: true } : { worked: workToolCount > 0 }),
-            })
+            tellSender(
+              id,
+              source,
+              reply !== '' ? reply : `${name} was stopped before it could answer your message.`,
+              undefined,
+              reason?.kind === 'aborted' ? { aborted: true } : { worked: workToolCount > 0 },
+            )
           }
         }
         const finish = (source, reply) => {

@@ -1693,7 +1693,7 @@ test('SessionTranscript routes DS Bot tools (including inside PTC run_code) via 
     assert.equal(keydownHandlers.size, 1, 'Lightbox registers on shared useEscape stack')
     let prevented = false
     let stopped = false
-    for (const fn of [...keydownHandlers]) {
+    for (const fn of Array.from(keydownHandlers)) {
       fn({ key: 'Escape', defaultPrevented: false, preventDefault() { prevented = true }, stopPropagation() { stopped = true } })
     }
     assert.equal(prevented, true)
@@ -4099,7 +4099,7 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
     type: 'event',
     event: { type: 'assistant/message', seq: 12, time: 1203, data: { turn: 3, step: 2, message: { content: [{ type: 'text', text: 'pass' }] } } },
   }).log
-  assert.deepEqual([...assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).filter(t => t === 'pass')], ['pass'], 'bare pass on a human turn is not mis-hidden')
+  assert.deepEqual(Array.from(assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).filter(t => t === 'pass')), ['pass'], 'bare pass on a human turn is not mis-hidden')
   log = applyFrame(log, {
     type: 'event',
     event: { type: 'assistant/message', seq: 13, time: 1204, data: { turn: 3, step: 3, message: { content: [{ type: 'text', text: '【PASS】' }] } } },

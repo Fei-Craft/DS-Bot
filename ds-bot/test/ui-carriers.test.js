@@ -280,7 +280,7 @@ test('useIslandExit keeps the closing panel in the same .bt-island-slot without 
     assert.equal(fakeNode.inert, false)
     // Re-open cycle lets useLayoutEffect observe slotRef.current.offsetWidth after ref attachment
     render(Harness, { open: false, panel: null })
-    for (const cb of [...timers.values()]) cb()
+    for (const cb of Array.from(timers.values())) cb()
     render(Harness, { open: true, panel: h('div', { className: 'bt-island-panel' }, 'Live') })
 
     // 2. Close keeps the EXACT same .bt-island-slot wrapper type with data-closing, frozen width, + inert=true
@@ -310,7 +310,7 @@ test('useIslandExit keeps the closing panel in the same .bt-island-slot without 
     // 5. Close again and let the exit timer settle -> unmounts cleanly
     render(Harness, { open: false, panel: null })
     assert.equal(timers.size, 1)
-    for (const cb of [...timers.values()]) cb()
+    for (const cb of Array.from(timers.values())) cb()
     const settledTree = render(Harness, { open: false, panel: null })
     assert.equal(settledTree, null)
 

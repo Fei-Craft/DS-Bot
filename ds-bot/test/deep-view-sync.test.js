@@ -277,7 +277,7 @@ test('React DeepViewFence, DeepViewHtmlFence, and new WidgetView nodes render cl
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
   const Fragment = Symbol('Fragment')
-  const h = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } })
+  const h = (type, props, ...children) => ({ type, props: { ...props, children } })
   const react = {
     createElement: h,
     Fragment,
@@ -322,7 +322,7 @@ test('React DeepViewFence, DeepViewHtmlFence, and new WidgetView nodes render cl
     if (node === null || node === undefined || typeof node !== 'object') return node
     if (Array.isArray(node)) return node.map(expand)
     if (typeof node.type === 'function') return expand(node.type(node.props ?? {}))
-    return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children) } }
+    return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
   }
   const findAll = (node, pred, out = []) => {
     if (node === null || node === undefined || typeof node !== 'object') return out
@@ -403,7 +403,7 @@ test('HtmlFrame enforces strict frame nonce and clamps reported height to 1600px
   let lastHeight = null
   const contentWindow = {}
   let effectFn = null
-  const h = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } })
+  const h = (type, props, ...children) => ({ type, props: { ...props, children } })
   const react = {
     createElement: h,
     createContext: (initial) => ({ value: initial }),

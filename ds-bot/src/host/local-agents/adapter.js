@@ -94,7 +94,7 @@ const hasImageBlock = message => Array.isArray(message?.content)
   && message.content.some(block => block?.type === 'image')
 const isNonCardToolResult = entry => (entry.name === 'request_secret'
   && /(?:is already saved|is already available|Saved .+ to a private temporary file)/.test(entry.text))
-  || (entry.name === 'mail_send' && /^Sent "/.test(entry.text))
+  || (entry.name === 'mail_send' && entry.text.startsWith('Sent "'))
 // A card receipt pins the call it answers by `source.callId` (the card tool's
 // own DSH call). Cards raised inside a bridged `run_code` program run as PTC
 // sub-calls whose callId is `<outer run_code id>:ptc:<n>` while the suspended

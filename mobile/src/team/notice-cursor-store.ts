@@ -96,7 +96,7 @@ export async function recordNoticeSeen(hostDeviceId: string, boot: string | unde
     const prev = all[hostDeviceId]
     const effectiveBoot = boot && boot.length > 0 ? boot : (prev?.boot ?? '')
     const prevBoots: Record<string, number> = {
-      ...(prev?.seenBoots ?? {}),
+      ...prev?.seenBoots,
       ...(prev?.boot ? { [prev.boot]: Math.max(prev.seq, prev.seenBoots?.[prev.boot] ?? -1) } : {}),
     }
 
@@ -126,7 +126,7 @@ export async function saveNoticeCursor(hostDeviceId: string, boot: string, seq: 
     const all = await readAll()
     const prev = all[hostDeviceId]
     const prevBoots: Record<string, number> = {
-      ...(prev?.seenBoots ?? {}),
+      ...prev?.seenBoots,
       ...(prev?.boot ? { [prev.boot]: Math.max(prev.seq, prev.seenBoots?.[prev.boot] ?? -1) } : {}),
     }
     const mergedSeq = prev !== undefined && prev.boot === boot ? Math.max(prev.seq, seq) : Math.max(seq, prevBoots[boot] ?? -1)

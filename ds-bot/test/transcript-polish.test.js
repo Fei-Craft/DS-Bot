@@ -37,7 +37,7 @@ const hook = (make) => {
   return list[idx]
 }
 const react = {
-  createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity) } }),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
   Fragment: Symbol('Fragment'),
   useState(initial) {
     const cell = hook(() => ({ v: typeof initial === 'function' ? initial() : initial }))
@@ -143,7 +143,7 @@ test('EventGroup summarizes participating bots and latest preview, and toggles a
     { kind: 'event', role: 'reply', botId: 'b1', time: 1000 },
     { kind: 'event', role: 'note', botId: 'b2', time: 1200 },
   ], { roster })
-  assert.deepEqual([...summary.bots.map(b => b.id)], ['b1', 'b2'])
+  assert.deepEqual(Array.from(summary.bots, b => b.id), ['b1', 'b2'])
   assert.match(summary.preview, /Note from Coder/)
 
   stateSlots.clear()

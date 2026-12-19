@@ -52,7 +52,7 @@ const SUMMARY_COUNT = 8
 // Images come from https URLs or a relative workspace image path.
 const TRUSTED_IMAGE = /^https:\/\/[^\s]+$/i
 const isTrustedImage = value => typeof value === 'string' && TRUSTED_IMAGE.test(value)
-const WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu
+const WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu
 const isWorkspaceImage = value => typeof value === 'string' && value.length <= 200 && !value.includes('\\') && !value.includes('\0') && WORKSPACE_IMAGE.test(value)
 const isImageSource = value => isTrustedImage(value) || isWorkspaceImage(value)
 
@@ -198,7 +198,7 @@ function autoLayoutFlow(nodes, edges, direction, groups) {
   const ids = nodes.map(item => (typeof item.id === 'string' ? item.id : ''))
   const indexById = new Map(ids.map((id, index) => [id, index]))
   const outgoing = Array.from({ length: nodes.length }, () => [])
-  const indegree = new Array(nodes.length).fill(0)
+  const indegree = Array.from({ length: nodes.length }, () => 0)
   const links = []
   for (const edge of Array.isArray(edges) ? edges : []) {
     if (!isRecord(edge)) continue
@@ -210,9 +210,9 @@ function autoLayoutFlow(nodes, edges, direction, groups) {
     links.push([edge.source, edge.target])
   }
 
-  const rank = new Array(nodes.length).fill(0)
+  const rank = Array.from({ length: nodes.length }, () => 0)
   const remaining = [...indegree]
-  const settled = new Array(nodes.length).fill(false)
+  const settled = Array.from({ length: nodes.length }, () => false)
   let processed = 0
   while (processed < nodes.length) {
     const queue = []

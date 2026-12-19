@@ -32,7 +32,7 @@ function withCodeSpans(line, renderCode, renderInline) {
     spans.push(renderCode(code))
     at = end
   }
-  return renderInline(kept + line.slice(at)).replace(/\u0000(\d+)\u0000/g, (_all, index) => spans[Number(index)])
+  return renderInline(kept + line.slice(at)).replace(new RegExp(`${String.fromCharCode(0)}(\\d+)${String.fromCharCode(0)}`, 'g'), (_all, index) => spans[Number(index)])
 }
 
 // Keep link destinations out of the emphasis matches without changing their labels.

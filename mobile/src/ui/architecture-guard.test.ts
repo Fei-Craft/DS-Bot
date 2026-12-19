@@ -208,7 +208,6 @@ export function checkChatZones(source: ts.SourceFile): string[] {
   if (composerAt <= listAt) errors.push('Composer must follow @list View')
 
   const before = labels.slice(0, listAt)
-  const middle = labels.slice(listAt + 1, composerAt)
   const after = labels.slice(composerAt + 1)
 
   for (const item of before) {

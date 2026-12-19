@@ -1346,7 +1346,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   doc.activeElement = composerEl
   sandbox.__testMatchShortcut = () => 'sidebar'
   const fireKey = () => {
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) {
       fn({ defaultPrevented: false, preventDefault() {}, stopPropagation() {}, target: composerEl })
     }
   }
@@ -1362,7 +1362,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
 
   // 9. Wide viewport: .dsb-mobile-menu is never mounted.
   win.innerWidth = 1280
-  for (const fn of [...(winListeners.get('resize') ?? [])]) fn()
+  for (const fn of Array.from((winListeners.get('resize') ?? []))) fn()
   tree = render()
   assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'dsb-mobile-menu').length, 0)
 

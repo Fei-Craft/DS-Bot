@@ -19,7 +19,7 @@ export function normalizeTodoItems(todos) {
 
 export function hasActiveTodos(todos) {
   const items = normalizeTodoItems(todos)
-  return items.length > 0 && items.some(item => item.status !== 'completed')
+  return items.some(item => item.status !== 'completed')
 }
 
 export function TodoIslandPod({ todos, open = false, onToggle }) {

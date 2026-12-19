@@ -100,7 +100,7 @@ export function createTeamStore({
     inbox: false,
     chatCovered: false,
     messageJump: null,
-    ...(extraUi ?? {}),
+    ...extraUi,
   })
   {
     let last = ui.getSnapshot().fileTabs

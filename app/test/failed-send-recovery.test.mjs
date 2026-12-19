@@ -91,7 +91,7 @@ const React = {
   useContext: ctx => ctx?._currentValue,
   useId: () => slot(() => `id-${Math.random().toString(36).slice(2)}`),
   createElement(type, props, ...children) {
-    return { type, props: { ...(props ?? {}), children: children.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false && x !== true) } }
+    return { type, props: { ...props, children: children.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false && x !== true) } }
   },
   useState(init) {
     const cell = slot(() => ({ value: typeof init === 'function' ? init() : init }))
@@ -206,7 +206,7 @@ function renderTree(node, fibers, path, effects) {
     const out = renderTree(child, fibers, `${path}/${idx}`, effects)
     return Array.isArray(out) ? out : [out]
   })
-  return { ...node, props: { ...(node.props ?? {}), children } }
+  return { ...node, props: { ...node.props, children } }
 }
 
 function mountChat(initialProps) {
@@ -282,7 +282,7 @@ function makeTeam({ sendImpl, connection = { status: 'connected' }, running = fa
     connection,
     sessionQueues,
     emitFeed(event, data) {
-      for (const fn of [...feedListeners]) fn(event, data)
+      for (const fn of Array.from(feedListeners)) fn(event, data)
     },
     actions: {
       noteSent() { return () => {} },
@@ -2349,7 +2349,7 @@ test('PR #3128 R51 P1-1..P1-5 + P2-1..P2-2: restore draft-write failure, cross-w
       created,
       revoked,
       dispatchStorage(key, newValue = null) {
-        for (const fn of [...(windowListeners.get('storage') ?? [])]) fn({ key, newValue })
+        for (const fn of Array.from((windowListeners.get('storage') ?? []))) fn({ key, newValue })
       },
     }
   }
@@ -2826,7 +2826,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       sb,
       exports: sb.module.exports,
       dispatchStorage(key, newValue = null) {
-        for (const fn of [...(windowListeners.get('storage') ?? [])]) fn({ key, newValue })
+        for (const fn of Array.from((windowListeners.get('storage') ?? []))) fn({ key, newValue })
       },
     }
   }
@@ -4253,7 +4253,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
     const instB = mountIso(rB.exports.ComposerArea, composerProps(teamB, insertQuoteRefB, async () => ({})))
     try {
       let treeA = instA.render(); await tick(); treeA = instA.render()
-      let treeB = instB.render(); await tick(); treeB = instB.render()
+      instB.render(); await tick(); instB.render()
 
       // A enters body + quote and sends (RPC hangs), then switches away (unmounts/switches to b2).
       all(treeA, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.onChange({ target: { value: 'A unsent body', selectionStart: 13 } })
@@ -4269,7 +4269,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
 
       // B adds and saves ONLY its own unrelated quote on b1 (empty body).
       assert.equal(insertQuoteRefB.current('Unrelated quote B', ''), true)
-      await tick(); treeB = instB.render()
+      await tick(); instB.render()
       assert.equal(rB.exports.readDraftText('b1', lsB), '')
       assert.equal(JSON.parse(map.get('ds-bot:drafts')).b1.quotes[0]?.quote, 'Unrelated quote B')
 

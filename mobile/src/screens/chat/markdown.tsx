@@ -358,7 +358,7 @@ const unavailableText = (reason: PhotoUnavailable) =>
       : reason === 'external' ? t('An image from a link cannot be saved or shared')
         : t('This image cannot be saved or shared')
 
-function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
+function MarkdownImage({ href, alt, linkHref, ink, sessionId, botId }: {
   href: string; alt: string; linkHref?: string; p: Palette; ink: Ink; sessionId?: string; botId?: string
 }) {
   const { call, callBinary } = useTeam()

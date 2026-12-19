@@ -122,7 +122,7 @@ test('a reopen keeps exactly one action listener, so one click acts once', () =>
   const calls = []
   const indicator = createComputerIndicator({
     BrowserWindow, screen, html: () => '<html></html>', ipcMain,
-    onAction: (kind, botId) => calls.push(kind),
+    onAction: (kind) => calls.push(kind),
     log: { warn: () => {} },
   })
   indicator.update({ rows: [{ label: 'Chief · Notes', botId: 'w1' }], labels: {} })

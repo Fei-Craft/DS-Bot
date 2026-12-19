@@ -281,7 +281,7 @@ export class HostLink {
   private setStatus(status: HostLinkStatus): void {
     if (status === this.currentStatus) return
     this.currentStatus = status
-    for (const waiter of [...this.statusWaiters]) waiter()
+    for (const waiter of Array.from(this.statusWaiters)) waiter()
     this.statusWaiters.clear()
     this.options.onStatus?.(status)
   }

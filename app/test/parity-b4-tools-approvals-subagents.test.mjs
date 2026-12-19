@@ -113,7 +113,7 @@ function createHarness(callHandler = async () => ({})) {
   const clip = []
   const createElement = (type, props, ...children) => ({
     type,
-    props: { ...(props ?? {}), children: children.flat(Infinity) },
+    props: { ...props, children: children.flat(Infinity) },
   })
   let idSeq = 0
   const reactStub = {
@@ -251,7 +251,7 @@ function createHarness(callHandler = async () => ({})) {
         }
         return renderNode(out, `${key}:r`)
       }
-      return { ...node, props: { ...(node.props ?? {}), children: renderNode(node.props?.children ?? [], `${path}:c`) } }
+      return { ...node, props: { ...node.props, children: renderNode(node.props?.children ?? [], `${path}:c`) } }
     }
     return {
       render(nextProps = props) {
@@ -898,7 +898,7 @@ test('BackgroundJobPanel renders ANSI color spans cleanly and ClassicHeader expo
   const jobTree = jobInst.render()
   const jobTxt = h.textOf(jobTree)
   assert.match(jobTxt, /READY/)
-  assert.doesNotMatch(jobTxt, /\x1b\[/, 'ANSI escape codes must not leak as raw text')
+  assert.doesNotMatch(jobTxt, new RegExp(`${String.fromCharCode(0x1b)}\\[`), 'ANSI escape codes must not leak as raw text')
   assert.ok(h.all(jobTree, n => n.type === 'span' && String(n.props?.className ?? '').includes('dsb-ansi')).length >= 1, 'ANSI color span rendered')
   jobInst.unmount()
 

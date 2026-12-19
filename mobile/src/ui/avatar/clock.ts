@@ -328,7 +328,10 @@ export class Clock {
   }
 
   private pauseBuilding() {
-    if (this.building !== null) (this.host.idle ? this.host.cancelIdle?.(this.building) : this.host.cancel(this.building))
+    if (this.building !== null) {
+      if (this.host.idle) this.host.cancelIdle?.(this.building)
+      else this.host.cancel(this.building)
+    }
     this.building = null
   }
 

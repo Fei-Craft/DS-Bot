@@ -1968,7 +1968,7 @@ export function install(rt) {
       }
       rt.roomInbox.delete(room.id)
       rt.dropGroupLines(room.id)
-      for (const entry of [...roomDeleteHooks]) noteCleanups.push(Promise.resolve().then(() => entry.hook(room.id)))
+      for (const entry of Array.from(roomDeleteHooks)) noteCleanups.push(Promise.resolve().then(() => entry.hook(room.id)))
       await Promise.allSettled(noteCleanups)
       await rt.purgeRemovedRoomTombstones?.().catch(error => rt.warn('ds-bot: could not purge room vault history: %s', error?.code ?? error?.name))
       await rt.archiveGroupMemory(roomForMemory)
@@ -2105,7 +2105,7 @@ export function install(rt) {
     try {
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
-      for (const entry of [...botDeleteHooks]) await entry.hook(id)
+      for (const entry of Array.from(botDeleteHooks)) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
       // #3975-R3/P1-1: pass the deleted Bot's id down the whole cascade so the zombie

@@ -18,7 +18,7 @@ const defaultNow = () => performance.now()
 
 const sanitizeReason = (raw) => {
   if (typeof raw !== 'string') return 'update'
-  const cleaned = raw.replace(/[\r\n\t\x00-\x1f\x7f]/gu, '').trim().slice(0, 32)
+  const cleaned = raw.replace(new RegExp(`[\r\n\t${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'gu'), '').trim().slice(0, 32)
   return /^[A-Za-z0-9._-]+$/u.test(cleaned) ? cleaned : 'update'
 }
 

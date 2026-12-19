@@ -66,7 +66,7 @@ function fakeDefineStore(spec) {
           mutate(draft, ...args)
           if (Object.keys(draft).some(key => draft[key] !== snapshot[key])) {
             snapshot = draft
-            for (const listener of [...listeners]) listener()
+            for (const listener of Array.from(listeners)) listener()
           }
         }
       }
@@ -190,7 +190,7 @@ function settingsInstall({ dsh = false, ready = true } = {}) {
   }
   const bump = (name) => {
     versions.set(name, (versions.get(name) ?? 0) + 1)
-    for (const listener of [...(listeners.get(name) ?? [])]) listener()
+    for (const listener of Array.from((listeners.get(name) ?? []))) listener()
   }
   const declare = (name, spec) => {
     declared.set(name, spec)

@@ -115,8 +115,8 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
   const mode = effectiveMode(phone)
-  const ts = { ...DEFAULT_TS, ...(phone.tailscale ?? {}) }
-  const ssh = { ...DEFAULT_SSH, ...(phone.ssh ?? {}), commands: { ...DEFAULT_SSH.commands, ...(phone.ssh?.commands ?? {}) } }
+  const ts = { ...DEFAULT_TS, ...phone.tailscale }
+  const ssh = { ...DEFAULT_SSH, ...phone.ssh, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands } }
   const cloudAuth = roster.cloudAuth ?? null
   const cloudSignedIn = Boolean(cloudAuth?.signedIn && cloudAuth?.user)
   const showCloudRow = Boolean(actions.openSettings) && (

@@ -372,7 +372,7 @@ test('QuotaHoverRow pinned Escape yields to higher-priority SelectMenu and avoid
     // Browser order: window capture -> document capture -> document bubble -> window bubble
     for (const [map, cap] of [[winListeners, true], [docListeners, true], [docListeners, false], [winListeners, false]]) {
       if (stopped) break
-      for (const fn of [...(map.get(`keydown:${cap}`) ?? [])]) {
+      for (const fn of Array.from((map.get(`keydown:${cap}`) ?? []))) {
         fn(event)
         if (stopped) break
       }

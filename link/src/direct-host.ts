@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
@@ -233,7 +233,7 @@ export class DirectHostLink {
       clearInterval(this.heartbeat)
       this.heartbeat = undefined
     }
-    for (const peer of [...this.peers]) {
+    for (const peer of Array.from(this.peers)) {
       if (peer.record.generation <= stoppedGen) this.closePeer(peer)
     }
     const rejector = this.upgradeRejector
@@ -260,7 +260,7 @@ export class DirectHostLink {
         })
       }
       if (pending !== undefined) await pending.catch(() => {})
-      for (const peer of [...this.peers]) {
+      for (const peer of Array.from(this.peers)) {
         if (peer.record.generation <= stoppedGen) this.closePeer(peer)
       }
       rejector.destroyAll()
@@ -286,7 +286,7 @@ export class DirectHostLink {
     wss: WebSocketServer | undefined,
     rejector: UpgradeRejector | undefined,
   ): void {
-    for (const peer of [...this.peers]) {
+    for (const peer of Array.from(this.peers)) {
       if (peer.record.generation === gen) this.closePeer(peer)
     }
     rejector?.destroyAll()
@@ -309,7 +309,7 @@ export class DirectHostLink {
   }
 
   private destroyPhysicalSockets(generation: number, exact = false): void {
-    for (const record of [...this.physicalSockets]) {
+    for (const record of Array.from(this.physicalSockets)) {
       if (exact ? record.generation !== generation : record.generation > generation) continue
       this.releasePhysicalSocket(record)
       if (!record.socket.destroyed) {
@@ -397,7 +397,7 @@ export class DirectHostLink {
   private setStatus(status: HostLinkStatus): void {
     if (status === this.currentStatus) return
     this.currentStatus = status
-    for (const waiter of [...this.statusWaiters]) waiter()
+    for (const waiter of Array.from(this.statusWaiters)) waiter()
     this.statusWaiters.clear()
     this.options.onStatus?.(status)
   }
@@ -590,7 +590,7 @@ export class DirectHostLink {
 
   private beat(): void {
     const now = Date.now()
-    for (const peer of [...this.peers]) {
+    for (const peer of Array.from(this.peers)) {
       if (now - peer.lastPong > HEARTBEAT_MS * 2.5) {
         this.closePeer(peer)
         continue

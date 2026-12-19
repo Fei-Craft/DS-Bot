@@ -46,7 +46,7 @@ const expand = (node, path = 'root') => {
       hookIdx = prevIdx
     }
   }
-  return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children, `${path}/${String(node.type)}`) } }
+  return { ...node, props: { ...node.props, children: expand(node.props?.children, `${path}/${String(node.type)}`) } }
 }
 let active = () => expand({ type: MailCatalogRow, props })
 const rerender = () => { curPath = 'root'; hookIdx = 0; concrete = active() }
@@ -55,7 +55,7 @@ const react = {
   useContext: ctx => ctx.value,
   useCallback: fn => fn,
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  createElement: (type, p, ...children) => ({ type, props: { ...(p ?? {}), children } }),
+  createElement: (type, p, ...children) => ({ type, props: { ...p, children } }),
   Fragment: 'fragment',
   useEffect() {}, useLayoutEffect() {},
   useState: (init) => {

@@ -223,7 +223,7 @@ function referencesApiFileInCode(code, { powerShell = false, comments = undefine
     lineIndents.push(lead.length)
   }
   const statementAt = new Uint32Array(len)
-  const blockPathAt = new Array(len)
+  const blockPathAt = Array.from({ length: len })
   const delimStack = []
   const blockStack = [0]
   let currentBlockPath = [0]

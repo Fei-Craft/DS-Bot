@@ -26,7 +26,7 @@ function mountCaptionColors({
   const headListeners = new Map()
 
   const addTo = (map, type, fn) => { (map.get(type) ?? map.set(type, new Set()).get(type)).add(fn) }
-  const fire = (map, type, event = {}) => { for (const fn of [...(map.get(type) ?? [])]) fn(event) }
+  const fire = (map, type, event = {}) => { for (const fn of Array.from((map.get(type) ?? []))) fn(event) }
 
   let bg = columnBg
   let fg = columnFg
@@ -182,13 +182,13 @@ function mountCaptionColors({
   runInNewContext(PRELOAD_SOURCE, sandbox)
 
   const flushTimers = () => {
-    for (const [id, entry] of [...timers]) {
+    for (const [id, entry] of Array.from(timers)) {
       timers.delete(id)
       entry.fn()
     }
   }
   const flushRafs = () => {
-    for (const [id, fn] of [...rafs]) {
+    for (const [id, fn] of Array.from(rafs)) {
       rafs.delete(id)
       fn()
     }

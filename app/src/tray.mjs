@@ -6,7 +6,7 @@ const MAX_ICON_CACHE = 64
 
 function sanitizeLine(value, max) {
   const clean = String(value ?? '')
-    .replace(/[\r\n\t\u0000-\u001f\u007f-\u009f\p{Cf}]+/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()
   const points = [...clean]

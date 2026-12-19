@@ -138,7 +138,7 @@ function mountMarkdownImage(options?: {
     render: (href: string, extra?: Record<string, unknown>) => {
       activeStoreKeys = new Set<string>()
       const tree = renderNode(createElement(screen.MarkdownImage, props(href, extra)))
-      for (const [key, store] of [...stores]) {
+      for (const [key, store] of Array.from(stores)) {
         if (!activeStoreKeys.has(key)) {
           for (const effect of store.effects) effect?.cleanup?.()
           stores.delete(key)

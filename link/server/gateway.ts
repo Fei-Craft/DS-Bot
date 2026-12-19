@@ -241,13 +241,13 @@ export class Gateway {
         if (link.stage !== 'ready' && now - link.created > 30_000) this.drop(link, 'CONNECTION_FAILED')
       }
     }
-    for (const peer of [...this.stalledPeers]) {
+    for (const peer of Array.from(this.stalledPeers)) {
       if (this.peers.get(peer.key) !== peer) { this.stalledPeers.delete(peer); continue }
       if (peer.pausedAt > 0 && now - peer.pausedAt > BACKPRESSURE_STALL_MS) {
         this.disconnectPeer(peer, 'SLOW_CONSUMER')
       }
     }
-    for (const peer of [...this.buckets[bucketIdx]]) {
+    for (const peer of Array.from(this.buckets[bucketIdx])) {
       if (now - peer.lastPong > 3 * HEARTBEAT_MS) { this.disconnectPeer(peer, 'CONNECTION_FAILED'); continue }
       peer.nonce = randomUUID()
       this.send(peer, createControlFrame('ping', { nonce: peer.nonce }))
@@ -422,7 +422,7 @@ export class Gateway {
       clearTimeout(peer.idleTimer)
       peer.idleTimer = undefined
     }
-    for (const link of [...this.links.values()]) {
+    for (const link of Array.from(this.links.values())) {
       if (link.hostKey === peer.key || link.clientKey === peer.key) this.drop(link, code)
     }
     closeSocketWithHardDeadline(peer.ws, code === 'CONNECTION_REPLACED' ? 4003 : 4001, code, SOCKET_CLOSE_DEADLINE_MS)
@@ -552,7 +552,7 @@ export class Gateway {
     if (p.role === 'host') {
       // A host owns its tunnel state and drops every tunnel while reconnecting, so overlapping
       // host control sockets have no useful generation to preserve.
-      for (const old of [...this.devicePeers(p.deviceId)]) this.disconnectPeer(old, 'CONNECTION_REPLACED')
+      for (const old of Array.from(this.devicePeers(p.deviceId))) this.disconnectPeer(old, 'CONNECTION_REPLACED')
     }
     const bucket = this.nextBucket
     this.nextBucket = (this.nextBucket + 1) % HEARTBEAT_BUCKETS

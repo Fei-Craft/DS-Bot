@@ -37,7 +37,7 @@ export function createUpgradeRejector(timeoutMs?: number): UpgradeRejector {
   }
 
   const destroyAll = (): void => {
-    for (const [socket, cleanup] of [...tracked.entries()]) {
+    for (const [socket, cleanup] of Array.from(tracked.entries())) {
       cleanup()
       try { socket.destroy() } catch {}
     }

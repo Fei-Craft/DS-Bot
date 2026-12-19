@@ -319,7 +319,7 @@ export function skillProblem(proposal, { skills, learned, editable, limit = LEAR
 
 export function install(rt) {
   const { ctx, config, home, state } = rt
-  const settings = { ...LEARNING, ...(config.learningTimes ?? {}) }
+  const settings = { ...LEARNING, ...config.learningTimes }
   const available = config.learning !== false && config.memory !== false
   const enabled = () => available && state.prefs?.learning !== false
   const view = () => ({})

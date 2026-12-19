@@ -145,7 +145,7 @@ test('a late model reply after cancellation never settles nor rewrites the audit
   await ticks()
   const entries = rt.approvalReviewsView()
   assert.equal(entries.length, before, 'the late reply writes nothing')
-  assert.equal(entries.length === 0 || entries.every(entry => entry.outcome === 'cancelled'), true,
+  assert.equal(entries.every(entry => entry.outcome === 'cancelled'), true,
     'no allow or manual outcome may overwrite the cancelled terminal state')
   assert.equal(entries.filter(entry => entry.outcome === 'cancelled').length <= 1, true, 'cancellation records at most once')
 })
@@ -446,9 +446,7 @@ test('aligned raw messages preserve the trusted order without ledger duplication
   groupEvents.set('relay-current', events)
   rt.groupLinesAfter = async () => texts.map((text, index) => ({ who: 'User', text, seq: index + 1, eventSeq: 41 + index, messageId: 'm-' + index, eventSession: 'relay-current' }))
   const context = await reviewContext(rt, { roomId: 'r', ownerSessionId: 'g', sessionId: 'g' })
-  assert.deepEqual(context.filter(line => line.source !== 'snapshot'), [
-    ...texts.map((text, index) => ({ source: 'user', text, id: 'u' + (41 + index) })),
-  ], 'each verified event takes its ledger position exactly once; corroboration adds no separate entry')
+  assert.deepEqual(context.filter(line => line.source !== 'snapshot'), texts.map((text, index) => ({ source: 'user', text, id: 'u' + (41 + index) })), 'each verified event takes its ledger position exactly once; corroboration adds no separate entry')
 })
 
 test('group chat references require manual review', async t => {

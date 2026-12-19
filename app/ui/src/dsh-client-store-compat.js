@@ -4,7 +4,7 @@
 // `@deepseek-ai/dsh-client-ui-primitives` bundles cleanly without zustand/immer.
 
 export function notifySubscribers(listeners, label, ...args) {
-  for (const listener of [...listeners]) {
+  for (const listener of Array.from(listeners)) {
     try {
       listener(...args)
     } catch (error) {

@@ -312,7 +312,7 @@ export function pptxSlides(pkg, order) {
     el.setAttribute('r:id', entry.rid)
     lst.appendChild(el)
   }
-  for (const [rid, rel] of [...presRels]) {
+  for (const [rid, rel] of Array.from(presRels)) {
     if (rel.type.endsWith('/slide') && !newEntries.some(e => e.rid === rid)) presRels.delete(rid)
   }
   const kept = new Set(newEntries.map(e => e.part))
@@ -361,10 +361,10 @@ const CONTENT_REL = /\/(image|media|video|audio|chart|oleObject|package|diagramD
 export function pptxClean(pkg, { dryRun = false } = {}) {
   const removed = []
   // Drop content relationships whose Id no part XML uses any more.
-  for (const [owner, map] of [...pkg.rels]) {
+  for (const [owner, map] of Array.from(pkg.rels)) {
     if (!pkg.parts.has(owner)) continue
     const xml = pkg.get(owner) ?? Buffer.alloc(0)
-    for (const [id, rel] of [...map]) {
+    for (const [id, rel] of Array.from(map)) {
       if (rel.mode !== 'Internal' || !CONTENT_REL.test(rel.type)) continue
       // Non-Office generators can write single-quoted attributes.
       if (!xml.includes(`"${id}"`) && !xml.includes(`'${id}'`)) map.delete(id)
@@ -386,23 +386,23 @@ export function pptxClean(pkg, { dryRun = false } = {}) {
       if (!reachable.has(target) && pkg.parts.has(target)) { reachable.add(target); queue.push(target) }
     }
   }
-  for (const name of [...pkg.parts.keys()]) {
+  for (const name of Array.from(pkg.parts.keys())) {
     if (name.endsWith('.rels')) continue
     if (!reachable.has(name)) { removed.push(name); if (!dryRun) pkg.remove(name) }
   }
   if (!dryRun) {
     // Clean rels of removed owners + dangling rels/Overrides.
-    for (const [owner, map] of [...pkg.rels]) {
+    for (const [owner, map] of Array.from(pkg.rels)) {
       if (owner !== '' && !pkg.parts.has(owner)) { pkg.rels.delete(owner); continue }
-      for (const [id, rel] of [...map]) {
+      for (const [id, rel] of Array.from(map)) {
         if (rel.mode !== 'External' && !pkg.parts.has(pkg.targetOf(owner, rel.target))) map.delete(id)
       }
     }
-    for (const part of [...pkg.overrides.keys()]) if (!pkg.parts.has(part)) pkg.overrides.delete(part)
+    for (const part of Array.from(pkg.overrides.keys())) if (!pkg.parts.has(part)) pkg.overrides.delete(part)
     // Media no remaining rel references (bail if any rel target resolves there).
     const used = new Set()
     for (const [owner] of pkg.rels) for (const rel of pkg.relList(owner)) used.add(pkg.targetOf(owner, rel.target))
-    for (const name of [...pkg.parts.keys()]) {
+    for (const name of Array.from(pkg.parts.keys())) {
       if (/^(ppt|word|xl)\/media\//.test(name) && !used.has(name)) { removed.push(name); pkg.remove(name) }
     }
   }

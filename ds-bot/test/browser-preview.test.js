@@ -71,7 +71,7 @@ function createHarness() {
       listeners.get(type)?.delete(fn)
     },
     dispatch(type, event) {
-      for (const fn of [...(listeners.get(type) ?? [])]) fn(event)
+      for (const fn of Array.from((listeners.get(type) ?? []))) fn(event)
     },
   }
   const mod = { exports: {} }

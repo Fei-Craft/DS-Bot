@@ -350,7 +350,7 @@ describe('replace edge cases (review 3)', () => {
       const pkg = Package.open(fixture('sample.docx'))
       const doc = pkg.xml('word/document.xml')
       const body = childrenOf(doc.documentElement, 'w:body')[0]
-      for (const child of [...body.childNodes]) body.removeChild(child)
+      for (const child of Array.from(body.childNodes)) body.removeChild(child)
       const p = parseXml(`<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${content}</w:p>`).documentElement
       body.appendChild(doc.importNode(p, true))
       pkg.putXml('word/document.xml', doc)

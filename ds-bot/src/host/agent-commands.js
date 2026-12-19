@@ -197,7 +197,7 @@ export function install(rt) {
   ctx.effect(() => () => {
     applying = true
     offSaved?.()
-    for (const sessionId of [...shields.keys()]) unmount(sessionId)
+    for (const sessionId of Array.from(shields.keys())) unmount(sessionId)
   }, 'ds-bot: command shield cleanup')
   // A reload can inherit live agents; agent/created will not fire for them again.
   for (const agent of ctx.get?.('agents')?.list?.() ?? []) void mountReady(agent)

@@ -99,7 +99,7 @@ test('catalog disk cache write failure cleans up temp files and never breaks the
     assert.ok(snap, 'cache write failure is best-effort and never rejects the load')
 
     // Whatever the platform's exact rename-onto-directory semantics, no temp file may linger.
-    const debris = readdirSync(home).filter(name => /\.tmp$/.test(name))
+    const debris = readdirSync(home).filter(name => name.endsWith('.tmp'))
     assert.deepEqual(debris, [], 'a failed cache write must clean up its temp file')
   } finally {
     rmSync(home, { recursive: true, force: true })

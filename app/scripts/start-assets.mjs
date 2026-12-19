@@ -31,17 +31,6 @@ function wrap(markup, id, start) {
   const stop = markup.indexOf('/>', at) + 2
   return `${markup.slice(0, at)}<g id="${id}">${markup.slice(at, stop)}</g>${markup.slice(stop)}`
 }
-function group(markup, start) {
-  const at = markup.indexOf(start)
-  const tags = /<g[\s>]|<\/g>/gu
-  tags.lastIndex = at
-  let depth = 0
-  for (let match = tags.exec(markup); match !== null; match = tags.exec(markup)) {
-    depth += match[0] === '</g>' ? -1 : 1
-    if (depth === 0) return markup.slice(at, match.index + 4)
-  }
-  throw new Error('unclosed group')
-}
 
 // The start whale's own eyes, cut out of the body: the open eyes (.bt-eye) and, on the same
 // spots, closed happy arcs (.bt-eye-happy) that whale.js fades in, inside #gaze, which follows

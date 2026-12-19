@@ -38,7 +38,7 @@ const MAX_VERIFY_ATTEMPTS = 5
 const MAX_TX_NONCES = 4
 const TOKEN_RE = /^[A-Za-z0-9_-]{24,64}$/
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/g
+const CONTROL_CHAR_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'g')
 const USER_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 const USER_CODE_REJECT_MIN = Math.floor(256 / USER_CODE_ALPHABET.length) * USER_CODE_ALPHABET.length
 

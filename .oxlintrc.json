@@ -1,0 +1,110 @@
+{
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "ds-bot/client.js",
+    "ds-bot/link.js",
+    "ds-bot/office.js",
+    "ds-bot/assets/deep-view-rich.js",
+    "ds-bot/src/shared/release-notes-generated.js",
+    "app/ui/dist/**",
+    "app/dist-pack/**",
+    "app/dist-next/**",
+    "app/build/runtime/**",
+    "app/build/runtime-cache/**",
+    "mobile/dist/**",
+    "mobile/web-build/**",
+    "browser-plugins/bench/out/**",
+    ".dsh-test*/**",
+    ".dsh-home/**",
+    "deepseek-harness/**"
+  ],
+  "env": { "es2024": true },
+  "rules": {
+    "no-undef": "error",
+    "no-unused-vars": ["error", { "ignoreRestSiblings": true }]
+  },
+  "overrides": [
+    {
+      "files": ["ds-bot/**/*.{js,mjs,cjs,jsx,ts,mts,tsx}"],
+      "env": { "browser": true, "node": true, "es2024": true }
+    },
+    {
+      "files": ["ds-bot/src/client/**/*.js"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "off"
+      }
+    },
+    {
+      "files": ["app/**/*.{js,mjs,cjs,jsx}"],
+      "env": { "browser": true, "node": true, "es2024": true }
+    },
+    {
+      "files": ["app/ui/src/**/*.{js,jsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "off"
+      }
+    },
+    {
+      "files": ["mobile/**/*.{js,mjs,cjs,ts,tsx,jsx}"],
+      "env": { "browser": true, "node": true, "es2024": true },
+      "globals": { "__DEV__": "readonly" },
+      "plugins": ["typescript"],
+      "rules": {
+        "no-unused-vars": ["error", { "ignoreRestSiblings": true, "argsIgnorePattern": "^_" }]
+      }
+    },
+    {
+      "files": ["mobile/src/**/*.tsx"],
+      "plugins": ["react", "typescript"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "off"
+      }
+    },
+    {
+      "files": ["link/**/*.{js,mjs,cjs,ts}"],
+      "env": { "browser": true, "node": true, "es2024": true },
+      "plugins": ["typescript"]
+    },
+    {
+      "files": ["cloud-auth/**/*.{js,mjs,cjs}"],
+      "env": { "serviceworker": true, "node": true, "es2024": true }
+    },
+    {
+      "files": ["telemetry/**/*.{js,mjs,cjs}"],
+      "env": { "serviceworker": true, "node": true, "es2024": true }
+    },
+    {
+      "files": ["browser-plugins/**/*.{js,mjs,cjs}"],
+      "env": { "browser": true, "node": true, "es2024": true }
+    },
+    {
+      "files": ["docker/**/*.{js,mjs,cjs}"],
+      "env": { "node": true, "es2024": true }
+    },
+    {
+      "files": ["scripts/**/*.{js,mjs,cjs}"],
+      "env": { "node": true, "es2024": true }
+    },
+    {
+      "files": [".agents/**/*.{js,mjs,cjs}"],
+      "env": { "node": true, "es2024": true }
+    },
+    {
+      "files": ["ds-bot/scripts/composer-slot-guard.mjs"],
+      "rules": {
+        "unicorn/prefer-string-starts-ends-with": "off"
+      }
+    },
+    {
+      "files": ["scripts/check-release-milestone.mjs"],
+      "rules": {
+        "no-unused-vars": ["error", { "ignoreRestSiblings": true, "varsIgnorePattern": "^gitRevertedShas$" }]
+      }
+    }
+  ]
+}

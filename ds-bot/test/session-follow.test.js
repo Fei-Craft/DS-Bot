@@ -572,7 +572,7 @@ test('Classic reads report corrupt journals and conflicting journal sources as u
 
 test('what DSH refuses reaches the window as gone, turned away, or a failure', async (t) => {
   let failure
-  const { open, call, stop } = start({ follow: () => (async function* () { throw failure })(), page: async () => { throw failure } })
+  const { open, call, stop } = start({ follow: () => ({ [Symbol.asyncIterator]() { return { next: async () => { throw failure } } } }), page: async () => { throw failure } })
   t.after(stop)
   const cases = [
     [new Error('session "gone" not found'), 'bot/not-found'],

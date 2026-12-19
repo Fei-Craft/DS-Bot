@@ -941,7 +941,7 @@ export function createDshClientLoader({
       reflect: {
         provide: (name, value) => dshCtx.provide(name, value),
       },
-      effect: (fn, _label) => {
+      effect: (fn) => {
         if (typeof fn !== 'function') return () => {}
         return ctx.effect(() => {
           const cleanup = fn()

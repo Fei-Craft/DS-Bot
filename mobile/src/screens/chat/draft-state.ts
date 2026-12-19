@@ -32,12 +32,12 @@ const under = (key: string, prefix: string): boolean => key === prefix || key.st
 
 export function clearDrafts(drafts: Drafts | null, prefix: string | undefined): void {
   if (drafts === null || prefix === undefined) return
-  for (const key of [...drafts.keys()]) if (under(key, prefix)) drafts.delete(key)
+  for (const key of Array.from(drafts.keys())) if (under(key, prefix)) drafts.delete(key)
 }
 
 // Drops the drafts of one kind whose request is no longer waiting.
 export function keepDrafts(drafts: Drafts, kind: string, waiting: string[]): void {
-  for (const key of [...drafts.keys()]) {
+  for (const key of Array.from(drafts.keys())) {
     if (key.startsWith(kind) && !waiting.some(prefix => under(key, prefix))) drafts.delete(key)
   }
 }

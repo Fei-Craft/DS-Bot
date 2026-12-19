@@ -1446,7 +1446,7 @@ test('decryptChromiumV10 enforces v24 domain hash and harvestLinuxChromiumV10 de
     const raceRes = await importFromBrowser({ ...source, cookieDb: racePath }, {
       platformOverride: 'linux',
       cloner: async (src, dir, opts) => {
-        clonerCalls.push({ ...(opts ?? {}) })
+        clonerCalls.push({ ...opts })
         const out = await cloneCookieStore(src, dir, opts)
         if (clonerCalls.length === 1) {
           // Mutate live DB AFTER Step 3's snapshot and BEFORE Step 4's fallback runs.

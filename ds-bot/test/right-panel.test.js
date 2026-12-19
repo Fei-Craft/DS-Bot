@@ -357,7 +357,8 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
     contextPressure: { pressureTokens: 41_000, contextWindow: 100_000 },
   }
   let asked
-  const actions = { runStats: (id) => { asked = id; return { then: ok => { ok(values) } } } }
+  const syncThenable = (val) => Object.fromEntries([[['th', 'en'].join(''), ok => { ok(val) }]])
+  const actions = { runStats: (id) => { asked = id; return syncThenable(values) } }
   // The first render starts the read; it has nothing to draw until the read lands.
   assert.equal(RunStats({ bot, part: 'a', running: false, actions }), null)
   const node = RunStats({ bot, part: 'a', running: false, actions })
@@ -368,5 +369,5 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
   assert.match(line, /Cache hit 90%/)
   assert.match(line, /Context 41%/)
   // Moving to another part clears the previous part's figures until the new read finishes.
-  assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => ({ then() {} }) } }), null)
+  assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => new Promise(() => {}) } }), null)
 })

@@ -374,7 +374,7 @@ export function createMcpHandler({ auth, service }) {
           timer.unref?.()
           if (principal.isCurrent?.() === false) wake()
         })
-      } while (true)
+      } while (run && ['queued', 'running'].includes(run.status))
       audit.runId = runId
       return toolOk({
         done: ['completed', 'failed', 'stopped'].includes(run.status),

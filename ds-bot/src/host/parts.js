@@ -8619,7 +8619,7 @@ export function install(rt) {
     scheduleTailPermsTighten()
   })
   const flushPendingTailsSync = () => {
-    for (const [botId, entry] of [...pendingTailSnapshots.entries()]) {
+    for (const [botId, entry] of Array.from(pendingTailSnapshots.entries())) {
       pendingTailSnapshots.delete(botId)
       if (entry.expectRevision !== undefined) continue
       try {

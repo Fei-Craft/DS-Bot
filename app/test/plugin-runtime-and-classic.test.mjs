@@ -1024,7 +1024,7 @@ test('Classic mode browser pane opens, toggles, creates, and closes tabs under C
   renderTree(Probe, {})
   assert.equal(tabsSnap.classic.ids.length, 2)
 
-  for (const tabId of [...tabsSnap.classic.ids]) {
+  for (const tabId of Array.from(tabsSnap.classic.ids)) {
     await team.actions.browserCloseTab('classic', tabId)
   }
   renderTree(Probe, {})

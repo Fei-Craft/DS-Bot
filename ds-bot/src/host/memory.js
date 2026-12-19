@@ -106,7 +106,7 @@ const MEMORY_IO_CONCURRENCY = 16
 
 async function mapLimited(items, limit, work) {
   if (items.length === 0) return []
-  const results = new Array(items.length)
+  const results = Array.from({ length: items.length })
   let next = 0
   const lane = async () => {
     while (next < items.length) {

@@ -48,7 +48,7 @@ test('assets/deep-view-rich.js is fresh and instantiates FlowView, MathView, and
     useId: () => 'id',
     useSyncExternalStore: (_sub, get) => get(),
   }
-  const jsx = (type, props, key) => react.createElement(type, key !== undefined ? { ...(props ?? {}), key } : props)
+  const jsx = (type, props, key) => react.createElement(type, key !== undefined ? { ...props, key } : props)
   const jsxRuntime = { Fragment: react.Fragment, jsx, jsxs: jsx, jsxDEV: jsx }
   const requested = []
   const mod = sandbox.__dsBotDeepViewRich__((id) => {

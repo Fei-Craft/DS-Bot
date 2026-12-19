@@ -73,7 +73,6 @@ const {
   createElement: h,
   act,
   createRoot,
-  flushSync,
   computeImageCacheBudgetBytes,
   createImageCache,
   buildImageUrl,

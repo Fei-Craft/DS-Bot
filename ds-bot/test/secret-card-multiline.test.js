@@ -29,7 +29,7 @@ function loadSecretCard({ cssSupports = true } = {}) {
       useContext: ctx => ctx.value,
       useMemo: make => make(),
       useCallback: fn => fn,
-      createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) } }),
+      createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) } }),
       useState: (initial) => {
         const i = index++
         if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
@@ -57,7 +57,7 @@ function loadSecretCard({ cssSupports = true } = {}) {
       if (Array.isArray(node)) return node.map(expand)
       if (typeof node !== 'object') return node
       if (typeof node.type === 'function') return expand(node.type(node.props))
-      return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children) } }
+      return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
     }
     const render = (Component, props) => {
       index = 0

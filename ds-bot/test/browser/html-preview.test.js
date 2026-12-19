@@ -141,7 +141,7 @@ test('HTML preview closes shadow-DOM and foreign-content mutation bypasses and s
     assert.equal(preview.html.includes('<math'), false)
   }
   for (const frame of page.frames().slice(1)) {
-    await frame.evaluate(() => { for (const link of [...document.querySelectorAll('a')]) link.click() })
+    await frame.evaluate(() => { for (const link of Array.from(document.querySelectorAll('a'))) link.click() })
   }
   await page.waitForTimeout(500)
   assert.deepEqual(attacks, [])

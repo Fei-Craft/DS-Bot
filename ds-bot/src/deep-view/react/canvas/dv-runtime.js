@@ -86,7 +86,7 @@ function createDvRuntimeCode(nonce, options) {
   ].join("");
 }
 function createDvRuntimeScript(nonce, options) {
-  return `<script>${createDvRuntimeCode(nonce, options)}<\/script>`;
+  return `<script>${createDvRuntimeCode(nonce, options)}</script>`;
 }
 export {
   createDvRuntimeCode,

@@ -387,7 +387,7 @@ export function install(rt) {
     let moved = true
     while (moved) {
       moved = false
-      for (const workId of [...candidates]) {
+      for (const workId of Array.from(candidates)) {
         const work = byId.get(workId)
         if (work === undefined) { candidates.delete(workId); continue }
         let protective = false

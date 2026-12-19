@@ -280,8 +280,21 @@ describe('CI workflow separation and path classification', () => {
     assert.match(macMatrixInclude, /macos-26-intel/u)
     assert.match(macMatrixInclude, /macos-latest/u)
 
-    // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
+    // scan and lint must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
     assert.equal(testWf.jobs.scan.needs, 'changes')
+    assert.ok(testWf.jobs.lint, 'test.yml must define a dedicated repository-wide lint job')
+    assert.equal(testWf.jobs.lint.needs, 'changes')
+    assert.equal(testWf.jobs.lint.if, undefined, 'lint job must run on all PRs and pushes without path-filter skipping')
+    const lintRestoreHarness = testWf.jobs.lint.steps.find((s) => s.name === 'Restore DSH test harness')
+    assert.equal(lintRestoreHarness?.with?.path, 'ds-bot/dev/harness/node_modules')
+    const lintSaveHarness = testWf.jobs.lint.steps.find((s) => s.name === 'Save DSH test harness')
+    assert.match(String(lintSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
+    assert.match(String(lintSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot_browser != 'true'/)
+    const lintRun = testWf.jobs.lint.steps.map((s) => s.run || '').join('\n')
+    assert.match(lintRun, /node scripts\/lint\.mjs/u)
+    const resultStep = testWf.jobs.result.steps.find((s) => s.name === 'Verify required checks')
+    assert.equal(resultStep?.env?.LINT_RESULT, '${{ needs.lint.result }}')
+    assert.match(String(resultStep?.run || ''), /check "lint" "true" "\$LINT_RESULT"/u)
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
       assert.match(

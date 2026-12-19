@@ -6083,7 +6083,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     rt.coordDb.createWork({ workId, botId: 'botA', kind: 'task', logicalAddress: workId, sessionId: agent.id })
     rt.coordDb.receiveMessage({ workId, kind: 'request', bodyPreview: 'legacy', payload: { role: 'request', text: 'legacy' }, wake: true })
     rt.coordDb.updateWorkMeta(workId, meta => ({
-      ...(meta ?? {}),
+      ...meta,
       pendingDirectContinuations: [{
         workId,
         sessionId: agent.id,

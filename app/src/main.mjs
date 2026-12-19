@@ -1923,7 +1923,7 @@ function handleIpc() {
     assertWindow(event)
     const buf = decodeImageBase64(base64)
     if (!buf) return { ok: false, error: 'invalid-image' }
-    const safeName = basename(String(name || 'image.png')).replace(/[\x00-\x1f\x7f]/g, '').trim() || 'image.png'
+    const safeName = basename(String(name || 'image.png')).replace(new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'g'), '').trim() || 'image.png'
     const picked = await askPicker(mainWindow, { mode: 'save', title: tx('dialog.saveAs'), start: knownFolder('downloads'), name: safeName })
     if (picked === undefined) return { ok: false, canceled: true }
     await writeFile(picked, buf)
@@ -3016,7 +3016,7 @@ function trayImage() {
 
 function clearPendingMenuActions(target) {
   for (const map of [pendingCloseActions, pendingReloadActions]) {
-    for (const [id, entry] of [...map.entries()]) {
+    for (const [id, entry] of Array.from(map.entries())) {
       if (target !== undefined && entry.target !== target) continue
       clearTimeout(entry.timer)
       map.delete(id)

@@ -275,7 +275,7 @@ export class LoopbackMcp {
   notifyToolsChanged() {
     const payload = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`
     let notified = 0
-    for (const stream of [...this.streams]) {
+    for (const stream of Array.from(this.streams)) {
       try {
         stream.response.write(payload)
         notified += 1
@@ -365,7 +365,7 @@ export class LoopbackMcp {
     this.tools = () => []
     this.onCall = async () => ({ isError: true, text: 'the session closed' })
     this.failAll(new Error('the session closed'))
-    for (const stream of [...this.streams]) stream.close()
+    for (const stream of Array.from(this.streams)) stream.close()
     this.streams.clear()
     if (this.server.listening) {
       this.server.close(() => {})
