@@ -64,6 +64,34 @@ test('the program folder is the whole app bundle on macOS', () => {
   assert.equal(installFolder(join('C:', 'Programs', 'DS Bot', 'DS Bot.exe'), 'win32'), join('C:', 'Programs', 'DS Bot'))
 })
 
+test('data can move into a folder directly under a Windows drive root', { skip: process.platform !== 'win32' }, async (t) => {
+  const { root, from } = setup(t)
+  const drive = parse(realpathSync.native(root)).root
+  let to
+  try {
+    to = mkdtempSync(join(drive, `ds-bot-move-${process.pid}-`))
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) return t.skip('drive root is not writable')
+    throw error
+  }
+  t.after(() => { rmSync(to, { recursive: true, force: true, maxRetries: 5 }) })
+  await copyData(from, to)
+  assert.equal(readFileSync(join(to, 'bot', 'state.json'), 'utf8'), '{"bots":{"a":{}}}')
+  // The same folder while it is not there yet.
+  rmSync(to, { recursive: true })
+  await copyData(from, to)
+  assert.equal(readFileSync(join(to, 'bot', 'state.json'), 'utf8'), '{"bots":{"a":{}}}')
+})
+
+test('a new data folder can have an existing or missing parent', async (t) => {
+  const { root, from } = setup(t)
+  for (const parent of [root, join(root, 'missing')]) {
+    const to = join(parent, 'moved')
+    await copyData(from, to)
+    assert.equal(readFileSync(join(to, 'bot', 'state.json'), 'utf8'), '{"bots":{"a":{}}}')
+  }
+})
+
 test('the data is copied whole, without the lock and the temporary folders, and the old folder stays', async (t) => {
   const { root, from } = setup(t)
   const before = files(from)
