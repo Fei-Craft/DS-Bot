@@ -307,3 +307,51 @@ test('the package scan accepts a lower-bounded peer range and still flags a pinn
   assert.equal(peerFindings('0.2.2-rc.5').length, 1, 'an exact pin still shows up')
   assert.equal(peerFindings('^0.2.2-rc.5').length, 1, 'a caret range pins the host as well')
 })
+
+test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in workflows', () => {
+  const { repo } = initMinimalGitRepo()
+  const wfDir = join(repo, '.github', 'workflows')
+  mkdirSync(wfDir, { recursive: true })
+
+  // Valid pinned external actions, local reusable workflows, and comments must pass.
+  writeFileSync(join(wfDir, 'valid.yml'), [
+    'name: Valid',
+    'on: push',
+    'jobs:',
+    '  local:',
+    '    uses: ./.github/workflows/package.yml',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      # - uses: actions/checkout@v4',
+    '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
+    '      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3',
+  ].join('\n') + '\n')
+
+  const clean = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
+  assert.equal(clean.status, 0, clean.stdout)
+  assert.deepEqual(mustFixIds(clean.findings, '.github/workflows/valid.yml'), [])
+
+  // Unpinned mutable tags, branch refs, and short SHAs must fail as must-fix in .yml and .yaml.
+  writeFileSync(join(wfDir, 'bad.yaml'), [
+    'name: Bad',
+    'on: push',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: actions/checkout@v4',
+    '      - uses: actions/setup-node@main',
+    '      - uses: actions/cache/restore@0057852',
+  ].join('\n') + '\n')
+
+  const bad = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
+  assert.equal(bad.status, 1)
+  const hits = bad.findings.filter(f => f.level === 'must fix' && f.file === '.github/workflows/bad.yaml')
+  assert.deepEqual(hits.map(h => [h.id, h.line]), [
+    ['unpinned-github-action', 7],
+    ['unpinned-github-action', 8],
+    ['unpinned-github-action', 9],
+  ])
+})
+
