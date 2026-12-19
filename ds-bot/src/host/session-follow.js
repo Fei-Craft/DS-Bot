@@ -418,6 +418,8 @@ export function install(rt) {
     const iterator = stream[Symbol.asyncIterator]()
     try {
       const openingPhase = await new Promise((resolve, reject) => {
+        // Keep the timer ref'd: it is always cleared on settle/finally, and unreffing it
+        // lets Node 22 exit the event loop before the timeout fires when no other handles exist.
         openingTimer = setTimeout(() => {
           openingTimer = null
           openingTimedOut = true
@@ -425,7 +427,6 @@ export function install(rt) {
           followStop.abort(err)
           reject(err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
