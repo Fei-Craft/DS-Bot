@@ -445,6 +445,7 @@ export const ZH = {
   'Scanned — confirm on the phone': '已扫码，请在手机上确认',
   'Code expired': '二维码已过期',
   'Could not connect: {error}': '连接失败：{error}',
+'Not available on a local CLI': '本地 CLI 上不可用',
   'Bot mode could not be set up here: {error}': '这里无法启用 Bot 模式：{error}',
   'Connected as {account}': '已连接：{account}',
   Connected: '已连接',

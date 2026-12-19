@@ -588,6 +588,73 @@ for (const operation of ['install', 'approve', 'removal']) test(`cached status u
   }
 })
 
+// A local CLI/ACP Bot only receives DS Bot's own tools over the loopback bridge, so an attached
+// MCP server never reaches it: its status must say so instead of reporting ready (#3895).
+test('an MCP capability is not reported ready for a local-agent Bot (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: true } } }
+  state.bots.chief.capabilities = ['echo']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const agent = testAgent('chief', env.mounts, env.skills)
+  await created(env)({ agent })
+  const status = env.rt.capabilityStatusesView().chief.echo
+  assert.equal(status.state, 'unsupported', 'a local-agent Bot is told the truth, not ready')
+  // A skill is prompt-side, but DSH hands it over as a `skill-catalog` user message that the
+  // adapter filters out of everything it sends to a CLI, and the `skill` tool is not bridged
+  // either: it does not reach a local-agent Bot either (#3895).
+  env.rt.state.capabilities.items.guide = { name: 'guide', kind: 'skill', description: 'Guide', content: 'Do it.' }
+  env.rt.state.bots.chief.capabilities = ['echo', 'guide']
+  await created(env)({ agent })
+  assert.equal(env.rt.capabilityStatusesView().chief.guide.state, 'unsupported', 'a skill does not reach a local-agent Bot either')
+  // A pack of the same two is unreachable as a whole, but the control case below proves a Bot on
+  // a model API still sees both of them ready: the rule follows the route, not the kind alone.
+  env.rt.state.capabilities.items.bundle = { name: 'bundle', kind: 'pack', items: ['echo', 'guide'] }
+  env.rt.state.bots.chief.capabilities = ['bundle']
+  assert.equal(env.rt.capabilityStatusesView().chief.bundle.state, 'unsupported', 'a pack of unreachable items is unreachable')
+  // Nothing was mounted while the Bot ran on the CLI, so the switch has to reconcile once: that is
+  // the real path when a Bot changes route, not a retroactive mount.
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  await env.rt.reconcileCapabilities()
+  assert.equal(env.rt.capabilityStatusesView().chief.bundle.state, 'ready', 'the same pack is ready for a model-driven Bot')
+})
+
+test('the status follows a Bot that switches to a local-agent route (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: true } } }
+  state.bots.chief.capabilities = ['echo']
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const agent = testAgent('chief', env.mounts, env.skills)
+  await created(env)({ agent })
+  assert.equal(env.rt.capabilityStatusesView().chief.echo.state, 'ready', 'a model-driven Bot really does reach it')
+  // The cached view is keyed by the attachment set alone, so a route change must invalidate it.
+  env.rt.state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  assert.equal(env.rt.capabilityStatusesView().chief.echo.state, 'unsupported', 'the route change is not served from the cache')
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  assert.equal(env.rt.capabilityStatusesView().chief.echo.state, 'ready', 'switching back restores ready')
+})
+// A live Session keeps its part when the Bot switches route: nothing about its attachments changes,
+// so only the route can tell the reconciler to unmount what the CLI can never receive (#3895).
+test('a route switch on a live Session re-reconciles and unmounts (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: true } } }
+  state.bots.chief.capabilities = ['echo']
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const agent = testAgent('chief', env.mounts, env.skills)
+  await created(env)({ agent })
+  assert.equal(env.mounts.filter(record => !record.disposed).length, 1, 'the model route mounts it')
+  // Same Bot, same part, same attachment list: only the route changed.
+  env.rt.state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  await env.rt.capabilitiesStateSaved()
+  assert.equal(env.mounts.filter(record => !record.disposed).length, 0, 'the switch unmounts what the CLI cannot receive')
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  await env.rt.capabilitiesStateSaved()
+  assert.equal(env.mounts.filter(record => !record.disposed).length, 1, 'switching back mounts it again')
+})
+
 test('status cache clears on Agent disposal and store replacement', async t => {
   const state = team()
   state.capabilities = { items: { echo: { ...mcp('echo'), approved: true } } }
@@ -654,6 +721,135 @@ test('capability Bot tools refuse DSH Agent sessions', async t => {
   assert.match(await list.execute({}, { agent: { id: 'outside' } }), /Only Bots on the team/)
 })
 
+test('list_capabilities explains why a local CLI cannot reach an MCP server (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: true } } }
+  state.bots.chief.capabilities = ['echo']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  await created(env)({ agent: testAgent('chief', env.mounts, env.skills) })
+  const list = env.rt.teamTools.find(d => d.name === 'list_capabilities')
+  const text = await list.execute({}, { agent: { id: 'chief' } })
+  assert.ok(text.includes('unavailable on local-agent Bots'), 'the tool says why ' + text)
+  assert.ok(!text.includes('(ready)'), 'it never claims the server is ready')
+  assert.ok(!text.includes('unsupported'), 'no internal state name reaches the model')
+})
+// Reporting `unsupported` is only half the fix: nothing may be mounted, no external secret may be
+// resolved and no server may be started for a Bot that cannot receive the tool (#3895).
+test('a local-agent Bot mounts nothing and resolves no external secret (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: true } } }
+  state.bots.chief.capabilities = ['echo']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const resolved = []
+  env.rt.resolveExternalForBot = async (botId, args) => { resolved.push({ botId, args }) }
+  const agent = testAgent('chief', env.mounts, env.skills)
+  await created(env)({ agent })
+  assert.equal(env.mounts.length, 0, 'no capability plugin is mounted for a local-agent Bot')
+  assert.deepEqual(resolved, [], 'no external secret is resolved for a mount that cannot happen')
+  // A model-driven Bot still mounts, so the guard follows the route rather than disabling mounts.
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  await created(env)({ agent })
+  assert.equal(env.mounts.length, 1, 'a model-backed Bot still mounts its MCP server')
+})
+
+test('a local-agent Bot is not offered the feature-pack catalog and cannot use a pack (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: true }, bundle: { name: 'bundle', kind: 'pack', items: ['echo'] } } }
+  state.bots.chief.packs = ['bundle']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  const agent = testAgent('chief', env.mounts, env.skills)
+  await created(env)({ agent })
+  assert.equal(env.ctx.sections.get('feature-packs').text({ agent: { id: 'chief' } }), '', 'no catalog prompt')
+  await assert.rejects(() => env.rt.usePack('chief', 'bundle'), /local CLI/)
+  // A model-backed Bot still gets the catalog for the same pack.
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  assert.notEqual(env.ctx.sections.get('feature-packs').text({ agent: { id: 'chief' } }), '', 'the catalog returns for a model route')
+})
+test('a skill attached to a local-agent Bot is reported unsupported (#3895)', async t => {
+  const state = team()
+  state.capabilities = { items: { guide: { name: 'guide', kind: 'skill', description: 'Guide', content: 'Do it.' } } }
+  state.bots.chief.capabilities = ['guide']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  await created(env)({ agent: testAgent('chief', env.mounts, env.skills) })
+  assert.equal(env.rt.capabilityStatusesView().chief.guide.state, 'unsupported')
+  const list = env.rt.teamTools.find(d => d.name === 'list_capabilities')
+  const text = await list.execute({}, { agent: { id: 'chief' } })
+  assert.ok(text.includes('unavailable on local-agent Bots'), 'the tool says why ' + text)
+  assert.ok(!text.includes('(ready)'), 'it never claims the skill is ready')
+  assert.ok(!text.includes('unsupported'), 'no internal state name reaches the model')
+})
+
+test('an unsupported capability does not also ask for approval (#3895)', async t => {
+  // A local stdio MCP that is not approved: saying both "not available" and "needs user
+  // approval" contradicts itself, because approving it cannot make it reachable.
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: false } } }
+  state.bots.chief.capabilities = ['echo']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  await created(env)({ agent: testAgent('chief', env.mounts, env.skills) })
+  const list = env.rt.teamTools.find(d => d.name === 'list_capabilities')
+  const text = await list.execute({}, { agent: { id: 'chief' } })
+  assert.ok(text.includes('unavailable on local-agent Bots'), 'the reason is given ' + text)
+  assert.ok(!text.includes('needs user approval'), 'it does not also ask for an approval that cannot help')
+})
+test('list_capabilities never asks for an approval a local CLI Bot cannot use (#3895)', async t => {
+  // In the catalog but never attached, so the status view has no entry for it at all: the listing
+  // must still know the approval cannot help.
+  const state = team()
+  state.capabilities = { items: { echo: { ...mcp('echo'), approved: false } } }
+  state.bots.chief.capabilities = []
+  state.bots.chief.packs = ['echo']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  await created(env)({ agent: testAgent('chief', env.mounts, env.skills) })
+  const list = env.rt.teamTools.find(d => d.name === 'list_capabilities')
+  const text = await list.execute({}, { agent: { id: 'chief' } })
+  assert.ok(text.includes('; in your catalog'), 'the catalog entry is listed ' + text)
+  assert.ok(!text.includes('needs user approval'), 'no approval is asked for something unreachable')
+  // A model-backed Bot in the same catalog still gets the approval prompt.
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  const modelText = await list.execute({}, { agent: { id: 'chief' } })
+  assert.ok(modelText.includes('needs user approval'), 'the approval prompt returns for a model route')
+})
+// A catalog entry is not mounted, so no status exists for it; a pack has no members mounted either.
+// Both are still unreachable for a local CLI Bot and must say so (#3895).
+test('list_capabilities explains a catalog entry and a pack on a local CLI too (#3895)', async t => {
+  const state = team()
+  state.capabilities = {
+    items: {
+      echo: { ...mcp('echo'), approved: true },
+      bundle: { name: 'bundle', kind: 'pack', items: ['echo'] },
+    },
+  }
+  state.bots.chief.capabilities = []
+  state.bots.chief.packs = ['echo', 'bundle']
+  state.bots.chief.model = 'local-claude-code/claude-opus-5'
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+  await created(env)({ agent: testAgent('chief', env.mounts, env.skills) })
+  const list = env.rt.teamTools.find(d => d.name === 'list_capabilities')
+  const text = await list.execute({}, { agent: { id: 'chief' } })
+  const echoLine = text.split('\n').find(line => line.startsWith('- echo '))
+  assert.ok(echoLine.includes('; in your catalog'), 'the catalog entry is listed ' + echoLine)
+  assert.ok(echoLine.includes('unavailable on local-agent Bots'), 'the catalog entry carries the reason ' + echoLine)
+  const packLine = text.split('\n').find(line => line.startsWith('- bundle '))
+  assert.ok(packLine.includes('unavailable on local-agent Bots'), 'a pack is unreachable for the same Bot ' + packLine)
+  // The note follows the route, not the kind.
+  env.rt.state.bots.chief.model = 'deepseek/deepseek-v4'
+  const modelText = await list.execute({}, { agent: { id: 'chief' } })
+  assert.ok(!modelText.includes('unavailable on local-agent Bots'), 'a model route keeps both available')
+})
 test('capability tool descriptions and attach results explain approval', async t => {
   const env = await setup()
   t.after(() => env.dispose())
@@ -1458,13 +1654,13 @@ test('list_capabilities marks local-agent Bots unavailable instead of ready and 
   await rt.changeCapabilityAttachment('attach', { name: 'bundle', bot: 'LocalCodex' }, 'chief')
   await rt.changeCapabilityAttachment('attach', { name: 'verified-work', bot: 'LocalCodex', mode: 'catalog' }, 'chief')
 
-  // Even after DSH mounts the capabilities as ready on agent.ctx, list_capabilities must report CLI unavailability.
+  // A local CLI Bot cannot load a catalog pack, and list_capabilities must report CLI unavailability.
   const localAgent = testAgent('local', mounts, skills)
   rt.resolveAgent = async id => (id === 'local' ? localAgent : { session: { id } })
   await created(env)({ agent: localAgent })
-  await rt.usePack('local', 'verified-work')
-  assert.equal(rt.capabilityStatusesView().local['direct-mcp']?.state, 'ready')
-  assert.equal(rt.capabilityStatusesView().local.bundle?.state, 'ready')
+  await assert.rejects(() => rt.usePack('local', 'verified-work'), /local CLI/)
+  assert.equal(rt.capabilityStatusesView().local['direct-mcp']?.state, 'unsupported')
+  assert.equal(rt.capabilityStatusesView().local.bundle?.state, 'unsupported')
 
   const teamView = await list({}, 'chief')
   assert.match(teamView, /- direct-mcp \(mcp\)[^\n]*attached to LocalCodex \(unavailable on local-agent Bots\)/)

@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { isLocalAgentBot } from './agent-routes.js'
 import { PlusIcon } from './icons.js'
 import { t } from './i18n.js'
 import { Segmented } from './motion.js'
@@ -14,7 +15,8 @@ const parseMap = (text, label) => {
 const statusText = status => !status ? undefined : status.state === 'ready' ? t('Ready')
   : status.state === 'needs-approval' ? t('Needs approval')
     : status.state === 'error' ? t('Could not connect: {error}', { error: status.error ?? '' })
-      : t('Connecting…')
+      : status.state === 'unsupported' ? t('Not available on a local CLI')
+        : t('Connecting…')
 
 function Field({ label, value, onChange, multiline = false, disabled = false, placeholder }) {
   return h('label', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
@@ -212,6 +214,11 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
   const savedMode = name => attached.has(name) ? 'always' : catalog.has(name) ? 'catalog' : 'off'
   const modeOf = name => pending.current.get(name)?.desired ?? savedMode(name)
   const statuses = roster.capabilityStatuses?.[bot.id] ?? {}
+  // A local CLI Bot cannot receive an MCP server, a skill or a pack at all — the route decides, not
+  // whether the item happens to be mounted, so catalog-only and pack-inherited rows say the same
+  // thing as always-on ones (#3895).
+  const localBot = isLocalAgentBot(bot)
+  const routeUnreachable = item => localBot && (item.kind === 'mcp' || item.kind === 'skill' || item.kind === 'pack')
   if (items.length === 0) return null
   return h(Card, { title: t('Capabilities') },
     h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint bt-capability-hint' }, t('In catalog: the Bot loads this only when it needs it.'))),
@@ -220,8 +227,19 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
       const mode = modeOf(item.name)
       const sources = mode !== 'always' ? items.filter(pack => pack.kind === 'pack' && pack.items?.includes(item.name)
         && (modeOf(pack.name) === 'always' || (mode === 'off' && modeOf(pack.name) === 'catalog'))) : []
-      const needsApproval = (mode !== 'off' || sources.length > 0) && item.kind === 'mcp' && item.transport === 'stdio' && !item.approved
-      const hint = mode === 'always' && !needsApproval ? statusText(statuses[item.name]) : undefined
+      const status = statuses[item.name]
+      // A row that is Off and inherited by nothing is not in effect at all: it is not "unavailable",
+      // it is simply not in use, and telling the user the route cannot deliver it is noise (#3895).
+      const active = mode !== 'off' || sources.length > 0
+      // Approving cannot make an unreachable capability reachable, so the reason replaces the hint.
+      const unreachableByRoute = routeUnreachable(item)
+      const unreachable = unreachableByRoute || status?.state === 'unsupported'
+      const needsApproval = active && item.kind === 'mcp' && item.transport === 'stdio' && !item.approved && !unreachable
+      // The route explains every row that is in effect, including one a pack inherits: Off is not an
+      // explanation for why it cannot arrive (#3895).
+      const hint = !active ? undefined
+        : unreachable ? t('Not available on a local CLI')
+          : mode === 'always' && !needsApproval ? statusText(status) : undefined
       const catalogOnly = item.builtin || (item.kind === 'pack' && item.items?.some(name => builtinNames.has(name)))
       const options = [['catalog', 'In catalog'], ['off', 'Off']]
       if (!catalogOnly) options.unshift(['always', 'Always on'])

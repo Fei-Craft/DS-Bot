@@ -958,6 +958,22 @@ export function install(rt) {
     if (values.some(status => status.state === 'connecting')) return { state: 'connecting' }
     return values.length > 0 ? { state: 'ready' } : undefined
   }
+  // A Bot running on a local CLI/ACP reaches neither kind of capability (#3895):
+  // - an MCP server is mounted into DSH's tool registry, but the loopback bridge serves only a
+  //   fixed set of names (`local-agents/index.js`), so the server's tools are dropped;
+  // - a skill is registered into DSH's runtime skill registry, and DSH hands it to the model as a
+  //   `skill-catalog` user message whose body needs the `skill` tool — the adapter filters that
+  //   kind out of everything it sends to a CLI (`adapter.js`), and `skill` is not bridged either.
+  // Reporting `ready` would claim a capability the Bot cannot use.
+  const runsOnLocalAgent = bot => (
+    bot !== undefined && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true
+  )
+  const unreachableOnLocalAgent = (bot, name) => {
+    const item = own(library(), name)
+    if (item === undefined) return false
+    if (item.kind !== 'mcp' && item.kind !== 'skill') return false
+    return runsOnLocalAgent(bot)
+  }
   const statusFor = (botId, name, allowedSessions) => {
     const bySession = sessionStatuses.get(botId)?.get(name)
     if (!bySession || bySession.size === 0) return undefined
@@ -977,14 +993,17 @@ export function install(rt) {
         const item = own(lib, name)
         if (!item) continue
         if (item.kind !== 'pack') {
-          const status = statusFor(bot.id, name, allowedSessions)
+          const status = unreachableOnLocalAgent(bot, name) ? { state: 'unsupported' } : statusFor(bot.id, name, allowedSessions)
           if (status) statuses[name] = status
           continue
         }
-        const children = (item.items ?? []).map(child => statusFor(bot.id, child, allowedSessions)).filter(Boolean)
+        const children = (item.items ?? []).map(child => (
+          unreachableOnLocalAgent(bot, child) ? { state: 'unsupported' } : statusFor(bot.id, child, allowedSessions)
+        )).filter(Boolean)
         const status = children.find(status => status.state === 'error')
           ?? children.find(status => status.state === 'needs-approval')
           ?? children.find(status => status.state === 'connecting')
+          ?? children.find(status => status.state === 'unsupported')
           ?? children[0]
         if (status) statuses[name] = status
       }
@@ -1012,6 +1031,7 @@ export function install(rt) {
       const bot = bots[i]
       const caps = bot.capabilities
       key += `\0${bot.id}`
+      if (rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) key += '\0local'
       if (Array.isArray(caps) && caps.length > 0) {
         key += `:${caps.length}`
         for (let j = 0; j < caps.length; j += 1) {
@@ -1100,6 +1120,9 @@ export function install(rt) {
       deleteInflightMount(agent, name)
       return Promise.resolve()
     }
+    // Defence in depth for the same invariant: never resolve secrets or open a connection for a
+    // Bot that cannot receive the tool (#3895).
+    if (runsOnLocalAgent(bot)) return
     try {
       if (!desiredFor(agent, botOfSession(sessionId)).has(name)) {
         invalidateMountAttempt(agent, name)
@@ -1301,6 +1324,9 @@ export function install(rt) {
   }
   const desiredFor = (agent, bot) => {
     const sessionId = agent.session.id
+    // Nothing this Bot could reach is mounted for it: an MCP server would start a real process or
+    // open a real connection for a tool the CLI never receives (#3895).
+    if (runsOnLocalAgent(bot)) return new Set()
     const desired = bot ? expandCapabilityNames(bot.capabilities, library()) : new Set()
     for (const name of catalogOnlyIn(desired)) desired.delete(name)
     const entries = loaded.get(sessionId)
@@ -2305,6 +2331,10 @@ export function install(rt) {
       bot.capabilities,
       bot.packs,
       activeTasksOf(bot).map(task => task.sessionId),
+      // The route decides whether a capability can reach the Bot at all, so a switch between a
+      // model and a local CLI has to re-reconcile even when nothing else changed. Same bit as
+      // `statusesKey` above (#3895).
+      runsOnLocalAgent(bot) ? 'local' : 'model',
     ]),
     Object.values(state.rooms ?? {}).map(room => [room.id, room.sessions]),
   ])
@@ -2319,8 +2349,8 @@ export function install(rt) {
   }
   rt.capabilitiesStateSaved = () => {
     const fingerprint = capabilityFingerprint()
-    if (fingerprint === lastReconcileFingerprint) return
-    void scheduleReconcile()
+    if (fingerprint === lastReconcileFingerprint) return undefined
+    return scheduleReconcile()
   }
   const renderCatalog = sessionId => {
     const bot = botOfSession(sessionId)
@@ -2334,7 +2364,10 @@ export function install(rt) {
     return lines.length ? ['# Feature packs', ...lines, 'Call use_pack when a task needs one of these packs.'].join('\n') : ''
   }
   const catalogFor = sessionId => {
-    if (!botOfSession(sessionId)) return ''
+    const sessionBot = botOfSession(sessionId)
+    if (!sessionBot) return ''
+    // The catalog advertises packs whose tools would never arrive, so it is not offered at all.
+    if (runsOnLocalAgent(sessionBot)) return ''
     if (frozenCatalogs.has(sessionId)) return frozenCatalogs.get(sessionId)
     const text = renderCatalog(sessionId)
     frozenCatalogs.set(sessionId, text)
@@ -2350,6 +2383,7 @@ export function install(rt) {
     if (stopped) return ''
     const bot = botOfSession(sessionId)
     if (!bot) throw new Error('Only Bots on the team can use feature packs.')
+    if (runsOnLocalAgent(bot)) throw new Error('Feature packs are not available to a Bot that runs on a local CLI.')
     writeCheck()
     if (bot.capabilities?.includes(name)) return `${name} is already always on.`
     if (!bot.packs?.includes(name)) throw new Error(`${name} is not in your feature pack catalog.`)

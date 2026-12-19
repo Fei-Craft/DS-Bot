@@ -584,6 +584,7 @@ export const KO = {
   'Scanned — confirm on the phone': '스캔 완료 — 휴대폰에서 확인하세요',
   'Code expired': 'QR 코드 만료됨',
   'Could not connect: {error}': '연결 실패: {error}',
+'Not available on a local CLI': '로컬 CLI에서는 사용할 수 없음',
   'Bot mode could not be set up here: {error}': '여기서 Bot 모드를 설정할 수 없습니다: {error}',
   'Connected as {account}': '{account} 계정으로 연결됨',
   Connected: '연결됨',

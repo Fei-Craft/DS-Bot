@@ -193,7 +193,8 @@ const HIDDEN_SECTIONS = new Set([...HIDDEN_TOOLS.map(name => `tool:${name}`), 't
 // `bot-identity`. Shadowing it on each Bot Session's scope suppresses it in both `assemble()`
 // and `refreshContext()`; `team:identity` covers older DSH builds (#2795).
 const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
-const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
+// A local CLI Bot gets no feature-pack catalog: its packs would advertise tools the bridge never carries.
+const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
@@ -3725,7 +3726,7 @@ export function install(rt) {
   const formatCapabilityStatus = (status, includeError = true) => (status
     ? ` (${status.state}${includeError && status.error ? `: ${status.error}` : ''})`
     : '')
-  const formatCapabilityExtra = (item, byName) => {
+  const formatCapabilityExtra = (item, byName, local = false) => {
     if (item.kind === 'pack') {
       const members = (item.items ?? []).map((child) => {
         const entry = byName.get(child)
@@ -3734,8 +3735,9 @@ export function install(rt) {
       return `; includes ${members.join(', ') || 'nothing'}`
     }
     if (item.kind === 'mcp') {
+      // A local CLI Bot cannot reach the server whatever its approval says, so do not ask.
       return item.transport === 'stdio'
-        ? `; stdio, ${item.approved ? 'allowed' : 'needs user approval'}`
+        ? (local ? '; stdio' : `; stdio, ${item.approved ? 'allowed' : 'needs user approval'}`)
         : '; http'
     }
     return ''
@@ -3787,9 +3789,11 @@ export function install(rt) {
     const attachedPart = attached.length > 0 ? `; attached to ${attached.join(', ')}` : ''
     const catalogPart = catalog.length === 1 && catalog[0] === 'you'
       ? '; in your catalog'
-      : catalog.length > 0
-        ? `; in catalog: ${catalog.join(', ')}`
-        : ''
+      : catalog.length === 1 && catalog[0].startsWith('you (')
+        ? `; in your catalog ${catalog[0].slice(4)}`
+        : catalog.length > 0
+          ? `; in catalog: ${catalog.join(', ')}`
+          : ''
     return `${attachedPart}${catalogPart}`
   }
   const safeMcpSummaryLines = (item) => {
@@ -4367,7 +4371,7 @@ export function install(rt) {
         if (attachedItems.length > 0) {
           sections.push('Attached (always on):')
           for (const item of attachedItems) {
-            const extra = formatCapabilityExtra(item, freshByName)
+            const extra = formatCapabilityExtra(item, freshByName, localTarget)
             const builtin = item.builtin ? '; built in, catalog only' : ''
             const st = localTarget
               ? '; unavailable on local-agent Bots'
@@ -4378,7 +4382,7 @@ export function install(rt) {
         if (catalogItems.length > 0) {
           sections.push('In catalog (use_pack):')
           for (const item of catalogItems) {
-            const extra = formatCapabilityExtra(item, freshByName)
+            const extra = formatCapabilityExtra(item, freshByName, localTarget)
             const builtin = item.builtin ? '; built in, catalog only' : ''
             let loadedSuffix = ''
             if (localTarget) {
@@ -4413,7 +4417,7 @@ export function install(rt) {
 
       if (items.length === 0) return 'No shared capabilities are saved yet.'
       const lines = items.map((item) => {
-        const extra = formatCapabilityExtra(item, byName)
+        const extra = formatCapabilityExtra(item, byName, isLocalAgentBot(bot))
         const builtin = item.builtin ? '; built in, catalog only' : ''
         const status = formatHoldersSuffix(capabilityHolders(item, visibleBots, byName, allStatuses, self))
         return `- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${status}`

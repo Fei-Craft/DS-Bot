@@ -584,6 +584,7 @@ export const ES = {
   'Scanned — confirm on the phone': 'Escaneado: confirma en el teléfono',
   'Code expired': 'Código caducado',
   'Could not connect: {error}': 'No se pudo conectar: {error}',
+'Not available on a local CLI': 'No disponible en una CLI local',
   'Bot mode could not be set up here: {error}': 'No se pudo configurar el modo Bot aquí: {error}',
   'Connected as {account}': 'Conectado como {account}',
   Connected: 'Conectado',
