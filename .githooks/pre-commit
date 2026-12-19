@@ -13,7 +13,9 @@ echo "pre-commit: checking .editorconfig formatting on staged files..."
 node scripts/check-format.mjs --staged
 
 echo "pre-commit: running leak scan on staged index..."
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/ds-bot-precommit.XXXXXX")"
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+WORK="$(mktemp -d "${TMPBASE:-/tmp}/ds-bot-precommit.XXXXXX")"
 cleanup() {
   rm -rf "$WORK"
 }
@@ -21,8 +23,8 @@ trap cleanup EXIT INT TERM
 
 TREE="$(git write-tree)"
 mkdir -p "$WORK/tree"
-git archive --output="$WORK/tree.tar" "$TREE"
-tar -xf "$WORK/tree.tar" -C "$WORK/tree"
+git archive --format=tar "$TREE" > "$WORK/tree.tar"
+tar -x -C "$WORK/tree" < "$WORK/tree.tar"
 node scripts/scan.mjs "$WORK/tree"
 
 TOUCHED_DS_BOT=0

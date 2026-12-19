@@ -88,9 +88,11 @@ step_unit() { cd "$PLUGIN" && npm test; }
 step_build() { cd "$PLUGIN" && node scripts/build-client.mjs --check && node scripts/build-link.mjs --check; }
 step_lint() { cd "$PLUGIN" && npm run lint; }
 step_scan() {
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ds-bot-check-scan.XXXXXX")" || return 1
+  tmpbase="${TMPDIR:-/tmp}"
+  tmpbase="${tmpbase%/}"
+  tmp="$(mktemp -d "${tmpbase:-/tmp}/ds-bot-check-scan.XXXXXX")" || return 1
   status=1
-  if mkdir -p "$tmp/tree" && git -C "$ROOT" archive --output="$tmp/tree.tar" HEAD && tar -xf "$tmp/tree.tar" -C "$tmp/tree"; then
+  if mkdir -p "$tmp/tree" && git -C "$ROOT" archive --format=tar HEAD > "$tmp/tree.tar" && tar -x -C "$tmp/tree" < "$tmp/tree.tar"; then
     node "$ROOT/scripts/scan.mjs" "$tmp/tree"
     status=$?
   fi

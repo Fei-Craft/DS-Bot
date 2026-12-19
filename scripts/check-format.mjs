@@ -12,8 +12,9 @@
 //   node scripts/check-format.mjs           check all tracked files
 //   node scripts/check-format.mjs --staged  check staged index content only
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const GENERATED_BUNDLES = new Set([
   'ds-bot/client.js',
@@ -213,6 +214,23 @@ function main() {
   console.log(`check-format: ok (${checkedCount} ${staged ? 'staged ' : ''}file(s) checked)`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+function canonicalPath(p) {
+  try {
+    return realpathSync(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false
+  const argPath = canonicalPath(process.argv[1])
+  const selfPath = canonicalPath(fileURLToPath(import.meta.url))
+  return process.platform === 'win32'
+    ? argPath.toLowerCase() === selfPath.toLowerCase()
+    : argPath === selfPath
+}
+
+if (isMainModule()) {
   main()
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -38,21 +38,26 @@ function gitOk(cwd, args) {
   return res.stdout
 }
 
+function copyLf(src, dest) {
+  writeFileSync(dest, readFileSync(src, 'utf8').replaceAll('\r\n', '\n'))
+}
+
 function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit = 0 } = {}) {
   const repo = tempDir('ds-bot-hooks-repo-')
   gitOk(repo, ['init'])
   gitOk(repo, ['config', 'user.name', 'Hook Test'])
   gitOk(repo, ['config', 'user.email', 'hook@example.test'])
+  gitOk(repo, ['config', 'core.autocrlf', 'false'])
 
   mkdirSync(join(repo, 'scripts'), { recursive: true })
   mkdirSync(join(repo, '.githooks'), { recursive: true })
   mkdirSync(join(repo, 'ds-bot', 'scripts'), { recursive: true })
   mkdirSync(join(repo, 'link', 'src'), { recursive: true })
 
-  copyFileSync(REAL_SCANNER, join(repo, 'scripts', 'scan.mjs'))
-  copyFileSync(REAL_CHECK_FORMAT, join(repo, 'scripts', 'check-format.mjs'))
-  copyFileSync(REAL_SETUP_HOOKS, join(repo, 'scripts', 'setup-hooks.mjs'))
-  copyFileSync(REAL_PRE_COMMIT, join(repo, '.githooks', 'pre-commit'))
+  copyLf(REAL_SCANNER, join(repo, 'scripts', 'scan.mjs'))
+  copyLf(REAL_CHECK_FORMAT, join(repo, 'scripts', 'check-format.mjs'))
+  copyLf(REAL_SETUP_HOOKS, join(repo, 'scripts', 'setup-hooks.mjs'))
+  copyLf(REAL_PRE_COMMIT, join(repo, '.githooks', 'pre-commit'))
 
   writeFileSync(join(repo, 'LICENSE'), 'Apache-2.0\n')
   writeFileSync(join(repo, 'ds-bot', 'LICENSE'), 'Apache-2.0\n')
@@ -117,8 +122,14 @@ test('shouldExclude skips generated bundles, lockfiles, fixtures, and binaries',
   assert.equal(shouldExclude('app/test/fixtures/cookies/cookies.crlf-bom.txt'), true)
   assert.equal(shouldExclude('ds-bot/assets/fonts/OFL-source-serif-4.txt'), true)
   assert.equal(shouldExclude('ds-bot/assets/pwa/icon-192.png'), true)
+  assert.equal(shouldExclude('ds-bot\\client.js'), true)
+  assert.equal(shouldExclude('ds-bot\\src\\host\\turns.js'), false)
   assert.equal(shouldExclude('ds-bot/src/host/turns.js'), false)
   assert.equal(shouldExclude('scripts/check-format.mjs'), false)
+  assert.deepEqual(checkBuffer('src\\ok.js', Buffer.from('const x = 1\n')), [])
+  const winCrlf = checkBuffer('src\\crlf.js', Buffer.from('const x = 1\r\n'))
+  assert.equal(winCrlf[0]?.file, 'src/crlf.js')
+  assert.equal(winCrlf[0]?.rule, 'end_of_line')
 })
 
 test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, and stale-bundle violations', () => {
