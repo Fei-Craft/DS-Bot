@@ -8,6 +8,8 @@ import { slots } from './slots.js'
 import { pluginRuntime } from './plugin-runtime.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
+// Independent per-chunk loaders so a retry after a transient failure busts only the
+// failed chunk and still returns the composed module.
 const loadSettingsChunk = createChunkLoader(
   () => import('../../../ds-bot/src/client/settings.js'),
   /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,

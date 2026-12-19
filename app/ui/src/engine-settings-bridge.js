@@ -1,27 +1,22 @@
 // Bridges UI plugin slot registrations (`settings.section`, `settings.section.icon`,
 // `settings.general.item`, `settings.action`) into `SettingsDialog`'s `dsh` prop, and
 // registers the built-in Engine settings pages and Language control through the plugin runtime.
-import { Suspense, createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, createElement as h, useEffect, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { PAGE_LOADING } from '../../../ds-bot/src/client/motion.js'
 import { LANGUAGE_OPTIONS, getAppLocale } from './locale.js'
-import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
-export { createRetryableLazy }
 import {
-  SETTINGS_GENERAL_GROUP_ITEM_SLOTS,
   SETTINGS_GENERAL_ITEM_SLOT,
   SETTINGS_SECTION_ICON_SLOT,
   SETTINGS_SECTION_SLOT,
-  SlotComponent,
-  SlotErrorBoundary,
-  slots as defaultSlots,
-  useSlotEntries,
 } from './slots.js'
-
-export { SETTINGS_SECTION_ICON_SLOT }
 export const SETTINGS_ACTION_SLOT = 'settings.action'
+export { createRetryableLazy }
+export { SETTINGS_SECTION_ICON_SLOT }
+// The extension settings directory stays in its own module; the Settings entry and the
+// `ds-bot.engine-settings` plugin share this chunk, so both reach it through here.
+export { createExtensionSettingsDirectory, useDshSettingsBridge } from './engine-settings-hook.js'
 
 const ENGINE_SETTINGS_CHUNK_RE = /\/engine-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i
 const defaultLoadEngineSettings = createChunkLoader(
@@ -35,35 +30,6 @@ const LazySelectMenu = createRetryableLazy(
   ),
   mod => mod.SelectMenu,
 )
-
-const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'status', [PAGE_LOADING]: '' }, t('Loading…'))
-
-function renderSlotComponent(entry, props, slotName, isLazy = true, registry = defaultSlots) {
-  const Component = entry.component
-  const inner = h(SlotComponent, { entry, owner: props, registry })
-  const isExternalSection = slotName.startsWith(`${SETTINGS_SECTION_SLOT}:`) && entry.pluginId !== 'ds-bot.engine-settings'
-  const child = isExternalSection ? h('div', { className: 'dsb-dsh-plugin-surface' }, inner) : inner
-  return h(SlotErrorBoundary, {
-    slotName,
-    resetKey: slotName,
-    pluginId: entry.pluginId,
-    runtime: entry.runtime,
-    onRetry: () => {
-      Component?.reset?.()
-      entry.onRetry?.()
-    },
-  }, isLazy ? h(Suspense, { fallback: h(LazyFallback) }, child) : child)
-}
-
-function sectionLabel(entry) {
-  if (entry.meta?.labelKey) return t(entry.meta.labelKey)
-  const label = entry.meta?.label ?? entry.options?.label
-  try {
-    return String((typeof label === 'function' ? label() : label) ?? entry.id)
-  } catch {
-    return entry.id
-  }
-}
 
 /**
  * Synchronous Language switcher rendered inside `Settings → General → Basics`.
@@ -189,87 +155,4 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
     name: 'Engine settings',
     ...(Array.isArray(pages) ? { pages } : {}),
   }, ctx => applyEngineSettingsPlugin(ctx, { loadEngineSettings }))
-}
-
-/**
- * Builds the reactive `dsh` prop consumed by `SettingsDialog`.
- * Sets `ownWindow: true` so `AppearancePage` retains desktop-owned theme/font/material controls.
- */
-const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
-
-export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
-  const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
-  const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
-  // Fixed 6-slot list: call count and order are constant across every render.
-  const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
-  const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
-  const runtime = extraProps.runtime ?? pluginRuntime
-  const plugins = usePlugins(runtime)
-
-  const readOnly = Boolean(extraProps.readOnly)
-  const surfaceMode = extraProps.surfaceMode ?? 'bot'
-  const localeVersion = extraProps.localeVersion ?? 0
-  const onRestoredSession = extraProps.onRestoredSession
-  const onOpenClassicSession = extraProps.onOpenClassicSession
-  const onStartPresetCreator = extraProps.onStartPresetCreator
-
-  return useMemo(() => {
-    void localeVersion
-    const visibleSectionEntries = sectionEntries.filter(entry =>
-      typeof entry.id === 'string' && entry.id !== '' && (!entry.meta?.surface || entry.meta.surface === surfaceMode))
-    const failedEnginePlugin = plugins.find(p => p.id === 'ds-bot.engine-settings' && p.status === 'error')
-    const sections = visibleSectionEntries.map(entry => ({
-      id: entry.id,
-      label: sectionLabel(entry),
-    }))
-    if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
-      sections.push({ id: 'plugins', label: t('Plugins') })
-    }
-    const seenItems = new Map()
-    const byName = {
-      [SETTINGS_SECTION_SLOT]: visibleSectionEntries,
-      [SETTINGS_SECTION_ICON_SLOT]: iconEntries,
-      [SETTINGS_ACTION_SLOT]: actionEntries,
-    }
-    ALL_GENERAL_SLOTS.forEach((slot, i) => {
-      const list = groupItemLists[i]
-      byName[slot] = list
-      for (const entry of list) {
-        if (typeof entry.id === 'string' && entry.id !== '') seenItems.set(entry.id, { id: entry.id, slot })
-      }
-    })
-    const items = [...seenItems.values()]
-
-    return {
-      ownWindow: true,
-      pluginSubTarget: true,
-      surfaceMode,
-      sections,
-      items,
-      renderSlot(name, props = {}, options = {}) {
-        const list = byName[name] ?? []
-        const { only, fallback = null } = options
-        const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
-        if (only !== undefined) {
-          const match = list.find(entry => entry.id === only)
-          if (!match) {
-            if (name === SETTINGS_SECTION_SLOT && only === 'plugins' && failedEnginePlugin) {
-              return h('div', { className: 'dsb-slot-error', role: 'alert' },
-                h('span', null, failedEnginePlugin.error || t('This view could not be shown.')),
-                h('button', {
-                  type: 'button',
-                  className: 'bt-soft bt-soft-sm',
-                  onClick: () => { runtime.retry(failedEnginePlugin.id) },
-                }, t('Retry')))
-            }
-            return fallback
-          }
-          return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true, registry)
-        }
-        if (list.length === 0) return fallback
-        return list.map((entry, idx) => h('span', { key: entry.id ?? idx, className: 'dsb-slot-item' },
-          renderSlotComponent(entry, merged, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
-      },
-    }
-  }, [sectionEntries, iconEntries, ...groupItemLists, actionEntries, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
 }
