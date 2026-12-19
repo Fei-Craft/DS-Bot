@@ -609,7 +609,7 @@ test('the computer settings page sits inside the scroll container', () => {
   const code = String((process.getBuiltinModule('node:fs')).readFileSync(src))
   // Computer use is a part of Tools; every part renders inside the page's scroll box.
   assert.match(code, /case 'computer': return h\(ComputerPage/)
-  const scroll = code.indexOf("className: 'bt-settings-scroll bt-settings-page bt-settings-parts'")
+  const scroll = code.indexOf("'bt-settings-scroll bt-settings-page bt-settings-parts'")
   assert.ok(scroll > 0)
   assert.ok(code.indexOf('partPage(shown)', scroll) > scroll)
 })

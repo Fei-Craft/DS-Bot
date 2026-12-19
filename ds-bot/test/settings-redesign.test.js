@@ -502,20 +502,27 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     // The legacy `guide` landing resolves to Overview.
     assert.equal(textOf(findAll(renderPage('guide'), n => n.type === 'h2')[0]), 'Overview')
 
-    // Models lists its scroll-spy anchors in order providers → local agents → Bot models → DeepSeek services,
-    // rendering all parts inside the shared scrolling page with clean separators and zero duplicate headings.
+    // Models lists its discrete tabs in order providers → local agents → Bot models → DeepSeek services,
+    // rendering only the active tabpanel with zero stacked scroll-spy .bt-set-part elements.
     const models = renderPage('models')
-    const anchorsOf = tree => findAll(tree, n => n.type === 'nav' && n.props?.className === 'bt-settings-anchors')[0]
-    assert.deepEqual(findAll(anchorsOf(models), n => n.type === 'button').map(textOf), ['Providers', 'Local agents', 'Bot models', 'DeepSeek services'])
-    assert.deepEqual(findAll(models, n => n.props?.className === 'bt-set-part').map(n => n.props['data-part']), ['models', 'local-agents', 'bot-models', 'deepseek-services'])
-    // Keyboard navigation on the anchor bar jumps smoothly between parts.
+    const anchorsOf = tree => findAll(tree, n => n.props?.role === 'tablist' && n.props?.className === 'bt-settings-anchors')[0]
+    assert.deepEqual(findAll(anchorsOf(models), n => n.type === 'button' && n.props?.role === 'tab').map(textOf), ['Providers', 'Local agents', 'Bot models', 'DeepSeek services'])
+    assert.equal(findAll(models, n => n.props?.className === 'bt-set-part').length, 0)
+    // Keyboard navigation on the tablist moves cleanly between tabs (ArrowRight, ArrowLeft, Home, End).
     opened.length = 0
     anchorsOf(models).props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
-    assert.deepEqual(opened, [['local-agents', null]])
+    assert.deepEqual(opened.at(-1), ['local-agents', null])
     anchorsOf(models).props.onKeyDown({ key: 'End', preventDefault() {} })
     assert.deepEqual(opened.at(-1), ['deepseek-services', null])
+    anchorsOf(models).props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} })
+    assert.deepEqual(opened.at(-1), ['deepseek-services', null])
+    const deepseekServices = renderPage('deepseek-services')
+    anchorsOf(deepseekServices).props.onKeyDown({ key: 'Home', preventDefault() {} })
+    assert.deepEqual(opened.at(-1), ['models', null])
 
     const routes = [
+      ['general', 'General', 'General'],
+      ['shortcuts', 'General', 'Shortcuts'],
       ['models', 'Models', 'Providers'],
       ['local-agents', 'Models', 'Local agents'],
       ['bot-models', 'Models', 'Bot models'],
@@ -532,6 +539,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       ['capabilities', 'Tools', 'Capabilities'],
       ['secrets', 'Tools', 'Secrets'],
       ['about', 'About DS Bot', 'About'],
+      ['privacy', 'About DS Bot', 'Privacy'],
       ['feedback', 'About DS Bot', 'Feedback'],
     ]
     for (const [page, expectedGroup, expectedPart] of routes) {
@@ -539,18 +547,33 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       const currentNav = findAll(tree, n => n.type === 'button' && n.props['aria-current'] === 'page')[0]
       assert.equal(textOf(findAll(currentNav, n => n.props?.className === 'bt-settings-label')[0]), expectedGroup, `page "${page}" should highlight nav group "${expectedGroup}"`)
       const anchors = anchorsOf(tree)
-      assert.ok(anchors, `page "${page}" should render the anchor bar`)
-      const active = findAll(anchors, n => n.type === 'button' && n.props['aria-current'] === 'location')[0]
-      assert.ok(textOf(active).startsWith(expectedPart), `page "${page}" should highlight anchor "${expectedPart}", got "${textOf(active)}"`)
-      const partSections = findAll(tree, n => n.props?.className === 'bt-set-part')
-      assert.ok(partSections.some(n => n.props['data-part'] === page), `page "${page}" should render its scrolling section`)
+      assert.ok(anchors, `page "${page}" should render the tablist`)
+      const active = findAll(anchors, n => n.type === 'button' && n.props?.role === 'tab' && n.props['aria-selected'] === true)[0]
+      assert.ok(textOf(active).startsWith(expectedPart), `page "${page}" should select tab "${expectedPart}", got "${textOf(active)}"`)
+      const tabpanels = findAll(tree, n => n.props?.role === 'tabpanel')
+      assert.equal(tabpanels.length, 1, `page "${page}" should render exactly one discrete tabpanel`)
+      assert.equal(tabpanels[0].props['aria-labelledby'], active.props.id, `tabpanel for "${page}" should be labelled by active tab`)
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-set-part').length, 0, `page "${page}" should not render stacked .bt-set-part sections`)
     }
 
-    // Team renders Bots, Group chats, and Scheduled tasks stacked without duplicate outer headings on Groups/Schedules.
-    const teamParts = findAll(renderPage('bots'), n => n.props?.className === 'bt-set-part')
-    assert.deepEqual(teamParts.map(n => n.props['data-part']), ['bots', 'groups', 'schedules'])
-    for (const part of teamParts) {
-      assert.equal(findAll(part, n => n.props?.className === 'bt-part-head').length, 0, `part "${part.props['data-part']}" uses its own heading without duplicate outer title`)
+    // Keyboard tab navigation works across every multi-part group.
+    for (const [startPage, expectedNext, expectedLast] of [
+      ['general', 'shortcuts', 'shortcuts'],
+      ['models', 'local-agents', 'deepseek-services'],
+      ['bots', 'groups', 'schedules'],
+      ['connectors', 'im', 'api'],
+      ['computer', 'browser', 'secrets'],
+      ['about', 'privacy', 'feedback'],
+    ]) {
+      opened.length = 0
+      const tree = renderPage(startPage)
+      anchorsOf(tree).props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
+      assert.deepEqual(opened.at(-1), [expectedNext, null], `ArrowRight from ${startPage}`)
+      anchorsOf(tree).props.onKeyDown({ key: 'End', preventDefault() {} })
+      assert.deepEqual(opened.at(-1), [expectedLast, null], `End from ${startPage}`)
+      const lastTree = renderPage(expectedLast)
+      anchorsOf(lastTree).props.onKeyDown({ key: 'Home', preventDefault() {} })
+      assert.deepEqual(opened.at(-1), [startPage, null], `Home from ${expectedLast}`)
     }
 
     // Team → Bots renders multi-select Main Bots pills (not a single-select dropdown) and keeps >= 1 Main Bot.
@@ -608,7 +631,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       n => n.props?.className === 'bt-settings-label',
     ).map(textOf)
     assert.deepEqual(accountNavLabels.slice(0, 3), ['Overview', 'Account', 'General'])
-    assert.deepEqual(accountNavLabels.slice(-2), ['Agent presets', 'About DS Bot'])
+    assert.deepEqual(accountNavLabels.slice(-2), ['Engine', 'About DS Bot'])
     assert.equal(textOf(findAll(accountTree, n => n.type === 'h2')[0]), 'Account')
     const accountCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'account')
     assert.ok(accountCall, 'Account renders its settings.section slot')
@@ -1598,22 +1621,23 @@ test('a part keeps the request it opened with while the user moves between ancho
       schedules: () => Promise.resolve({ available: true, tasks: [] }),
     }
     const draw = () => harness.render(harness.React.createElement(SettingsDialog, { page: route[0], id: route[1], roster: baseRoster, actions, useUpdate: sel => sel({}) }))
-    const anchorBtn = (tree, label) => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-anchor' && textOf(n) === label)[0]
-    const panel = (tree, key) => findAll(tree, n => n.props?.className === 'bt-set-part' && n.props?.['data-part'] === key)[0]
+    const anchorBtn = (tree, label) => findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && textOf(n) === label)[0]
+    const panel = (tree, key) => findAll(tree, n => n.props?.role === 'tabpanel' && n.props?.id === `bt-tabpanel-${key}`)[0]
     const newTaskButton = tree => findAll(panel(tree, 'schedules'), n => n.type === 'button' && n.props?.['data-tour'] === 'new-task')
     draw()
     await new Promise(resolve => setTimeout(resolve, 0))
     let tree = draw()
     assert.equal(newTaskButton(tree).length, 0, 'a new-task link opens the form')
-    // Moving to Bots anchor and back keeps the open request on the shared scrolling page.
+    // Moving to Bots tab mounts only Bots, and returning to Scheduled tasks keeps the open request.
     anchorBtn(tree, 'Bots').props.onClick()
     tree = draw()
-    assert.ok(panel(tree, 'schedules'), 'all parts of Team stay mounted in the scrolling page')
+    assert.ok(panel(tree, 'bots'), 'Bots tabpanel is active')
+    assert.equal(panel(tree, 'schedules'), undefined, 'inactive Scheduled tasks tabpanel is unmounted')
     anchorBtn(tree, 'Scheduled tasks').props.onClick()
     tree = draw()
     await new Promise(resolve => setTimeout(resolve, 0))
     tree = draw()
-    assert.equal(newTaskButton(tree).length, 0, 'returning via anchor keeps the open request')
+    assert.equal(newTaskButton(tree).length, 0, 'returning via tab keeps the open request')
     // Another domain starts clean: back on Team → Scheduled tasks without a request, the form is closed.
     route = ['models', null]
     draw()
@@ -1644,17 +1668,17 @@ test('Scheduled tasks "Show all" clears a Bot filter, while an anchor round trip
       schedules: () => Promise.resolve({ available: true, tasks: [] }),
     }
     const draw = () => harness.render(harness.React.createElement(SettingsDialog, { page: route[0], id: route[1], roster: baseRoster, actions, useUpdate: sel => sel({}) }))
-    const part = tree => findAll(tree, n => n.props?.className === 'bt-set-part' && n.props?.['data-part'] === 'schedules')[0]
+    const part = tree => findAll(tree, n => n.props?.role === 'tabpanel' && n.props?.id === 'bt-tabpanel-schedules')[0]
     const showAll = tree => findAll(part(tree), n => n.type === 'button' && textOf(n) === 'Show all')
     draw()
     await new Promise(resolve => setTimeout(resolve, 0))
     let tree = draw()
     assert.equal(showAll(tree).length, 1, "a Bot's link filters to that Bot")
 
-    // Move anchor to Bots and back: still filtered.
-    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-anchor' && textOf(n) === 'Bots')[0].props.onClick()
+    // Move tab to Bots and back: still filtered.
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && textOf(n) === 'Bots')[0].props.onClick()
     tree = draw()
-    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-anchor' && textOf(n) === 'Scheduled tasks')[0].props.onClick()
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && textOf(n) === 'Scheduled tasks')[0].props.onClick()
     tree = draw()
     await new Promise(resolve => setTimeout(resolve, 0))
     tree = draw()
@@ -2063,13 +2087,15 @@ test('readOnly roster disables mutating controls across all Settings pages while
       assert.equal(findAll(appPage, n => n.type === 'button' && n.props?.className === 'bt-set-row bt-look-more')[0]?.props?.disabled, undefined, 'More settings toggle stays enabled in readOnly')
 
       // Team (Bots, Groups, Schedules, KeptPrivateSection): New Bot, Create group, New task, Pause/Delete task, Remove protection disabled.
-      const team = await open('bots')
-      assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-bot')[0]?.props?.disabled, true)
-      assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-group')[0]?.props?.disabled, true)
-      assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-task')[0]?.props?.disabled, true)
-      assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Pause task')[0]?.props?.disabled, true)
-      assert.equal(findAll(team.tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Delete task')[0]?.props?.disabled, true)
-      assert.equal(findAll(team.tree, n => n.type === 'button' && textOf(n) === 'Remove protection')[0]?.props?.disabled, true)
+      const teamBots = await open('bots')
+      assert.equal(findAll(teamBots.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-bot')[0]?.props?.disabled, true)
+      assert.equal(findAll(teamBots.tree, n => n.type === 'button' && textOf(n) === 'Remove protection')[0]?.props?.disabled, true)
+      const teamGroups = await open('groups')
+      assert.equal(findAll(teamGroups.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-group')[0]?.props?.disabled, true)
+      const teamSchedules = await open('schedules')
+      assert.equal(findAll(teamSchedules.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'new-task')[0]?.props?.disabled, true)
+      assert.equal(findAll(teamSchedules.tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Pause task')[0]?.props?.disabled, true)
+      assert.equal(findAll(teamSchedules.tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Delete task')[0]?.props?.disabled, true)
 
       // Bot detail form: avatar, inputs, textarea, switches, menus, capabilities, computer level/revoke, new task, duplicate/delete disabled; Memory stays enabled.
       const botDetail = await open('bots', 'chief')
@@ -2104,15 +2130,20 @@ test('readOnly roster disables mutating controls across all Settings pages while
       // Connect & Tools pages: mutating controls disabled while search/filter/show stay enabled.
       const conn = await open('connectors')
       assert.equal(findAll(conn.tree, n => n.type === 'button' && textOf(n).includes('Custom'))[0]?.props?.disabled, true)
-      assert.equal(findAll(conn.tree, n => n.type === 'button' && textOf(n) === 'Allow')[0]?.props?.disabled, true, 'IM Allow disabled')
-      assert.equal(findAll(conn.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Phone access')[0]?.props?.disabled, true)
+      const connIm = await open('im')
+      assert.equal(findAll(connIm.tree, n => n.type === 'button' && textOf(n) === 'Allow')[0]?.props?.disabled, true, 'IM Allow disabled')
+      const connPhone = await open('phone')
+      assert.equal(findAll(connPhone.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Phone access')[0]?.props?.disabled, true)
 
-      const tools = await open('computer')
-      assert.equal(findAll(tools.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Let Bots use the computer')[0]?.props?.disabled, true)
-      assert.equal(findAll(tools.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'browser-allow')[0]?.props?.disabled, true)
-      assert.equal(findAll(tools.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'cap-add')[0]?.props?.disabled, true)
-      assert.equal(findAll(tools.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'secret-add')[0]?.props?.disabled, true)
-      assert.equal(findAll(tools.tree, n => n.type === 'button' && textOf(n) === 'Encrypt keys at rest')[0]?.props?.disabled, true)
+      const toolsComputer = await open('computer')
+      assert.equal(findAll(toolsComputer.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Let Bots use the computer')[0]?.props?.disabled, true)
+      const toolsBrowser = await open('browser')
+      assert.equal(findAll(toolsBrowser.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'browser-allow')[0]?.props?.disabled, true)
+      const toolsCaps = await open('capabilities')
+      assert.equal(findAll(toolsCaps.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'cap-add')[0]?.props?.disabled, true)
+      const toolsSecrets = await open('secrets')
+      assert.equal(findAll(toolsSecrets.tree, n => n.type === 'button' && n.props?.['data-tour'] === 'secret-add')[0]?.props?.disabled, true)
+      assert.equal(findAll(toolsSecrets.tree, n => n.type === 'button' && textOf(n) === 'Encrypt keys at rest')[0]?.props?.disabled, true)
 
       // Privacy: switches & Clear disabled; Show inspection stays enabled.
       const priv = await open('privacy')
@@ -2443,6 +2474,84 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
       )
     } finally {
       desktopHarness.unmount()
+    }
+  })
+})
+
+test('GeneralPage promotes everyday DSH items into a visible Preferences section while keeping engine tuning inside collapsed Advanced', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const actions = {
+      openSettings() {},
+      closeSettings() {},
+      folders: () => Promise.resolve({ team: '/work', data: '/data' }),
+      providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      setPrefs: () => Promise.resolve(),
+    }
+    const dsh = {
+      ownWindow: true,
+      items: [
+        { id: 'language' },
+        { id: 'notifications' },
+        { id: 'transcript-view' },
+        { id: 'link-opening' },
+        { id: 'performance-usage' },
+        { id: 'developer-tools' },
+        { id: 'custom-engine-flag' },
+      ],
+      renderSlot: (name, _props, opts) => {
+        if (name === 'settings.general.item') {
+          return harness.React.createElement('div', { 'data-dsh-item': opts?.only }, opts?.only)
+        }
+        return null
+      },
+    }
+    try {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+        page: 'general', id: null, roster: { ...baseRoster, memoryReviewAvailable: true, learningAvailable: true }, actions, dsh, useUpdate: sel => sel({}),
+      }))
+      // Advanced drawer is collapsed by default.
+      const advBtn = findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'advanced')[0]
+      assert.equal(advBtn?.props?.['aria-expanded'], false, 'Advanced drawer starts collapsed')
+
+      // Preferences section is visible without expanding Advanced and contains the four promoted items.
+      const prefSection = findAll(tree, n => n.type === 'section' && findAll(n, h => h.type === 'h3' && textOf(h) === 'Preferences').length > 0)[0]
+      assert.ok(prefSection, 'Preferences section renders visibly on GeneralPage')
+      const prefIds = findAll(prefSection, n => typeof n.props?.['data-dsh-item'] === 'string').map(n => n.props['data-dsh-item'])
+      assert.deepEqual(prefIds, ['notifications', 'transcript-view', 'link-opening', 'performance-usage'])
+
+      // Low-level DSH items and engine tuning controls are NOT visible while Advanced is collapsed.
+      const visibleDshIds = findAll(tree, n => typeof n.props?.['data-dsh-item'] === 'string').map(n => n.props['data-dsh-item'])
+      assert.ok(!visibleDshIds.includes('developer-tools'), 'developer-tools stays hidden inside collapsed Advanced')
+      assert.ok(!visibleDshIds.includes('custom-engine-flag'), 'unknown DSH item stays hidden inside collapsed Advanced')
+      assert.equal(findAll(tree, n => n.props?.['data-setting'] === 'background-after').length, 0)
+      assert.equal(findAll(tree, n => n.props?.['data-setting'] === 'memory-limit-group').length, 0)
+      assert.equal(findAll(tree, n => n.props?.['data-setting'] === 'memory-review').length, 0)
+      assert.equal(findAll(tree, n => n.props?.['data-setting'] === 'learning').length, 0)
+
+      // Expanding Advanced reveals developer-tools, unknown DSH items, and engine tuning controls, without duplicating promoted Preferences.
+      advBtn.props.onClick()
+      const expanded = harness.render(harness.React.createElement(SettingsDialog, {
+        page: 'general', id: null, roster: { ...baseRoster, memoryReviewAvailable: true, learningAvailable: true }, actions, dsh, useUpdate: sel => sel({}),
+      }))
+      const expandedDshIds = findAll(expanded, n => typeof n.props?.['data-dsh-item'] === 'string').map(n => n.props['data-dsh-item'])
+      assert.ok(expandedDshIds.includes('developer-tools'), 'developer-tools appears when Advanced is expanded')
+      assert.ok(expandedDshIds.includes('custom-engine-flag'), 'unknown DSH item appears when Advanced is expanded')
+      for (const promoted of ['notifications', 'transcript-view', 'link-opening', 'performance-usage']) {
+        assert.equal(expandedDshIds.filter(id => id === promoted).length, 1, `${promoted} renders once (in Preferences, not duplicated in Advanced)`)
+      }
+      assert.equal(findAll(expanded, n => n.props?.['data-setting'] === 'background-after').length, 1)
+      assert.equal(findAll(expanded, n => n.props?.['data-setting'] === 'memory-limit-group').length, 1)
+      assert.equal(findAll(expanded, n => n.props?.['data-setting'] === 'memory-review').length, 1)
+      assert.equal(findAll(expanded, n => n.props?.['data-setting'] === 'learning').length, 1)
+    } finally {
+      harness.unmount()
     }
   })
 })
