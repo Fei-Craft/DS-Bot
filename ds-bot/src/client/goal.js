@@ -264,16 +264,16 @@ export const GOAL_CSS = `
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
-.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
+.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 48px))}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
 .bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
-.bt-island .bt-pill{flex:1 1 auto;width:auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
+.bt-island .bt-pill{flex:1 1 auto;width:auto;max-width:none;overflow:hidden;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
 .bt-island[data-compact] .bt-pill{flex:0 1 auto;width:auto;border-radius:20px;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
-.bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-island-chip:active{scale:.94}
 .bt-island-chip[data-approval]{background:color-mix(in srgb,var(--bt-star) 16%,transparent);color:var(--bt-warn)}

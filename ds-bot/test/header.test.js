@@ -1196,13 +1196,14 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   })
   assert.equal(document.querySelector('.bt-island-overflow-panel'), null, 'outside pointerdown closes overflow panel')
 
-  // ResizeObserver publishes --bt-island-height when collapsed, and ignores open expansions.
+  // ResizeObserver publishes --bt-island-height when collapsed, ignores taller .bt-head siblings,
+  // and ignores open expansions.
   const head = document.querySelector('.bt-head')
   let mockHeight = 108
-  head.getBoundingClientRect = () => ({ height: 40 })
+  head.getBoundingClientRect = () => ({ height: 180 })
   island.getBoundingClientRect = () => ({ height: mockHeight })
   await act(async () => { roInstances.forEach(ro => ro.trigger()) })
-  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'measures island height rather than inflated .bt-head height')
 
   // Open the overflow panel (sets data-open) and grow mockHeight -> must NOT overwrite --bt-island-height.
   await act(async () => { document.querySelector('button.bt-island-more').click() })

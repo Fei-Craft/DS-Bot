@@ -545,9 +545,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       if (island && (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]'))) {
         return
       }
-      const headHeight = head.getBoundingClientRect?.().height ?? 0
       const targetHeight = target?.getBoundingClientRect?.().height ?? 0
-      const height = Math.ceil(Math.max(headHeight, targetHeight))
+      const measured = targetHeight > 0 ? targetHeight : (head.getBoundingClientRect?.().height ?? 0)
+      const height = Math.ceil(measured)
       if (height <= 0) return
       const next = `${height}px`
       if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
