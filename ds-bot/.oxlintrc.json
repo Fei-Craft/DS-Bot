@@ -12,6 +12,12 @@
         "react/rules-of-hooks": "error",
         "react/exhaustive-deps": "off"
       }
+    },
+    {
+      "files": ["scripts/composer-slot-guard.mjs"],
+      "rules": {
+        "unicorn/prefer-string-starts-ends-with": "off"
+      }
     }
   ]
 }

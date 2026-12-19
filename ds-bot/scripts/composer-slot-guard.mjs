@@ -858,7 +858,7 @@ export function findComponentInternalViolations(source, componentNames) {
           ? resolveComponentNames(typeArg.name, bindings)
           : (typeArg?.type === 'MemberExpression' ? [getMemberPropertyName(typeArg)].filter(Boolean) : [])
         for (const typeName of typeNames) {
-          if (typeName.endsWith('Dock') && typeName !== ownName) {
+          if (/Dock$/.test(typeName) && typeName !== ownName) {
             violations.push(`${ownName}: nests dock component ${typeName}`)
           }
         }
@@ -896,7 +896,7 @@ function allowlistedDockNames(allowlist) {
       const m = slot.match(/component:([A-Za-z0-9_]+)/)
       // CardDock is the sanctioned frame carrier itself (ui/card.js); every
       // other allowlisted *Dock must stay free of its own dialog/frame/nesting.
-      if (m && m[1].endsWith('Dock') && m[1] !== 'CardDock') names.add(m[1])
+      if (m && /Dock$/.test(m[1]) && m[1] !== 'CardDock') names.add(m[1])
     }
   }
   return [...names]
