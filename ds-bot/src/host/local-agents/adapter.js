@@ -246,6 +246,37 @@ const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value :
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
+// Some ACP agents only report usage after condensing. Compare live readings
+// from the same model, never a saved record or a replay during session/load.
+function trackAcpUsage(live, used, size) {
+  const session = live.engineSession
+  if (session === undefined || live.compacting !== undefined) return false
+  const prev = live.lastContextSample
+  const model = live.model
+  // Partial model changes advance the generation. Full config snapshots can
+  // replace the selected model without advancing it.
+  const generation = session.modelChangeGeneration
+  const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
+  const comparable = prev !== undefined && live.context?.stale !== true
+    && prev.model === model && prev.generation === generation && prev.selected === selected
+    && (prev.size === undefined || prev.size === size)
+  if (used === undefined) {
+    if (!comparable) live.lastContextSample = undefined
+    return false
+  }
+  const sample = { used, size, model, generation, selected }
+  live.lastContextSample = sample
+  if (!comparable) return false
+  const drop = prev.used - used
+  if (used > 0 && drop >= 100_000 && drop >= prev.used * 0.5) {
+    sample.inferredPeak = prev.used
+    return true
+  }
+  // A completion can trail the drop until usage recovers to the old peak.
+  if (prev.inferredPeak !== undefined && used < prev.inferredPeak) sample.inferredPeak = prev.inferredPeak
+  return false
+}
+
 export class LocalAgentAdapter extends LlmAdapter {
   // deps: {rt, findExecutable, spawnEngine(kind,route,engine), record(sessionId),
   //        saveRecord, dropRecord, presetFor(sessionId), toolsFor(options), signInHint(route),
@@ -1062,6 +1093,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (existing.engineSession?.dead === true) {
           this.rollbackUnread(existing, sessionId)
           existing.engineSession = undefined
+          existing.lastContextSample = undefined
           existing.pumpToken = {}
           // The queue belongs to the process that is gone: the retry starts clean
           // instead of reading its exit as the new turn's failure.
@@ -1240,6 +1272,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
+      const inferred = live.spec.kind === 'acp' && trackAcpUsage(live, used, size)
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1253,11 +1286,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.windows.set(windowKey(live.route, live.model), reported)
         this.deps.saveWindow?.(live.route, live.model, reported)
       }
+      if (inferred) return this.recordCompletedCompaction(live)
       live.contextDirty = true
       this.deps.patchRecord?.(live.sessionId, { context: live.context })
       return
     }
     if (event?.type !== 'compaction') return
+    const inferredPeak = live.lastContextSample?.inferredPeak
+    live.lastContextSample = undefined
     if (event.status === 'started') {
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
@@ -1269,8 +1305,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    live.compactions += 1
+    if (during === undefined && inferredPeak !== undefined) return
     if (during === undefined) live.context = { ...live.context, stale: true }
+    this.recordCompletedCompaction(live)
+  }
+
+  recordCompletedCompaction(live) {
+    live.compactions += 1
     // An ACP agent read the team instructions as a prompt, which a compaction may
     // have condensed away: the next prompt carries them again.
     if (live.spec.kind === 'acp') live.promptHash = undefined
@@ -1742,6 +1783,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           return
         }
         if (session.resumeMissing === true) {
+          live.lastContextSample = undefined
           if (this.deps.switchOnResumeLost?.(sessionId) === true) {
             live.handed = live.handedBefore
             if (Object.hasOwn(live, 'promptHashBefore')) live.promptHash = live.promptHashBefore
@@ -2349,6 +2391,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           throw new LlmError('the saved local agent session could not be resumed', 'LOCAL_AGENT_SESSION_LOST')
         }
         resumeDropped = true
+        live.lastContextSample = undefined
         live.context = live.context?.size === undefined ? undefined : { size: live.context.size }
         live.compactions = 0
         live.promptHash = undefined
@@ -2998,6 +3041,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             throw new LlmError('the saved local agent session could not be resumed', 'LOCAL_AGENT_SESSION_LOST')
           }
           resumeDropped = true
+          freshLive.lastContextSample = undefined
           freshLive.context = freshLive.context?.size === undefined ? undefined : { size: freshLive.context.size }
           freshLive.compactions = 0
           freshLive.promptHash = undefined
