@@ -101066,6 +101066,7 @@ function DragList({
             type: "button",
             className: "bt-pv-link",
             disabled: asking,
+            "aria-busy": asking || void 0,
             onClick: fetchMissing
           }, asking ? t("Asking…") : t("Fetch models")) : null,
           onDismissTest ? (0, import_react98.createElement)("button", {

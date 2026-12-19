@@ -1731,3 +1731,31 @@ test('a non-listable provider explains a missing model without offering a remote
   assert.ok(button('Choose models'))
   assert.equal(calls.discover.length, 0)
 })
+
+test('missing-model recovery shares the busy state and allows a retry after discovery fails (#4038)', async () => {
+  const pending = Promise.withResolvers()
+  let attempts = 0
+  const calls = await open('provider:relay', {
+    roster: teamRoster([]),
+    acts: {
+      testProvider: async () => ({ ok: false, modelMissing: true }),
+      providerModels: async () => ++attempts === 1 ? pending.promise : [{ id: 'replacement' }],
+    },
+  })
+  click(byAria('Test manual'))
+  await settle()
+  const retry = () => all(byClass('bt-pv-model-err')[0]).find(node => node.type === 'button' && node.props.className === 'bt-pv-link')
+  click(retry())
+  await settle()
+  assert.equal(retry().props.disabled, true)
+  assert.equal(retry().props['aria-busy'], true)
+  pending.reject(new Error('Discovery unavailable'))
+  await settle()
+  assert.equal(retry().props.disabled, false)
+  assert.equal(retry().props['aria-busy'], undefined)
+  click(retry())
+  await settle()
+  assert.equal(attempts, 2)
+  assert.equal(all().filter(node => node.props?.role === 'option').length, 1)
+  assert.equal(calls.save.length, 0)
+})

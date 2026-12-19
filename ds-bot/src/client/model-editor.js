@@ -862,7 +862,7 @@ function DragList({
       rowTest?.status === 'error' && rowTest.message ? h('div', { className: 'bt-pv-model-err', role: 'alert' },
         h('span', { className: 'bt-pv-model-err-text' }, rowTest.message),
         rowTest.unavailable && fetchMissing ? h('button', {
-          type: 'button', className: 'bt-pv-link', disabled: asking, onClick: fetchMissing,
+          type: 'button', className: 'bt-pv-link', disabled: asking, 'aria-busy': asking || undefined, onClick: fetchMissing,
         }, asking ? t('Asking…') : t('Fetch models')) : null,
         onDismissTest ? h('button', {
           type: 'button', className: 'bt-icon-btn bt-pv-err-close',
