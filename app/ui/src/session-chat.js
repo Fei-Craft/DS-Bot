@@ -1755,46 +1755,113 @@ const VIRTUAL_OVERSCAN_PX = 1600
 const VIRTUAL_MIN_ROWS = 20
 const VIRTUAL_ROW_GAP_PX = 6
 
+const IMAGE_FILE_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i
+const MD_IMAGE_RE = /!\[[^\]]*\]\(/g
+
+function countLines(text) {
+  let n = 1
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) n += 1
+  }
+  return n
+}
+
 function estimateCommittedRowHeight(row, { classic, showThinking }) {
   if (!row) return 0
   if ((row.kind === 'compaction' || row.kind === 'context') && !classic) return 0
-  if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
-    return row.block?.kind === 'tool-result' ? 0 : 8
-  }
+  if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) return 0
   switch (row.kind) {
     case 'user': {
-      const len = typeof row.text === 'string' ? row.text.length : 0
-      return 74 + Math.min(260, Math.ceil(len * 0.22))
+      const text = typeof row.text === 'string' ? row.text : ''
+      const len = text.length
+      const extraLines = len > 0 ? countLines(text) - 1 : 0
+      const imgCount = (Array.isArray(row.imageRefs) ? row.imageRefs.length : 0)
+        + (Array.isArray(row.attachments) ? row.attachments.filter(a => a?.type === 'image').length : 0)
+      return 74 + Math.min(1200, Math.max(extraLines * 22, Math.ceil(len * 0.28))) + imgCount * 220
     }
     case 'assistant': {
       const texts = Array.isArray(row.texts) ? row.texts : []
-      const hasImages = Array.isArray(row.images) && row.images.length > 0
+      const imgCount = Array.isArray(row.images) ? row.images.length : 0
       const hasThink = showThinking && ((row.activity?.length ?? 0) > 0 || Boolean(row.reasoning))
-      if (texts.length === 0 && !hasImages && !hasThink) return 0
+      if (texts.length === 0 && imgCount === 0 && !hasThink) return 0
       let chars = 0
-      for (const part of texts) chars += typeof part === 'string' ? part.length : 0
-      return 64 + Math.min(520, Math.ceil(chars * 0.26)) + (hasImages ? 180 : 0) + (hasThink ? 40 : 0)
+      let extraLines = 0
+      let mdImgs = 0
+      for (const part of texts) {
+        if (typeof part !== 'string' || part === '') continue
+        chars += part.length
+        extraLines += countLines(part) - 1
+        const matches = part.match(MD_IMAGE_RE)
+        if (matches) mdImgs += matches.length
+      }
+      const textH = chars > 0 ? Math.min(6000, Math.max(extraLines * 22, Math.ceil(chars * 0.34))) : 0
+      return 64 + textH + imgCount * 320 + mdImgs * 360 + (hasThink ? 40 : 0)
     }
     case 'tool': return 64
     case 'changes': return 78
-    case 'deliverables': return 72
+    case 'deliverables': {
+      const files = Array.isArray(row.files) ? row.files : []
+      let imgFiles = 0
+      for (const f of files) {
+        if (IMAGE_FILE_RE.test(f?.name || f?.path || '')) imgFiles += 1
+      }
+      return 72 + imgFiles * 320
+    }
     case 'event-group': return 34
     case 'event': return 40
     case 'part-start': return 44
-    case 'turn-tail': return 28
+    case 'turn-tail': return 0
     default: return 54
   }
 }
 
-function findOffsetIndex(offsets, target) {
+function findOffsetIndex(offsets, target, upper = false) {
   let lo = 0
   let hi = offsets.length - 1
   while (lo < hi) {
     const mid = (lo + hi) >>> 1
-    if (offsets[mid] < target) lo = mid + 1
+    if (upper ? offsets[mid] <= target : offsets[mid] < target) lo = mid + 1
     else hi = mid
   }
   return lo
+}
+
+// Upper bound: first index whose offset strictly exceeds `target`, so a run of
+// zero-height rows sitting right at `target` never cuts off the visible row after them.
+const findOffsetEndIndex = (offsets, target) => findOffsetIndex(offsets, target, true)
+
+// Measures where offset 0 of the virtualized rows actually starts in scroller document
+// coordinates, accounting for any non-virtual prefix siblings (e.g. `EarlierParts`).
+export function computeVirtualOriginTop(scroller, flow) {
+  if (!scroller || !flow) return 0
+  if (typeof scroller.getBoundingClientRect !== 'function') return flow.offsetTop || 0
+  const sr = scroller.getBoundingClientRect()
+  const scrollTop = scroller.scrollTop || 0
+  let prefixBottom = null
+  for (let el = flow.firstElementChild; el; el = el.nextElementSibling) {
+    if (el.getAttribute?.('data-bt-vspacer') === 'top') {
+      const r = el.getBoundingClientRect()
+      return Math.max(0, scrollTop + (r.top - sr.top))
+    }
+    if (el.hasAttribute?.('data-bt-vrow')) {
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue
+      const r = el.getBoundingClientRect()
+      if (r.height > 0 || r.width > 0) return Math.max(0, scrollTop + (r.top - sr.top))
+      continue
+    }
+    if (el.classList?.contains('dsb-vspacer') || el.classList?.contains('dsb-vrow')) break
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue
+    const r = el.getBoundingClientRect()
+    if (r.height > 0 || r.width > 0) prefixBottom = r.bottom
+  }
+  if (prefixBottom !== null) return Math.max(0, scrollTop + (prefixBottom - sr.top) + VIRTUAL_ROW_GAP_PX)
+  if (typeof flow.getBoundingClientRect === 'function') {
+    const fr = flow.getBoundingClientRect()
+    if (fr.height > 0 || fr.width > 0 || fr.top !== 0) {
+      return Math.max(0, scrollTop + (fr.top - sr.top))
+    }
+  }
+  return flow.offsetTop || 0
 }
 
 function sameMentionBotList(a, b) {
@@ -1813,6 +1880,36 @@ function sameMentionBotList(a, b) {
   return true
 }
 
+const ATOMIC_ANCHOR_TAGS = new Set(['P', 'LI', 'BLOCKQUOTE', 'PRE', 'TABLE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BUTTON', 'IMG'])
+
+function pickInnerAnchor(row, scrollerTop, scrollerBottom) {
+  let container = row
+  let best = null
+  for (let depth = 0; depth < 8; depth += 1) {
+    let first = null
+    for (let el = container.firstElementChild; el; el = el.nextElementSibling) {
+      if (typeof el.getBoundingClientRect !== 'function') continue
+      if (el.getAttribute?.('aria-hidden') === 'true') continue
+      const cls = typeof el.className === 'string' ? el.className : ''
+      if (cls.includes('bt-utools') || cls.includes('dsb-dsh-user-actions') || cls.includes('dsb-dsh-asst-actions')) continue
+      const r = el.getBoundingClientRect()
+      if (r.height <= 0 || r.bottom <= scrollerTop || r.top >= scrollerBottom) continue
+      first = { el, rect: r }
+      break
+    }
+    if (!first) break
+    best = first
+    // Stop once we reach a block starting inside the viewport or an atomic leaf block
+    // (paragraph/pending image wrapper) crossing the top edge, so images expanding below
+    // the reading point inside the same block never push the reading point off-screen.
+    if (first.rect.top >= scrollerTop - 1) return first
+    const tag = typeof first.el.tagName === 'string' ? first.el.tagName.toUpperCase() : ''
+    if (ATOMIC_ANCHOR_TAGS.has(tag) || first.el.hasAttribute?.('data-bt-img-pending')) return first
+    container = first.el
+  }
+  return best
+}
+
 export function captureViewportAnchor(scroller, flow) {
   if (!scroller || !flow) return null
   const scrollerRect = scroller.getBoundingClientRect()
@@ -1820,11 +1917,24 @@ export function captureViewportAnchor(scroller, flow) {
   const scrollerBottom = scrollerRect.bottom
   const scrollTop = scroller.scrollTop
   for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
-    if (!child.hasAttribute('data-bt-vrow')) continue
+    if (!child.hasAttribute('data-bt-vrow') && !child.classList?.contains('dsb-vrow') && !child.classList?.contains('bt-earlier')) continue
     const rect = child.getBoundingClientRect()
     if (rect.height > 0 && rect.bottom > scrollerTop && rect.top < scrollerBottom) {
-      const viewportTop = rect.top - scrollerTop
-      return { el: child, docTop: scrollTop + viewportTop, viewportTop, scrollTop }
+      const rowViewportTop = rect.top - scrollerTop
+      // When a tall virtual row (e.g. multiple images or a long reply) starts above the
+      // viewport top, anchor to the first visible block inside it so intra-row image loads
+      // above the viewport compensate scrollTop instead of shifting visible content down.
+      const inner = rect.top < scrollerTop - 1 ? pickInnerAnchor(child, scrollerTop, scrollerBottom) : null
+      const el = inner ? inner.el : child
+      const viewportTop = inner ? (inner.rect.top - scrollerTop) : rowViewportTop
+      return {
+        el,
+        docTop: scrollTop + viewportTop,
+        viewportTop,
+        scrollTop,
+        scrollHeight: scroller.scrollHeight || 0,
+        ...(inner ? { rowEl: child, rowDocTop: scrollTop + rowViewportTop, rowViewportTop } : {}),
+      }
     }
   }
   return null
@@ -1835,13 +1945,19 @@ export function captureViewportAnchor(scroller, flow) {
 // native Scroll Anchoring, `EarlierParts`, or browser clamping already shifted `scrollTop`)
 // guarantees zero double-compensation and zero interference with manual scrolling.
 export function computeAnchorDrift(anchor, scroller) {
-  if (!anchor?.el?.isConnected || !scroller) return 0
+  if (!anchor || !scroller) return 0
+  const useEl = anchor.el?.isConnected
+    ? { el: anchor.el, docTop: anchor.docTop, viewportTop: anchor.viewportTop }
+    : (anchor.rowEl?.isConnected
+      ? { el: anchor.rowEl, docTop: anchor.rowDocTop, viewportTop: anchor.rowViewportTop }
+      : null)
+  if (!useEl) return 0
   const scrollerTop = scroller.getBoundingClientRect().top
-  const curViewportTop = anchor.el.getBoundingClientRect().top - scrollerTop
-  const docDrift = (scroller.scrollTop + curViewportTop) - anchor.docTop
+  const curViewportTop = useEl.el.getBoundingClientRect().top - scrollerTop
+  const docDrift = (scroller.scrollTop + curViewportTop) - useEl.docTop
   if (Math.abs(docDrift) <= 0.5) return 0
-  if (Number.isFinite(anchor.viewportTop)) {
-    const visualDrift = curViewportTop - anchor.viewportTop
+  if (Number.isFinite(useEl.viewportTop)) {
+    const visualDrift = curViewportTop - useEl.viewportTop
     if (Math.abs(visualDrift) <= 0.5 || Math.sign(visualDrift) !== Math.sign(docDrift)) return 0
     return Math.sign(docDrift) * Math.min(Math.abs(docDrift), Math.abs(visualDrift))
   }
@@ -1865,7 +1981,7 @@ export function SessionTranscript({
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
-  scrollerRef, following = true,
+  scrollerRef, following = true, followRef, beforeBreakFollowRef, reconcileAnchorRef,
   onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
@@ -1943,25 +2059,58 @@ export function SessionTranscript({
   const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
   onProgrammaticScrollRef.current = onProgrammaticScroll
   const wasFollowingRef = useRef(following)
+  const followingRef = useRef(following)
+  followingRef.current = following
   const isLiveFollowingRef = useRef(false)
   isLiveFollowingRef.current = following && rowParts.live.length > 0
+  const applyScrollDrift = useCallback((scroller, drift) => {
+    const beforeTop = scroller.scrollTop
+    scroller.scrollTop = beforeTop + drift
+    const applied = scroller.scrollTop - beforeTop
+    if (applied !== 0) {
+      noteScrollTop(scroller)
+      onProgrammaticScrollRef.current?.(applied)
+    }
+  }, [])
+  const isFollowingTail = (scroller) => (followRef
+    ? followRef.current === true
+    : (followingRef.current || scroller?.getAttribute?.('data-bt-following-tail') === 'true'))
   useEffect(() => {
     if (!canVirtualize) return undefined
     const scroller = scrollerRef?.current
     if (!scroller) return undefined
     const flow = scroller.querySelector('[data-bt-flow]')
     let rafId = 0
+    const anchorAlive = (a) => Boolean(a && (a.el?.isConnected || a.rowEl?.isConnected))
+    const reconcileAnchorDrift = () => {
+      const atEnd = Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
+      if (!isFollowingTail(scroller) && anchorAlive(anchorRef.current)) {
+        const drift = computeAnchorDrift(anchorRef.current, scroller)
+        if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
+          applyScrollDrift(scroller, drift)
+          anchorRef.current = captureViewportAnchor(scroller, flow)
+          return true
+        }
+        const curScrollHeight = scroller.scrollHeight || 0
+        if (Number.isFinite(anchorRef.current.scrollHeight) && Math.abs(curScrollHeight - anchorRef.current.scrollHeight) > 1) {
+          anchorRef.current = captureViewportAnchor(scroller, flow)
+        }
+      }
+      return false
+    }
     const sync = () => {
       rafId = 0
+      reconcileAnchorDrift()
       const nextHeight = scroller.clientHeight || 0
       const nextTop = scroller.scrollTop || 0
-      const nextFlowTop = flow ? flow.offsetTop : 0
+      const nextFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
       const bumpHeights = heightsDirtyRef.current
       heightsDirtyRef.current = false
-      if (!following) anchorRef.current = captureViewportAnchor(scroller, flow)
+      const followingNow = isFollowingTail(scroller)
+      if (!followingNow) anchorRef.current = captureViewportAnchor(scroller, flow)
       setViewportMetrics((prev) => (
         prev.sessionId === sessionId
-          && (following || Math.abs(prev.scrollTop - nextTop) < 80)
+          && (followingNow || Math.abs(prev.scrollTop - nextTop) < 80)
           && Math.abs(prev.height - nextHeight) < 16
           && Math.abs(prev.flowTop - nextFlowTop) < 16
           ? prev
@@ -1975,31 +2124,42 @@ export function SessionTranscript({
     }
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
-      // Preserve viewport position if an already-mounted row above the anchor changes height
-      // (e.g. async image load) while native Scroll Anchoring is off. Skip if the scroller
-      // already rejoined the tail (parent ResizeObserver runs before this effect).
-      const atTail = scroller.getAttribute('data-bt-following-tail') === 'true'
-        || Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
-      if (!following && !atTail && anchorRef.current?.el?.isConnected) {
-        const drift = computeAnchorDrift(anchorRef.current, scroller)
-        if (Math.abs(drift) > 0.5) {
-          const beforeTop = scroller.scrollTop
-          scroller.scrollTop = beforeTop + drift
-          const applied = scroller.scrollTop - beforeTop
-          if (applied !== 0) {
-            noteScrollTop(scroller)
-            onProgrammaticScrollRef.current?.(applied)
-          }
-          anchorRef.current = captureViewportAnchor(scroller, flow)
-        }
-      }
-      // Avoid forcing layout reads on all mounted committed rows every time a live
-      // streaming tail wraps a new line while pinned to the bottom.
+      reconcileAnchorDrift()
       if (!isLiveFollowingRef.current) measureFlowRowsRef.current?.()
       schedule()
     }
+    const onScrollerScroll = () => {
+      const curScrollHeight = scroller.scrollHeight || 0
+      const curTop = scroller.scrollTop || 0
+      const curEnd = Math.max(0, curScrollHeight - (scroller.clientHeight || 0))
+      const anchor = anchorRef.current
+      if (isFollowingTail(scroller) && anchorAlive(anchor) && curEnd - curTop <= 1 && curTop > anchor.scrollTop + 0.5) {
+        anchorRef.current = null
+      } else if (anchorAlive(anchor)) {
+        if (!Number.isFinite(anchor.scrollHeight) || Math.abs(curScrollHeight - anchor.scrollHeight) <= 1) {
+          if (Math.abs(curTop - anchor.scrollTop) > 0.5) {
+            const next = captureViewportAnchor(scroller, flow)
+            if (next) {
+              anchorRef.current = next
+            } else {
+              anchor.scrollTop = curTop
+              anchor.viewportTop = anchor.docTop - curTop
+              if (Number.isFinite(anchor.rowDocTop)) anchor.rowViewportTop = anchor.rowDocTop - curTop
+            }
+          }
+        } else if (Math.abs(computeAnchorDrift(anchor, scroller)) <= 0.5) {
+          anchorRef.current = captureViewportAnchor(scroller, flow)
+        }
+      }
+      schedule()
+    }
+    const captureBreakAnchor = () => {
+      anchorRef.current = captureViewportAnchor(scroller, flow)
+    }
+    if (beforeBreakFollowRef) beforeBreakFollowRef.current = captureBreakAnchor
+    if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
     sync()
-    scroller.addEventListener('scroll', schedule, { passive: true })
+    scroller.addEventListener('scroll', onScrollerScroll, { passive: true })
     let ro = null
     if (typeof ResizeObserver === 'function') {
       ro = new ResizeObserver(onFlowResize)
@@ -2008,11 +2168,13 @@ export function SessionTranscript({
     }
     return () => {
       if (scheduleSyncRef.current === schedule) scheduleSyncRef.current = null
-      scroller.removeEventListener('scroll', schedule)
+      if (beforeBreakFollowRef?.current === captureBreakAnchor) beforeBreakFollowRef.current = null
+      if (reconcileAnchorRef?.current === reconcileAnchorDrift) reconcileAnchorRef.current = null
+      scroller.removeEventListener('scroll', onScrollerScroll)
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, scrollerRef, sessionId, following])
+  }, [canVirtualize, scrollerRef, sessionId, following, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
   useLayoutEffect(() => {
@@ -2036,24 +2198,47 @@ export function SessionTranscript({
     }
     offsets[n] = acc
     const vh = activeMetrics.height
-    const maxStart = Math.max(0, n - VIRTUAL_MIN_ROWS)
+    // Count visible (non-zero-height) rows for the minimum window floor so long runs of
+    // silent tool calls never collapse the mounted tail to a couple of visible messages.
+    let maxStart = 0
+    let tailVisible = 0
+    for (let i = n - 1; i >= 0; i -= 1) {
+      if (offsets[i + 1] > offsets[i]) {
+        tailVisible += 1
+        if (tailVisible >= VIRTUAL_MIN_ROWS) { maxStart = i; break }
+      }
+    }
+    const maxTop = Math.max(0, acc - vh - VIRTUAL_OVERSCAN_PX)
     let start = 0
     let end = n
     if (following) {
-      const targetTop = Math.max(0, acc - vh - VIRTUAL_OVERSCAN_PX)
-      start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, targetTop)))
+      start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, maxTop) - 1))
       end = n
     } else {
-      // On the first render after breaking follow (`true -> false`), `useEffect` has not yet
-      // flushed `viewportMetrics.scrollTop`; read the live scroller offset so we never flash top-of-log.
-      const effectiveTop = wasFollowingRef.current
-        ? (scrollerRef?.current?.scrollTop ?? Math.max(0, acc - vh))
+      // On the first render after breaking follow (`true -> false`) or when `measuredHeightsRef`
+      // was mutated before `sync()` flushed `viewportMetrics`, read live scrollTop and virtual
+      // origin together so `relScroll` and `offsets` stay in the same coordinate frame.
+      const needsLiveMetrics = wasFollowingRef.current || heightsDirtyRef.current
+      const scroller = scrollerRef?.current
+      const liveFlow = needsLiveMetrics && scroller ? scroller.querySelector?.('[data-bt-flow]') : null
+      const effectiveTop = needsLiveMetrics
+        ? (scroller?.scrollTop ?? Math.max(0, acc - vh))
         : activeMetrics.scrollTop
-      const relScroll = Math.max(0, effectiveTop - activeMetrics.flowTop)
-      const top = Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX)
+      const effectiveFlowTop = liveFlow ? computeVirtualOriginTop(scroller, liveFlow) : activeMetrics.flowTop
+      const relScroll = Math.max(0, effectiveTop - effectiveFlowTop)
+      const top = Math.min(maxTop, Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX))
       const bottom = relScroll + vh + VIRTUAL_OVERSCAN_PX
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, top) - 1))
-      end = Math.min(n, Math.max(start + VIRTUAL_MIN_ROWS, findOffsetIndex(offsets, bottom) + 1))
+      let minEnd = start
+      let sliceVisible = 0
+      for (let i = start; i < n; i += 1) {
+        minEnd = i + 1
+        if (offsets[i + 1] > offsets[i]) {
+          sliceVisible += 1
+          if (sliceVisible >= VIRTUAL_MIN_ROWS) break
+        }
+      }
+      end = Math.min(n, Math.max(minEnd, findOffsetEndIndex(offsets, bottom) + 1))
     }
     return {
       start,
@@ -2088,6 +2273,11 @@ export function SessionTranscript({
       const hPx = el.getBoundingClientRect().height
       const nextH = hPx > 0 ? hPx + VIRTUAL_ROW_GAP_PX : 0
       const prevH = map.get(key)
+      // Do not overwrite a previously measured full height with a smaller loading-placeholder
+      // height while async images inside this remounted row are still loading.
+      if (prevH !== undefined && nextH < prevH && el.querySelector?.('[data-bt-img-pending]') !== null) {
+        continue
+      }
       if (prevH === undefined || Math.abs(prevH - nextH) > 2) {
         map.set(key, nextH)
         changed = true
@@ -2101,30 +2291,30 @@ export function SessionTranscript({
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
     wasFollowingRef.current = following
+    // Run `onTailHydrated` first so `dmChat.loadEarlier` (`keep.current`) restores scrollTop
+    // before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
+    const keepRestored = typeof onTailHydrated === 'function' && onTailHydrated() === true
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
       const prevTop = prevTopRef.current
       const topChanged = prevTop.sessionId === sessionId
         && (prevTop.start !== virtualLayout.start || Math.abs(prevTop.topPx - virtualLayout.topPx) > 0.5)
-      if (!following && topChanged && scroller && anchorRef.current?.el?.isConnected) {
+      const followingNow = isFollowingTail(scroller)
+      const atEnd = !topChanged && scroller
+        && Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
+      const hasAnchor = anchorRef.current && (anchorRef.current.el?.isConnected || anchorRef.current.rowEl?.isConnected)
+      if (!keepRestored && !followingNow && scroller && hasAnchor) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
-        if (Math.abs(drift) > 0.5) {
-          const beforeTop = scroller.scrollTop
-          scroller.scrollTop = beforeTop + drift
-          const applied = scroller.scrollTop - beforeTop
-          if (applied !== 0) {
-            noteScrollTop(scroller)
-            onProgrammaticScrollRef.current?.(applied)
-          }
+        if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
+          applyScrollDrift(scroller, drift)
         }
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx }
       measureMountedSlice()
-      anchorRef.current = !following && scroller && flow ? captureViewportAnchor(scroller, flow) : null
+      anchorRef.current = !followingNow && scroller && flow ? captureViewportAnchor(scroller, flow) : null
     }
-    if (typeof onTailHydrated === 'function') onTailHydrated()
-  }, [mountedCount, deferHead, onTailHydrated, virtualActive, following, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice])
+  }, [mountedCount, deferHead, onTailHydrated, virtualActive, following, followRef, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice, applyScrollDrift])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -2513,6 +2703,7 @@ export function SessionTranscript({
     ? [h('div', {
       key: '__vtop',
       className: 'dsb-vspacer',
+      'data-bt-vspacer': 'top',
       'aria-hidden': true,
       style: { height: `${topSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
     })]
