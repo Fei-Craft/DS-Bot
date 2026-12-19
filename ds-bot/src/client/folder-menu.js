@@ -772,13 +772,15 @@ export const FOLDER_CSS = `
 .bt-folder-mode-left{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .bt-folder-mode-label{font-size:12px;font-weight:500;color:var(--bt-ink-2);user-select:none}
 .bt-menu .bt-folder-mode-switch{position:relative;flex:none;width:30px;min-width:30px;height:18px;min-height:18px;padding:0;border:0;border-radius:999px;background:var(--bt-line-2)}
+.bt-menu .bt-folder-mode-switch::after{content:"";position:absolute;top:50%;left:50%;width:max(100%,var(--bt-hit-min,24px));height:max(100%,var(--bt-hit-min,24px));transform:translate(-50%,-50%)}
 .bt-menu .bt-folder-mode-switch:hover{background:var(--bt-line-2)}
 .bt-menu .bt-folder-mode-switch[aria-checked=true],.bt-menu .bt-folder-mode-switch[aria-checked=true]:hover{background:var(--bt-accent)}
 .bt-menu .bt-folder-mode-switch .bt-switch-knob{top:2px;left:2px;width:14px;height:14px}
 .bt-menu .bt-folder-mode-switch[aria-checked=true] .bt-switch-knob{transform:translateX(12px)}
 .bt-menu .bt-folder-mode-switch:active:not(:disabled) .bt-switch-knob{width:18px}
 .bt-menu .bt-folder-mode-switch[aria-checked=true]:active:not(:disabled) .bt-switch-knob{transform:translateX(8px)}
-.bt-menu .bt-folder-mode-done{flex:none;width:auto;min-height:22px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;color:var(--bt-accent);justify-content:center}
+.bt-menu .bt-folder-mode-done{position:relative;flex:none;width:auto;min-height:22px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;color:var(--bt-accent);justify-content:center}
+.bt-menu .bt-folder-mode-done::after{content:"";position:absolute;top:50%;left:50%;width:max(100%,var(--bt-hit-min,24px));height:max(100%,var(--bt-hit-min,24px));transform:translate(-50%,-50%)}
 .bt-menu .bt-folder-mode-done:hover{background:color-mix(in srgb,var(--bt-accent) 12%,transparent)}
 .bt-folder-copy{flex:1;display:flex;flex-direction:column;min-width:0}
 .bt-folder-copy .bt-menu-label{flex:none}

@@ -988,7 +988,7 @@ export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-card-reset:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-us-row-edit{align-items:flex-start}
 .bt-us-row-edit .bt-us-row-glyph,.bt-us-row-edit .bt-us-row-num{margin-top:2px}
-.bt-us-swatches{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:4px;animation:bt-us-fade .18s ease}
+.bt-us-swatches{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:4px;animation:bt-us-fade .18s ease}
 .bt-us-swatch{width:18px;height:18px}
 .bt-us-chart-body{display:flex;flex-direction:column;gap:8px;padding-top:6px}
 .bt-us-plot{position:relative;height:200px;margin-left:40px}
