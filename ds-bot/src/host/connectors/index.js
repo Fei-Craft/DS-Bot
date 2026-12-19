@@ -1534,15 +1534,30 @@ export function install(rt) {
     async 'connector-set'(body) {
       const entry = known(body.id)
       if (entry.id === 'x') {
-        await xApi.set(body)
+        await mutateConnector('x', () => xApi.set(body))
         return connectorsView()
       }
-      const patch = {}
-      if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
-      if (Array.isArray(body.offFor)) patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
+      const hasBotToggle = typeof body.botId === 'string' && typeof body.enabled === 'boolean'
       // Share the per-connector mutation queue with credential commits/rollbacks so
-      // a failing WAL write or rollback can never overwrite a concurrent readOnly/offFor update.
-      await mutateConnector(entry.id, () => saveState(entry.id, patch))
+      // a failing WAL write or rollback can never overwrite a concurrent readOnly/offFor update,
+      // and per-Bot toggles merge atomically against the latest persisted offFor list.
+      await mutateConnector(entry.id, () => {
+        const patch = {}
+        if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
+        if (hasBotToggle) {
+          const toggleBotId = rt.botOf(body.botId) !== undefined ? body.botId : null
+          const current = Array.isArray(state.connectors?.[entry.id]?.offFor) ? state.connectors[entry.id].offFor : []
+          const valid = current.filter(id => rt.botOf(id) !== undefined)
+          patch.offFor = toggleBotId === null
+            ? [...new Set(valid)]
+            : body.enabled
+              ? [...new Set(valid.filter(id => id !== toggleBotId))]
+              : [...new Set([...valid, toggleBotId])]
+        } else if (Array.isArray(body.offFor)) {
+          patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
+        }
+        return saveState(entry.id, patch)
+      })
       rt.reapplyToolMasks?.()
       return connectorsView()
     },

@@ -27,6 +27,7 @@ import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
+import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { registerProviderModelRoutes } from './channel-routes/providers-models.js'
 import { registerIntegrationRoutes } from './channel-routes/integrations.js'
@@ -788,6 +789,7 @@ export function install(rt) {
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   registerProviderModelRoutes(registerChannelRoutes, rt, { modelsKey })
   registerIntegrationRoutes(registerChannelRoutes, rt, ctx)
   registerWorkspaceMediaRoutes(registerChannelRoutes, rt)
