@@ -22,6 +22,7 @@ import { FishLogo, GearIcon, InboxIcon, PeopleIcon, PlusIcon, SearchIcon, Sideba
 import { Account } from '../screens/Account.tsx'
 import { AppUpdate } from '../screens/AppUpdate.tsx'
 import { ChatView, prefetchChat } from '../screens/Chat.tsx'
+import { LanguageSettings } from '../screens/LanguageSettings.tsx'
 import { NeedsYou } from '../screens/NeedsYou.tsx'
 import { NotificationsSettings } from '../screens/NotificationsSettings.tsx'
 import { Settings } from '../screens/Settings.tsx'
@@ -377,6 +378,7 @@ function SettingsSheet() {
       <SettingsStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: p.main }, animation: Platform.OS === 'android' ? 'slide_from_right' : 'default' }}>
         <SettingsStack.Screen name="SettingsHome" component={SettingsHome} />
         <SettingsStack.Screen name="Account" component={Account} />
+        <SettingsStack.Screen name="Language" component={LanguageSettings} />
         <SettingsStack.Screen name="NotificationsSettings" component={NotificationsSettings} />
         <SettingsStack.Screen name="AppUpdate" component={AppUpdate} />
         <SettingsStack.Screen name="Computers" component={Computers} />

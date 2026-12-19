@@ -672,7 +672,7 @@ test('localAgentHostText matches only local-agent rules in zh/zh-TW and leaves u
     )
     assert.equal(
       localAgentHostText('the saved local agent session could not be resumed'),
-      '無法恢復已保存的本地 Agent 會話',
+      '無法恢復已儲存的本地 Agent 會話',
     )
     assert.equal(localAgentHostText('configuration is required'), 'configuration is required')
 
@@ -702,4 +702,115 @@ test('localAgentHostText never prints a doubled period before the Traditional Ch
   } finally {
     off()
   }
+})
+
+test('shared 8-locale registry routes Traditional Chinese separately from Simplified Chinese', async () => {
+  const {
+    LOCALE_CATALOG,
+    SUPPORTED_LOCALES,
+    DESKTOP_LANGUAGE_OPTIONS,
+    MOBILE_LANGUAGE_OPTIONS,
+    resolveLocale,
+    normalizeMobileLangPref,
+  } = await import('../src/shared/locales.js')
+  assert.deepEqual(SUPPORTED_LOCALES, ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
+  assert.equal(LOCALE_CATALOG.length, 8)
+  assert.equal(DESKTOP_LANGUAGE_OPTIONS.length, 9)
+  assert.equal(MOBILE_LANGUAGE_OPTIONS.length, 9)
+  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW']) {
+    assert.equal(resolveLocale(tag), 'zh-TW', `expected ${tag} -> zh-TW`)
+  }
+  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-CN']) {
+    assert.equal(resolveLocale(tag), 'zh', `expected ${tag} -> zh`)
+  }
+  assert.equal(resolveLocale('ja-JP'), 'ja')
+  assert.equal(resolveLocale('ko-KR'), 'ko')
+  assert.equal(resolveLocale('es-MX'), 'es')
+  assert.equal(resolveLocale('fr-CA'), 'fr')
+  assert.equal(resolveLocale('de-AT'), 'de')
+  assert.equal(resolveLocale('pt-BR'), 'en')
+  for (const id of SUPPORTED_LOCALES) {
+    assert.equal(normalizeMobileLangPref(id), id)
+  }
+  assert.equal(normalizeMobileLangPref('system'), 'system')
+  assert.equal(normalizeMobileLangPref('unknown'), 'system')
+})
+
+test('all 7 non-English locales have 100% HOST_ERRORS and LOCAL_AGENT_HOST_ERRORS rule parity', async () => {
+  const zh = await import('../src/client/locales/zh.js')
+  const packs = [
+    ['zh-TW', await import('../src/client/locales/zh-tw.js'), 'HOST_ERRORS_TW', 'LOCAL_AGENT_HOST_ERRORS_TW'],
+    ['ja', await import('../src/client/locales/ja.js'), 'HOST_ERRORS_JA', 'LOCAL_AGENT_HOST_ERRORS_JA'],
+    ['ko', await import('../src/client/locales/ko.js'), 'HOST_ERRORS_KO', 'LOCAL_AGENT_HOST_ERRORS_KO'],
+    ['es', await import('../src/client/locales/es.js'), 'HOST_ERRORS_ES', 'LOCAL_AGENT_HOST_ERRORS_ES'],
+    ['fr', await import('../src/client/locales/fr.js'), 'HOST_ERRORS_FR', 'LOCAL_AGENT_HOST_ERRORS_FR'],
+    ['de', await import('../src/client/locales/de.js'), 'HOST_ERRORS_DE', 'LOCAL_AGENT_HOST_ERRORS_DE'],
+  ]
+  assert.equal(zh.HOST_ERRORS.length, 105)
+  assert.equal(zh.LOCAL_AGENT_HOST_ERRORS.length, 35)
+  const keyOf = ([re]) => `${re.source}/${re.flags}`
+  const zhHostSet = new Set(zh.HOST_ERRORS.map(keyOf))
+  const zhLocalSet = new Set(zh.LOCAL_AGENT_HOST_ERRORS.map(keyOf))
+  for (const [locale, mod, hostKey, localKey] of packs) {
+    const hostRules = mod[hostKey]
+    const localRules = mod[localKey]
+    assert.equal(hostRules.length, zh.HOST_ERRORS.length, `${locale} HOST_ERRORS count mismatch`)
+    assert.equal(localRules.length, zh.LOCAL_AGENT_HOST_ERRORS.length, `${locale} LOCAL_AGENT_HOST_ERRORS count mismatch`)
+    const hostSet = new Set(hostRules.map(keyOf))
+    const localSet = new Set(localRules.map(keyOf))
+    assert.deepEqual(hostSet, zhHostSet, `${locale} HOST_ERRORS regex set mismatch`)
+    assert.deepEqual(localSet, zhLocalSet, `${locale} LOCAL_AGENT_HOST_ERRORS regex set mismatch`)
+    for (let i = 0; i < hostRules.length; i++) {
+      assert.equal(typeof hostRules[i][1], 'string')
+      assert.ok(hostRules[i][1].length > 0, `${locale} HOST_ERRORS[${i}] empty template`)
+    }
+    for (let i = 0; i < localRules.length; i++) {
+      assert.equal(typeof localRules[i][1], 'string')
+      assert.ok(localRules[i][1].length > 0, `${locale} LOCAL_AGENT_HOST_ERRORS[${i}] empty template`)
+    }
+  }
+})
+
+test('hostText and localAgentHostText localize across all 7 non-English locales', async () => {
+  await loadAllLocales()
+  const mock = fakeLocale('ja')
+  const off = installLocale(mock)
+  try {
+    const sampleHost = 'name is required'
+    const sampleLocal = 'the saved local agent session could not be resumed'
+    const sampleSeam = 'Antigravity did not switch to the model gemini-4: Model not supported.'
+    for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+      mock.setActive(locale)
+      const h = hostText(sampleHost)
+      assert.notEqual(h, sampleHost, `${locale} hostText did not translate`)
+      const l = localAgentHostText(sampleLocal)
+      assert.notEqual(l, sampleLocal, `${locale} localAgentHostText did not translate`)
+      const s = localAgentHostText(sampleSeam)
+      assert.notEqual(s, sampleSeam, `${locale} localAgentHostText seam did not translate`)
+      assert.doesNotMatch(s, /\.\.|。。/, `${locale} localAgentHostText produced doubled period: ${s}`)
+    }
+  } finally {
+    off()
+  }
+})
+
+test('build-time OpenCC zh-TW pack has zero Simplified-character leaks and preserves domain overrides', async () => {
+  const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW } = await import('../src/client/locales/zh-tw.js')
+  const { findSimplifiedLeaks } = await import('../scripts/build-zh-tw.mjs')
+  assert.equal(ZH_TW['Revoke'], '撤銷')
+  assert.equal(ZH_TW['Preview after'], '預覽門檻')
+  const leaks = []
+  for (const [k, v] of Object.entries(ZH_TW)) {
+    const found = findSimplifiedLeaks(v)
+    if (found.length) leaks.push(`ZH_TW[${JSON.stringify(k)}]: ${found.join('')}`)
+  }
+  for (let i = 0; i < HOST_ERRORS_TW.length; i++) {
+    const found = findSimplifiedLeaks(HOST_ERRORS_TW[i][1])
+    if (found.length) leaks.push(`HOST_ERRORS_TW[${i}]: ${found.join('')}`)
+  }
+  for (let i = 0; i < LOCAL_AGENT_HOST_ERRORS_TW.length; i++) {
+    const found = findSimplifiedLeaks(LOCAL_AGENT_HOST_ERRORS_TW[i][1])
+    if (found.length) leaks.push(`LOCAL_AGENT_HOST_ERRORS_TW[${i}]: ${found.join('')}`)
+  }
+  assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw.js:\n${leaks.join('\n')}`)
 })

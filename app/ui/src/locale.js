@@ -4,6 +4,7 @@
 // host-side tests (`ds-bot/test/frontend-audit-regressions.test.js`) can import it directly.
 
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
+import { DESKTOP_LANGUAGE_OPTIONS } from '../../../ds-bot/src/shared/locales.js'
 import { pickPreferredLanguageTag, resolveLocale } from '../../src/locale-match.mjs'
 
 export { pickPreferredLanguageTag, resolveLocale }
@@ -15,17 +16,7 @@ const fill = (text, params) => (params
 export const LANGUAGE_STORAGE_KEY = STORAGE.language
 
 // Native labels stay in each language's own script so a user can always find theirs.
-export const LANGUAGE_OPTIONS = [
-  ['auto', null],
-  ['en', 'English'],
-  ['zh', '简体中文'],
-  ['zh-TW', '繁體中文'],
-  ['ja', '日本語'],
-  ['ko', '한국어'],
-  ['es', 'Español'],
-  ['fr', 'Français'],
-  ['de', 'Deutsch'],
-]
+export const LANGUAGE_OPTIONS = DESKTOP_LANGUAGE_OPTIONS
 
 const VALID_PREFERENCES = new Set(LANGUAGE_OPTIONS.map(([id]) => id))
 

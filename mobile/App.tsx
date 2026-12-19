@@ -6,7 +6,7 @@ import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
-import { setLang } from './src/ui/i18n.ts'
+import { ensureLang, getLang, isLangLoaded, normalizeMobileLangPref, onLangChange, resolvedLang, resolveTargetLocale, setLang, type LangPref } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -42,21 +42,32 @@ function useDark(): boolean {
   return override === 'dark' || (override !== 'light' && system)
 }
 
-// The phone's language pref; undefined until read, so the first frame is not in the wrong language.
+// The phone's language pref; undefined until read (and its pack loaded), so the first frame is not in the wrong language.
 function useLang(): string | undefined {
-  const [lang, setLangState] = useState<string | undefined>(undefined)
+  const [langKey, setLangKey] = useState<string | undefined>(undefined)
   useEffect(() => {
-    const apply = (prefs: Record<string, string>) => {
-      const next = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
-      setLang(next)
-      setLangState(next)
+    let alive = true
+    const syncDisplay = () => {
+      if (!alive) return
+      setLangKey(`${getLang()}:${resolvedLang()}`)
       void refreshNativeLocaleChannels()
+    }
+    const apply = (prefs: Record<string, string>) => {
+      const next = normalizeMobileLangPref(prefs.lang) as LangPref
+      setLang(next)
+      if (isLangLoaded(resolveTargetLocale(next))) {
+        syncDisplay()
+      } else {
+        void ensureLang(next).then(syncDisplay, syncDisplay)
+      }
     }
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     read()
-    return onPrefsChange(read)
+    const offPrefs = onPrefsChange(read)
+    const offLang = onLangChange(syncDisplay)
+    return () => { alive = false; offPrefs(); offLang() }
   }, [])
-  return lang
+  return langKey
 }
 
 function ThemeProvider({ children }: { children: React.ReactNode }) {

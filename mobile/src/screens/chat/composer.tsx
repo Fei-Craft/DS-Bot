@@ -7,7 +7,7 @@ import { pickFiles, pickImages, prepareWebFiles } from '../../team/attachment-pi
 import { useTeam } from '../../team/context.tsx'
 import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
 import { noteInput } from '../../ui/avatar/host.ts'
-import { isZh, t } from '../../ui/i18n.ts'
+import { t } from '../../ui/i18n.ts'
 import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, PeopleIcon, PlusIcon, StopIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import { radius, shadow, type as typeScale, type Palette } from '../../ui/tokens.ts'
@@ -413,7 +413,7 @@ export function Composer({
         room,
         bots,
         query: trigger.query,
-        everyoneLabel: isZh() ? '所有人' : 'Everyone',
+        everyoneLabel: t('Everyone'),
         membersLabel: count => t('{count} members', { count }),
       }) }
     }
