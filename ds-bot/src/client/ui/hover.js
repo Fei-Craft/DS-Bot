@@ -223,7 +223,7 @@ export function HoverTip({
   const hover = useHoverIntent({
     group,
     openDelay,
-    closeDelay: group ? HOVER_TIMING.GROUP_GAP_MS : 0,
+    closeDelay: HOVER_TIMING.BRIDGE_LEAVE_MS,
     disabled: !active,
     onOpen: (_reason, meta) => {
       setSuppressed(false)
@@ -278,6 +278,8 @@ export function HoverTip({
       'data-side': shownPlace.side,
       'data-warm': warmOpen ? '' : undefined,
       'data-leaving': leaving ? '' : undefined,
+      onMouseEnter: () => hover.cancelClose(),
+      onMouseLeave: () => hover.scheduleClose(),
       style: {
         left: shownPlace.left,
         ...(shownPlace.top !== undefined ? { top: shownPlace.top } : { bottom: shownPlace.bottom }),
