@@ -887,6 +887,7 @@ export function errorText(error: unknown): string {
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')
   if (code === 'ACCOUNT_AUTH_INVALID') return t('Your DS Bot session is no longer valid. Sign in again.')
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
+  if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
   return t(error instanceof Error ? error.message : String(error))
 }

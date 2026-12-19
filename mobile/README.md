@@ -4,6 +4,8 @@ The DS Bot app for iOS and Android, also exportable as a browser app. It control
 
 Pair the app with your computer by scanning the QR code in DS Bot's Settings → Phone. The encrypted link to the computer is in [../link](../link); run `npm ci` there too before you build.
 
+Use `wss://` for Relay Servers by default. On Android, a `ws://` pairing address must use a private address, an IPv4 link-local address, or loopback. Use it only on a trusted LAN or VPN, and specify the actual WebSocket endpoint (the Android client does not follow redirects). The phone-to-computer link stays end-to-end encrypted, but without TLS observers on the network can see or interfere with the relay connection and its control traffic.
+
 Use **Edit Bot** to rename a Bot or change its avatar, including Chief, the initial Main Bot. **Group settings** lets you upload or remove a group photo when the connected host supports group avatars.
 
 ## Run

@@ -70,6 +70,12 @@ test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declare
   assert.match(buildProps.android.extraProguardRules, /io\.github\.fei2411\.dsbot\.system\.\*\*/)
 })
 
+test('Android prebuild enables cleartext so private WebSocket addresses can be dialed', () => {
+  const { expo } = JSON.parse(readFileSync(join(__dirname, '..', 'app.json'), 'utf8'))
+  const buildProps = expo.plugins.find(entry => Array.isArray(entry) && entry[0] === 'expo-build-properties')?.[1]
+  assert.equal(buildProps?.android?.usesCleartextTraffic, true)
+})
+
 test('saving a photo adds no storage permission of its own: it goes through MediaStore', () => {
   // This covers DS Bot's own configuration and module only. Expo's own dependencies may
   // still declare legacy storage permissions with a maxSdkVersion, so it says nothing about

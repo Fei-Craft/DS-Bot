@@ -5,6 +5,8 @@ import com.facebook.react.modules.websocket.WebSocketModule
 object DsBotRelaySockets {
   fun install() {
     WebSocketModule.setCustomClientBuilder { builder ->
+      // The relay address was checked before dialing; redirects could bypass that check.
+      builder.followRedirects(false)
       builder.addInterceptor { chain ->
         val request = chain.request()
         // Only native relay callers opt out of React Native's synthesized Origin.
