@@ -34,7 +34,7 @@ export function parseShardSpec(raw) {
   return { index, total }
 }
 
-function compareAscii(a, b) {
+export function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
@@ -152,13 +152,19 @@ export function parseCliArgs(argv, env = process.env) {
   return { index, total, concurrency, timeoutMs, strict, listOnly, extraArgs }
 }
 
-function runShardBatch(files, { forceExit, concurrency, timeoutMs, extraArgs }) {
+export function runNodeTestBatch(files, {
+  forceExit,
+  concurrency = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  extraArgs = [],
+  label = 'run-tests-shard',
+}) {
   const nodeArgs = [
     '--import', './test/harness-resolve.mjs',
     '--test',
-    `--test-concurrency=${String(concurrency)}`,
     `--test-timeout=${String(timeoutMs)}`,
   ]
+  if (concurrency !== null) nodeArgs.push(`--test-concurrency=${String(concurrency)}`)
   if (forceExit) nodeArgs.push('--test-force-exit')
   nodeArgs.push(...extraArgs, ...files)
 
@@ -167,14 +173,57 @@ function runShardBatch(files, { forceExit, concurrency, timeoutMs, extraArgs }) 
     stdio: 'inherit',
   })
   if (res.error) {
-    console.error(`run-tests-shard: failed to spawn node: ${res.error.message}`)
+    console.error(`${label}: failed to spawn node: ${res.error.message}`)
     return 1
   }
   if (res.signal) {
-    console.error(`run-tests-shard: terminated by signal ${res.signal}`)
+    console.error(`${label}: terminated by signal ${res.signal}`)
     return 1
   }
   return res.status ?? 1
+}
+
+export function runScopedTestBatches({
+  clean,
+  allowlisted,
+  concurrency = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  extraArgs = [],
+  label = 'run-tests-shard',
+}) {
+  let exitCode = 0
+  if (clean.length > 0) {
+    console.error(`${label}: running ${String(clean.length)} test file(s) without --test-force-exit`)
+    const status = runNodeTestBatch(clean, {
+      forceExit: false,
+      concurrency,
+      timeoutMs,
+      extraArgs,
+      label,
+    })
+    if (status !== 0 && exitCode === 0) exitCode = status
+  }
+
+  if (allowlisted.length > 0) {
+    console.error(`${label}: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
+    const status = runNodeTestBatch(allowlisted, {
+      forceExit: true,
+      concurrency,
+      timeoutMs,
+      extraArgs,
+      label,
+    })
+    if (status !== 0 && exitCode === 0) exitCode = status
+  }
+
+  return exitCode
+}
+
+export function isEntrypoint(argvPath, moduleUrl) {
+  if (!argvPath) return false
+  const a = resolve(argvPath)
+  const b = fileURLToPath(moduleUrl)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 function main(argv) {
@@ -205,37 +254,15 @@ function main(argv) {
   const allowlist = readForceExitAllowlist()
   const { clean, allowlisted } = splitByForceExitAllowlist(selected, allowlist, { strict: opts.strict })
 
-  let exitCode = 0
-  if (clean.length > 0) {
-    console.error(`run-tests-shard: running ${String(clean.length)} test file(s) without --test-force-exit`)
-    const status = runShardBatch(clean, {
-      forceExit: false,
-      concurrency: opts.concurrency,
-      timeoutMs: opts.timeoutMs,
-      extraArgs: opts.extraArgs,
-    })
-    if (status !== 0 && exitCode === 0) exitCode = status
-  }
-
-  if (allowlisted.length > 0) {
-    console.error(`run-tests-shard: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
-    const status = runShardBatch(allowlisted, {
-      forceExit: true,
-      concurrency: opts.concurrency,
-      timeoutMs: opts.timeoutMs,
-      extraArgs: opts.extraArgs,
-    })
-    if (status !== 0 && exitCode === 0) exitCode = status
-  }
-
+  const exitCode = runScopedTestBatches({
+    clean,
+    allowlisted,
+    concurrency: opts.concurrency,
+    timeoutMs: opts.timeoutMs,
+    extraArgs: opts.extraArgs,
+    label: 'run-tests-shard',
+  })
   process.exit(exitCode)
-}
-
-function isEntrypoint(argvPath, moduleUrl) {
-  if (!argvPath) return false
-  const a = resolve(argvPath)
-  const b = fileURLToPath(moduleUrl)
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 if (isEntrypoint(process.argv[1], import.meta.url)) {

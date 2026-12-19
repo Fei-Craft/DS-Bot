@@ -1,14 +1,16 @@
 // Test runner for ds-bot unit and browser suites with scoped --test-force-exit.
 // Non-allowlisted test files run without --test-force-exit so leaked handles fail CI.
 // Usage: node scripts/run-tests.mjs [--dir test|test/browser] [--shard <i/n> | --test-shard=<i/n>] [--concurrency <n>] [--timeout <ms>] [--no-force-exit] [--list] [files...] [-- <extra node --test args>]
-import { spawnSync } from 'node:child_process'
 import { readdirSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
+  compareAscii,
+  isEntrypoint,
   parseShardSpec,
   readForceExitAllowlist,
+  runScopedTestBatches,
   selectShardFiles,
   splitByForceExitAllowlist,
 } from './run-tests-shard.mjs'
@@ -17,10 +19,6 @@ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_TIMEOUT_MS = 120_000
 
 export { ALLOWLIST_PATH, readForceExitAllowlist, splitByForceExitAllowlist }
-
-function compareAscii(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0
-}
 
 export function normalizeTestPath(file, root = PLUGIN_ROOT) {
   const abs = resolve(root, file)
@@ -101,31 +99,6 @@ export function parseCliArgs(argv) {
   return { dir, shard, concurrency, timeoutMs, strict, listOnly, explicitFiles, extraArgs }
 }
 
-function runBatch(files, { forceExit, concurrency, timeoutMs, extraArgs }) {
-  const nodeArgs = [
-    '--import', './test/harness-resolve.mjs',
-    '--test',
-    `--test-timeout=${String(timeoutMs)}`,
-  ]
-  if (concurrency !== null) nodeArgs.push(`--test-concurrency=${String(concurrency)}`)
-  if (forceExit) nodeArgs.push('--test-force-exit')
-  nodeArgs.push(...extraArgs, ...files)
-
-  const res = spawnSync(process.execPath, nodeArgs, {
-    cwd: PLUGIN_ROOT,
-    stdio: 'inherit',
-  })
-  if (res.error) {
-    console.error(`ds-bot/scripts/run-tests.mjs: failed to spawn node: ${res.error.message}`)
-    return 1
-  }
-  if (res.signal) {
-    console.error(`ds-bot/scripts/run-tests.mjs: terminated by signal ${res.signal}`)
-    return 1
-  }
-  return res.status ?? 1
-}
-
 function main(argv) {
   let opts
   try {
@@ -160,37 +133,15 @@ function main(argv) {
 
   if (selected.length === 0) return
 
-  let exitCode = 0
-  if (clean.length > 0) {
-    console.error(`ds-bot/scripts/run-tests.mjs: running ${String(clean.length)} test file(s) without --test-force-exit`)
-    const status = runBatch(clean, {
-      forceExit: false,
-      concurrency: opts.concurrency,
-      timeoutMs: opts.timeoutMs,
-      extraArgs: opts.extraArgs,
-    })
-    if (status !== 0 && exitCode === 0) exitCode = status
-  }
-
-  if (allowlisted.length > 0) {
-    console.error(`ds-bot/scripts/run-tests.mjs: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
-    const status = runBatch(allowlisted, {
-      forceExit: true,
-      concurrency: opts.concurrency,
-      timeoutMs: opts.timeoutMs,
-      extraArgs: opts.extraArgs,
-    })
-    if (status !== 0 && exitCode === 0) exitCode = status
-  }
-
+  const exitCode = runScopedTestBatches({
+    clean,
+    allowlisted,
+    concurrency: opts.concurrency,
+    timeoutMs: opts.timeoutMs,
+    extraArgs: opts.extraArgs,
+    label: 'ds-bot/scripts/run-tests.mjs',
+  })
   process.exit(exitCode)
-}
-
-function isEntrypoint(argvPath, moduleUrl) {
-  if (!argvPath) return false
-  const a = resolve(argvPath)
-  const b = fileURLToPath(moduleUrl)
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 if (isEntrypoint(process.argv[1], import.meta.url)) {

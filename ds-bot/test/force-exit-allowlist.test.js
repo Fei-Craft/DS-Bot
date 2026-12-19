@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -15,6 +15,46 @@ import {
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
 const RUNNER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'run-tests.mjs')
+const ALLOWLIST_REL_PATH = 'ds-bot/test/force-exit-allowlist.json'
+
+function readBaseAllowlistFromGit(repoRoot, baseRef, relPath) {
+  const verify = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+  assert.equal(verify.error, undefined, `git rev-parse failed: ${verify.error?.message}`)
+  assert.equal(
+    verify.status,
+    0,
+    `Base ref ${baseRef} is not available locally; fetch origin/${baseRef.replace(/^origin\//u, '')} so the force-exit allowlist guard cannot silently skip`,
+  )
+
+  const lsTree = spawnSync('git', ['ls-tree', '--name-only', baseRef, '--', relPath], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+  assert.equal(lsTree.error, undefined, `git ls-tree failed: ${lsTree.error?.message}`)
+  assert.equal(lsTree.status, 0, `git ls-tree failed for ${baseRef}:${relPath}: ${lsTree.stderr}`)
+  if (!lsTree.stdout.trim()) return null
+
+  const show = spawnSync('git', ['show', `${baseRef}:${relPath}`], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  })
+  assert.equal(show.error, undefined, `git show failed: ${show.error?.message}`)
+  assert.equal(show.status, 0, `git show failed for ${baseRef}:${relPath}: ${show.stderr}`)
+  return JSON.parse(show.stdout)
+}
+
+function assertNoAddedAllowlistEntries(baseData, headData) {
+  const baseSet = new Set(baseData.files ?? [])
+  const added = (headData.files ?? []).filter(file => !baseSet.has(file))
+  assert.deepEqual(
+    added,
+    [],
+    `New test files cannot be added to ${ALLOWLIST_REL_PATH} without explicit approval: ${added.join(', ')}`,
+  )
+}
 
 test('ds-bot force-exit allowlist is sorted, deduplicated, references existing tests, and never exceeds maxFiles', () => {
   const data = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8'))
@@ -43,20 +83,63 @@ test('pull requests do not add new test files to ds-bot force-exit allowlist wit
   const baseRef = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null
   if (!baseRef) return
 
-  const show = spawnSync('git', ['show', `${baseRef}:ds-bot/test/force-exit-allowlist.json`], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-  })
-  if (show.status !== 0) return
+  const baseData = readBaseAllowlistFromGit(REPO_ROOT, baseRef, ALLOWLIST_REL_PATH)
+  if (baseData === null) return
 
-  const baseData = JSON.parse(show.stdout)
   const headData = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8'))
-  const baseSet = new Set(baseData.files ?? [])
-  const added = (headData.files ?? []).filter(file => !baseSet.has(file))
-  assert.deepEqual(
-    added,
-    [],
-    `New test files cannot be added to ds-bot/test/force-exit-allowlist.json without explicit approval: ${added.join(', ')}`,
+  assertNoAddedAllowlistEntries(baseData, headData)
+})
+
+test('allowlist git base-ref reader fails loudly on missing ref, skips initial introduction, and catches swapped entries', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bot-allowlist-git-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_TERMINAL_PROMPT: '0',
+  }
+  const git = (args) => {
+    const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: gitEnv,
+    })
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`)
+    return res.stdout.trim()
+  }
+
+  git(['init', '-b', 'dev'])
+  git(['config', 'user.email', 'test@example.com'])
+  git(['config', 'user.name', 'Test'])
+  writeFileSync(join(dir, 'README.md'), 'init\n')
+  git(['add', '.'])
+  git(['commit', '-m', 'base without allowlist'])
+  const shaWithout = git(['rev-parse', 'HEAD'])
+
+  assert.throws(
+    () => readBaseAllowlistFromGit(dir, 'origin/dev', ALLOWLIST_REL_PATH),
+    /Base ref origin\/dev is not available locally/u,
+  )
+
+  git(['update-ref', 'refs/remotes/origin/dev', shaWithout])
+  assert.equal(readBaseAllowlistFromGit(dir, 'origin/dev', ALLOWLIST_REL_PATH), null)
+
+  const allowlistFile = join(dir, ALLOWLIST_REL_PATH)
+  mkdirSync(dirname(allowlistFile), { recursive: true })
+  writeFileSync(allowlistFile, JSON.stringify({ maxFiles: 1, files: ['test/a.test.js'] }))
+  git(['add', '.'])
+  git(['commit', '-m', 'add allowlist'])
+  const shaWith = git(['rev-parse', 'HEAD'])
+  git(['update-ref', 'refs/remotes/origin/dev', shaWith])
+
+  const baseData = readBaseAllowlistFromGit(dir, 'origin/dev', ALLOWLIST_REL_PATH)
+  assert.deepEqual(baseData.files, ['test/a.test.js'])
+  assert.doesNotThrow(() => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: [] }))
+  assert.throws(
+    () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: ['test/b.test.js'] }),
+    /test\/b\.test\.js/u,
   )
 })
 
@@ -83,25 +166,34 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   assert.equal(normalizeTestPath(externalPath), externalPath)
 })
 
-test('non-allowlisted ds-bot test fails if it leaves an open handle behind', (t) => {
+test('non-allowlisted ds-bot test runs without --test-force-exit so open handles keep the process alive', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-bot-leak-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
+  const markerFile = join(dir, 'handle-ran.txt')
   const leakingFile = join(dir, 'leaking.test.mjs')
   writeFileSync(leakingFile, [
+    "import { writeFileSync } from 'node:fs'",
     "import { test } from 'node:test'",
-    "test('leaks an unrefed interval', () => { setInterval(() => {}, 60_000) })",
+    `const markerFile = ${JSON.stringify(markerFile)}`,
+    "test('leaves a refd timer open after test completes', () => {",
+    '  setTimeout(() => {',
+    "    writeFileSync(markerFile, 'open-handle-survived')",
+    '    process.exitCode = 1',
+    '  }, 400)',
+    '})',
     '',
   ].join('\n'))
 
   const childEnv = { ...process.env }
   delete childEnv.NODE_TEST_CONTEXT
-  const res = spawnSync(process.execPath, [RUNNER_SCRIPT, '--timeout=1500', leakingFile], {
+  const res = spawnSync(process.execPath, [RUNNER_SCRIPT, '--timeout=15000', leakingFile], {
     cwd: PLUGIN_ROOT,
     env: childEnv,
     encoding: 'utf8',
     timeout: 30_000,
   })
   assert.equal(res.error, undefined, `runner spawn failed: ${res.error?.message}`)
-  assert.notEqual(res.status, 0, 'non-allowlisted leaking test must fail without --test-force-exit')
+  assert.equal(existsSync(markerFile), true, 'open handle should keep the process alive when --test-force-exit is not passed')
+  assert.notEqual(res.status, 0, 'non-allowlisted test should not be force-exited before open handles settle')
 })

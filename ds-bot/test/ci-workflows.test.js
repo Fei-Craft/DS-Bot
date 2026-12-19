@@ -274,6 +274,12 @@ describe('CI workflow separation and path classification', () => {
     assert.match(milestoneRun, /--head-ref HEAD/u)
     assert.equal(testWf.jobs['pr-guard'], undefined, 'label/milestone merge guard must stay isolated in pr-merge-guard.yml')
     assert.ok(testWf.jobs['app-windows'])
+    for (const jobId of ['test', 'test-windows', 'test-node22', 'app', 'app-windows']) {
+      const fetchStep = testWf.jobs[jobId].steps.find((s) => s.name === 'Fetch PR base ref for allowlist guard')
+      assert.ok(fetchStep, `test.yml job ${jobId} must fetch the PR base ref for the force-exit allowlist guard`)
+      assert.match(String(fetchStep.if || ''), /github\.event_name == 'pull_request'/u)
+      assert.match(String(fetchStep.run || ''), /git fetch --no-tags --depth=1 origin "\$BASE_REF:refs\/remotes\/origin\/\$BASE_REF"/u)
+    }
     assert.equal(testWf.jobs['app-package'], undefined)
     assert.equal(testWf.jobs['app-package-macos'], undefined)
     assert.equal(testWf.jobs['app-package-linux'], undefined)
