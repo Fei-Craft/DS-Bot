@@ -46,7 +46,7 @@ test('LocalAgentsPage prefetches quotas on mount and shows one right-aligned flo
       })
     },
   })
-  const draw = () => harness.render(harness.React.createElement(module.exports.LocalAgentsPage, { run: promise => promise }))
+  const draw = () => harness.render(harness.React.createElement(module.exports.LocalAgentsPage, { run: promise => promise, autoQuota: true }))
   const answer = (route, result) => {
     const fn = resolvers.get(route)?.shift()
     assert.ok(fn, `expected pending quota call for ${route}`)
@@ -252,7 +252,7 @@ test('forced Refresh supersedes in-flight prefetch, readOnly disables Refresh, a
   const settle = () => new Promise(resolve => setImmediate(resolve))
   const run = promise => Promise.resolve(promise).then(() => true, () => false)
   let readOnly = false
-  const draw = () => harness.render(harness.React.createElement(module.exports.LocalAgentsPage, { run, readOnly }))
+  const draw = () => harness.render(harness.React.createElement(module.exports.LocalAgentsPage, { run, readOnly, autoQuota: true }))
 
   draw()
   await settle()
@@ -744,7 +744,7 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
         })
       },
     })
-    const draw = () => harness.render(harness.React.createElement(mod.exports.UsageQuotasCard))
+    const draw = () => harness.render(harness.React.createElement(mod.exports.UsageQuotasCard, { autoQuota: true }))
     draw()
     await new Promise(resolve => setImmediate(resolve))
     draw()

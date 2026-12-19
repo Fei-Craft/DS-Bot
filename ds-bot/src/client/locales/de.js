@@ -3928,6 +3928,9 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Check quotas automatically": "Kontingente automatisch prüfen",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "Aktualisiert Kontingente, solange Lokale Agenten oder Nutzung geöffnet sind. Wenn deaktiviert, nur auf Klick.",
+  "Not checked yet": "Noch nicht geprüft",
 }
 
 export const HOST_ERRORS_DE = [

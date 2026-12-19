@@ -1,9 +1,10 @@
-// Compact, auto-refreshed quota meters for local agent CLIs and isolated accounts.
-// Auto-fetched and kept warm in Settings → Usage (top-level Quotas card) and expanded
-// on demand in Settings → Models → Local agents so the account list stays uncluttered.
+// Compact quota meters for local agent CLIs and isolated accounts, shown in Settings →
+// Models → Local agents and in the top-level Settings → Usage card.
+// Queries are manual by default: nothing contacts a local agent CLI until the user
+// refreshes, unless the host preference `localAgentAutoQuota` opts into automatic checks.
 // Follows T3 Code and Orca patterns:
-// - Automatic fetch on mount in Usage for signed-in quota-capable routes & accounts.
-// - Focus/visibility-gated periodic refresh while open, zero polling when hidden/closed.
+// - Manual, on-demand probes when automatic checks are off.
+// - Opt-in auto fetch paired with focus/visibility-gated periodic refresh while open.
 // - Keep-last-good presentation during refreshes and transient failures (no jarring clears).
 // - Compact progress bar + tabular remaining % + relative reset countdown (exact time on hover).
 import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -20,7 +21,6 @@ const AUTO_REFRESH_MS = 120_000
 const RETURN_REFETCH_MS = 60_000
 const CLOCK_TICK_MS = 30_000
 const CLIENT_CACHE_TTL_MS = 55_000
-const QUOTA_WARM_DEBOUNCE_MS = 45_000
 
 const isVisiblePage = () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden')
 
@@ -31,8 +31,6 @@ const isVisiblePage = () => (typeof document === 'undefined' ? true : document.v
 let nextQuotaSeq = 1
 let globalMinSeq = 0
 let globalInvalidatedAt = 0
-let lastQuotaWarmAt = 0
-let quotaWarmDisabled = false
 const routeMinSeq = new Map() // route -> min valid seq
 const routeInvalidatedAt = new Map() // route -> timestamp of last explicit invalidation
 const quotaCache = new Map() // route -> { result, updatedAt }
@@ -116,35 +114,6 @@ export function invalidateClientQuotas(routes = null) {
   notifyQuotaListeners()
 }
 
-// Warms both host and client quota caches when Settings opens in a local browser session.
-// Skips headless/Node test contexts without an http(s) origin and latches off when a remote
-// host refuses COMPUTER_ONLY quota endpoints.
-export function warmClientQuotas() {
-  if (quotaWarmDisabled) return
-  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof fetch !== 'function') return
-  const origin = typeof window.location?.origin === 'string' ? window.location.origin : ''
-  if (!/^https?:/i.test(origin)) return
-  const now = Date.now()
-  if (now - lastQuotaWarmAt < QUOTA_WARM_DEBOUNCE_MS) return
-  lastQuotaWarmAt = now
-  const seq = nextQuotaSeq++
-  void call('local-agent-quotas').then((response) => {
-    const entries = response?.quotas
-    if (!entries || typeof entries !== 'object') return
-    let changed = false
-    for (const [route, value] of Object.entries(entries)) {
-      if (!route || value === null || value === undefined) continue
-      if (seq < minSeqFor(route)) continue
-      if (seedQuotaEntry(route, value)) changed = true
-    }
-    if (changed) notifyQuotaListeners()
-  }, (failure) => {
-    if (failure?.code === 'bot/refused' || failure?.code === 'bot/not-found') {
-      quotaWarmDisabled = true
-    }
-  })
-}
-
 export function formatResetCountdown(resetAt, now = Date.now()) {
   if (typeof resetAt !== 'number' || !Number.isFinite(resetAt)) return null
   const diff = resetAt - now
@@ -184,11 +153,10 @@ function formatPlanBadge(planType) {
   return raw.charAt(0).toUpperCase() + raw.slice(1)
 }
 
-// Automatically fetches and keeps quota readings warm for `routes` while the view is mounted
-// and visible. Seeds immediately from both the shared client cache and any cached snapshots
-// attached to the agent list, so hovering a row or switching between Models and Usage shows
-// readings with zero wait.
-export function useAutoQuotas(routes, initialByRoute = {}) {
+// Keeps quota readings for `routes` on demand, and only auto-fetches when
+// `autoRefresh` is true (off by default). Seeds from cached snapshots either way, so
+// switching between Models and Usage reuses readings without contacting an agent CLI.
+export function useAutoQuotas(routes, initialByRoute = {}, { autoRefresh = false } = {}) {
   const [, bump] = useState(0)
   const mounted = useRef(true)
   const lastFetchedAt = useRef(0)
@@ -239,9 +207,10 @@ export function useAutoQuotas(routes, initialByRoute = {}) {
     void fetchRoutes(routesRef.current, { refresh: force })
   }, [fetchRoutes])
 
-  // Auto-fetch on mount / route list change, then gently refresh while visible.
+  // Automatic refresh only while opted in: start immediately on enable, restart on a
+  // route list change, and drop the timer/listener as soon as it is turned off.
   useEffect(() => {
-    if (routesRef.current.length === 0) return undefined
+    if (!autoRefresh || routesRef.current.length === 0) return undefined
     void fetchRoutes(routesRef.current, { refresh: false })
 
     const timer = typeof setInterval === 'function'
@@ -266,7 +235,7 @@ export function useAutoQuotas(routes, initialByRoute = {}) {
         document.removeEventListener('visibilitychange', onVisibility)
       }
     }
-  }, [routeKey, fetchRoutes])
+  }, [autoRefresh, routeKey, fetchRoutes])
 
   const quotas = {}
   const loadingByRoute = {}
@@ -536,6 +505,7 @@ export function QuotaHoverRow({
   onRefresh = undefined,
   paths = [],
   disabled = false,
+  autoFetch = false,
   children,
 }) {
   const popId = useId()
@@ -610,9 +580,12 @@ export function QuotaHoverRow({
   const result = !supportsQuota ? null : (managed ? quota : (quotaCache.get(route)?.result ?? initialQuota ?? null))
   const loading = !supportsQuota ? false : (managed ? controlledLoading === true : quotaInFlight.has(route))
   const hasQuota = supportsQuota && quotaVisible(result, loading)
+  // With automatic checks off, a row with no cached reading offers an explicit refresh
+  // instead of probing a CLI the moment the popover opens.
+  const notChecked = supportsQuota && !hasQuota && !loading && (result === null || result === undefined) && !autoFetch
   const hasPaths = Array.isArray(paths) && paths.length > 0
-  const canShow = hasQuota || hasPaths
-  const canOpen = !disabled && (canShow || (supportsQuota && result === null && !loading))
+  const canShow = hasQuota || hasPaths || notChecked
+  const canOpen = !disabled && (canShow || (supportsQuota && (result === null || result === undefined) && !loading))
 
   useEffect(() => {
     if (open && !canShow && !loading) closeNow()
@@ -627,7 +600,7 @@ export function QuotaHoverRow({
     void readSharedQuota(route, { refresh })
   }, [supportsQuota, route, onRefresh])
 
-  const pathsOnly = !hasQuota && hasPaths
+  const pathsOnly = !hasQuota && !notChecked && hasPaths
   const openNow = useCallback((pin = false) => {
     if (!canOpen) return
     if (!pin && otherPinned(closeNow)) {
@@ -643,8 +616,8 @@ export function QuotaHoverRow({
     const rect = anchorRef.current?.getBoundingClientRect?.()
     setPlace(computePopoverPlace(rect, pathsOnly))
     if (pin) setPinned(true)
-    if (supportsQuota && route) check(false)
-  }, [canOpen, closeNow, hover, pathsOnly, supportsQuota, route, check])
+    if (autoFetch && supportsQuota && route) check(false)
+  }, [autoFetch, canOpen, closeNow, hover, pathsOnly, supportsQuota, route, check])
   openNowRef.current = openNow
 
   const isRowInteractive = (event) => {
@@ -664,7 +637,7 @@ export function QuotaHoverRow({
     // Pinned cards ignore mouse-leave so users can freely move around to read or copy.
     if (pinnedRef.current) return
     // Path-only hover cards have pointer-events:none so they need zero linger delay.
-    if (!hasQuota) {
+    if (!hasQuota && !notChecked) {
       hover.scheduleClose(0)
       return
     }
@@ -774,8 +747,8 @@ export function QuotaHoverRow({
       'data-side': place.side,
       'data-paths-only': pathsOnly ? 'true' : undefined,
       'data-pinned': pinned ? 'true' : undefined,
-      role: hasQuota || pinned ? 'region' : 'tooltip',
-      'aria-label': hasQuota ? t('Quotas') : undefined,
+      role: hasQuota || notChecked || pinned ? 'region' : 'tooltip',
+      'aria-label': hasQuota || notChecked ? t('Quotas') : undefined,
       style: place.style,
       ...(passThrough ? {} : {
         onMouseEnter: (event) => { event?.stopPropagation?.(); cancelClose() },
@@ -783,8 +756,21 @@ export function QuotaHoverRow({
         onMouseLeave: (event) => { event?.stopPropagation?.(); scheduleClose() },
       }),
     }, h('div', { ref: popBodyRef, className: 'bt-la-q-body' },
-      hasQuota ? h(QuotaStrip, { result, loading, onRefresh: () => check(true), compact: true }) : null,
-      hasPaths ? h('div', { className: hasQuota ? 'bt-la-pop-paths bt-la-pop-paths-sep' : 'bt-la-pop-paths' },
+      hasQuota
+        ? h(QuotaStrip, { result, loading, onRefresh: () => check(true), compact: true })
+        : notChecked
+          ? h('div', { className: 'bt-la-quota bt-la-quota-compact' },
+            h('div', { className: 'bt-la-q-status' },
+              h('span', { className: 'bt-la-q-hint', role: 'status' }, t('Not checked yet')),
+              h('button', {
+                type: 'button',
+                className: 'bt-la-q-refresh',
+                title: t('Refresh quota'),
+                'aria-label': t('Refresh quota'),
+                onClick: () => check(true),
+              }, h(ResetIcon))))
+          : null,
+      hasPaths ? h('div', { className: hasQuota || notChecked ? 'bt-la-pop-paths bt-la-pop-paths-sep' : 'bt-la-pop-paths' },
         paths.map((item, idx) => h('div', { key: idx, className: 'bt-la-pop-path' }, item))) : null))
     : null
 
@@ -818,7 +804,7 @@ export function QuotaHoverRow({
 
 // Top-level Quotas overview card for Settings → Usage (mirrors T3 Code's Usage → Limits).
 // Renders nothing when no quota-capable signed-in local agents or accounts are present.
-export function UsageQuotasCard() {
+export function UsageQuotasCard({ autoQuota = false }) {
   const [agents, setAgents] = useState(null)
 
   useEffect(() => {
@@ -844,7 +830,7 @@ export function UsageQuotasCard() {
     }
     return map
   }, [agents])
-  const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute)
+  const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute, { autoRefresh: autoQuota })
 
   if (!agents || agents.length === 0) return null
 
@@ -871,14 +857,18 @@ export function UsageQuotasCard() {
           onClick: () => refreshAll(true),
         }, h(ResetIcon)))),
     h('div', { className: 'bt-us-quota-list' },
-      visible.map(item => h('div', { key: item.route, className: 'bt-us-quota-item' },
-        h('div', { className: 'bt-us-quota-who' },
-          h(AgentLogo, { route: item.route, name: item.name, size: 20, className: 'bt-us-quota-logo' }),
-          h('span', { className: 'bt-us-quota-name' }, item.name),
-          item.accountLabel ? h('span', { className: 'bt-us-quota-sub', title: item.accountLabel }, item.accountLabel) : null),
-        h(QuotaStrip, {
-          result: quotas[item.route] ?? null,
-          loading: loadingByRoute[item.route] === true,
-          compact: true,
-        })))))
+      visible.map((item) => {
+        const result = quotas[item.route] ?? null
+        const loading = loadingByRoute[item.route] === true
+        return h('div', { key: item.route, className: 'bt-us-quota-item' },
+          h('div', { className: 'bt-us-quota-who' },
+            h(AgentLogo, { route: item.route, name: item.name, size: 20, className: 'bt-us-quota-logo' }),
+            h('span', { className: 'bt-us-quota-name' }, item.name),
+            item.accountLabel ? h('span', { className: 'bt-us-quota-sub', title: item.accountLabel }, item.accountLabel) : null),
+          !autoQuota && result === null && !loading
+            ? h('div', { className: 'bt-la-quota bt-la-quota-compact' },
+              h('div', { className: 'bt-la-q-status' },
+                h('span', { className: 'bt-la-q-hint', role: 'status' }, t('Not checked yet'))))
+            : h(QuotaStrip, { result, loading, compact: true }))
+      })))
 }

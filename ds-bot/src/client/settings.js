@@ -26,7 +26,7 @@ import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
-import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
+import { closeActiveQuotaPopover } from './quota-strip.js'
 import {
   AboutPage,
   ApiPage,
@@ -563,16 +563,12 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
-  // Warm host and client local-agent quota caches as soon as Settings opens so Models →
-  // Local agents and Usage show readings with zero wait. The proxy below passes
-  // `providers` through unchanged, so the host's own reference keys the effect.
+  // Opening Settings never probes local agents for quotas: automatic checks are opt-in on
+  // the Local agents page, and manual refresh on the pages that show them. Just make sure
+  // no quota popover outlives the view while it leaves.
   useEffect(() => {
-    if (leaving) {
-      closeActiveQuotaPopover()
-      return
-    }
-    if (hostActions.providers !== undefined) warmClientQuotas()
-  }, [leaving, hostActions.providers])
+    if (leaving) closeActiveQuotaPopover()
+  }, [leaving])
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [paletteFailures, setPaletteFailures] = useState(0)
@@ -1293,7 +1289,11 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: advancedToken })
       case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', Section: SetSection, Row: SetRow, resetFilterToken: shortcutsResetToken })
       case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
-      case 'local-agents': return h(LocalAgentsPage, { run, Section: SetSection, Row: SetRow, readOnly: Boolean(roster?.readOnly) })
+      case 'local-agents': return h(LocalAgentsPage, {
+        run, Section: SetSection, Row: SetRow, readOnly: Boolean(roster?.readOnly), Switch,
+        autoQuota: roster?.prefs?.localAgentAutoQuota === true,
+        onAutoQuotaChange: value => run(actions.setPrefs({ localAgentAutoQuota: value })),
+      })
       // A preset opens the page afresh each time search offers it.
       case 'bot-models': return h(BotModelsPage, { key: request('bot-models')?.key ?? 'bot-models', roster, actions, run, Section: SetSection, preset: request('bot-models')?.id ?? null })
       // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
