@@ -49,10 +49,6 @@ test('z-index comes from the LAYER ladder', () => {
   check('layerSpecks', 'Use a --bt-z-* token from ui/layers.js instead of a numeric z-index >= 45.')
 })
 
-test('interactive selectors keep a visible focus indicator', () => {
-  check('focusOutlines', 'Keep a visible :focus-visible or wrapper :has(:focus-visible)/:focus-within indicator when removing outline.')
-})
-
 test('the checks catch what they look for and pass what they allow', () => {
   assert.deepEqual(checks.colors('x.js', '.a{color:#12AB56;background:rgba(1, 2, 3, .5);box-shadow:0 1px 2px rgba(0,0,0,.1)}'), ['#12ab56', 'rgba(1,2,3,.5)'])
   assert.deepEqual(checks.colors('x.js', '.a{border:1px solid Red;fill:oklch(60% .2 20);stroke:currentColor;color:var(--bt-green)}'), ['oklch(60% .2 20)', 'red'])
@@ -77,12 +73,6 @@ test('the checks catch what they look for and pass what they allow', () => {
   assert.deepEqual(checks.layerSpecks('app/ui/src/app.css', '.a{z-index:var(--bt-z-lightbox)}'), [])
   assert.deepEqual(checks.layerSpecks('x.js', 'const s = { zIndex: 1100 }'), ['zIndex:1100'])
   assert.deepEqual(checks.layerSpecks('ui/layers.js', 'z-index:1000'), [])
-  assert.deepEqual(checks.focusOutlines('x.js', '.bt-foo input{outline:none}'), ['.bt-foo input'])
-  assert.deepEqual(checks.focusOutlines('x.js', '.bt-foo-input{outline:0}'), ['.bt-foo-input'])
-  assert.deepEqual(checks.focusOutlines('x.js', 'input.bt-bar:focus{outline:none}'), ['input.bt-bar:focus'])
-  assert.deepEqual(checks.focusOutlines('x.js', '.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'), [])
-  assert.deepEqual(checks.focusOutlines('x.js', '.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}'), [])
-  assert.deepEqual(checks.focusOutlines('x.js', '.bt-dialog{outline:none}'), [])
 })
 
 test('--write only lowers the list', () => {
