@@ -393,7 +393,7 @@ test('hidden Usage pane suppresses ghost scrollbar and Settings separates Level-
   assert.match(offRule, /visibility:hidden/)
   assert.match(offRule, /opacity:0/)
   assert.match(offRule, /overflow:hidden/)
-  assert.match(css, /\.bt-part-head\{[^}]*font-size:16px[^}]*font-weight:650[^}]*color:var\(--bt-ink\)/)
+  assert.match(css, /\.bt-settings-head h2\{[^}]*font-size:22px[^}]*font-weight:600/)
   assert.match(css, /\.bt-set-section>h3,\.bt-la-sec-head>h3\{[^}]*font-size:12\.5px[^}]*font-weight:500[^}]*color:var\(--bt-ink-2\)/)
 })
 
