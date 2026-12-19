@@ -156,6 +156,28 @@ async function collect(stream) {
 
 const options = (sessionId, messages, extra = {}) => ({ provider: 'local-acp-fake', model: 'default', sessionId, messages, tools: [{ name: 'message_bot' }], signal: AbortSignal.timeout(60_000), ...extra })
 
+// DSH rejects a catalog entry that carries no name, so every model this adapter lists must have
+// one. The scoped path used to expand its entries as-is, and OpenCode is the only engine that
+// goes through it (#3978).
+// DSH rejects a catalog entry that carries no name, so every model this adapter lists must have
+// one. The scoped path expanded its entries as-is, and OpenCode is the only engine that goes
+// through it (#3978).
+test('every listed model carries a name, scoped or not (#3978)', async () => {
+  const adapter = makeAdapter()
+  const named = entries => entries.every(entry => typeof entry.name === 'string' && entry.name !== '')
+  // The placeholder a scoped route starts from: the same `default` the unscoped path names.
+  const placeholder = await adapter.modelsInWorkspace('local-opencode', 'default', mkdtempSync(join(tmpdir(), 'dsb-opencode-')))
+  assert.deepEqual(placeholder, [{ id: 'default', name: 'CLI default' }])
+  // A scoped entry that arrives without a name still has to be listable.
+  const scoped = await adapter.withWorkspaceModels('local-opencode', [{ id: 'default', name: 'CLI default' }, { id: 'claude-sonnet-4' }], () => adapter.listModels('local-opencode'))
+  assert.ok(named(scoped), `scoped entries need a name: ${JSON.stringify(scoped)}`)
+  assert.equal(scoped.find(entry => entry.id === 'default').name, 'CLI default')
+  assert.equal(scoped.find(entry => entry.id === 'claude-sonnet-4').name, 'claude-sonnet-4')
+  // Unscoped: the same route outside a workspace scope keeps the placeholder it always had.
+  const plain = await adapter.listModels('local-opencode')
+  assert.ok(named(plain), `unscoped entries need a name: ${JSON.stringify(plain)}`)
+  assert.equal(plain.find(entry => entry.id === 'default').name, 'CLI default')
+})
 test('session-title and compaction stay deterministic, no CLI is started', async () => {
   const adapter = makeAdapter()
   const title = await collect(adapter.stream(options('s1', [user('m1', 'Please review the auth changes')], { purpose: 'session-title' })))
@@ -3578,7 +3600,8 @@ test('OpenCode can list workspace models while using CLI default', async (t) => 
   const provider = 'local-opencode'
   await collect(adapter.stream(options('s1', [user('m1', 'Hello')], { provider })))
   assert.ok((await adapter.listModels(provider)).some(model => model.id === 'project/model'))
-  assert.deepEqual(await adapter.modelsInWorkspace(provider, 'default', cwd), [{ id: 'default' }])
+  // The placeholder carries a name like every other catalog entry: DSH rejects a nameless one (#3978).
+  assert.deepEqual(await adapter.modelsInWorkspace(provider, 'default', cwd), [{ id: 'default', name: 'CLI default' }])
   const listing = await adapter.modelsInWorkspace(provider, 'default', cwd, { discoverDefault: true })
   assert.ok(listing.some(model => model.id === 'project/model'), 'include models advertised by the caller\'s workspace')
   const otherListing = await adapter.modelsInWorkspace(provider, 'default', other, { discoverDefault: true })

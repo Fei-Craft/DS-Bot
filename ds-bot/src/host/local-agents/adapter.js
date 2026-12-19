@@ -420,7 +420,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     const supportsImage = spec.kind !== 'acp' || this.engines.get(route)?.supportsImages?.() !== false
     const inputModalities = supportsImage ? ['text', 'image'] : ['text']
     const scoped = this.workspaceModelScope.getStore()
-    if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
+    // DSH rejects a catalog entry without a name, so a scoped entry that arrives unnamed gets its
+    // id as the name, the same way `recordDiscoveredModels` already fills it in (#3978).
+    if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, name: entry.name ?? entry.id, inputModalities }))
     const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
     const used = (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
     return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
@@ -511,7 +513,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   modelsInWorkspace(route, model, cwd, { discoverDefault = false } = {}) {
     if (!this.specOf(route)?.modelScopedThoughtLevels) return undefined
-    if (model === 'default' && !discoverDefault) return Promise.resolve([{ id: 'default' }])
+    if (model === 'default' && !discoverDefault) return Promise.resolve([{ id: 'default', name: 'CLI default' }])
     const probes = this.workspaceProbesFor(route)
     const key = `${cwd}\u0000${model}`
     if (probes.has(key)) return probes.get(key)
