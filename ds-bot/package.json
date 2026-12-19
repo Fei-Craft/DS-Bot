@@ -27,6 +27,7 @@
     ".": "./plugin.js",
     "./socket-tos-guard": "./src/host/socket-tos-guard.js",
     "./h2-idle-guard": "./src/host/h2-idle-guard.js",
+    "./process-identity": "./src/host/process-identity.js",
     "./client": "./client.js",
     "./deep-view/core": "./src/deep-view/core.js",
     "./deep-view/fence-languages": "./src/deep-view/fence-languages.js",
