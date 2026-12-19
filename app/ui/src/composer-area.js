@@ -1,5 +1,5 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
-import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
@@ -34,7 +34,7 @@ import { parseNewPartLine } from '../../../ds-bot/src/client/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
-import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
+import { ComposerMenu, activeComposerTrigger, applyTriggerText, composerOptionId, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
 import { AgentComposerPlus, ComposerAttachments, ComposerQuotes } from './composer-rails.js'
 import { ImageLightbox } from './image-lightbox.js'
 import {
@@ -2954,6 +2954,10 @@ export const Composer = memo(function Composer({
         : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
       : placeholder
 
+  const menuId = useId()
+  const menuOpen = menuItems.length > 0
+  const activeOptionId = menuOpen ? composerOptionId(menuId, clampedMenuIndex) : undefined
+
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
     h('textarea', {
       ref: field,
@@ -2961,6 +2965,12 @@ export const Composer = memo(function Composer({
       value: text,
       disabled,
       placeholder: effectivePlaceholder,
+      role: 'combobox',
+      'aria-autocomplete': 'list',
+      'aria-haspopup': 'listbox',
+      'aria-expanded': menuOpen,
+      'aria-controls': menuOpen ? menuId : undefined,
+      'aria-activedescendant': activeOptionId,
       'aria-label': effectivePlaceholder,
       'data-bt-composer-input': '',
       onChange: (event) => {
@@ -3150,7 +3160,8 @@ export const Composer = memo(function Composer({
     !error && commandNotice ? h('div', { className: 'dsb-composer-notice', role: 'status' },
       h('span', { className: 'dsb-composer-notice-text' }, commandNotice),
       h('button', { type: 'button', className: 'dsb-composer-notice-x', 'aria-label': t('Dismiss'), onClick: () => setCommandNotice(null) }, h(CloseIcon))) : null,
-    menuItems.length > 0 ? h(ComposerMenu, {
+    menuOpen ? h(ComposerMenu, {
+      id: menuId,
       items: menuItems,
       activeIndex: clampedMenuIndex,
       label: menuLabel,

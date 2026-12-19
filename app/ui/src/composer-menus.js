@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useRef } from 'react'
+import { createElement as h, Fragment, useEffect, useId, useRef } from 'react'
 import { chatRows, mentionRows, sessionMention } from '../../../ds-bot/src/client/at-menu.js'
 import { NEW_PART, commandEntries } from '../../../ds-bot/src/client/command-actions.js'
 import { canSetGoal } from '../../../ds-bot/src/client/goal-model.js'
@@ -16,6 +16,7 @@ import {
   activeComposerTrigger,
   aliasesOfCommand,
   applyTriggerText,
+  composerOptionId,
   formatClassicFileMention,
   resolveClassicCommand,
 } from './composer-triggers.js'
@@ -24,6 +25,7 @@ export {
   activeComposerTrigger,
   aliasesOfCommand,
   applyTriggerText,
+  composerOptionId,
   formatClassicFileMention,
   resolveClassicCommand,
 }
@@ -515,7 +517,9 @@ const keepFocus = event => event.preventDefault()
 /**
  * Floating listbox above the composer for `@` mentions/files, `+ → Reference a chat`, and `/` commands/skills/files.
  */
-export function ComposerMenu({ items, activeIndex, label, breadcrumb = '', onHover, onSelect }) {
+export function ComposerMenu({ id, items, activeIndex, label, breadcrumb = '', onHover, onSelect }) {
+  const fallbackId = useId()
+  const listId = id || fallbackId
   const listRef = useRef(null)
   useEffect(() => {
     listRef.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
@@ -525,6 +529,7 @@ export function ComposerMenu({ items, activeIndex, label, breadcrumb = '', onHov
   let lastSection
   return h('div', {
     ref: listRef,
+    id: listId,
     className: 'dsb-cmenu',
     role: 'listbox',
     'aria-label': label,
@@ -541,6 +546,7 @@ export function ComposerMenu({ items, activeIndex, label, breadcrumb = '', onHov
       showHeading ? h('div', { className: 'dsb-cmenu-sec', role: 'presentation' }, item.section) : null,
       h('button', {
         type: 'button',
+        id: composerOptionId(listId, index),
         role: 'option',
         className: 'dsb-cmenu-row',
         'aria-selected': selected,

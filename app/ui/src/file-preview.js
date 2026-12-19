@@ -161,7 +161,7 @@ export function OpenInAppMenu({ open, anchorRef, apps, defaultAppId, onSelect, o
     }
     const key = (event) => {
       if (event.key === 'Tab') { onClose(); return }
-      if (stepMenuFocus(menuRef.current, event)) event.preventDefault()
+      if (stepMenuFocus(menuRef.current, event, anchorRef?.current)) event.preventDefault()
     }
     document.addEventListener?.('pointerdown', down, true)
     document.addEventListener?.('keydown', key)

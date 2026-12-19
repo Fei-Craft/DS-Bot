@@ -44267,13 +44267,26 @@ function useAutoHideScrollbar(delayMs = 900) {
     }, delayMs);
   }, [delayMs]);
 }
+var MENU_ITEM_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)';
+function focusFirstMenuItem(menu) {
+  if (!menu || typeof document === "undefined") return false;
+  const active = document.activeElement;
+  if (active && menu.contains?.(active)) return false;
+  const first = menu.querySelector?.(MENU_ITEM_SELECTOR);
+  if (!first) return false;
+  first.focus?.({ preventScroll: true });
+  return true;
+}
+function restoreFocus(el) {
+  if (el && el.isConnected !== false) el.focus?.({ preventScroll: true });
+}
 function stepMenuFocus(menu, event, trigger) {
   if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
-  const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'));
+  const items = Array.from(menu.querySelectorAll(MENU_ITEM_SELECTOR));
   if (items.length === 0) return false;
   const target = document.activeElement;
   const current2 = items.indexOf(target);
-  if (current2 === -1 && target !== menu && target !== trigger) return false;
+  if (current2 === -1 && target !== menu && trigger != null && target !== trigger) return false;
   event.preventDefault();
   event.stopPropagation();
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
@@ -50499,6 +50512,22 @@ function HoverTip({
 var import_react15 = require("react");
 var import_react_dom5 = require("react-dom");
 var MENU_EXIT_MS2 = 120;
+function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
+  if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false;
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  if (!event.shiftKey && active && menuEl?.contains?.(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+    const first = menuEl.querySelector?.(MENU_ITEM_SELECTOR);
+    if (first) {
+      event.preventDefault();
+      event.stopPropagation();
+      first.focus?.({ preventScroll: true });
+      return true;
+    }
+  }
+  restoreFocus(triggerEl);
+  onDismiss();
+  return true;
+}
 function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const [anchor, setAnchor] = (0, import_react15.useState)(null);
   const [place, setPlace] = (0, import_react15.useState)(null);
@@ -50509,6 +50538,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   dismissRef.current = onDismiss;
   (0, import_react15.useLayoutEffect)(() => registerPopupOwner(button, menu), [button, menu]);
   const tick = useViewport(anchor !== null || Boolean(shownPlace));
+  const isOpen = place !== null;
   const close = () => {
     setAnchor(null);
     setPlace(null);
@@ -50518,12 +50548,14 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     dismissRef.current?.(reason);
   };
   (0, import_react15.useEffect)(() => {
-    if (place === null) return void 0;
+    if (!isOpen) return void 0;
+    focusFirstMenuItem(menu.current);
     const onDown = (event) => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return;
       dismiss("outside");
     };
     const onKey = (event) => {
+      if (handleMenuTab(menu.current, button.current, event, () => dismiss("tab"))) return;
       stepMenuFocus(menu.current, event, button.current);
     };
     const onScroll = ({ target }) => {
@@ -50539,11 +50571,11 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [place]);
+  }, [isOpen]);
   useEscape(() => {
     dismiss("escape");
-    button.current?.focus();
-  }, place !== null, { priority: ESCAPE_PRIORITY.MENU });
+    restoreFocus(button.current);
+  }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
   const open = () => setAnchor({});
   (0, import_react15.useLayoutEffect)(() => {
     if (anchor === null || !button.current) return;
@@ -50555,7 +50587,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     const originX = align === "left" ? "left" : "right";
     setPlace(below >= 260 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
   }, [anchor, tick, minWidth, align]);
-  return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close };
+  return { isOpen, shownPlace, leaving, button, menu, open, close };
 }
 function useInlineMenu() {
   const [isOpen, setOpen] = (0, import_react15.useState)(false);
@@ -50565,10 +50597,12 @@ function useInlineMenu() {
   const close = () => setOpen(false);
   (0, import_react15.useEffect)(() => {
     if (!isOpen) return void 0;
+    focusFirstMenuItem(menu.current);
     const onDown = (event) => {
       if (!root.current?.contains(event.target)) close();
     };
     const onKey = (event) => {
+      if (handleMenuTab(menu.current, button.current, event, close)) return;
       stepMenuFocus(menu.current, event, button.current);
     };
     window.addEventListener("mousedown", onDown);
@@ -50580,7 +50614,7 @@ function useInlineMenu() {
   }, [isOpen]);
   useEscape(() => {
     close();
-    button.current?.focus();
+    restoreFocus(button.current);
   }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
   return { isOpen, root, button, menu, open: () => setOpen(true), close };
 }
@@ -81224,8 +81258,8 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node);
   const scoped2 = panel !== null && popupRoot !== panel.node.ownerDocument.body;
   const tick = useViewport(panel !== null);
-  const close = (restoreFocus = false) => {
-    if (restoreFocus && scoped2) panel.node.focus({ preventScroll: true });
+  const close = (restoreFocus2 = false) => {
+    if (restoreFocus2 && scoped2) panel.node.focus({ preventScroll: true });
     setPanel(null);
   };
   useDismiss(panel !== null, close, [tools, pop]);
@@ -85759,7 +85793,7 @@ var SIDEBAR_CSS = `
 .bt-menu-check{margin-left:auto;color:var(--bt-accent);display:inline-flex;flex:none}
 .bt-menu-colors{display:flex;align-items:center;gap:6px;padding:4px 8px 6px}
 .bt-menu-color-dot{width:16px;height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
-.bt-menu-color-dot[aria-pressed=true]{outline:2px solid var(--bt-ink);outline-offset:1.5px}
+.bt-menu-color-dot[aria-checked=true]{outline:2px solid var(--bt-ink);outline-offset:1.5px}
 .bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-sec-add-menu{max-width:260px}
 .bt-sec-add-list{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow-y:auto}
@@ -118528,12 +118562,12 @@ function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
     focusOnOpenRef.current = focusFirst;
     setOpen(true);
   };
-  const closeNow = (restoreFocus = false) => {
+  const closeNow = (restoreFocus2 = false) => {
     clearTimer();
     focusOnOpenRef.current = false;
     setOpen(false);
     setPlace(null);
-    if (restoreFocus) triggerRef.current?.focus?.();
+    if (restoreFocus2) triggerRef.current?.focus?.();
   };
   const scheduleClose = (delay = SUBMENU_CLOSE_MS) => {
     clearTimer();
@@ -118708,19 +118742,30 @@ function transcriptOf(list, id, name, hiddenTurns = []) {
   return lines.join("\n\n");
 }
 function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = false }) {
-  useEscape(() => actions.closeMenu(), !leaving, { priority: ESCAPE_PRIORITY.MENU });
   const ref = (0, import_react133.useRef)(null);
   const trigger = (0, import_react133.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  useEscape(() => {
+    actions.closeMenu();
+    restoreFocus(trigger.current);
+  }, !leaving, { priority: ESCAPE_PRIORITY.MENU });
   const [armedDelete, setArmedDelete] = (0, import_react133.useState)(false);
   const [place, setPlace] = (0, import_react133.useState)({ left: menu.x, top: menu.y });
   const tick = useViewport();
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
   const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
   (0, import_react133.useEffect)(() => {
+    if (leaving) return void 0;
+    if (!isSpecial) focusFirstMenuItem(ref.current);
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
     };
     const onKey = (event) => {
+      if (event.key === "Tab" && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (!isSpecial) sub2.closeNow(false);
+        restoreFocus(trigger.current);
+        actions.closeMenu();
+        return;
+      }
       if (sub2.handleKey(event)) return;
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
         sub2.closeNow(false);
@@ -118732,7 +118777,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, []);
+  }, [isSpecial, leaving]);
   (0, import_react133.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
@@ -118841,13 +118886,16 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
 function SectionMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react133.useRef)(null);
   const trigger = (0, import_react133.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const colorHeadingId = (0, import_react133.useId)();
   (0, import_react133.useEffect)(() => {
+    if (leaving) return void 0;
+    focusFirstMenuItem(ref.current);
     const onKey = (event) => {
       stepMenuFocus(ref.current, event, trigger.current);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [leaving]);
   const [place, setPlace] = (0, import_react133.useState)({ left: menu.x, top: menu.y });
   const tick = useViewport();
   (0, import_react133.useLayoutEffect)(() => {
@@ -118942,16 +118990,17 @@ function SectionMenu({ menu, roster, actions, leaving }) {
       }
     }, (0, import_react133.createElement)(PlusIcon), (0, import_react133.createElement)("span", { className: "bt-menu-label" }, t("Create new Bot"))),
     (0, import_react133.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
-    (0, import_react133.createElement)("div", { className: "bt-menu-sub-head" }, t("Section color")),
+    (0, import_react133.createElement)("div", { id: colorHeadingId, className: "bt-menu-sub-head" }, t("Section color")),
     (0, import_react133.createElement)(
       "div",
-      { className: "bt-menu-colors" },
+      { className: "bt-menu-colors", role: "group", "aria-labelledby": colorHeadingId },
       (0, import_react133.createElement)("button", {
         type: "button",
+        role: "menuitemradio",
         className: "bt-menu-color-dot",
         "aria-label": t("None"),
         title: t("None"),
-        "aria-pressed": !sec.color,
+        "aria-checked": !sec.color,
         style: { background: "var(--bt-hover)" },
         onClick: () => {
           actions.closeMenu();
@@ -118961,10 +119010,11 @@ function SectionMenu({ menu, roster, actions, leaving }) {
       SECTION_COLORS.map((color) => (0, import_react133.createElement)("button", {
         key: color,
         type: "button",
+        role: "menuitemradio",
         className: "bt-menu-color-dot",
         "aria-label": t(color[0].toUpperCase() + color.slice(1)),
         title: t(color[0].toUpperCase() + color.slice(1)),
-        "aria-pressed": sec.color === color,
+        "aria-checked": sec.color === color,
         style: { background: inkFill(color) },
         onClick: () => {
           actions.closeMenu();
@@ -118999,7 +119049,13 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   const tick = useViewport();
   const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick });
   (0, import_react133.useEffect)(() => {
+    if (leaving) return void 0;
+    focusFirstMenuItem(ref.current);
     const onKey = (event) => {
+      if (event.key === "Tab" && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        sub2.closeNow(false);
+        return;
+      }
       if (sub2.handleKey(event)) return;
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
         sub2.closeNow(false);
@@ -119007,7 +119063,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [leaving]);
   (0, import_react133.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
@@ -121886,7 +121942,7 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
       setTabMenu(null);
     };
     const onKey = (event) => {
-      stepMenuFocus(tabMenuRef.current, event);
+      stepMenuFocus(tabMenuRef.current, event, tabMenu.trigger);
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
@@ -122144,7 +122200,7 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
               onContextMenu: (event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                setTabMenu({ tabId: tab.id, index: tabIndex, closable, x: event.clientX, y: event.clientY });
+                setTabMenu({ tabId: tab.id, index: tabIndex, closable, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
               }
             },
             tab.icon ? (0, import_react141.createElement)("span", { className: "bt-ptab-globe", "aria-hidden": true }, (0, import_react141.createElement)(tab.icon)) : null,
