@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { BotMark, RoomAvatar, dmPreparingOf } from './mark.js'
 import { Elapsed, Shimmer, PHRASES, localActivityNote, workPhrase } from './cells.js'
 import { noteClientError } from './diagnostics.js'
-import { reducedEffects, reducedMotion } from './motion.js'
+import { SPRING_SLIDE, reducedEffects, reducedMotion } from './motion.js'
 import { currentPart } from './text.js'
 import { t } from './i18n.js'
 
@@ -368,7 +368,7 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     const scroller = document.querySelector('[data-bt-scroll]')
     if (before === null || !scroller || reducedMotion()) return
     const delta = before - scroller.scrollTop
-    if (delta > 0) scroller.querySelector('[data-bt-flow]')?.animate([{ transform: `translateY(${-delta}px)` }, { transform: 'none' }], { duration: 140, easing: 'cubic-bezier(.23,1,.32,1)' })
+    if (delta > 0) scroller.querySelector('[data-bt-flow]')?.animate([{ transform: `translateY(${-delta}px)` }, { transform: 'none' }], { duration: 140, easing: SPRING_SLIDE.easing })
   }, [phase])
   // Cancelled tools never report a result, so their notes end with the run.
   useEffect(() => { if (!running) actions.clearLive(sessionId) }, [running, sessionId])

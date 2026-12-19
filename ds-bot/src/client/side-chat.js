@@ -9,6 +9,7 @@ import { hostText, mdLabels, t } from './i18n.js'
 import { failureText } from './btw.js'
 import { ArrowUpIcon } from './icons.js'
 import { isImeComposing, sendsOnEnter, submitModeForKey } from './enter-key.js'
+import { SPRING_SLIDE, SPRING_TAP } from './motion.js'
 import {
   SIDE_SOURCE, SIDE_TOKEN, matchSideClaim, matchSideEnter, matchSideSpace, sideQueryMatches, sideSurface, submitSide,
 } from './side-model.js'
@@ -180,7 +181,7 @@ export function sideSource({ roster, actions }) {
 }
 
 export const SIDE_CSS = `
-.bt-sidechat{flex:1;min-height:0;display:flex;flex-direction:column;animation:bt-panel-view-in .22s cubic-bezier(.16,1,.3,1)}
+.bt-sidechat{flex:1;min-height:0;display:flex;flex-direction:column;animation:bt-panel-view-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 @media (prefers-reduced-motion:reduce){.bt-sidechat,.bt-pmenu-pop{animation:none}}
 .bt-side-note{flex:none;margin:0;padding:10px 16px 8px;font-size:12px;line-height:17px;color:var(--bt-ink-3);border-bottom:.5px solid var(--bt-line)}
 .bt-side-scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:14px 16px}
@@ -199,8 +200,8 @@ export const SIDE_CSS = `
 .bt-side-input:focus{border-color:var(--bt-accent)}
 .bt-side-input:disabled{opacity:.6}
 .bt-pmenu{position:relative;display:inline-flex;flex:none}
-.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop .18s cubic-bezier(.16,1,.3,1),bt-fade .14s ease-out}
-.bt-pmenu-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
+.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-fade .14s ease-out}
+.bt-pmenu-pop[data-leaving]{animation:bt-pop-out .12s ease-in forwards;pointer-events:none}
 .bt-pmenu-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:7px 10px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:12px;line-height:17px;text-align:left;cursor:pointer}
 .bt-pmenu-item:hover{background:var(--bt-hover)}
 .bt-pmenu-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}

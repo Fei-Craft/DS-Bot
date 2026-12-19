@@ -185,7 +185,7 @@ export const BotMark = memo(function BotMark({ bot, look: given, size = 36, stat
 
 function StarIcon({ size = 8 }) {
   return h('svg', { width: size, height: size, viewBox: '0 0 10 10', 'aria-hidden': true },
-    h('path', { d: 'M5 .6l1.3 2.8 3 .3-2.3 2 .7 3L5 7.2 2.3 8.7l.7-3L.7 3.7l3-.3z', fill: '#fff' }))
+    h('path', { d: 'M5 .6l1.3 2.8 3 .3-2.3 2 .7 3L5 7.2 2.3 8.7l.7-3L.7 3.7l3-.3z', fill: 'var(--bt-white)' }))
 }
 // The small star in a disc that marks a group admin, beside a name.
 export function AdminStar() {
