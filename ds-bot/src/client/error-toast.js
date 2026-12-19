@@ -3,6 +3,7 @@
 // entry never lazy-loads or suspends error notifications while FeedbackPage stays lazy.
 import { createElement as h, useEffect, useState } from 'react'
 import { dismissActionFeedback, getActionFeedbackSnapshot, subscribeActionFeedback } from './action-feedback.js'
+export { runDesktopAction } from './action-feedback.js'
 import { t } from './i18n.js'
 import { CloseIcon } from './icons.js'
 
