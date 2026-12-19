@@ -1226,7 +1226,7 @@ describe('finding the team', () => {
   // identity contract in lockstep: the import must read a running DSH's lock exactly as the
   // host that wrote it reads it. The same scripted probes must therefore spawn the same
   // commands with the same options and land on the same tri-state answers in both copies.
-  test('the process identity probes stay in lockstep with the host lock', (t) => {
+  test('the process identity probes stay in lockstep with the host lock', () => {
     const enoent = () => Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' })
     const timedOut = () => Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT', killed: true, signal: 'SIGTERM' })
     const scenarios = [

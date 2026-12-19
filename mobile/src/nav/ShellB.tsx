@@ -298,7 +298,7 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, on
 
 function ChatScreenB({ route, navigation }: any) {
   const { team, error, authError, linked, call, computer } = useTeam()
-  const { p, dark } = useTheme()
+  const { p } = useTheme()
   const drawer = useDrawer()
   const params = route.params as ChatTarget | undefined
   // On launch the saved chat is read while the team state is still on its way.

@@ -20,7 +20,7 @@ export function acquireTransferHold(): () => void {
     released = true
     activeTransferHolds = Math.max(0, activeTransferHolds - 1)
     if (activeTransferHolds === 0) {
-      for (const listener of [...transferIdleListeners]) listener()
+      for (const listener of Array.from(transferIdleListeners)) listener()
     }
   }
 }

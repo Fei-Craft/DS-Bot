@@ -142,7 +142,7 @@ export function subscribeDocumentColorScheme(doc, listener) {
       const next = readDocumentColorScheme(doc)
       if (next === store.scheme) return
       store.scheme = next
-      for (const fn of [...store.listeners]) {
+      for (const fn of Array.from(store.listeners)) {
         try { fn() } catch { /* isolate subscriber failures */ }
       }
     }

@@ -1211,16 +1211,16 @@ const AssistantRow = memo(function AssistantRow({
     })
     return () => { alive = false }
   }, [needHostThinkingMs, thinkingKey, sessionId, row.turn])
+  const classicMdLabels = useMemo(
+    () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
+    [lang],
+  )
   if (!hasThinking && !hasActivity && !hasTexts && !hasImages) return null
   const rawLiveAt = row.thinkingLive ? thinkingAt?.[row.attemptId ?? 'live'] : undefined
   const liveAt = typeof rawLiveAt === 'number' ? rawLiveAt - (row.priorReasoningMs ?? 0) : undefined
   const settledThinkingMs = showCumulativeTurnMs ? (fetchedTurnMs ?? row.turnReasoningMs ?? row.reasoningMs) : row.reasoningMs
   const imageNodes = hasImages ? h(AssistantImages, { images: row.images, sessionId, parent, mode, ancestors, loadImage: loadAttachmentImage }) : null
   const activityViewKey = `act:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'live'}`
-  const classicMdLabels = useMemo(
-    () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
-    [lang],
-  )
   if (classic) {
     const combinedText = row.texts.join('\n\n')
     const hasTime = Number.isFinite(row.time)
@@ -1372,7 +1372,7 @@ function coalesceBotComputerRows(rows) {
 // row itself renders, so a committed tool card renders once per roster or language change
 // and never per stream chunk. `lang` rides along because the cards carry translated copy.
 const SessionToolRow = memo(function SessionToolRow({
-  row, classic = false, cwd, sessionId, bot, roster, actions, registry, lang,
+  row, classic = false, cwd, sessionId, bot, roster, actions, registry,
   loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
 }) {

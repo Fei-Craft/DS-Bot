@@ -1719,7 +1719,7 @@ export function install(rt) {
   const wakeSessionTurnWaiters = (sessionId) => {
     const waiters = sessionTurnWaiters.get(sessionId)
     if (waiters === undefined) return
-    for (const wake of [...waiters]) wake()
+    for (const wake of Array.from(waiters)) wake()
   }
   // Event-driven ownership waiter with NO fixed timeout: once `agent/pre-step` grants
   // provisional ownership to DSH's native turn, only THAT target message's native
@@ -8090,7 +8090,7 @@ export function install(rt) {
       // speaking: their invites, lines and deliveries settled against a round already gone,
       // and a new round could open beside them. `nudge` and the abort listener stay until the
       // turns are done, because a finishing turn still calls `nudge`.
-      await Promise.allSettled([...turns])
+      await Promise.allSettled(Array.from(turns))
       signal.removeEventListener('abort', onAbort)
       delete round.nudge
     }
@@ -8900,7 +8900,7 @@ export function install(rt) {
     reconstructingRoomLedger.clear()
     inFlightPreStepRoomMessages.clear()
     rewakeAfterStrippedPreStep.clear()
-    for (const roomId of [...pendingRoomLedgerRetries.keys()]) clearPendingRoomLedgerRetry(roomId)
+    for (const roomId of Array.from(pendingRoomLedgerRetries.keys())) clearPendingRoomLedgerRetry(roomId)
     activeRoomLedgerRecoveries.clear()
     activeStopGuards.clear()
     stoppingRoomDepth.clear()
@@ -8908,7 +8908,7 @@ export function install(rt) {
     roomRoundSeq.clear()
     sessionTurnSeq.clear()
     for (const waiters of sessionTurnWaiters.values()) {
-      for (const wake of [...waiters]) wake()
+      for (const wake of Array.from(waiters)) wake()
     }
     sessionTurnWaiters.clear()
     const active = [...roundRuns.values()].flatMap(runs => [...runs])
@@ -9135,7 +9135,7 @@ export function install(rt) {
     // moment — before the first `await` in the opening pipeline — until its child works /
     // invites are durably registered (or the round closes without ever admitting it).
     noteDequeuedPosts(holder, room.id, posts)
-    for (const post of [...posts]) {
+    for (const post of Array.from(posts)) {
       if (post.goal === 'nudge' || post.goal === 'resume') {
         if (room.goal?.id !== post.goalId || room.goal.status !== 'active' || room.goal.idle === true) posts.splice(posts.indexOf(post), 1)
       } else if (post.goal === 'draft' && (room.goal?.id !== post.goalId || room.goal.status !== 'drafting')) {
@@ -13708,7 +13708,7 @@ export function install(rt) {
         }
         const pendingHandovers = pendingSessionHandovers.get(room.id)
         if (pendingHandovers !== undefined) {
-          for (const entry of [...pendingHandovers]) {
+          for (const entry of Array.from(pendingHandovers)) {
             if (endedTurn === undefined || !Number.isInteger(entry.claimedTurn) || endedTurn >= entry.claimedTurn) {
               pendingHandovers.delete(entry)
               clearSessionClaimedSeq(room.id, entry.seq)
@@ -13805,7 +13805,7 @@ export function install(rt) {
       const pendingHandovers = roomId !== undefined ? pendingSessionHandovers.get(roomId) : undefined
       if (pendingHandovers !== undefined) {
         const room = rt.roomOf(roomId)
-        for (const entry of [...pendingHandovers]) {
+        for (const entry of Array.from(pendingHandovers)) {
           pendingHandovers.delete(entry)
           if (sessionHasRoomUserMessage(agent, entry)) {
             if (room !== undefined && entry.record !== undefined) {

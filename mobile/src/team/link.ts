@@ -731,32 +731,33 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
       } finally {
         if (dialAbort === controller) dialAbort = undefined
-        if (myAttempt !== connectAttempt) return
-        connecting = false
-        hooksRef.current?.onDialState?.(false)
-        if (reconnectAfterConnect && !stopped) {
-          reconnectAfterConnect = false
-          pendingReconnect = false
-          failStreak = 0
-          clearTimeout(timer)
-          const current = activeClient
-          if (current !== undefined) {
-            activeClient = undefined
-            detach(current)
-            setOnline(false)
-            setLinked(false)
-            setSupportsBinary(false)
-            hooksRef.current?.onDisconnected?.()
-            void current.close()
-          }
-          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-            void connect()
-          }
-        } else if (pendingReconnect && !stopped && clientRef.current === undefined && !bgDisconnected) {
-          pendingReconnect = false
-          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+        if (myAttempt === connectAttempt) {
+          connecting = false
+          hooksRef.current?.onDialState?.(false)
+          if (reconnectAfterConnect && !stopped) {
+            reconnectAfterConnect = false
+            pendingReconnect = false
+            failStreak = 0
             clearTimeout(timer)
-            void connect()
+            const current = activeClient
+            if (current !== undefined) {
+              activeClient = undefined
+              detach(current)
+              setOnline(false)
+              setLinked(false)
+              setSupportsBinary(false)
+              hooksRef.current?.onDisconnected?.()
+              void current.close()
+            }
+            if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+              void connect()
+            }
+          } else if (pendingReconnect && !stopped && clientRef.current === undefined && !bgDisconnected) {
+            pendingReconnect = false
+            if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+              clearTimeout(timer)
+              void connect()
+            }
           }
         }
       }

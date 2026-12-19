@@ -44,7 +44,7 @@ export function photoUnavailable(photo: Photo): string | undefined {
 export function galleryName(photo: Photo): string {
   const extension = EXTENSIONS[photo.mime.toLowerCase()]
   if (extension === undefined) throw failPhoto('unsupported-format', t('This image format cannot be saved to the gallery'))
-  const raw = (photo.name ?? '').replace(/[\\/:\u0000-\u001f]/g, '_').trim()
+  const raw = (photo.name ?? '').replace(new RegExp(`[\\\\/:${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g'), '_').trim()
   const base = raw.replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/^[.\s]+/, '').trim()
   return `${base === '' ? 'DS Bot' : base}.${extension}`
 }

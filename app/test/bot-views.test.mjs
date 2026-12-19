@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -107,7 +107,7 @@ test('Bot endpoints accept only up to four absolute download roots', async t => 
   const { manager } = fixture()
   t.after(() => manager.dispose())
   await assert.rejects(() => manager.endpoint('a', { downloadRoots: ['relative'] }), /Invalid browser download roots/u)
-  await assert.rejects(() => manager.endpoint('a', { downloadRoots: new Array(1) }), /Invalid browser download roots/u)
+  await assert.rejects(() => manager.endpoint('a', { downloadRoots: Object.assign([], { length: 1 }) }), /Invalid browser download roots/u)
   await assert.rejects(() => manager.endpoint('a', { downloadRoots: ['/a', '/b', '/c', '/d', '/e'] }), /Invalid browser download roots/u)
   assert.match(await manager.endpoint('a', { downloadRoots: ['/a', '/b', '/c', '/d'] }), /^ws:\/\//u)
 })
@@ -158,7 +158,7 @@ test('CDP endpoint creates and loads an initial view for a Bot with no tabs', as
 })
 
 test('CDP relay limits targets and created tabs to the token Bot', async t => {
-  const { manager, views } = fixture()
+  const { manager } = fixture()
   t.after(() => manager.dispose())
   manager.create('a')
   manager.create('b')

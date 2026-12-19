@@ -73,7 +73,7 @@ const fakeSocket = () => {
       if (this.readyState !== 3) this.readyState = 2
     },
     terminate() { this.terminateCalls += 1; this.readyState = 3 },
-    emitClose() { for (const fn of [...listeners.close]) fn({ code: 1000 }) },
+    emitClose() { for (const fn of Array.from(listeners.close)) fn({ code: 1000 }) },
   }
 }
 

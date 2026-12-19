@@ -403,7 +403,7 @@ function mountViewer() {
       activeStoreKeys = new Set<string>()
       const tree = renderNode(createElement(screen.PhotoViewer, { open, onClose: () => {} }))
       if (!frozen) {
-        for (const [key, store] of [...stores]) {
+        for (const [key, store] of Array.from(stores)) {
           if (!activeStoreKeys.has(key)) {
             for (const effect of store.effects) effect?.cleanup?.()
             stores.delete(key)

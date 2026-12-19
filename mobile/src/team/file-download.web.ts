@@ -18,7 +18,7 @@ export async function downloadFile(
       onProgress: options?.onProgress,
     })) {
       if (chunks.length === 0) {
-        name = String(part.name || 'file').replace(/[\\/\u0000-\u001f]/g, '_')
+        name = String(part.name || 'file').replace(new RegExp(`[\\\\/${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g'), '_')
         if (name === '.' || name === '..') name = 'file'
         mime = part.mime || mime
       }

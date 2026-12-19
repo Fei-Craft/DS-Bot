@@ -10,7 +10,7 @@ const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/
 const LINE_ONLY_SUFFIX_RE = /^\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/
 const DOMAIN_LIKE_RE = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|org|net|io|dev|ai|cn|co|edu|gov|me|gg|tv|uk|de|fr|jp|kr|xyz|info|biz|tech|cloud|site|online)$/i
-const CONTROL_RE = /[\u0000-\u001f\u007f]/
+const CONTROL_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`)
 const TRAILING_PUNCT_RE = /[.,;:!?，。；：！？)）\]】》〉」』"']+$/u
 
 // Known file extensions recognized for bare filenames and workspace-relative paths.
@@ -155,7 +155,7 @@ export function parseFileTarget(raw) {
 
   const { path: rawPath, line, endLine } = stripLocation(candidate)
   if (rawPath === '' || rawPath === '.' || rawPath === '..') return null
-  if (/^\/\//.test(rawPath)) return null
+  if (rawPath.startsWith('//')) return null
 
   const { path, isDir } = normalizeSlashPath(rawPath)
   if (path === '') return null

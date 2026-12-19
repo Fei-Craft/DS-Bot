@@ -680,7 +680,7 @@ export function install(rt) {
         return
       }
       if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb) || pruneStaleActiveClaim(sessionId) !== undefined) return
-      for (const [workId, held] of [...byWork.entries()]) {
+      for (const [workId, held] of Array.from(byWork.entries())) {
         const current = coordDb.getWork(workId)
         const key = held.work.activeDeliveryKey
         if (!current || current.status !== 'running' || current.claimToken !== held.work.claimToken || current.activeDeliveryKey !== key) {
@@ -834,7 +834,7 @@ export function install(rt) {
   ].join('\0')
   const clearPreStepAcceptedContinuations = (sessionId) => {
     const prefix = `${sessionId}\0`
-    for (const key of [...preStepAcceptedContinuations]) {
+    for (const key of Array.from(preStepAcceptedContinuations)) {
       if (key.startsWith(prefix)) preStepAcceptedContinuations.delete(key)
     }
   }
@@ -3073,7 +3073,7 @@ export function install(rt) {
       const original = coordDb.close
       coordDb.close = function wrappedClose(...args) {
         if (!disposed) transientRetryRestoreNeeded = true
-        for (const workId of [...transientRetryTimers.keys()]) clearTransientRetryTimer(workId)
+        for (const workId of Array.from(transientRetryTimers.keys())) clearTransientRetryTimer(workId)
         return original.apply(this, args)
       }
     }
@@ -3305,7 +3305,7 @@ export function install(rt) {
 
   const collectBusySessions = () => {
     const busy = new Set()
-    for (const sid of [...activeClaims.keys()]) {
+    for (const sid of Array.from(activeClaims.keys())) {
       if (pruneStaleActiveClaim(sid) !== undefined) busy.add(sid)
     }
     for (const sid of Object.keys(rt.state?.switching ?? {})) {
@@ -3466,7 +3466,7 @@ export function install(rt) {
   const updatePendingContinuations = (coordDb, workId, update) => {
     if (typeof coordDb.updateWorkMeta !== 'function') return undefined
     return coordDb.updateWorkMeta(workId, (meta) => {
-      const nextMeta = { ...(meta ?? {}) }
+      const nextMeta = { ...meta }
       const current = Array.isArray(nextMeta[PENDING_DIRECT_CONTINUATIONS]) ? nextMeta[PENDING_DIRECT_CONTINUATIONS] : []
       const next = update(current.slice())
       if (next.length > 0) nextMeta[PENDING_DIRECT_CONTINUATIONS] = next
@@ -3848,7 +3848,7 @@ export function install(rt) {
         return { sent: true, held: false, alreadyEnqueued: true }
       }
       const source = {
-        ...(item.source ?? {}),
+        ...item.source,
         coordWorkId: workId,
         coordDirectContinuation: true,
         ...(item.coordWaitTarget ? { coordWaitTarget: item.coordWaitTarget } : {}),
@@ -4044,7 +4044,7 @@ export function install(rt) {
       workId,
       ...(typeof coordWaitTarget === 'string' && coordWaitTarget !== '' ? { coordWaitTarget } : {}),
       content,
-      source: { ...(source ?? {}), coordContinuationToken: continuationToken },
+      source: { ...source, coordContinuationToken: continuationToken },
       createdAt: Date.now(),
     }
     const durable = putPendingContinuation(coordDb, item)

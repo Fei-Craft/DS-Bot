@@ -14,13 +14,13 @@ function createStreamingHtmlDocument(options) {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
-    "<\/script>",
+    "</script>",
     capture,
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
     '"></div><script>',
     streamRuntime(options.nonce, hostNonce),
-    "<\/script>"
+    "</script>"
   ].join("");
 }
 function createStaticStreamingHtmlDocument() {
@@ -34,7 +34,7 @@ function createStaticStreamingHtmlDocument() {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
-    "<\/script>",
+    "</script>",
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
     '"></div><script>(function(){',
@@ -45,7 +45,7 @@ function createStaticStreamingHtmlDocument() {
     'if(!__dvNonce||!__dvHostNonce)return;',
     captureCode,
     streamRuntime("__dvNonce", "__dvHostNonce", true),
-    "})();<\/script>"
+    "})();</script>"
   ].join("");
 }
 function streamRuntime(nonce, hostNonce, rawNonceExpr = false) {

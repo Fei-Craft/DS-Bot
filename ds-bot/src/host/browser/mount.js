@@ -353,7 +353,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
       const open = [...sessions.entries()]
       sessions.clear()
       const tracked = open.map(([botId, session]) => trackClosing(botId, session))
-      await Promise.all([...new Set([...closingSessions.values(), ...tracked])])
+      await Promise.all(Array.from(new Set([...closingSessions.values(), ...tracked])))
     })()
     return closing
   }

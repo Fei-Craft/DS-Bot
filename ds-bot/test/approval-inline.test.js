@@ -50,7 +50,7 @@ function loadToolCellHarness() {
   let active = null
   const createElement = (type, props, ...children) => ({
     type,
-    props: { ...(props ?? {}), children: children.flat(Infinity) },
+    props: { ...props, children: children.flat(Infinity) },
   })
   const reactStub = {
     createElement,
@@ -136,7 +136,7 @@ function loadToolCellHarness() {
         }
         return renderNode(out, `${key}:r`)
       }
-      return { ...node, props: { ...(node.props ?? {}), children: renderNode(node.props?.children ?? [], `${path}:c`) } }
+      return { ...node, props: { ...node.props, children: renderNode(node.props?.children ?? [], `${path}:c`) } }
     }
     return {
       render(nextProps = props) {

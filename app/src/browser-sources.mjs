@@ -744,7 +744,7 @@ export function wsCdpConnect(wsUrl, { connectTimeoutMs = LIVE_CONNECT_TIMEOUT_MS
 
     const onAbort = () => {
       clearTimeout(timer)
-      try { ws.terminate?.() ?? ws.close() } catch { /* ignore */ }
+      try { if (typeof ws.terminate === 'function') ws.terminate(); else ws.close() } catch { /* ignore */ }
       if (!settled) {
         settled = true
         reject(abortError())
@@ -759,7 +759,7 @@ export function wsCdpConnect(wsUrl, { connectTimeoutMs = LIVE_CONNECT_TIMEOUT_MS
       if (settled) return
       settled = true
       signal?.removeEventListener('abort', onAbort)
-      try { ws.terminate?.() ?? ws.close() } catch { /* ignore */ }
+      try { if (typeof ws.terminate === 'function') ws.terminate(); else ws.close() } catch { /* ignore */ }
       const err = new Error('Timed out waiting for the browser to accept remote debugging.')
       err.code = 'devtools-timeout'
       reject(err)
@@ -1193,7 +1193,7 @@ export function deriveLinuxChromiumKey(password = 'peanuts') {
 
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 // Chromium 131 ParsedCookie::IsValidCookieValue rejects HttpUtil::IsControlChar (0x00–0x1F, 0x7F) and ';'.
-const INVALID_PRE24_COOKIE_VALUE = /[\x00-\x1f;\x7f]/
+const INVALID_PRE24_COOKIE_VALUE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)};\x7f]`)
 
 /** Decrypt a single Chromium v10 cookie blob (enforcing v24+ SHA-256 domain digest and valid UTF-8 cookie bytes). */
 export function decryptChromiumV10(encrypted, key, { hostKey = '', stripDomainHash = false } = {}) {

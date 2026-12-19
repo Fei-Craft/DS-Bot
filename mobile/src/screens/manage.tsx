@@ -22,7 +22,7 @@ import { roomTitle } from '../ui/phrases.ts'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, GearIcon } from '../ui/icons.tsx'
 import { lookOf, PICKER_SHAPES } from '../../../ds-bot/src/shared/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
-import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
+import { inkColor, radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
@@ -43,7 +43,7 @@ export const roomOf = (team: TeamState | null, id: string) => team?.rooms?.find(
 const mainsOf = (team: TeamState | null) => new Set(team?.mainBotIds ?? (team?.mainBotId ? [team.mainBotId] : []))
 const isMain = (team: TeamState | null, id: string) => mainsOf(team).has(id)
 
-function Screen({ title, children }: { title: string; children: React.ReactNode }) {
+function Screen({ children }: { title?: string; children: React.ReactNode }) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const inSheet = useInSheet()
@@ -167,12 +167,11 @@ function DangerRow({ label, confirm, busy, disabled, onConfirm }: { label: strin
   )
 }
 
-type Model = NonNullable<TeamState['models']>[number]
 
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
+function useWrite(_navigation: any) {
   const { call } = useTeam()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -1175,7 +1174,6 @@ export function Folder({ route, navigation }: any) {
 // ------------------------------------------------------------ Usage
 
 export function Usage({ route, navigation }: any) {
-  const { p } = useTheme()
   const { call } = useTeam()
   const botId = String(route.params?.botId ?? '')
   type Totals = { input: number; cacheRead?: number; cacheWrite?: number; output: number }
@@ -1342,7 +1340,7 @@ const styles = StyleSheet.create({
 interface BrowserFrame { mime: string; data: string; url?: string; title?: string }
 
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
-  const { p, dark } = useTheme()
+  const { p } = useTheme()
   const { team, call } = useTeam()
   const focused = useIsFocused()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)

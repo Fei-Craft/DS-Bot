@@ -1,6 +1,6 @@
 // The window's own versions of the DSH interface primitives the Bot views draw with (see
 // ds-bot/src/client/dsh-primitives.js and vite.config.js).
-import { Fragment, createContext, createElement as h, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, createContext, createElement as h, isValidElement, memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import { urlAttributes } from 'html-url-attributes'
@@ -88,7 +88,7 @@ const FAST_BASE_PLUGINS = [REMARK_GFM, remarkCjkAutolink, remarkCjkFriendlyStron
 const FAST_LINKED_PLUGINS = [REMARK_GFM, remarkCjkAutolink, remarkCjkFriendlyStrong, remarkFileReferences]
 const BASE_PLUGINS = [REMARK_GFM, remarkCjkAutolink, remarkCjkFriendlyStrong, remarkMath, remarkGuardCurrencyMath]
 const LINKED_PLUGINS = [REMARK_GFM, remarkCjkAutolink, remarkCjkFriendlyStrong, remarkMath, remarkGuardCurrencyMath, remarkFileReferences]
-const MAYBE_MATH_RE = /[$]|\\[\(\[]/
+const MAYBE_MATH_RE = /[$]|\\[([]/
 const MAYBE_FILE_REF_RE = /[./\\:]/
 const PLAIN_SINGLE_PARAGRAPH_RE = /^[^*_`~#[\]()<>|$\\!\n\r&+-]+$/
 const PLAIN_URL_RE = /(?:https?:|www\.)/i

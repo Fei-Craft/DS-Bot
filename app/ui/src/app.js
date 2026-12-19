@@ -377,7 +377,6 @@ export function App({ initialTeam } = {}) {
   const shown = hooks.useShown(id => id)
   const shortcutsOpen = hooks.useUi(state => state.shortcuts === true)
   const settingsOpen = hooks.useUi(state => Boolean(state.settings))
-  const paletteOpen = hooks.useUi(state => Boolean(state.palette))
   const panelOpen = hooks.useUi(state => Boolean(state.details))
   const conversationCovered = hooks.useUi(coversConversation)
   const mainRef = useRef(null)

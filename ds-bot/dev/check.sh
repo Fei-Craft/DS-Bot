@@ -2,7 +2,7 @@
 # One-command check of this checkout on both ends, with the mock model only:
 #   unit     npm test
 #   build    client.js matches src/client (build-client.mjs --check)
-#   lint     npm run lint (warnings do not fail)
+#   lint     npm run lint (warnings fail)
 #   smoke    a fresh smoke bench and dev/smoke.mjs
 #   web      a fresh Web bench and dev/ui-shots.mjs (sidebar, private chat, group, settings)
 #   desktop  a fresh Desktop (desktop-linux/desktop.sh), the same shots, browser-check.mjs,

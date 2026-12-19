@@ -190,7 +190,7 @@ export function Dialog({
   if (width !== undefined) dims.width = width
   if (height !== undefined) dims.height = height
   if (maxHeight !== undefined) dims.maxHeight = maxHeight
-  const nodeStyle = { ...(dataAttrs?.style ?? {}), ...(anchorStyle(anchor) ?? {}), ...(style ?? {}), ...dims }
+  const nodeStyle = { ...dataAttrs?.style, ...anchorStyle(anchor), ...style, ...dims }
   if (!hasMask && typeof effectiveLayer === 'number') nodeStyle.zIndex = effectiveLayer
 
   const dialogNode = h(as, {

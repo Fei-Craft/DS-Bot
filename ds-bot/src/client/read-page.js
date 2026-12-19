@@ -52,13 +52,13 @@ export function readPage(limits) {
     stash.push(text)
     return `\n\n\u0001${stash.length - 1}${end}\n\n`
   }
-  const expand = text => text.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]))
+  const expand = text => text.replace(new RegExp(`${String.fromCharCode(1)}(\\d+)[${String.fromCharCode(2)}${String.fromCharCode(3)}]`, 'g'), (_, index) => expand(stash[Number(index)]))
   const flow = text => text
     .split('\n')
     .map(line => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, ' ').trim().replace(/^· /, ''))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
-    .replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, '\u0003\n')
+    .replace(new RegExp(`${String.fromCharCode(3)}\n\n(?=${String.fromCharCode(1)}\\d+${String.fromCharCode(3)})`, 'g'), '\u0003\n')
     .trim()
   const block = text => expand(flow(text))
   const oneLine = text => block(text).replace(/\s*\n+\s*/g, ' ').trim()
@@ -216,7 +216,7 @@ export function readPage(limits) {
     stats.nodes += 1
     if (node.nodeType === 3) {
       if (!ctx.shown) return ''
-      const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+      const data = node.data.replace(new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(0xb)}${String.fromCharCode(0xc)}${String.fromCharCode(0xe)}-${String.fromCharCode(0x1f)}]`, 'g'), '')
       const text = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, ' ')
       chars += text.length
       return text

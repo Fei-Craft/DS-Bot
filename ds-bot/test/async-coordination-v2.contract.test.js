@@ -1361,7 +1361,7 @@ describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8
                 )
                 setImmediate(() => {
                   unreadAfterGen1Fail = rt.coordDb.listInbox(bobWork3Id, { unreadOnly: true }).filter(m => m.kind === 'result')
-                  apiMetaAfterGen1Fail = { ...(rt.coordDb.getWork(bobWork3Id)?.apiMeta ?? {}) }
+                  apiMetaAfterGen1Fail = { ...rt.coordDb.getWork(bobWork3Id)?.apiMeta }
                   waiter.resolve('Bob Gen 1 synthesis (Carol only)')
                 })
                 return

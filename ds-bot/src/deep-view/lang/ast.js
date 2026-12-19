@@ -21,7 +21,7 @@ function walkAST(node, visit) {
         stack.push(current.operand);
         break;
       case "Ternary":
-        stack.push(current.else, current.then, current.cond);
+        stack.push(current.else, current.consequent, current.cond);
         break;
     }
   }

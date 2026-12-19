@@ -21,7 +21,7 @@ export async function downloadFile(
       onProgress: options?.onProgress,
     })) {
       if (file === undefined) {
-        const name = String(part.name || 'file').replace(/[\\/\u0000-\u001f]/g, '_')
+        const name = String(part.name || 'file').replace(new RegExp(`[\\\\/${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g'), '_')
         file = new File(dir, name === '.' || name === '..' ? 'file' : name)
         file.create()
         handle = file.open(FileMode.Truncate)

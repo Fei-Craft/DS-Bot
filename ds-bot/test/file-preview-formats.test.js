@@ -68,7 +68,7 @@ function createRuntime(rootDir, { dshHome, extraRt } = {}) {
     pastOwners: new Map(),
     publishFeed: () => {},
     publishLocalFeed: () => {},
-    ...(extraRt ?? {}),
+    ...extraRt,
   }
   installFolders(rt)
   installWorkspacePanel(rt)

@@ -355,7 +355,7 @@ export function openSessionFollow({ sessionId, parent, mode, max, after, stats, 
                     myController.signal.removeEventListener('abort', onAbort)
                     resolve(parsed)
                   },
-                  (err) => {
+                  () => {
                     myController.signal.removeEventListener('abort', onAbort)
                     if (myController.signal.aborted) reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
                     else resolve(null)

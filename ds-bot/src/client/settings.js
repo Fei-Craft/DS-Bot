@@ -936,7 +936,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     const raw = String(settingId)
     const esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
       ? CSS.escape(raw)
-      : raw.replace(/[\0-\x1f\x7f"\\]/g, ch => `\\${ch.codePointAt(0).toString(16)} `)
+      : raw.replace(new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f"\\\\]`, 'g'), ch => `\\${ch.codePointAt(0).toString(16)} `)
     const safeQuery = (selector) => {
       try { return box.querySelector?.(selector) ?? null } catch { return null }
     }

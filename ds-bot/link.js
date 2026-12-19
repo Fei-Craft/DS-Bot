@@ -11888,7 +11888,7 @@ var HostLink = class {
   setStatus(status) {
     if (status === this.currentStatus) return;
     this.currentStatus = status;
-    for (const waiter of [...this.statusWaiters]) waiter();
+    for (const waiter of Array.from(this.statusWaiters)) waiter();
     this.statusWaiters.clear();
     this.options.onStatus?.(status);
   }
@@ -13892,7 +13892,7 @@ var RpcClient = class {
     this.takePending(requestId)?.reject(error);
   }
   rejectAll(createError) {
-    for (const requestId of [...this.pending.keys()]) {
+    for (const requestId of Array.from(this.pending.keys())) {
       const pending = this.takePending(requestId);
       if (pending !== void 0) pending.reject(createError(pending));
     }
@@ -14091,7 +14091,7 @@ function createUpgradeRejector(timeoutMs) {
     rejectUpgradeSocket(socket, response, tracked, destroyMs);
   };
   const destroyAll = () => {
-    for (const [socket, cleanup] of [...tracked.entries()]) {
+    for (const [socket, cleanup] of Array.from(tracked.entries())) {
       cleanup();
       try {
         socket.destroy();
@@ -14275,7 +14275,7 @@ var DirectHostLink = class {
       clearInterval(this.heartbeat);
       this.heartbeat = void 0;
     }
-    for (const peer of [...this.peers]) {
+    for (const peer of Array.from(this.peers)) {
       if (peer.record.generation <= stoppedGen) this.closePeer(peer);
     }
     const rejector = this.upgradeRejector;
@@ -14306,7 +14306,7 @@ var DirectHostLink = class {
       }
       if (pending !== void 0) await pending.catch(() => {
       });
-      for (const peer of [...this.peers]) {
+      for (const peer of Array.from(this.peers)) {
         if (peer.record.generation <= stoppedGen) this.closePeer(peer);
       }
       rejector.destroyAll();
@@ -14325,7 +14325,7 @@ var DirectHostLink = class {
     }
   }
   cleanupListener(gen, server, wss, rejector) {
-    for (const peer of [...this.peers]) {
+    for (const peer of Array.from(this.peers)) {
       if (peer.record.generation === gen) this.closePeer(peer);
     }
     rejector?.destroyAll();
@@ -14356,7 +14356,7 @@ var DirectHostLink = class {
     }
   }
   destroyPhysicalSockets(generation, exact = false) {
-    for (const record of [...this.physicalSockets]) {
+    for (const record of Array.from(this.physicalSockets)) {
       if (exact ? record.generation !== generation : record.generation > generation) continue;
       this.releasePhysicalSocket(record);
       if (!record.socket.destroyed) {
@@ -14435,7 +14435,7 @@ var DirectHostLink = class {
   setStatus(status) {
     if (status === this.currentStatus) return;
     this.currentStatus = status;
-    for (const waiter of [...this.statusWaiters]) waiter();
+    for (const waiter of Array.from(this.statusWaiters)) waiter();
     this.statusWaiters.clear();
     this.options.onStatus?.(status);
   }
@@ -14621,7 +14621,7 @@ Connection: close\r
   }
   beat() {
     const now = Date.now();
-    for (const peer of [...this.peers]) {
+    for (const peer of Array.from(this.peers)) {
       if (now - peer.lastPong > HEARTBEAT_MS * 2.5) {
         this.closePeer(peer);
         continue;

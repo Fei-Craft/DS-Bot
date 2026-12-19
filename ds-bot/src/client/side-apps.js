@@ -40,7 +40,7 @@ const sync = () => {
 }
 sync()
 
-const notify = () => { version += 1; sync(); for (const fn of [...listeners]) fn() }
+const notify = () => { version += 1; sync(); for (const fn of Array.from(listeners)) fn() }
 
 export const subscribeSideApps = (fn) => {
   if (typeof fn !== 'function') return () => {}

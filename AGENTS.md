@@ -41,7 +41,7 @@ npm ci && npm ci --prefix ../link && npm run harness
 npm run build                                 # builds all 5 committed artifacts
 npm test                                      # unit tests + bundle checks (npm run test:windows for --test-concurrency=2)
 node scripts/build-client.mjs --check && node scripts/build-link.mjs --check
-npm run lint                                  # oxlint
+npm run lint                                  # oxlint --deny-warnings (ds-bot/)
 npm run test:browser                          # Chromium tests (once: npx playwright-core install --only-shell chromium)
 CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096
 dev/bench.sh smoke 3096 8796 stop             # always stop benches you start
@@ -52,7 +52,8 @@ dev/bench.sh smoke 3096 8796 stop             # always stop benches you start
 # mobile/:    npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 # cloud-auth/ & telemetry/: npm test
 
-# Repo-wide leak/hygiene scan (run from repo root; CI-enforced on every PR)
+# Repo-wide strict lint & leak/hygiene scan (run from repo root; CI-enforced on every PR)
+node scripts/lint.mjs                         # oxlint -c .oxlintrc.json --deny-warnings across all packages
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 

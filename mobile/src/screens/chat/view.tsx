@@ -4,7 +4,7 @@ import { ScrollView as GHScrollView } from 'react-native-gesture-handler'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { INKS } from '../../../../ds-bot/src/shared/inks.js'
-import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg'
+import Svg, { Circle, Path, Polygon, Polyline, Rect } from 'react-native-svg'
 import { compileFormula, createScope, evaluate, isFormula, choiceValue, inputDefault, show } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { t } from '../../ui/i18n.ts'
 import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
@@ -639,7 +639,7 @@ function Chart({ kind, categories, series, unit, caption, p, surfaceBg }: { kind
       {pinned >= 0 ? <Text style={[type.caption, { color: p.ink }]}>{kind === 'donut' ? `${categories[pinned]} ${rows[pinned]?.values[0] ?? '—'}${unit}` : `${categories[pinned]}: ${visible.map(s => `${s.name} ${s.values[pinned] ?? '—'}${unit}`).join(' · ')}`}</Text> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 4, alignItems: 'center' }}>
         {rows.map((s, si) => (
-          <Pressable key={si} onPress={() => setHidden(prev => { const h = new Set(prev); h.has(si) ? h.delete(si) : h.add(si); return h })} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: hidden.has(si) ? 0.35 : 1 }}>
+          <Pressable key={si} onPress={() => setHidden(prev => { const h = new Set(prev); if (h.has(si)) h.delete(si); else h.add(si); return h })} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: hidden.has(si) ? 0.35 : 1 }}>
             <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: s.color }} />
             <Text style={[type.caption, { color: p.ink2 }]}>{s.name}</Text>
           </Pressable>

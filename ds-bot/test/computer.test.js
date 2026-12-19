@@ -1072,7 +1072,7 @@ test('#4150 R1: malformed loader entries degrade to the legacy path instead of t
   assert.equal(fibers.length, 2, 'malformed entries fall back to the legacy self-mount')
   // A throwing entries() iterator degrades the same way.
   services.computerUse.providerName = undefined
-  services.loader.entries = function* () { throw new Error('corrupt loader') }
+  services.loader.entries = () => ({ [Symbol.iterator]() { return { next() { throw new Error('corrupt loader') } } } })
   await rt.computerEndpoint('provider-retry', {})
   assert.equal(rt.computerStatus().state, 'ready')
 })

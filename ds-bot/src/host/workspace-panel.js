@@ -1710,7 +1710,7 @@ export function install(rt, hooks = {}) {
       try { watcher.close() } catch { /* ignore close errors */ }
     }
     rootWatch.watchers.clear()
-    for (const session of [...rootWatch.sessions]) {
+    for (const session of Array.from(rootWatch.sessions)) {
       session.closed = true
       watchSessions.delete(session.id)
     }
@@ -1731,12 +1731,12 @@ export function install(rt, hooks = {}) {
       clearTimeout(orphanWatchTimer)
       orphanWatchTimer = null
     }
-    for (const rootWatch of [...rootWatches.values()]) closeRootWatch(rootWatch)
+    for (const rootWatch of Array.from(rootWatches.values())) closeRootWatch(rootWatch)
     watchSessions.clear()
     if (inFlightWatchOps.size > 0) {
-      await Promise.allSettled([...inFlightWatchOps])
+      await Promise.allSettled(Array.from(inFlightWatchOps))
     }
-    for (const rootWatch of [...rootWatches.values()]) closeRootWatch(rootWatch)
+    for (const rootWatch of Array.from(rootWatches.values())) closeRootWatch(rootWatch)
     watchSessions.clear()
   }
 
@@ -2662,7 +2662,7 @@ export function install(rt, hooks = {}) {
             } catch { /* skip missing dir */ }
           }
           const keep = new Set(targets)
-          for (const key of [...rootWatch.pollSnapshot.keys()]) {
+          for (const key of Array.from(rootWatch.pollSnapshot.keys())) {
             if (!keep.has(key)) rootWatch.pollSnapshot.delete(key)
           }
           for (const dirAbs of targets) {
@@ -2745,7 +2745,7 @@ export function install(rt, hooks = {}) {
         } catch { /* skip missing/invalid dir */ }
       }
       if (rootWatch.closed || disposed || rootWatch.mode !== 'dirs') return
-      for (const [watchedAbs, watcher] of [...rootWatch.watchers.entries()]) {
+      for (const [watchedAbs, watcher] of Array.from(rootWatch.watchers.entries())) {
         if (!wanted.has(watchedAbs)) {
           try { watcher.close() } catch { /* ignore */ }
           rootWatch.watchers.delete(watchedAbs)
@@ -2901,7 +2901,7 @@ export function install(rt, hooks = {}) {
             wanted.add(resolve(rootWatch.root, relDir))
           }
         }
-        for (const [watchedAbs, watcher] of [...rootWatch.watchers.entries()]) {
+        for (const [watchedAbs, watcher] of Array.from(rootWatch.watchers.entries())) {
           if (!wanted.has(watchedAbs)) {
             try { watcher.close() } catch { /* ignore */ }
             rootWatch.watchers.delete(watchedAbs)

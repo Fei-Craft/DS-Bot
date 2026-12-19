@@ -1707,9 +1707,7 @@ test('on DSH 0.2.2 active:true on an already-active task is never a no-op: it re
   const run = (args, sessionId = 'w2') => {
     const exec = { name: 'schedule_edit', arguments: args, agent: { id: sessionId, session: { id: sessionId, header: {} }, ctx: { get: () => undefined } } }
     return ctx.listeners.get('tools/execute').reduceRight((next, gate) => () => gate(exec, next), async () => {
-      const patch = {
-        ...(exec.arguments.active === undefined ? {} : { active: exec.arguments.active }),
-      }
+      const patch = exec.arguments.active === undefined ? {} : { active: exec.arguments.active }
       const result = await schedule.edit({ id: exec.arguments.id, action: exec.arguments.action, patch })
       return { isError: false, value: result }
     })()

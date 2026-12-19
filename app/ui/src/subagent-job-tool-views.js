@@ -172,10 +172,6 @@ export function parseListAgentsResult(raw) {
   return { capacity, rows }
 }
 
-function parseListedAgents(text) {
-  return parseListAgentsResult(text).rows
-}
-
 /**
  * Tool card for subagent tools with "Open session" navigation into the child Session.
  */

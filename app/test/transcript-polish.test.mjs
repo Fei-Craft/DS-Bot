@@ -107,7 +107,7 @@ const react = {
   Fragment: 'fragment',
   Suspense: ({ children }) => children,
   memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
-  createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity) } }),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
   useState(initial) {
     const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
     return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]

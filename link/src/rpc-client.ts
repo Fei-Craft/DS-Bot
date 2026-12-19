@@ -188,7 +188,7 @@ export class RpcClient {
   }
 
   private rejectAll(createError: (pending: PendingCall) => Error): void {
-    for (const requestId of [...this.pending.keys()]) {
+    for (const requestId of Array.from(this.pending.keys())) {
       const pending = this.takePending(requestId)
       if (pending !== undefined) pending.reject(createError(pending))
     }

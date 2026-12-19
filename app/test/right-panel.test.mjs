@@ -1504,8 +1504,8 @@ test('FileTree watches workspace changes, refreshes without losing expansion/sel
     assert.equal(textOf(dirItems[0]).trim(), 'Collapse')
 
     const escEvt = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-    for (const fn of [...(docCaptureListeners.get('keydown') ?? [])]) fn(escEvt)
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(escEvt)
+    for (const fn of Array.from((docCaptureListeners.get('keydown') ?? []))) fn(escEvt)
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) fn(escEvt)
     tree = panel.render()
     assert.equal(all(tree, n => n.props?.role === 'menu' && n.props?.['data-leaving'] === undefined).length, 0, 'Escape dismisses file tree context menu')
 
@@ -1760,7 +1760,7 @@ test('WorkspacePaneBody plugin tab Retry calls runtime.retry(), FileTree syncs m
     )
 
     // Verify pagehide unwatch uses document-relative `api/bot` and `credentials: 'same-origin'`.
-    for (const fn of [...(winListeners.get('pagehide') ?? [])]) fn()
+    for (const fn of Array.from((winListeners.get('pagehide') ?? []))) fn()
     assert.equal(fetchCalls.length, 1)
     assert.equal(fetchCalls[0][0], 'api/bot')
     assert.equal(fetchCalls[0][1].credentials, 'same-origin')
@@ -3322,8 +3322,8 @@ test('WorkspaceTerminal preserves post-clear output across close/reopen, never j
     assert.ok(Number.isFinite(maxHeight) && top + maxHeight <= sandbox.window.innerHeight - 8 + 1, `menu bottom (${top + maxHeight}) must not clip past short viewport (${sandbox.window.innerHeight})`)
 
     const escEvt = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-    for (const fn of [...(docCaptureListeners.get('keydown') ?? [])]) fn(escEvt)
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(escEvt)
+    for (const fn of Array.from((docCaptureListeners.get('keydown') ?? []))) fn(escEvt)
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) fn(escEvt)
     tree = menuInst.render()
     assert.equal(all(tree, n => n.props?.role === 'menu' && n.props?.['data-leaving'] === undefined).length, 0, 'Escape dismisses shell picker menu')
   } finally {
@@ -3650,10 +3650,10 @@ test('OpenInAppMenu uses portal clamping and ESCAPE_PRIORITY.MENU, context menu 
       sandbox.window.addEventListener('keydown', panelBubbleListener)
       try {
         const escEvt = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-        for (const fn of [...(docCaptureListeners.get('keydown') ?? [])]) fn(escEvt)
+        for (const fn of Array.from((docCaptureListeners.get('keydown') ?? []))) fn(escEvt)
         assert.equal(escEvt.defaultPrevented, true, 'OpenInAppMenu Escape must handle during document capture via { priority: ESCAPE_PRIORITY.MENU }')
         assert.equal(rawCaptureFired, false, 'subsequent document capture Escape listener must see defaultPrevented === true')
-        for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(escEvt)
+        for (const fn of Array.from((winListeners.get('keydown') ?? []))) fn(escEvt)
         assert.equal(panelEscapeFired, false, 'panel Escape listener must not close right panel while menu is open')
       } finally {
         sandbox.document.removeEventListener('keydown', rawCaptureListener, true)
@@ -3914,7 +3914,7 @@ test('FileTree switches between multiple workspace roots, reveals paths in extra
     rootBtn2.props.onClick()
     inst.render()
     await tick()
-    for (const fn of [...(docListeners.get('keydown') ?? [])]) fn({ type: 'keydown', key: 'Tab', preventDefault() {} })
+    for (const fn of Array.from((docListeners.get('keydown') ?? []))) fn({ type: 'keydown', key: 'Tab', preventDefault() {} })
     inst.render()
     await tick()
     assert.equal(triggerFocusCount, 0, 'Tab closes WorkspaceRootMenu without refocusing the trigger')

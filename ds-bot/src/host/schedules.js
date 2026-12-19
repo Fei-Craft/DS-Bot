@@ -200,7 +200,7 @@ export function install(rt) {
   const attachWaiters = new Set()
 
   const settleAttachWaiters = (attached) => {
-    for (const resolve of [...attachWaiters]) resolve(attached)
+    for (const resolve of Array.from(attachWaiters)) resolve(attached)
     attachWaiters.clear()
   }
   const waitForAttach = (ms = ENABLE_ATTACH_WAIT_MS) => {
@@ -1072,7 +1072,7 @@ export function install(rt) {
     if (taskId === undefined) return
     const insertedId = message.id
     for (const list of [inbox.nextStep ?? [], inbox.nextTurn ?? []]) {
-      for (const pending of [...list]) {
+      for (const pending of Array.from(list)) {
         if (pending === message || (insertedId !== undefined && pending?.id === insertedId)) continue
         if (scheduleChangeTaskId(pending) !== taskId) continue
         if (typeof pending?.id !== 'string' || pending.id === '') continue

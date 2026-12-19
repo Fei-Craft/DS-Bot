@@ -1644,7 +1644,7 @@ test('P1-1: bot-browsers-lazy buffers cold-start native view events immediately 
     },
   }
   const emitNative = (change) => {
-    for (const fn of [...listeners]) fn(change)
+    for (const fn of Array.from(listeners)) fn(change)
   }
   const storageMap = new Map()
   const storage = {
@@ -2096,7 +2096,7 @@ test('P2-3: attachLazyMouseNavigation stays armed across chunk failures, retries
         map.set(key, (map.get(key) ?? []).filter(item => item !== fn))
       },
       emit(type, event, capture = true) {
-        for (const fn of [...(map.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
+        for (const fn of Array.from((map.get(`${type}:${Boolean(capture)}`) ?? []))) fn(event)
       },
       count(type, capture = true) {
         return (map.get(`${type}:${Boolean(capture)}`) ?? []).length
@@ -2261,7 +2261,7 @@ test('PR #4185 R2 P1: bot-browsers-lazy initializes through a deeply frozen Elec
   assert.equal(Object.isFrozen(bridge), true)
   assert.equal(Object.isFrozen(bridge.views), true)
   assert.equal(Object.isFrozen(bridge.views.subscribe), true)
-  const emitNative = (change) => { for (const fn of [...listeners]) fn(change) }
+  const emitNative = (change) => { for (const fn of Array.from(listeners)) fn(change) }
 
   const storageMap = new Map()
   const storage = {
@@ -2359,7 +2359,7 @@ test('PR #4185 R2 P2-1: cold-load closed event deletes the tab from a not-yet-re
       },
     },
   }
-  const emitNative = (change) => { for (const fn of [...listeners]) fn(change) }
+  const emitNative = (change) => { for (const fn of Array.from(listeners)) fn(change) }
   const storageMap = new Map([
     [STORAGE.browsers, JSON.stringify({
       'bot-a': {
@@ -2432,7 +2432,7 @@ test('PR #4185 R2 P2-2: serveBrowserReads re-arms host polling when the browsers
     }
     return {
       realBrowsers,
-      fireReady: () => { for (const fn of [...readyListeners]) fn() },
+      fireReady: () => { for (const fn of Array.from(readyListeners)) fn() },
       proxy: {
         ensureReal: async () => realBrowsers,
         onReady(fn) {
@@ -2452,11 +2452,11 @@ test('PR #4185 R2 P2-2: serveBrowserReads re-arms host polling when the browsers
     const posts = []
     const stop = serveBrowserReads({
       browsers: proxy,
-      post: (endpoint) => {
+      post: (endpoint, ...rest) => {
         posts.push(endpoint)
         if (endpoint === 'browser-wait') {
           return new Promise((resolve, reject) => {
-            const signal = arguments[2]
+            const signal = rest[1]
             signal?.addEventListener?.('abort', () => reject(new Error('aborted')), { once: true })
           })
         }
@@ -2666,7 +2666,7 @@ test('PR #4185 R2 P2-3: settings entry recovery re-activates the error-state ds-
       name: 'Engine settings',
       pages: ['settings'],
       load: async ({ attempt = 0 } = {}) => {
-        const loaded = await globalThis.__TEST_LOAD_BRIDGE_CHUNK__(attempt)
+        await globalThis.__TEST_LOAD_BRIDGE_CHUNK__(attempt)
         return { apply: () => { pluginApplies += 1 } }
       },
     })
@@ -2733,7 +2733,7 @@ test('PR #4185 R2 P2-4: attachLazyMouseNavigation drops events intercepted by a 
         map.set(key, (map.get(key) ?? []).filter(item => item !== fn))
       },
       emit(type, event, capture = true) {
-        for (const fn of [...(map.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
+        for (const fn of Array.from((map.get(`${type}:${Boolean(capture)}`) ?? []))) fn(event)
       },
     }
   }
@@ -2904,7 +2904,7 @@ function makeBrowserBridgeAndStorage() {
     storageMap,
     doc,
     forgotten,
-    emitNative: (change) => { for (const fn of [...listeners]) fn(change) },
+    emitNative: (change) => { for (const fn of Array.from(listeners)) fn(change) },
     seed: (key, value) => { storageMap.set(key, JSON.stringify(value)) },
   }
 }
@@ -3180,7 +3180,7 @@ test('PR #4185 R3 P2-4: cold mouse navigation keeps DOM/IPC pairing for intercep
         map.set(key, (map.get(key) ?? []).filter(item => item !== fn))
       },
       emit(type, event, capture = true) {
-        for (const fn of [...(map.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
+        for (const fn of Array.from((map.get(`${type}:${Boolean(capture)}`) ?? []))) fn(event)
       },
     }
   }
@@ -3489,7 +3489,7 @@ test('PR #4185 R4 P1-2: cold shortcut recording drops DOM side-button events and
       map.set(key, (map.get(key) ?? []).filter(item => item !== fn))
     },
     emit(type, event, capture = true) {
-      for (const fn of [...(map.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
+      for (const fn of Array.from((map.get(`${type}:${Boolean(capture)}`) ?? []))) fn(event)
     },
   }
 

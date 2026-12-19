@@ -847,7 +847,7 @@ test('W6 PR B review guard: large diffs stay lazy and cancellable, and tool card
     const bigOld = `${bigLines.join('\n')}\n`
     const bigNew = `${bigLinesNext.join('\n')}\n`
     assert.ok(bigOld.length > 200_000)
-    const bigDiffView = renderTree(ToolCallCard, {
+    renderTree(ToolCallCard, {
       registry,
       cwd: '/repo',
       sessionId: 'sess-big',

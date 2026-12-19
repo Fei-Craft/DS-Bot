@@ -130,7 +130,7 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
   const fileRef = useRef(null)
   const savePhoto = image => room
     ? actions.updateRoom(room.id, { avatar: { image } })
-    : actions.updateBot(bot.id, { avatar: { ...(bot.avatar ?? {}), image } })
+    : actions.updateBot(bot.id, { avatar: { ...bot.avatar, image } })
   const reset = () => room
     ? actions.updateRoom(room.id, { avatar: null })
     : actions.updateBot(bot.id, { avatar: null, color: null })

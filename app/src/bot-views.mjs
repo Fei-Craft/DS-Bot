@@ -577,8 +577,8 @@ export class BotViews {
     }
     this.#clients.delete(botId)
     this.#drainingClients.delete(botId)
-    for (const entry of [...this.#views.values()]) if (entry.botId === botId) await this.close(botId, entry.tabId)
-    for (const [tabId, dormant] of [...this.#dormant]) {
+    for (const entry of Array.from(this.#views.values())) if (entry.botId === botId) await this.close(botId, entry.tabId)
+    for (const [tabId, dormant] of Array.from(this.#dormant)) {
       if (dormant.botId === botId) {
         this.#dormant.delete(tabId)
         this.#onChange({ type: 'closed', botId, tabId })
@@ -647,7 +647,7 @@ export class BotViews {
    * ones that are still alive wait for the window that comes next.
    */
   release() {
-    for (const [tabId, entry] of [...this.#views]) {
+    for (const [tabId, entry] of Array.from(this.#views)) {
       if (!entry.view.webContents.isDestroyed()) {
         entry.visibleNow = false
         this.#waiting.add(tabId)
@@ -666,7 +666,7 @@ export class BotViews {
   /** The views that waited for a window join it, so that the tabs go on. */
   attach(window) {
     if (window === undefined || window === null) return
-    for (const [tabId, entry] of [...this.#views]) {
+    for (const [tabId, entry] of Array.from(this.#views)) {
       if (!this.#waiting.has(tabId)) continue
       if (entry.view.webContents.isDestroyed()) {
         this.#views.delete(tabId)
@@ -897,7 +897,7 @@ export class BotViews {
   #evictIdle() {
     if (this.#disposed || !Number.isFinite(this.#idleMs) || this.#idleMs <= 0) return
     const cutoff = Date.now() - this.#idleMs
-    for (const entry of [...this.#views.values()]) {
+    for (const entry of Array.from(this.#views.values())) {
       if (this.#evictable(entry) && entry.lastUsedAt <= cutoff) this.#evictEntry(entry)
     }
   }
@@ -1228,7 +1228,7 @@ export class BotViews {
       const had = entry.sessions.delete(socket)
       entry.sessionMaps.delete(socket)
       let removed = had
-      for (const [sessionId, route] of [...sessions]) {
+      for (const [sessionId, route] of Array.from(sessions)) {
         if (route.entry === entry) {
           sessions.delete(sessionId)
           removed = true

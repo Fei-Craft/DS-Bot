@@ -431,7 +431,7 @@ test('letter keys answer a card only while it is the sole open card with keys', 
   assert.equal(field(both).props['aria-keyshortcuts'], undefined)
   const key = () => ({ key: 'a', target: null, preventDefault() { this.defaultPrevented = true } })
   const shared = key()
-  for (const listener of [...keys]) listener(shared)
+  for (const listener of Array.from(keys)) listener(shared)
   // Two open cards both stay silent rather than the first listener stealing the key.
   assert.equal(shared.defaultPrevented, undefined)
   assert.equal(answers.length, 0)
@@ -442,7 +442,7 @@ test('letter keys answer a card only while it is the sole open card with keys', 
   assert.equal(all(alone, node => node.props.className === 'bt-key').length, 3)
   assert.ok(options(alone).every(option => option.props['aria-keyshortcuts'] !== undefined))
   assert.equal(field(alone).props['aria-keyshortcuts'], 'c')
-  for (const listener of [...keys]) listener(key())
+  for (const listener of Array.from(keys)) listener(key())
   await tick()
   assert.deepEqual(answers, [['chief', 'second', { selected: ['Short'], custom: '' }]])
   secondView.unmount()

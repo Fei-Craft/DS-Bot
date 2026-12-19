@@ -559,11 +559,11 @@ export function createSessionStore({
     for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id)
     for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id)
     for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id)
-    for (const id of [...evictedConfirmedSeqBySession.keys()]) if (!keep(id)) evictedConfirmedSeqBySession.delete(id)
-    for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id)
-    for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id)
-    for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id)
-    for (const id of [...streamingReply]) {
+    for (const id of Array.from(evictedConfirmedSeqBySession.keys())) if (!keep(id)) evictedConfirmedSeqBySession.delete(id)
+    for (const id of Array.from(maxConfirmedUserSeqBySession.keys())) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id)
+    for (const id of Array.from(lastFeedReplySeq.keys())) if (!keep(id)) lastFeedReplySeq.delete(id)
+    for (const id of Array.from(lastGroupNoticeSeq.keys())) if (!keep(id)) lastGroupNoticeSeq.delete(id)
+    for (const id of Array.from(streamingReply)) {
       if (!keep(id)) {
         streamingReply.delete(id)
         onNoteLive?.(id, 'reply', null)

@@ -139,7 +139,7 @@ export function ClassicPromptTrace({ sessionId, data, active, panelProps }) {
     setError(false)
     void call('session-trace', {
       sessionId,
-      ...(choice ?? {}),
+      ...choice,
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
     }, request.signal).then(value => {
       if (request.signal.aborted || value?.sessionId !== sessionId) return

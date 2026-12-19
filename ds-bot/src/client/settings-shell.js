@@ -68,7 +68,7 @@ export function snapshotStore(initial) {
     subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     set: (next) => {
       value = typeof next === 'function' ? next(value) : next
-      for (const listener of [...listeners]) listener()
+      for (const listener of Array.from(listeners)) listener()
     },
   }
 }
