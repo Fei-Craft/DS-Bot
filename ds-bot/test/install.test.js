@@ -123,6 +123,10 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on llm/stream',
     'on session/event',
     'on agent/disposed',
+    'effect ds-bot: worker sessions',
+    'on tools/execute (prepend)',
+    'on agent/pre-step',
+    'on session/event',
     'effect ds-bot: deepseek services',
     // side-app.js: the write/edit diff-base capture, then the module's own cleanup.
     'on tools/execute',

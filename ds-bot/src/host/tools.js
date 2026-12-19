@@ -14,10 +14,14 @@ import {
   MESSAGE_INLINE_MAX,
   ROLE_MAX,
   ROOM_MODES,
+  ROUTER_ALLOWED_TOOLS,
+  ROUTER_ONLY_TOOLS,
   SOURCE_KIND,
   TASK_HIDDEN_TEAM_TOOLS,
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
+  WORKER_HIDDEN_TEAM_TOOLS,
+  WORKER_ONLY_TOOLS,
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
@@ -28,7 +32,6 @@ import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
 import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
-import { ROUTER_ALLOWED_TOOLS, ROUTER_ONLY_TOOLS, WORKER_HIDDEN_TEAM_TOOLS, WORKER_ONLY_TOOLS } from './workers.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
@@ -2473,9 +2476,11 @@ export function install(rt) {
               || (!protectedTools.has(name) && pluginPrefixes.some(prefix => name.startsWith(prefix)))))
             addIncrementalDenials(agent, toDeny, (held.pluginLifts ??= []), denied)
           }
-          if (isTaskGlobalMasked(id) && !maskingTaskGlobals.has(agent)) {
+          const isRouter = rt.isRouterPrimarySession?.(id) === true
+          const isWorker = rt.workerOwners?.has(id) === true
+          if ((isRouter || isWorker || isTaskGlobalMasked(id)) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && TASK_HIDDEN_GLOBAL_TOOLS.includes(name))
+            const toDeny = fresh.filter(name => !denied.has(name) && (isRouter ? !ROUTER_ALLOWED_TOOLS.has(name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -2660,7 +2665,7 @@ export function install(rt) {
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
-      const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
+      const localBot = rt.isLocalAgentRef?.(rt.workerOwners?.get(id)?.model ?? self?.model ?? self?.appliedModel) === true
       if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
         unscope(id)
         held = undefined
@@ -3131,7 +3136,9 @@ export function install(rt) {
     if (maskingTaskGlobals.has(agent)) return false
     if (typeof agent.ctx?.tools?.restrict !== 'function') return false
     const isTask = isTaskGlobalMasked(agent.session?.id)
-    if (!isTask) {
+    const isRouter = rt.isRouterPrimarySession?.(agent.session?.id) === true
+    const isWorker = rt.workerOwners?.has(agent.session?.id) === true
+    if (!isTask && !isRouter && !isWorker) {
       if ((held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return false
       maskingTaskGlobals.add(agent)
       try {
@@ -3161,7 +3168,9 @@ export function install(rt) {
         for (const name of held.taskGlobalDenied) served.add(name)
       }
       const deny = new Set()
-      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
+      const candidates = isRouter ? (served ?? []) : TASK_HIDDEN_GLOBAL_TOOLS
+      for (const name of candidates) {
+        if (isRouter && ROUTER_ALLOWED_TOOLS.has(name)) continue
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
       }
       const before = held.taskGlobalDenied ?? new Set()

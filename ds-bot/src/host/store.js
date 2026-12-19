@@ -1581,8 +1581,6 @@ export function install(rt) {
   const chatOwners = new Map()
   /** @type {Map<string, {botId:string, taskId:string, roomId?:string, preservePrefix?:boolean}>} */
   const taskOwners = new Map()
-  /** @type {Map<string, {botId:string, workerId:string, roomId?:string, model?:string, engine?:string, title?:string, workDir?:string}>} */
-  const workerOwners = new Map()
   /** @type {Map<string, string>} */
   const cacheAffinityRoots = new Map()
   const cacheAffinityOf = (id) => {
@@ -1661,7 +1659,6 @@ export function install(rt) {
   const indexSessions = () => {
     chatOwners.clear()
     taskOwners.clear()
-    workerOwners.clear()
     cacheAffinityRoots.clear()
     groupOwners.clear()
     roomOwners.clear()
@@ -1720,22 +1717,6 @@ export function install(rt) {
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
     }
-    for (const [wid, worker] of Object.entries(state.workers ?? {})) {
-      const workerId = sessionIdOf(worker?.id) ?? sessionIdOf(wid)
-      const botId = sessionIdOf(worker?.botId)
-      const sid = sessionIdOf(worker?.sessionId)
-      if (workerId === undefined || botId === undefined || sid === undefined) continue
-      if (own(state.bots, botId) === undefined) continue
-      workerOwners.set(sid, {
-        botId,
-        workerId,
-        ...(typeof worker.roomId === 'string' && worker.roomId !== '' ? { roomId: worker.roomId } : {}),
-        model: worker.model,
-        engine: worker.engine,
-        title: worker.title,
-        ...(worker.workDir ? { workDir: worker.workDir } : {}),
-      })
-    }
     // The agents module owns the DSH Agent session index, and tools.js re-syncs
     // the scoped tools with this ownership (drops Sessions that left, scopes
     // live Agents that joined); both install after this.
@@ -1745,15 +1726,15 @@ export function install(rt) {
   }
   // The Bot a Session speaks for: its own chat, one of its group Sessions, a Worker Session, or an
   // earlier segment of either.
-  const selfOf = id => chatOwners.get(id) ?? workerOwners.get(id)?.botId ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
+  const selfOf = id => chatOwners.get(id) ?? rt.workerOwners?.get(id)?.botId ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
   // A Session where the Bot speaks now, as opposed to an archived segment.
-  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || workerOwners.has(id)
+  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || rt.workerOwners?.has(id) === true
   // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,
   // Worker Sessions, hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
   const isTeamSession = id => typeof id === 'string' && id !== '' && (
     chatOwners.has(id)
     || taskOwners.has(id)
-    || workerOwners.has(id)
+    || rt.workerOwners?.has(id) === true
     || groupOwners.has(id)
     || roomOwners.has(id)
     || pastOwners.has(id)
@@ -1878,7 +1859,7 @@ export function install(rt) {
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
-    chatOwners, taskOwners, workerOwners, groupOwners, roomOwners, pastOwners, reindex: indexSessions,
+    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners, reindex: indexSessions,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, hasGroupVaultHistory, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
   })

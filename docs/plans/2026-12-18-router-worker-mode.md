@@ -1,7 +1,7 @@
 # Router + Worker Session Mode
 
 - Date: 2026-12-18
-- Status: Decided (v1 implementation)
+- Status: Decided (v2 transactional runtime)
 - Related: [Bot Async Work](2026-11-16-async-work.md), [Local Agent CLIs](2026-11-04-local-agents.md), [SessionPool](2026-12-01-session-pool.md), [Unified UI Carriers](2026-11-28-unified-ui-carriers.md)
 
 ## Why
@@ -36,7 +36,6 @@ Worker execution targets are configured **once at the team level** (`state.prefs
 - `defaultModel`: Default executor model ref — either a DS Bot model route (`provider/model`) or a local agent CLI route (`local-<cli>/<model>`). When unset, falls back to the team's usable default model.
 - `defaultEffort`: Optional default thinking effort for Workers.
 - `defaultPreset`: Optional default DSH agent preset for DSH Workers (defaults to `standard`).
-- `syncWaitSec`: Short synchronous wait window after `worker_start` / `worker_send` (default `15` seconds, range `0..120`, `0` = always async). Fast tasks finish in-turn with zero extra round-trips; longer tasks return `{ workerId, status: 'running' }` immediately so the primary thread stays responsive.
 - `profiles[]`: Optional named Worker routing profiles (`id`, `name`, `description`, `model`, `effort`, `agentPreset`), allowing one Router Bot to mix DSH Workers (e.g., browser/MCP/general tasks) and Local CLI Workers (e.g., coding tasks) seamlessly.
 
 ### 3. Worker Session Lifecycle (Warm Follow-up & Cold Eviction)
@@ -44,6 +43,8 @@ Worker execution targets are configured **once at the team level** (`state.prefs
 - Each Worker Session gets a stable `workerId` (`ws_<id>`) mapped to a managed DSH Session (`sessionId`) indexed in `rt.workerOwners`.
 - **Flat two-layer invariant**: Worker Sessions cannot spawn nested Workers (`worker_*` orchestration tools are hidden and refused inside Workers) and cannot directly open user cards (`ask_user`, `show_view`, `request_secret` are hidden inside Workers; Workers call `worker_ask_router` instead so the Router mediates user interaction).
 - **Warm reuse & follow-up**: After completing, blocking, or stopping, a Worker Session stays addressable by `workerId`. Calling `worker_send(workerId, message)` transparently resumes the Worker's exact Session (including idle-evicted DSH Sessions via `SessionPool` and local CLI sessions via native resume) for low-cost follow-ups and revisions.
+- **Transactional SQLite ledger & recovery**: Worker state lives in `worker_sessions` + `worker_actions` tables inside `coordination-db.js` with CAS revision transitions, action idempotency, atomic receipt publication, and startup reconciliation (`recoverWorkers`: queued/starting jobs re-enter the queue; uncertain `running` jobs pause as `needs_verification` without blind auto-retry).
+- **Real DSH execution & cancellation**: Dispatches via `agent.followup(message, { idempotencyKey })` + `ctx.sessions.flush()`, stops via `agent.cancel({ kind: 'user' })` + `rt.stopSessionJobs()`, applies Bot/group permission presets to every Worker Session, and isolates Workers strictly by `(botId, roomId)`.
 - **No silent hard drops**: DS Bot does not silently cap concurrent Workers or drop unfinished work. Tool approvals bubble up via the existing approval pipeline tagged with `workerId` / `workerTitle`.
 - **Clean cascade**: Deleting a Bot, deleting a group, or removing a member from a group stops and archives its associated Worker Sessions.
 - **Memory isolation**: Worker Sessions do not run automatic memory review or inject noisy full chat memory; long-term memory remains owned by the Router primary thread.
@@ -52,15 +53,16 @@ Worker execution targets are configured **once at the team level** (`state.prefs
 
 To guarantee that the primary thread never gets flooded with raw logs:
 
-1. **Structured dispatch (`worker_start`)**: Carries `title`, `goal`, `deliverable`, optional concise `context`, optional `profile` / `model` / `work_dir`, and optional `wait_sec`.
-2. **Structured reporting (`worker_report`)**: Injected into every DSH Worker and bridged over Loopback MCP into every Local CLI Worker. Accepts `{ status, summary, artifacts, verification, open_issues, question }` and enforces deterministic size bounds (`summary` ≤ 500 chars, bounded artifacts/verification lists, total injected envelope ≤ 1.5 KB).
-3. **Deterministic fallback distillation**: If a Worker finishes its turn without calling `worker_report`, the host archives the full output in the Worker's own Session log and deterministically distills a bounded `WorkerResult` envelope for the Router.
+1. **Structured dispatch (`worker_start`)**: Carries `title`, `goal`, `deliverable`, optional concise `context`, optional `profile` / `model` / `work_dir`, and `include_attachments`. Returns `{ worker_id, status }` immediately without blocking the primary thread.
+2. **Structured reporting (`worker_report` / `worker_ask_router`)**: Injected into every DSH Worker and bridged over Loopback MCP into every Local CLI Worker. Both tools only record a `candidate` on the running Worker; terminal state is settled exclusively upon verified `turn/end` (`reason.kind`) combined with real `assistant/message` and real `tool/call`/`tool/result` error counts (per-field UTF-8 byte-bounded envelope ≤ 2048 bytes, preserving questions and errors).
+3. **Deterministic fallback & objective verification**: If a Worker finishes its turn without calling `worker_report`, the host deterministically distills a bounded receipt from the real turn events. If tool errors occurred while the model claimed `completed`, status is downgraded to `partial` with objective tool/error counts attached.
 4. **On-demand inspection (`worker_inspect`)**: When the Router needs extra evidence from a Worker's log, it explicitly fetches bounded details without polluting the primary thread by default.
 
 ### 5. User Interface (Canonical Carriers Only)
 
-- **Settings (`controls.js`)**: Unified "Worker routing" section under Settings → General to configure default Worker executor (DSH model or Local CLI), sync wait window, and named Worker profiles.
-- **Create Bot / Bot Settings (`controls.js`)**: Work mode selector (`Direct` vs `Router`) with confirmation when switching an existing Bot.
-- **Dynamic Island (`ui/island.js`)**: `WorkerIslandPod` displays active/recent Workers for the current Router Bot (or room), with engine badge, status, concise summary, quick follow-up input, Stop button, and "Inspect" action.
-- **Right-side read-only Worker Inspector**: Opens inside the existing right panel to view a Worker's goal, structured report, and read-only step log without mixing into the primary transcript.
+- **Settings (`controls.js`)**: Unified "Worker routing" section under Settings → General to configure default Worker executor (DSH model or Local CLI) and named Worker profiles.
+- **Create Bot / Bot Settings (`controls.js`)**: Work mode selector (`Direct` vs `Router`, built-in engine Bots only) with confirmation when switching an existing Bot.
+- **Dynamic Island (`ui/island.js`)**: `WorkerIslandPod` (lazy-loaded on Desktop) displays active/recent Workers for the current Router Bot (or room) with `worker.id`-bound selection and per-worker follow-up drafts (immune to concurrent reordering), engine badge, status, objective evidence counts, Stop button, and "Inspect" action.
+- **Turn-anchored DeepView (`ui/deep-view.js`)**: `WorkerTurnTail` (lazy-loaded on Desktop) shows settled expandable Worker result cards anchored to the Router turn that spawned them.
+- **Right-side read-only Worker Inspector**: Opens inside the existing Details drawer (`Workers` tab) to view a Worker's goal, structured report, and read-only step log without mixing into the primary transcript.
 - **Zero composer-dock additions**: No new cards, status bars, or mounts above the composer.

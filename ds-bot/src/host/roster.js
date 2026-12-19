@@ -671,6 +671,9 @@ export function install(rt) {
       const modelScope = { cwd: dir, prepareListingCheck: prepareFolderRecheck }
       // The model is fixed at creation, so a later change of the DSH default leaves it alone.
       const modelRef = model ? await rt.resolveModel(model, modelScope) : pickModel ? undefined : await rt.defaultBotModel()
+      if (cleanMode === 'router' && rt.isLocalAgentRef?.(modelRef) === true) {
+        throw new Error('Choose a DS Bot model for the Router primary thread, and configure local agents in Worker routing.')
+      }
       const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
       // silently, so the create fails before a Session is made.
@@ -974,6 +977,10 @@ export function install(rt) {
     const modelRef = patch.model === undefined ? undefined
       : patch.model === null || patch.model === '' ? null
       : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
+    const nextWorkMode = workModePick ?? workModeBefore
+    if (nextWorkMode === 'router' && rt.isLocalAgentRef?.(modelRef ?? bot.model ?? bot.appliedModel) === true) {
+      throw new Error('Choose a DS Bot model for the Router primary thread, and configure local agents in Worker routing.')
+    }
     // What a Bot runs on changes only from its settings, after the user confirmed: every
     // conversation of the Bot starts a new part for it. A Bot without a model runs on the
     // one it last ran on, and one that never ran runs on DS Bot's models.
@@ -1149,8 +1156,13 @@ export function install(rt) {
     if (modelChanged) await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
     if (engineChanged) void rt.followEngine(bot.id)
     if (workModeChanged) {
+      rt.refreshToolScopeForSession?.(rt.chatOf(bot.id))
+      for (const gsid of rt.groupSessionsOf(bot.id)) rt.refreshToolScopeForSession?.(gsid)
       rt.syncScopedTools?.()
-      void rt.followEngine?.(bot.id)
+      if (typeof rt.recoverNewPart === 'function') {
+        await rt.recoverNewPart(bot.id, undefined, { manual: true, clean: true })
+          .catch(error => rt.warn?.('ds-bot: rotating part after workMode change for %s failed: %s', bot.name, error?.message ?? error))
+      }
     }
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
@@ -2134,14 +2146,14 @@ export function install(rt) {
       // belong to a dead roster entry) while cascade-stopped children of other, living
       // bots still re-anchor their reports normally.
       await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
-      await rt.cleanupWorkersForBot?.(id)
+      const workerParts = await rt.cleanupWorkersForBot?.(id) ?? []
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
       // Before the Bot and its group Sessions leave the state, which the archive reads.
       const archived = rt.archiveBotMemory(id)
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
-      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)])
+      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {

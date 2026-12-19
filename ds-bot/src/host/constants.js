@@ -81,6 +81,83 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // each Bot session's own scope. `read_browser` only exists in the Desktop
 // profile, and `read_document` only while DeepSeek OCR is on, so the list
 // served to one session can be shorter.
+export const ROUTER_ONLY_TOOLS = Object.freeze([
+  'worker_start',
+  'worker_send',
+  'worker_inspect',
+  'worker_stop',
+  'worker_list',
+])
+export const WORKER_ONLY_TOOLS = Object.freeze([
+  'worker_report',
+  'worker_ask_router',
+])
+export const WORKER_TOOLS = Object.freeze([
+  ...ROUTER_ONLY_TOOLS,
+  ...WORKER_ONLY_TOOLS,
+])
+export const ROUTER_ALLOWED_TOOLS = Object.freeze(new Set([
+  ...ROUTER_ONLY_TOOLS,
+  'ask_user',
+  'show_view',
+  'request_secret',
+  'list_secrets',
+  'bot_remember',
+  'bot_forget',
+  'bot_recall',
+  'read_own_chat',
+  'read_group_chat',
+  'list_bots',
+  'delegate_work',
+  'ask_back',
+  'answer_work',
+  'cancel_work',
+  'note_bot',
+  'stop_bot',
+  'create_bot',
+  'update_bot',
+  'list_bot_models',
+  'create_group',
+  'update_group',
+  'delete_group',
+  'post_to_group',
+  'group_todo',
+  'group_relay',
+  'list_capabilities',
+]))
+export const WORKER_HIDDEN_TEAM_TOOLS = Object.freeze([
+  ...ROUTER_ONLY_TOOLS,
+  'ask_user',
+  'show_view',
+  'request_secret',
+  'request_connector',
+  'create_bot',
+  'update_bot',
+  'create_group',
+  'update_group',
+  'delete_group',
+  'delegate_work',
+  'ask_back',
+  'answer_work',
+  'cancel_work',
+  'note_bot',
+  'stop_bot',
+  'post_to_group',
+  'group_todo',
+  'group_relay',
+  'bot_remember',
+  'bot_forget',
+  'read_own_chat',
+  'read_group_chat',
+  'save_capability',
+  'delete_capability',
+  'attach_capability',
+  'detach_capability',
+  'prepare_ds_bot_issue',
+  'open_canvas',
+  'open_reader',
+])
+
 export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
@@ -89,6 +166,7 @@ export const TEAM_TOOLS = [
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'open_canvas', 'open_reader',
+  ...WORKER_TOOLS,
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.

@@ -20,6 +20,8 @@ export interface HostRuntime {
   activeRoomSubagentTurn: any
   /** @owner src/host/bot-tasks.js */
   activeRoomTasks: any
+  /** @owner src/host/workers.js */
+  activeWorkerSessionsOf: any
   /** @owner src/host/turns.js */
   activityView: any
   /** @owner src/host/agents.js */
@@ -324,6 +326,10 @@ export interface HostRuntime {
   cleanExtraDirs: any
   /** @owner src/host/permissions.js */
   cleanRoomPermission: any
+  /** @owner src/host/workers.js */
+  cleanupWorkersForBot: any
+  /** @owner src/host/workers.js */
+  cleanupWorkersForRoom: any
   /** @owner src/host/folders.js */
   cleanWorkDir: any
   /** @owner src/host/turns.js */
@@ -648,8 +654,12 @@ export interface HostRuntime {
   forkLocalAgentSession: any
   /** @owner src/host/session-pool.js */
   forkManagedSession: any
+  /** @owner src/host/workers.js */
+  formatWorkerProfilesForPrompt: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
+  /** @owner src/host/workers.js */
+  getWorkerConfig: any
   /** @owner src/host/goals.js */
   goalAdminCleared: any
   /** @owner src/host/goals.js */
@@ -910,6 +920,8 @@ export interface HostRuntime {
   isRoomIdentityCancelled: any
   /** @owner src/host/groups.js */
   isRoomMemberActive: any
+  /** @owner src/host/workers.js */
+  isRouterPrimarySession: any
   /** @owner src/host/parts.js */
   isSamePartStalledSwitch: any
   /** @owner src/host/session-pool.js */
@@ -928,6 +940,8 @@ export interface HostRuntime {
   isUsable: any
   /** @owner src/host/bot-tasks.js */
   isUserMessageDurable: any
+  /** @owner src/host/workers.js */
+  isWorkerSession: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/groups.js */
@@ -974,6 +988,8 @@ export interface HostRuntime {
   ledger: any
   /** @owner src/host/groups.js */
   lineWriteKeysOf: any
+  /** @owner src/host/workers.js */
+  listWorkers: any
   /** @owner src/host/turns.js */
   live: any
   /** @owner src/host/session-pool.js */
@@ -1300,6 +1316,8 @@ export interface HostRuntime {
   pruneMemorySnapshots: any
   /** @owner src/host/requests.js */
   pruneOrphanRequests: any
+  /** @owner src/host/workers.js */
+  publicWorkersOf: any
   /** @owner src/host/connectors/index.js */
   publishDsBotIssue: any
   /** @owner src/host/feed.js */
@@ -1332,6 +1350,8 @@ export interface HostRuntime {
   readSessionInbox: any
   /** @owner src/host/session-pool.js */
   readSessionSeq: any
+  /** @owner src/host/workers.js */
+  readWorkerLog: any
   /** @owner src/host/folders.js */
   real: any
   /** @owner src/host/folders.js */
@@ -1382,6 +1402,8 @@ export interface HostRuntime {
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWorkAsync: any
+  /** @owner src/host/workers.js */
+  recoverWorkers: any
   /** @owner src/host/secrets.js */
   redactGroupVault: any
   /** @owner src/host/secrets.js */
@@ -1406,6 +1428,8 @@ export interface HostRuntime {
   registerChannelRoutes: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/store.js */
+  reindex: any
   /** @owner src/host/privacy.js */
   releaseArchive: any
   /** @owner src/host/turns.js */
@@ -1634,6 +1658,10 @@ export interface HostRuntime {
   sendDirectContinuation: any
   /** @owner src/host/channel.js */
   sendUser: any
+  /** @owner src/host/workers.js */
+  sendWorker: any
+  /** @owner src/host/im/index.js */
+  sendWorkerToIm: any
   /** @owner src/host/deepseek-services.js */
   servicePrefs: any
   /** @owner src/host/deepseek-services.js */
@@ -1728,6 +1756,8 @@ export interface HostRuntime {
   startupDispatchHoldReason: any
   /** @owner src/host/bot-tasks.js */
   startupLegacyTaskWorkMatcher: any
+  /** @owner src/host/workers.js */
+  startWorker: any
   /** @owner src/host/store.js */
   state: any
   /** @owner index.js */
@@ -1774,6 +1804,8 @@ export interface HostRuntime {
   stopSubagents: any
   /** @owner src/host/bot-tasks.js */
   stopTask: any
+  /** @owner src/host/workers.js */
+  stopWorker: any
   /** @owner src/host/groups.js */
   subagentFailureNotice: any
   /** @owner src/host/turns.js */
@@ -1788,6 +1820,8 @@ export interface HostRuntime {
   switchJobs: any
   /** @owner src/host/deepseek-services.js */
   syncDeepseekTools: any
+  /** @owner src/host/local-agents/index.js */
+  syncLocalAgentRoutes: any
   /** @owner src/host/models.js */
   syncModels: any
   /** @owner src/host/store.js */
@@ -1942,6 +1976,14 @@ export interface HostRuntime {
   workAsker: any
   /** @owner src/host/folders.js */
   workDirOf: any
+  /** @owner src/host/workers.js */
+  workerById: any
+  /** @owner src/host/workers.js */
+  workerBySession: any
+  /** @owner src/host/workers.js */
+  workerOwners: any
+  /** @owner src/host/workers.js */
+  workerToolAllowed: any
   /** @owner src/host/folders.js */
   workFolder: any
   /** @owner src/host/handoffs.js */

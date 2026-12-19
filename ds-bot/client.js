@@ -4151,7 +4151,10 @@ var init_zh = __esm({
       "Worker routing": "Worker 路由配置",
       "DS Bot models": "DS Bot 模型",
       "Default worker executor": "默认 Worker 执行器",
-      "Sync wait before async (seconds)": "转异步前等待（秒）",
+      "Queued": "排队中",
+      "Partial": "部分完成",
+      "Blocked": "受阻",
+      "Needs verification": "待核验",
       "Save profile": "保存档位",
       "Profile id": "档位 ID",
       "Profile id (e.g. coding)": "档位 ID（如 coding）",
@@ -8012,7 +8015,8 @@ var init_ja = __esm({
       "Worker routing": "Worker ルーティング",
       "DS Bot models": "DS Bot モデル",
       "Default worker executor": "デフォルト Worker 実行先",
-      "Sync wait before async (seconds)": "非同期切替までの待機（秒）",
+      "Partial": "一部完了",
+      "Needs verification": "要確認",
       "Save profile": "プロファイルを保存",
       "Profile id": "プロファイル ID",
       "Profile id (e.g. coding)": "プロファイル ID（例: coding）",
@@ -12739,7 +12743,8 @@ var init_ko = __esm({
       "Worker routing": "Worker 라우팅",
       "DS Bot models": "DS Bot 모델",
       "Default worker executor": "기본 Worker 실행기",
-      "Sync wait before async (seconds)": "비동기 전환 전 대기(초)",
+      "Partial": "부분 완료",
+      "Needs verification": "확인 필요",
       "Save profile": "프로필 저장",
       "Profile id": "프로필 ID",
       "Profile id (e.g. coding)": "프로필 ID (예: coding)",
@@ -17467,7 +17472,8 @@ var init_es = __esm({
       "Worker routing": "Enrutamiento de Workers",
       "DS Bot models": "Modelos de DS Bot",
       "Default worker executor": "Ejecutor predeterminado de Worker",
-      "Sync wait before async (seconds)": "Espera síncrona antes de asíncrono (segundos)",
+      "Partial": "Parcial",
+      "Needs verification": "Requiere verificación",
       "Save profile": "Guardar perfil",
       "Profile id": "ID del perfil",
       "Profile id (e.g. coding)": "ID del perfil (p. ej. coding)",
@@ -22151,7 +22157,8 @@ var init_fr = __esm({
       "Worker routing": "Routage des Workers",
       "DS Bot models": "Modèles DS Bot",
       "Default worker executor": "Exécuteur Worker par défaut",
-      "Sync wait before async (seconds)": "Attente synchrone avant asynchrone (secondes)",
+      "Partial": "Partiel",
+      "Needs verification": "À vérifier",
       "Save profile": "Enregistrer le profil",
       "Profile id": "ID du profil",
       "Profile id (e.g. coding)": "ID du profil (ex. coding)",
@@ -26878,7 +26885,8 @@ var init_de = __esm({
       "Worker routing": "Worker-Routing",
       "DS Bot models": "DS Bot-Modelle",
       "Default worker executor": "Standard-Worker-Ausführer",
-      "Sync wait before async (seconds)": "Synchrone Wartezeit vor Async (Sekunden)",
+      "Partial": "Teilweise",
+      "Needs verification": "Prüfung erforderlich",
       "Save profile": "Profil speichern",
       "Profile id": "Profil-ID",
       "Profile id (e.g. coding)": "Profil-ID (z. B. coding)",
@@ -75648,32 +75656,6 @@ function executorOptions(roster, localAgents, extraRefs = []) {
   if (customOptions.length > 0) groups.push({ label: t("Saved"), options: customOptions });
   return groups;
 }
-function WorkerWaitField({ value, disabled, save }) {
-  const [draft, setDraft] = (0, import_react55.useState)(null);
-  const text = draft !== null && draft.base === value ? draft.text : String(value);
-  const commit = () => {
-    const parsed = Number(text.trim());
-    setDraft(null);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 120) return;
-    const next = Math.round(parsed);
-    if (next !== value) save(next);
-  };
-  return (0, import_react55.createElement)("input", {
-    className: "bt-input bt-set-number",
-    type: "number",
-    min: 0,
-    max: 120,
-    step: 1,
-    disabled,
-    "aria-label": t("Sync wait before async (seconds)"),
-    value: text,
-    onChange: (event) => setDraft({ base: value, text: event.target.value }),
-    onBlur: commit,
-    onKeyDown: (event) => {
-      if (event.key === "Enter") event.target.blur();
-    }
-  });
-}
 function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) {
   const cfg = roster?.prefs?.workerConfig ?? {};
   const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
@@ -75697,7 +75679,6 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
       ...next.defaultModel ? { defaultModel: next.defaultModel } : {},
       ...next.defaultEffort ? { defaultEffort: next.defaultEffort } : {},
       ...next.defaultPreset ? { defaultPreset: next.defaultPreset } : {},
-      ...next.syncWaitSec !== void 0 && next.syncWaitSec !== 15 ? { syncWaitSec: next.syncWaitSec } : {},
       ...Array.isArray(next.profiles) && next.profiles.length > 0 ? { profiles: next.profiles } : {}
     };
     return run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }));
@@ -75772,15 +75753,6 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
         onClick: () => void saveConfig({ ...cfg, defaultModel: void 0 })
       }, t("Reset")) : null
     ),
-    (0, import_react55.createElement)(
-      SettingRow,
-      { label: t("Sync wait before async (seconds)"), settingId: "worker-sync-wait" },
-      (0, import_react55.createElement)(WorkerWaitField, {
-        value: cfg.syncWaitSec ?? 15,
-        disabled: readOnly,
-        save: (syncWaitSec) => void saveConfig({ ...cfg, syncWaitSec })
-      })
-    ),
     ...profiles.map((profile) => (0, import_react55.createElement)(
       "div",
       { key: profile.id, className: "bt-set-row bt-wk-profile-row" },
@@ -75845,12 +75817,13 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
   );
 }
 function WorkModeCard({ bot, actions, run: run2, Card, disabled = false }) {
+  const isLocal = isLocalRoute(bot?.model);
   const current2 = bot?.workMode === "router" ? "router" : "direct";
   const [pendingState, setPendingState] = (0, import_react55.useState)(null);
   const [saving, setSaving] = (0, import_react55.useState)(false);
   const pending = pendingState && pendingState.botId === bot?.id && pendingState.current === current2 ? pendingState.next : null;
   const pick2 = (next) => {
-    if (disabled || saving) return;
+    if (disabled || saving || isLocal && next === "router") return;
     if (next === current2) {
       setPendingState(null);
       return;
@@ -75865,6 +75838,7 @@ function WorkModeCard({ bot, actions, run: run2, Card, disabled = false }) {
       setPendingState(null);
     });
   };
+  if (isLocal && current2 !== "router") return null;
   return (0, import_react55.createElement)(
     Card,
     { title: t("Work mode") },
@@ -92139,7 +92113,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setError("");
     setBusy(true);
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role: inline ? role : void 0, instructions: inline ? instructions : void 0, agentPreset: local ? void 0 : pickedPreset, workMode, ownLook, sectionId: start?.sectionId }));
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role: inline ? role : void 0, instructions: inline ? instructions : void 0, agentPreset: local ? void 0 : pickedPreset, workMode: local ? "direct" : workMode, ownLook, sectionId: start?.sectionId }));
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -92287,7 +92261,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       (0, import_react84.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
       createPresetNote ? (0, import_react84.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
     ) : null,
-    (0, import_react84.createElement)(
+    !local ? (0, import_react84.createElement)(
       "div",
       { className: "bt-field" },
       (0, import_react84.createElement)("span", { className: "bt-field-label" }, t("Work mode")),
@@ -92297,7 +92271,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         options: [["direct", "Direct"], ["router", "Router"]],
         pick: setWorkMode
       })
-    ),
+    ) : null,
     error ? (0, import_react84.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react84.createElement)(
       "div",
@@ -112847,23 +112821,37 @@ function TodoIslandPod({ todos, open = false, onToggle }) {
   });
 }
 
-// src/client/worker-island.js
-var import_react119 = require("react");
-init_i18n();
+// src/client/worker-model.js
+var ACTIVE_WORKER_STATUSES = /* @__PURE__ */ new Set(["queued", "starting", "running", "stopping"]);
 var STATUS_RANK = {
   needs_input: 0,
   running: 1,
-  failed: 2,
-  completed: 3,
-  stopped: 4
+  starting: 2,
+  queued: 3,
+  stopping: 4,
+  needs_verification: 5,
+  blocked: 6,
+  failed: 7,
+  partial: 8,
+  completed: 9,
+  stopped: 10
 };
 var STATUS_LABEL = {
+  queued: "Queued",
+  starting: "Starting",
   running: "Running",
+  stopping: "Stopping",
   needs_input: "Needs input",
   completed: "Done",
+  partial: "Partial",
+  blocked: "Blocked",
   failed: "Failed",
-  stopped: "Stopped"
+  stopped: "Stopped",
+  needs_verification: "Needs verification"
 };
+function isWorkerActive(status) {
+  return ACTIVE_WORKER_STATUSES.has(status);
+}
 function workersForConversation({ bot, room: room2, roster }) {
   const list = [];
   if (bot) {
@@ -112879,18 +112867,26 @@ function workersForConversation({ bot, room: room2, roster }) {
     }
   }
   return list.sort((a, b2) => {
-    const ra = STATUS_RANK[a.status] ?? 9;
-    const rb = STATUS_RANK[b2.status] ?? 9;
+    const ra = STATUS_RANK[a.status] ?? 99;
+    const rb = STATUS_RANK[b2.status] ?? 99;
     if (ra !== rb) return ra - rb;
     return (b2.updatedAt ?? 0) - (a.updatedAt ?? 0);
   });
 }
 function activeWorkerCount(workers) {
-  return (workers ?? []).filter((w) => w.status === "running" || w.status === "needs_input").length;
+  return (workers ?? []).filter((w) => isWorkerActive(w.status) || w.status === "needs_input").length;
+}
+
+// src/client/worker-island.js
+var import_react119 = require("react");
+init_i18n();
+function nextRequestId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  return `wk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 function workerDotTone(workers) {
-  if (workers.some((w) => w.status === "needs_input")) return "warn";
-  if (workers.some((w) => w.status === "running")) return "accent";
+  if (workers.some((w) => w.status === "needs_input" || w.status === "needs_verification" || w.status === "blocked")) return "warn";
+  if (workers.some((w) => isWorkerActive(w.status))) return "accent";
   if (workers.some((w) => w.status === "failed")) return "danger";
   return "muted";
 }
@@ -112906,43 +112902,75 @@ function executorBadge(worker) {
   }
   return (0, import_react119.createElement)("span", { className: "bt-wk-exec" }, worker?.profileId || worker?.model || "DSH");
 }
+function workerEvidenceSummary(report) {
+  if (!report || typeof report !== "object") return "";
+  const parts = [];
+  if (Number.isFinite(report.tools) && report.tools > 0) parts.push(`${report.tools} tools`);
+  if (Number.isFinite(report.errors) && report.errors > 0) parts.push(`${report.errors} errors`);
+  return parts.join(" · ");
+}
 function WorkerIslandPod({ bot, room: room2, roster, open = false, onToggle, onClose, actions }) {
   const workers = (0, import_react119.useMemo)(() => workersForConversation({ bot, room: room2, roster }), [bot, room2, roster]);
-  const [index, setIndex] = (0, import_react119.useState)(0);
-  const [followup, setFollowup] = (0, import_react119.useState)("");
-  const [busy, setBusy] = (0, import_react119.useState)(false);
-  const [error, setError] = (0, import_react119.useState)("");
+  const [selectedId, setSelectedId] = (0, import_react119.useState)(null);
+  const [drafts2, setDrafts] = (0, import_react119.useState)({});
+  const [busyId, setBusyId] = (0, import_react119.useState)(null);
+  const [errors, setErrors] = (0, import_react119.useState)({});
   if (workers.length === 0) return null;
-  const safeIndex = Math.min(index, workers.length - 1);
-  const current2 = workers[safeIndex];
+  const current2 = workers.find((w) => w.id === selectedId) ?? workers[0];
+  const safeIndex = Math.max(0, workers.findIndex((w) => w.id === current2.id));
+  const followup = drafts2[current2.id] ?? "";
+  const busy = busyId === current2.id;
+  const error = errors[current2.id] ?? "";
   const activeCount = activeWorkerCount(workers);
   const needsInput = workers.filter((w) => w.status === "needs_input").length;
   const label = needsInput > 0 ? t("{count} worker needs input", { count: needsInput }) : activeCount > 0 ? t("{count} workers running", { count: activeCount }) : t("{count} workers", { count: workers.length });
-  const step = (delta) => setIndex((i) => (i + delta + workers.length) % workers.length);
+  const step = (delta) => {
+    const next = workers[(safeIndex + delta + workers.length) % workers.length];
+    if (next) setSelectedId(next.id);
+  };
+  const updateDraft = (workerId, value) => {
+    setSelectedId(workerId);
+    setDrafts((prev) => ({ ...prev, [workerId]: value }));
+  };
   const sendFollowup = async () => {
-    const text = followup.trim();
-    if (!text || busy || !actions?.workerSend) return;
-    setBusy(true);
-    setError("");
+    const target = current2;
+    const text = (drafts2[target.id] ?? "").trim();
+    if (!text || busyId === target.id || !actions?.workerSend) return;
+    setSelectedId(target.id);
+    setBusyId(target.id);
+    setErrors((prev) => ({ ...prev, [target.id]: "" }));
     try {
-      await actions.workerSend({ botId: current2.botId, workerId: current2.id, message: text });
-      setFollowup("");
+      await actions.workerSend({
+        botId: target.botId,
+        ...target.roomId ? { roomId: target.roomId } : {},
+        workerId: target.id,
+        message: text,
+        revision: target.revision,
+        requestId: nextRequestId()
+      });
+      setDrafts((prev) => ({ ...prev, [target.id]: "" }));
     } catch (failure) {
-      setError(failure?.message ?? String(failure));
+      setErrors((prev) => ({ ...prev, [target.id]: failure?.message ?? String(failure) }));
     } finally {
-      setBusy(false);
+      setBusyId((id) => id === target.id ? null : id);
     }
   };
   const stopCurrent = async () => {
-    if (busy || !actions?.workerStop) return;
-    setBusy(true);
-    setError("");
+    const target = current2;
+    if (busyId === target.id || !actions?.workerStop) return;
+    setSelectedId(target.id);
+    setBusyId(target.id);
+    setErrors((prev) => ({ ...prev, [target.id]: "" }));
     try {
-      await actions.workerStop({ botId: current2.botId, workerId: current2.id });
+      await actions.workerStop({
+        botId: target.botId,
+        ...target.roomId ? { roomId: target.roomId } : {},
+        workerId: target.id
+      });
     } catch (failure) {
-      setError(failure?.message ?? String(failure));
+      setErrors((prev) => ({ ...prev, [target.id]: failure?.message ?? String(failure) }));
     } finally {
-      setBusy(false);
+      setBusyId((id) => id === target.id ? null : id);
     }
   };
   const inspectCurrent = () => {
@@ -112951,6 +112979,8 @@ function WorkerIslandPod({ bot, room: room2, roster, open = false, onToggle, onC
     else actions?.toggleDetails?.(current2.botId, true);
   };
   const readOnly = Boolean(roster?.readOnly);
+  const evidence = workerEvidenceSummary(current2.report);
+  const canStop = (current2.status === "queued" || current2.status === "starting" || current2.status === "running") && !readOnly;
   const panel = (0, import_react119.createElement)(
     IslandPanel,
     {
@@ -112959,12 +112989,12 @@ function WorkerIslandPod({ bot, room: room2, roster, open = false, onToggle, onC
       footer: (0, import_react119.createElement)(
         "div",
         { className: "bt-wk-foot" },
-        (0, import_react119.createElement)(IslandPager, { count: workers.length, index: Math.min(index, workers.length - 1), onStep: step, label: t("Worker Sessions") }),
+        (0, import_react119.createElement)(IslandPager, { count: workers.length, index: safeIndex, onStep: step, label: t("Worker Sessions") }),
         (0, import_react119.createElement)(
           "div",
           { className: "bt-actions" },
           (0, import_react119.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: inspectCurrent }, t("Inspect")),
-          current2.status === "running" && !readOnly ? (0, import_react119.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-danger", disabled: busy, onClick: stopCurrent }, t("Stop")) : null
+          canStop ? (0, import_react119.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-danger", disabled: busy, onClick: stopCurrent }, t("Stop")) : null
         )
       )
     },
@@ -112979,7 +113009,8 @@ function WorkerIslandPod({ bot, room: room2, roster, open = false, onToggle, onC
       { className: "bt-wk-meta" },
       executorBadge(current2),
       (0, import_react119.createElement)("span", { className: "bt-wk-id" }, current2.id),
-      current2.runCount > 1 ? (0, import_react119.createElement)("span", { className: "bt-wk-runs" }, t("Run #{count}", { count: current2.runCount })) : null
+      current2.runCount > 1 ? (0, import_react119.createElement)("span", { className: "bt-wk-runs" }, t("Run #{count}", { count: current2.runCount })) : null,
+      evidence ? (0, import_react119.createElement)("span", { className: "bt-wk-runs" }, evidence) : null
     ),
     current2.pendingQuestion?.question ? (0, import_react119.createElement)("div", { className: "bt-wk-ask" }, current2.pendingQuestion.question) : null,
     current2.report?.summary ? (0, import_react119.createElement)("div", { className: "bt-wk-summary" }, current2.report.summary) : (0, import_react119.createElement)("div", { className: "bt-wk-summary bt-muted" }, current2.goal),
@@ -112992,6 +113023,11 @@ function WorkerIslandPod({ bot, room: room2, roster, open = false, onToggle, onC
         [art.path || art.label, art.detail].filter(Boolean).join(": ")
       ))
     ) : null,
+    current2.report?.openIssues?.length ? (0, import_react119.createElement)(
+      "ul",
+      { className: "bt-wk-list bt-danger" },
+      current2.report.openIssues.slice(0, 3).map((issue, i) => (0, import_react119.createElement)("li", { key: i }, issue))
+    ) : null,
     current2.error?.message ? (0, import_react119.createElement)("div", { className: "bt-note bt-danger" }, current2.error.message) : null,
     !readOnly ? (0, import_react119.createElement)(
       "div",
@@ -113002,7 +113038,8 @@ function WorkerIslandPod({ bot, room: room2, roster, open = false, onToggle, onC
         disabled: busy,
         placeholder: current2.status === "needs_input" ? t("Answer worker…") : t("Send follow-up to this worker…"),
         "aria-label": t("Follow-up message"),
-        onChange: (event) => setFollowup(event.target.value),
+        onFocus: () => setSelectedId(current2.id),
+        onChange: (event) => updateDraft(current2.id, event.target.value),
         onKeyDown: (event) => {
           if (event.key === "Enter" && !event.nativeEvent?.isComposing) {
             event.preventDefault();
@@ -113030,19 +113067,27 @@ function WorkerInspectorView({ bot, roster, actions, initialWorkerId = null }) {
   const workers = (0, import_react119.useMemo)(() => workersForConversation({ bot, roster }), [bot, roster]);
   const [selectedId, setSelectedId] = (0, import_react119.useState)(initialWorkerId || null);
   const [logState, setLogState] = (0, import_react119.useState)({ key: "", data: null, loading: false, error: "" });
-  const [followup, setFollowup] = (0, import_react119.useState)("");
-  const [busy, setBusy] = (0, import_react119.useState)(false);
-  const [sendError, setSendError] = (0, import_react119.useState)("");
+  const [drafts2, setDrafts] = (0, import_react119.useState)({});
+  const [busyId, setBusyId] = (0, import_react119.useState)(null);
+  const [sendErrors, setSendErrors] = (0, import_react119.useState)({});
   const selected = workers.find((w) => w.id === (selectedId ?? initialWorkerId)) ?? workers[0];
   const logKey = selected ? `${selected.id}:${selected.updatedAt ?? 0}` : "";
   const log = logState.key === logKey ? logState.data : null;
   const loading = Boolean(selected && actions?.workerRead && logState.key !== logKey);
+  const sendError = selected ? sendErrors[selected.id] ?? "" : "";
   const error = sendError || (logState.key === logKey ? logState.error : "");
+  const followup = selected ? drafts2[selected.id] ?? "" : "";
+  const busy = Boolean(selected && busyId === selected.id);
   (0, import_react119.useEffect)(() => {
     if (!selected || !actions?.workerRead) return void 0;
     let cancelled = false;
     const key = `${selected.id}:${selected.updatedAt ?? 0}`;
-    Promise.resolve(actions.workerRead({ botId: selected.botId, workerId: selected.id, limit: 40 })).then((data) => {
+    Promise.resolve(actions.workerRead({
+      botId: selected.botId,
+      ...selected.roomId ? { roomId: selected.roomId } : {},
+      workerId: selected.id,
+      limit: 40
+    })).then((data) => {
       if (!cancelled) setLogState({ key, data, loading: false, error: "" });
     }).catch((failure) => {
       if (!cancelled) setLogState({ key, data: null, loading: false, error: failure?.message ?? String(failure) });
@@ -113056,19 +113101,31 @@ function WorkerInspectorView({ bot, roster, actions, initialWorkerId = null }) {
   }
   const readOnly = Boolean(roster?.readOnly);
   const sendFollowup = async () => {
-    const text = followup.trim();
-    if (!selected || !text || busy || !actions?.workerSend) return;
-    setBusy(true);
-    setSendError("");
+    if (!selected) return;
+    const target = selected;
+    const text = (drafts2[target.id] ?? "").trim();
+    if (!text || busyId === target.id || !actions?.workerSend) return;
+    setSelectedId(target.id);
+    setBusyId(target.id);
+    setSendErrors((prev) => ({ ...prev, [target.id]: "" }));
     try {
-      await actions.workerSend({ botId: selected.botId, workerId: selected.id, message: text });
-      setFollowup("");
+      await actions.workerSend({
+        botId: target.botId,
+        ...target.roomId ? { roomId: target.roomId } : {},
+        workerId: target.id,
+        message: text,
+        revision: target.revision,
+        requestId: nextRequestId()
+      });
+      setDrafts((prev) => ({ ...prev, [target.id]: "" }));
     } catch (failure) {
-      setSendError(failure?.message ?? String(failure));
+      setSendErrors((prev) => ({ ...prev, [target.id]: failure?.message ?? String(failure) }));
     } finally {
-      setBusy(false);
+      setBusyId((id) => id === target.id ? null : id);
     }
   };
+  const evidence = selected ? workerEvidenceSummary(selected.report) : "";
+  const canStop = Boolean(selected && (selected.status === "queued" || selected.status === "starting" || selected.status === "running"));
   return (0, import_react119.createElement)(
     "div",
     { className: "bt-wk-inspector" },
@@ -113099,10 +113156,12 @@ function WorkerInspectorView({ bot, roster, actions, initialWorkerId = null }) {
         { className: "bt-wk-meta" },
         executorBadge(selected),
         (0, import_react119.createElement)("span", { className: "bt-wk-id" }, selected.id),
+        evidence ? (0, import_react119.createElement)("span", { className: "bt-wk-runs" }, evidence) : null,
         selected.workDir ? (0, import_react119.createElement)("span", { className: "bt-wk-dir" }, selected.workDir) : null
       ),
       (0, import_react119.createElement)("div", { className: "bt-section-title" }, t("Goal")),
       (0, import_react119.createElement)("div", { className: "bt-wk-goal" }, selected.goal),
+      selected.pendingQuestion?.question ? (0, import_react119.createElement)("div", { className: "bt-wk-ask" }, selected.pendingQuestion.question) : null,
       selected.report ? [
         (0, import_react119.createElement)("div", { key: "rh", className: "bt-section-title" }, t("Report")),
         (0, import_react119.createElement)("div", { key: "rs", className: "bt-wk-summary" }, selected.report.summary),
@@ -113115,6 +113174,11 @@ function WorkerInspectorView({ bot, roster, actions, initialWorkerId = null }) {
           "ul",
           { key: "rv", className: "bt-wk-list bt-wk-verify" },
           selected.report.verification.map((item, i) => (0, import_react119.createElement)("li", { key: i }, item))
+        ) : null,
+        selected.report.openIssues?.length ? (0, import_react119.createElement)(
+          "ul",
+          { key: "ro", className: "bt-wk-list bt-danger" },
+          selected.report.openIssues.map((item, i) => (0, import_react119.createElement)("li", { key: i }, item))
         ) : null
       ] : null,
       !readOnly ? (0, import_react119.createElement)(
@@ -113124,9 +113188,13 @@ function WorkerInspectorView({ bot, roster, actions, initialWorkerId = null }) {
           className: "bt-input",
           value: followup,
           disabled: busy,
-          placeholder: t("Send follow-up to this worker…"),
+          placeholder: selected.status === "needs_input" ? t("Answer worker…") : t("Send follow-up to this worker…"),
           "aria-label": t("Follow-up message"),
-          onChange: (event) => setFollowup(event.target.value),
+          onFocus: () => setSelectedId(selected.id),
+          onChange: (event) => {
+            setSelectedId(selected.id);
+            setDrafts((prev) => ({ ...prev, [selected.id]: event.target.value }));
+          },
           onKeyDown: (event) => {
             if (event.key === "Enter" && !event.nativeEvent?.isComposing) {
               event.preventDefault();
@@ -113135,11 +113203,15 @@ function WorkerInspectorView({ bot, roster, actions, initialWorkerId = null }) {
           }
         }),
         (0, import_react119.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || !followup.trim(), onClick: sendFollowup }, t("Send")),
-        selected.status === "running" ? (0, import_react119.createElement)("button", {
+        canStop ? (0, import_react119.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-danger",
           disabled: busy,
-          onClick: () => void actions.workerStop?.({ botId: selected.botId, workerId: selected.id })
+          onClick: () => void actions.workerStop?.({
+            botId: selected.botId,
+            ...selected.roomId ? { roomId: selected.roomId } : {},
+            workerId: selected.id
+          })
         }, t("Stop")) : null
       ) : null,
       (0, import_react119.createElement)("div", { className: "bt-section-title" }, t("Steps (read-only)")),

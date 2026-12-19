@@ -182,10 +182,12 @@ export function install(rt) {
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
     const liveTitle = entry.taskTitle ?? liveEntry?.title
-    const liveRoomId = entry.roomId === undefined ? (liveTask?.roomId ?? liveEntry?.roomId) : undefined
+    const worker = rt.workerOwners?.get(taskSessionId)
+    const liveRoomId = entry.roomId === undefined ? (worker?.roomId ?? liveTask?.roomId ?? liveEntry?.roomId) : undefined
     return {
       ...entry,
       ...(ownerSessionId !== undefined && ownerSessionId !== entry.sessionId ? { ownerSessionId } : {}),
+      ...(worker ? { ownerSessionId: worker.roomId ? (rt.roomOf?.(worker.roomId)?.sessions?.[worker.botId] ?? rt.chatOf(worker.botId)) : rt.chatOf(worker.botId), workerId: worker.workerId, ...(worker.title ? { workerTitle: worker.title } : {}) } : {}),
       ...(liveRoomId !== undefined ? { roomId: liveRoomId } : {}),
       ...(liveTask ? { taskId: liveTask.taskId, ...(liveTitle ? { taskTitle: liveTitle } : {}) } : {}),
       answerable: answer !== undefined,
@@ -205,6 +207,7 @@ export function install(rt) {
 
   // Resolve the active coordination-db work that owns this approval request.
   const coordWorkOf = (owner) => {
+    if (owner?.workerId !== undefined) return undefined
     const db = writableCoordDb()
     if (!db) return undefined
     try {

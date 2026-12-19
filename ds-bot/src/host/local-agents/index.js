@@ -9,8 +9,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
+import { ROUTER_ALLOWED_TOOLS } from '../constants.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
-import { ROUTER_ALLOWED_TOOLS } from '../workers.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
@@ -615,10 +615,11 @@ export function install(rt, {
   const supported = () => typeof llm()?.registerAdapter === 'function'
   const usedRefs = () => {
     const workerCfg = state.prefs?.workerConfig
+    const liveWorkers = rt.existingCoordDb?.()?.workers?.list() ?? []
     const workerRefs = [
       workerCfg?.defaultModel,
       ...(Array.isArray(workerCfg?.profiles) ? workerCfg.profiles.map(p => p?.model) : []),
-      ...Object.values(state.workers ?? {}).map(w => w?.model),
+      ...liveWorkers.map(w => w?.model),
     ]
     return [...new Set([
       ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel]),

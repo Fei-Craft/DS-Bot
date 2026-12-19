@@ -52,31 +52,6 @@ function executorOptions(roster, localAgents, extraRefs = []) {
   return groups
 }
 
-function WorkerWaitField({ value, disabled, save }) {
-  const [draft, setDraft] = useState(null)
-  const text = draft !== null && draft.base === value ? draft.text : String(value)
-  const commit = () => {
-    const parsed = Number(text.trim())
-    setDraft(null)
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 120) return
-    const next = Math.round(parsed)
-    if (next !== value) save(next)
-  }
-  return h('input', {
-    className: 'bt-input bt-set-number',
-    type: 'number',
-    min: 0,
-    max: 120,
-    step: 1,
-    disabled,
-    'aria-label': t('Sync wait before async (seconds)'),
-    value: text,
-    onChange: event => setDraft({ base: value, text: event.target.value }),
-    onBlur: commit,
-    onKeyDown: event => { if (event.key === 'Enter') event.target.blur() },
-  })
-}
-
 export function WorkerRoutingSection({ roster, actions, run, readOnly = false }) {
   const cfg = roster?.prefs?.workerConfig ?? {}
   const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : []
@@ -102,7 +77,6 @@ export function WorkerRoutingSection({ roster, actions, run, readOnly = false })
       ...(next.defaultModel ? { defaultModel: next.defaultModel } : {}),
       ...(next.defaultEffort ? { defaultEffort: next.defaultEffort } : {}),
       ...(next.defaultPreset ? { defaultPreset: next.defaultPreset } : {}),
-      ...(next.syncWaitSec !== undefined && next.syncWaitSec !== 15 ? { syncWaitSec: next.syncWaitSec } : {}),
       ...(Array.isArray(next.profiles) && next.profiles.length > 0 ? { profiles: next.profiles } : {}),
     }
     return run(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }))
@@ -172,12 +146,6 @@ export function WorkerRoutingSection({ roster, actions, run, readOnly = false })
       disabled: readOnly,
       onClick: () => void saveConfig({ ...cfg, defaultModel: undefined }),
     }, t('Reset')) : null),
-  h(SettingRow, { label: t('Sync wait before async (seconds)'), settingId: 'worker-sync-wait' },
-    h(WorkerWaitField, {
-      value: cfg.syncWaitSec ?? 15,
-      disabled: readOnly,
-      save: syncWaitSec => void saveConfig({ ...cfg, syncWaitSec }),
-    })),
   ...profiles.map(profile => h('div', { key: profile.id, className: 'bt-set-row bt-wk-profile-row' },
     h('span', { className: 'bt-set-copy' },
       h('span', { className: 'bt-bs-label' }, `${profile.name} (${profile.id})`),
@@ -227,13 +195,14 @@ export function WorkerRoutingSection({ roster, actions, run, readOnly = false })
 }
 
 export function WorkModeCard({ bot, actions, run, Card, disabled = false }) {
+  const isLocal = isLocalRoute(bot?.model)
   const current = bot?.workMode === 'router' ? 'router' : 'direct'
   const [pendingState, setPendingState] = useState(null)
   const [saving, setSaving] = useState(false)
   const pending = pendingState && pendingState.botId === bot?.id && pendingState.current === current ? pendingState.next : null
 
   const pick = (next) => {
-    if (disabled || saving) return
+    if (disabled || saving || (isLocal && next === 'router')) return
     if (next === current) {
       setPendingState(null)
       return
@@ -250,6 +219,8 @@ export function WorkModeCard({ bot, actions, run, Card, disabled = false }) {
         setPendingState(null)
       })
   }
+
+  if (isLocal && current !== 'router') return null
 
   return h(Card, { title: t('Work mode') },
     h('div', { className: 'bt-set-row bt-bs-row' },
