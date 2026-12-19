@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
@@ -959,4 +962,136 @@ test('session follow bounds reconnect gapBefore paging under the opening snapsho
   assert.equal(received.length, 1)
   assert.equal(received[0].event, 'error')
   assert.equal(received[0].data.code, 'bot/unavailable')
+})
+
+test('aborting or disposing a wedged opening follow clears the opening timer and pre-stream dispose rejects follow', async (t) => {
+  // 1) Request AbortSignal cancels an active wedged opening follow immediately.
+  {
+    let followSignalAborted = false
+    let markFollowEntered
+    const followEntered = new Promise(resolve => { markFollowEntered = resolve })
+    const { open, stop } = start({
+      config: { sessionFollowOpeningTimeoutMs: 60_000 },
+      follow: (_request, signal) => {
+        signal?.addEventListener?.('abort', () => { followSignalAborted = true }, { once: true })
+        markFollowEntered()
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => new Promise(() => {}),
+              return: () => new Promise(() => {}),
+            }
+          },
+        }
+      },
+    })
+    t.after(stop)
+    const leave = new AbortController()
+    const response = await open('id=m1', leave.signal)
+    assert.equal(response.status, 200)
+    await followEntered
+    const startedAt = Date.now()
+    leave.abort()
+    const received = await events(response)
+    assert.equal(followSignalAborted, true)
+    assert.deepEqual(received, [])
+    assert.ok(Date.now() - startedAt < 2000, 'aborting a wedged opening follow must not wait for opening timeout')
+  }
+
+  // 2) Plugin ctx.dispose() cancels an active wedged opening follow even when request.signal never aborts.
+  {
+    let followSignalAborted = false
+    let markFollowEntered
+    const followEntered = new Promise(resolve => { markFollowEntered = resolve })
+    const { ctx, open, stop } = start({
+      config: { sessionFollowOpeningTimeoutMs: 60_000 },
+      follow: (_request, signal) => {
+        signal?.addEventListener?.('abort', () => { followSignalAborted = true }, { once: true })
+        markFollowEntered()
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => new Promise(() => {}),
+              return: () => new Promise(() => {}),
+            }
+          },
+        }
+      },
+    })
+    t.after(stop)
+    const response = await open('id=m1')
+    assert.equal(response.status, 200)
+    await followEntered
+    const startedAt = Date.now()
+    await ctx.dispose()
+    const received = await events(response)
+    assert.equal(followSignalAborted, true)
+    assert.deepEqual(received, [])
+    assert.ok(Date.now() - startedAt < 2000, 'disposing a wedged opening follow must not wait for opening timeout')
+  }
+
+  // 3) Plugin ctx.dispose() during pre-stream awaits refuses to arm follow or openingTimer.
+  {
+    let followCalls = 0
+    const { ctx, open, stop } = start({
+      config: { sessionFollowOpeningTimeoutMs: 60_000 },
+      follow: () => {
+        followCalls++
+        return { [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}) } } }
+      },
+    })
+    t.after(stop)
+    const pending = open('id=m1')
+    await ctx.dispose()
+    const response = await pending
+    assert.equal(response.status, 503)
+    const body = await response.json()
+    assert.equal(body.ok, false)
+    assert.equal(body.error.code, 'bot/unavailable')
+    assert.equal(followCalls, 0, 'pre-stream dispose must not start controller().follow()')
+  }
+
+  // 4) Subprocess without --test-force-exit proves the ref'd 60s openingTimer is actually cleared on abort and dispose.
+  const execFileAsync = promisify(execFile)
+  const pluginRoot = fileURLToPath(new URL('..', import.meta.url))
+  const script = `
+    import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+    import { tmpdir } from 'node:os'
+    import { join } from 'node:path'
+    import { apply } from './index.js'
+    import { fakeContext } from './test/fake-ctx.js'
+    const TEAM = { version: 1, mainBotIds: ['m1'], revision: 1, bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: '', instructions: '', createdAt: 1 } }, rooms: {}, exchanges: [], questions: {} }
+    async function probe(mode) {
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-follow-probe-'))
+      writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+      const ctx = fakeContext()
+      let entered
+      const ready = new Promise(r => { entered = r })
+      ctx.sessionController = {
+        resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: 1 } } }),
+        follow: () => { entered(); return { [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}), return: () => new Promise(() => {}) } } } },
+        events: async () => ({ records: [], hasMore: false }),
+      }
+      const routes = {}
+      const reg = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (opts) => { routes[opts.path] = opts; return reg(opts) }
+      apply(ctx, { home, sessionFollowOpeningTimeoutMs: 60_000 })
+      const leave = new AbortController()
+      const res = await routes['/api/bot/session'].fetch(new Request('http://localhost/api/bot/session?id=m1', mode === 'abort' ? { signal: leave.signal } : {}))
+      await ready
+      if (mode === 'abort') leave.abort()
+      else await ctx.dispose()
+      await res.text()
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    }
+    await probe('abort')
+    await probe('dispose')
+  `
+  const startedAt = Date.now()
+  await execFileAsync(process.execPath, ['--import', './test/harness-resolve.mjs', '--input-type=module', '-e', script], {
+    cwd: pluginRoot,
+    timeout: 15_000,
+  })
+  assert.ok(Date.now() - startedAt < 10_000, 'child process without --test-force-exit must exit naturally once openingTimer is cleared')
 })
