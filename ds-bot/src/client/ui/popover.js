@@ -59,8 +59,10 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
       dismiss('outside')
     }
     const onKey = (event) => {
-      if (handleMenuTab(menu.current, button.current, event, () => dismiss('tab'))) return
       stepMenuFocus(menu.current, event, button.current)
+    }
+    const onTab = (event) => {
+      handleMenuTab(menu.current, button.current, event, () => dismiss('tab'))
     }
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return
@@ -69,10 +71,12 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onTab)
     window.addEventListener('scroll', onScroll, true)
     return () => {
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onTab)
       window.removeEventListener('scroll', onScroll, true)
     }
   }, [isOpen])
@@ -105,14 +109,18 @@ export function useInlineMenu() {
     focusFirstMenuItem(menu.current)
     const onDown = (event) => { if (!root.current?.contains(event.target)) close() }
     const onKey = (event) => {
-      if (handleMenuTab(menu.current, button.current, event, close)) return
       stepMenuFocus(menu.current, event, button.current)
+    }
+    const onTab = (event) => {
+      handleMenuTab(menu.current, button.current, event, close)
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onTab)
     return () => {
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onTab)
     }
   }, [isOpen])
   useEscape(() => { close(); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })

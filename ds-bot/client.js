@@ -50555,8 +50555,10 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
       dismiss("outside");
     };
     const onKey = (event) => {
-      if (handleMenuTab(menu.current, button.current, event, () => dismiss("tab"))) return;
       stepMenuFocus(menu.current, event, button.current);
+    };
+    const onTab = (event) => {
+      handleMenuTab(menu.current, button.current, event, () => dismiss("tab"));
     };
     const onScroll = ({ target }) => {
       if (target !== document && !(target instanceof Element)) return;
@@ -50565,10 +50567,12 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onTab);
     window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onTab);
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [isOpen]);
@@ -50602,14 +50606,18 @@ function useInlineMenu() {
       if (!root.current?.contains(event.target)) close();
     };
     const onKey = (event) => {
-      if (handleMenuTab(menu.current, button.current, event, close)) return;
       stepMenuFocus(menu.current, event, button.current);
+    };
+    const onTab = (event) => {
+      handleMenuTab(menu.current, button.current, event, close);
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onTab);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onTab);
     };
   }, [isOpen]);
   useEscape(() => {
@@ -118760,22 +118768,24 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
     };
     const onKey = (event) => {
-      if (event.key === "Tab" && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (!isSpecial) sub2.closeNow(false);
-        restoreFocus(trigger.current);
-        actions.closeMenu();
-        return;
-      }
       if (sub2.handleKey(event)) return;
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
         sub2.closeNow(false);
       }
     };
+    const onTab = (event) => {
+      if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!isSpecial) sub2.closeNow(false);
+      restoreFocus(trigger.current);
+      actions.closeMenu();
+    };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onTab);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onTab);
     };
   }, [isSpecial, leaving]);
   (0, import_react133.useLayoutEffect)(() => {
@@ -119052,17 +119062,21 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     if (leaving) return void 0;
     focusFirstMenuItem(ref.current);
     const onKey = (event) => {
-      if (event.key === "Tab" && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        sub2.closeNow(false);
-        return;
-      }
       if (sub2.handleKey(event)) return;
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
         sub2.closeNow(false);
       }
     };
+    const onTab = (event) => {
+      if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      sub2.closeNow(false);
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onTab);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onTab);
+    };
   }, [leaving]);
   (0, import_react133.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();

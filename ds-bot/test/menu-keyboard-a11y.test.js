@@ -106,9 +106,21 @@ function loadHarness() {
     const idx = list.findIndex(item => item.fn === fn && item.capture === Boolean(capture))
     if (idx !== -1) list.splice(idx, 1)
   }
-  const dispatch = (map, type, event) => {
+  const dispatch = (map, type, event, capture) => {
     const list = [...(map.get(type) ?? [])]
-    for (const item of list) item.fn(event)
+    for (const item of list) {
+      if (capture !== undefined && item.capture !== capture) continue
+      item.fn(event)
+    }
+  }
+  const dispatchDom = (type, event) => {
+    dispatch(winListeners, type, event, true)
+    if (event.stopped) return
+    dispatch(docListeners, type, event, true)
+    if (event.stopped) return
+    dispatch(docListeners, type, event, false)
+    if (event.stopped) return
+    dispatch(winListeners, type, event, false)
   }
   class FakeElement {}
   const doc = {
@@ -143,7 +155,7 @@ function loadHarness() {
     () => {},
   )
   const render = (Component, props, ...children) => fake.render(fake.React.createElement(Component, props, ...children))
-  return { exports: mod.exports, fake, h: fake.React.createElement, render, doc, win }
+  return { exports: mod.exports, fake, h: fake.React.createElement, render, doc, win, dispatchDom }
 }
 
 function findAll(node, pred, out = []) {
@@ -418,4 +430,45 @@ test('SectionMenu renders color-dot buttons as menuitemradio in a labeled group 
   }
   assert.equal(visited.length, allButtons.length)
   assert.equal(visited.filter(el => el.role === 'menuitemradio').length, 6, 'ArrowDown visits all 6 color-dot menuitemradio buttons')
+})
+
+test('useAnchoredMenu Tab listener runs in bubble phase so document capture focus traps (like SettingsTour) take precedence', () => {
+  const { exports: { useAnchoredMenu }, render, doc, dispatchDom } = loadHarness()
+  const triggerEl = makeFakeElement({ tagName: 'BUTTON', doc })
+  const firstItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitemradio', doc })
+  const secondItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitemradio', doc })
+  const menuEl = makeFakeElement({ tagName: 'DIV', role: 'menu', doc, children: [firstItem, secondItem] })
+
+  const dismissed = []
+  let api
+  function Host() {
+    api = useAnchoredMenu(200, 'right', reason => dismissed.push(reason))
+    api.button.current = triggerEl
+    api.menu.current = api.isOpen ? menuEl : null
+    return null
+  }
+
+  // Register a document capture-phase Tab focus trap (matching SettingsTour).
+  doc.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return
+    event.preventDefault()
+    event.stopPropagation()
+    secondItem.focus({ preventScroll: true })
+  }, true)
+
+  doc.activeElement = triggerEl
+  render(Host, {})
+  api.open()
+  render(Host, {})
+  render(Host, {})
+  assert.equal(api.isOpen, true)
+  assert.equal(doc.activeElement, firstItem)
+
+  // Tab dispatched through real DOM phases: document capture trap runs before window bubble, keeping menu open.
+  const tabEv = makeKeyEvent('Tab')
+  dispatchDom('keydown', tabEv)
+  render(Host, {})
+  assert.equal(api.isOpen, true, 'menu must stay open when a document capture focus trap handles Tab')
+  assert.equal(doc.activeElement, secondItem)
+  assert.deepEqual(dismissed, [])
 })

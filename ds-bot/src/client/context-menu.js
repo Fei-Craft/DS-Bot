@@ -249,20 +249,25 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     if (!isSpecial) focusFirstMenuItem(ref.current)
     const onDown = (event) => { if (!(event.target instanceof Element) || !event.target.closest('.bt-menu')) actions.closeMenu() }
     const onKey = (event) => {
-      if (event.key === 'Tab' && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (!isSpecial) sub.closeNow(false)
-        restoreFocus(trigger.current)
-        actions.closeMenu()
-        return
-      }
       if (sub.handleKey(event)) return
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub.triggerRef.current) {
         sub.closeNow(false)
       }
     }
+    const onTab = (event) => {
+      if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (!isSpecial) sub.closeNow(false)
+      restoreFocus(trigger.current)
+      actions.closeMenu()
+    }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
-    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
+    window.addEventListener('keydown', onTab)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onTab)
+    }
   }, [isSpecial, leaving])
   useLayoutEffect(() => {
     const box = ref.current?.getBoundingClientRect()
@@ -462,17 +467,21 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     if (leaving) return undefined
     focusFirstMenuItem(ref.current)
     const onKey = (event) => {
-      if (event.key === 'Tab' && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        sub.closeNow(false)
-        return
-      }
       if (sub.handleKey(event)) return
       if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub.triggerRef.current) {
         sub.closeNow(false)
       }
     }
+    const onTab = (event) => {
+      if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      sub.closeNow(false)
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onTab)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onTab)
+    }
   }, [leaving])
   useLayoutEffect(() => {
     const box = ref.current?.getBoundingClientRect()
