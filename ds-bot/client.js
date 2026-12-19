@@ -48787,12 +48787,16 @@ function wireSettingControl(children, labelId) {
     copy3[idx] = next2;
     return { content: copy3, groupProps: null };
   }
+  if (!acceptsAriaLabelledby(child.type)) {
+    return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+  }
   const next = cloneWithProps(child, { "aria-labelledby": labelId });
   if (!Array.isArray(children)) return { content: next, groupProps: null };
   const copy2 = list.slice();
   copy2[idx] = next;
   return { content: copy2, groupProps: null };
 }
+var acceptsAriaLabelledby = (type) => type === Switch || type === InlineText || type === Choice || type === Segmented || type === SelectMenu;
 function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, settingId = null, children = null }) {
   const labelId = (0, import_react9.useId)();
   if (asLabel) {
@@ -87375,7 +87379,6 @@ function computePopoverPlace(rect, pathsOnly = false) {
 }
 function QuotaHoverRow({
   route = null,
-  label = "",
   supportsQuota = true,
   initialQuota = null,
   quota = void 0,
@@ -87622,12 +87625,9 @@ function QuotaHoverRow({
     ) : null
   )) : null;
   const portal = popNode === null ? null : typeof document !== "undefined" && document.body ? (0, import_react_dom16.createPortal)(popNode, document.body) : popNode;
-  const rowLabel = label || (supportsQuota ? t("Quotas") : t("Details"));
   return (0, import_react75.createElement)("div", {
     ref: anchorRef,
     className: supportsQuota ? "bt-la-item bt-la-hover-quota" : "bt-la-item bt-la-hover-detail",
-    role: canOpen ? "button" : void 0,
-    "aria-label": canOpen ? rowLabel : void 0,
     tabIndex: canOpen ? 0 : void 0,
     "data-pinned": showPopover && pinned ? "true" : void 0,
     "aria-expanded": canOpen ? String(showPopover) : void 0,
@@ -94635,7 +94635,7 @@ function AgentSignInRow({ agent, account = null, ...rest }) {
   };
   const paths = uniquePaths([resolved.path, resolved.configDir]);
   const row = (0, import_react90.createElement)(AccountRow, { ...rest, account: resolved });
-  return paths.length > 0 ? (0, import_react90.createElement)(QuotaHoverRow, { label: resolved.title || resolved.name || "", supportsQuota: false, paths }, row) : row;
+  return paths.length > 0 ? (0, import_react90.createElement)(QuotaHoverRow, { supportsQuota: false, paths }, row) : row;
 }
 function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove }) {
   const command = [agent.command, ...agent.args ?? []].join(" ").trim();
@@ -94662,7 +94662,7 @@ function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove
       }, armed ? t("Remove?") : (0, import_react90.createElement)(TrashIcon))
     )
   );
-  return (0, import_react90.createElement)(QuotaHoverRow, { label: agent.name || "", supportsQuota: false, paths: uniquePaths([command]) }, row);
+  return (0, import_react90.createElement)(QuotaHoverRow, { supportsQuota: false, paths: uniquePaths([command]) }, row);
 }
 function quotaEligibleRoutesOf(viewData) {
   if (!viewData || viewData.available === false) return [];
@@ -94868,7 +94868,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     return (0, import_react90.createElement)(QuotaHoverRow, {
       key: account.route,
       route: account.route,
-      label: account.title || account.name || group.agent.name || "",
       supportsQuota,
       initialQuota: account.isGlobal ? group.agent.quota ?? null : profile?.quota ?? null,
       quota: supportsQuota ? quotas[account.route] ?? null : null,

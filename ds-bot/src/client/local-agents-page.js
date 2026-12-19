@@ -104,7 +104,7 @@ export function AgentSignInRow({ agent, account = null, ...rest }) {
   }
   const paths = uniquePaths([resolved.path, resolved.configDir])
   const row = h(AccountRow, { ...rest, account: resolved })
-  return paths.length > 0 ? h(QuotaHoverRow, { label: resolved.title || resolved.name || '', supportsQuota: false, paths }, row) : row
+  return paths.length > 0 ? h(QuotaHoverRow, { supportsQuota: false, paths }, row) : row
 }
 
 function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove }) {
@@ -123,7 +123,7 @@ function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove
         onClick: onRemove,
         onBlur: onBlurRemove,
       }, armed ? t('Remove?') : h(TrashIcon))))
-  return h(QuotaHoverRow, { label: agent.name || '', supportsQuota: false, paths: uniquePaths([command]) }, row)
+  return h(QuotaHoverRow, { supportsQuota: false, paths: uniquePaths([command]) }, row)
 }
 
 function quotaEligibleRoutesOf(viewData) {
@@ -313,7 +313,6 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     return h(QuotaHoverRow, {
       key: account.route,
       route: account.route,
-      label: account.title || account.name || group.agent.name || '',
       supportsQuota,
       initialQuota: account.isGlobal ? (group.agent.quota ?? null) : (profile?.quota ?? null),
       quota: supportsQuota ? (quotas[account.route] ?? null) : null,

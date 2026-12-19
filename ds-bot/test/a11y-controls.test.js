@@ -97,13 +97,21 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   const segEl = findAll(tree, n => n.props?.role === 'group' && typeof n.props?.className === 'string' && n.props.className.includes('bt-seg'))[0]
   assert.equal(segEl.props['aria-labelledby'], chLabel.props.id)
 
-  // 6. asLabel: true renders a native <label> element.
+  // 6. Uncooperative custom components fall back to role="group" + aria-labelledby on .bt-set-control.
+  function CustomPicker() { return h('div', { className: 'custom-picker' }, 'Pick') }
+  tree = harness.render(h(SettingRow, { label: 'Workspace folder' }, h(CustomPicker, null)))
+  const customLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const customWrap = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-set-control'))[0]
+  assert.equal(customWrap.props.role, 'group')
+  assert.equal(customWrap.props['aria-labelledby'], customLabel.props.id)
+
+  // 7. asLabel: true renders a native <label> element.
   tree = harness.render(h(SettingRow, { label: 'Name', asLabel: true }, h('input', { type: 'text' })))
   assert.equal(tree.type, 'label')
   harness.unmount()
 })
 
-test('QuotaHoverRow exposes role="button" and aria-label when expandable', async () => {
+test('QuotaHoverRow avoids role="button" on outer wrapper so nested action buttons remain accessible', async () => {
   const code = await loadBundle(`
     export { QuotaHoverRow } from './src/client/quota-strip.js'
   `)
@@ -120,17 +128,17 @@ test('QuotaHoverRow exposes role="button" and aria-label when expandable', async
   const h = harness.React.createElement
 
   const openable = harness.render(h(QuotaHoverRow, {
-    label: 'Codex CLI',
     supportsQuota: false,
     paths: ['/usr/local/bin/codex'],
-  }, h('div', { className: 'bt-la-row' }, 'Codex CLI')))
-  assert.equal(openable.props.role, 'button')
-  assert.equal(openable.props['aria-label'], 'Codex CLI')
+  }, h('div', { className: 'bt-la-row' },
+    h('span', null, 'Codex CLI'),
+    h('button', { type: 'button' }, 'Edit'))))
+  assert.equal(openable.props.role, undefined, 'outer wrapper must not set role="button" around interactive descendants')
+  assert.equal(openable.props['aria-label'], undefined)
   assert.equal(openable.props.tabIndex, 0)
   assert.equal(openable.props['aria-expanded'], 'false')
 
   const disabled = harness.render(h(QuotaHoverRow, {
-    label: 'Codex CLI',
     supportsQuota: false,
     paths: ['/usr/local/bin/codex'],
     disabled: true,

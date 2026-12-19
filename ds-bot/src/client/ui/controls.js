@@ -244,12 +244,23 @@ function wireSettingControl(children, labelId) {
     copy[idx] = next
     return { content: copy, groupProps: null }
   }
+  if (!acceptsAriaLabelledby(child.type)) {
+    return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
+  }
   const next = cloneWithProps(child, { 'aria-labelledby': labelId })
   if (!Array.isArray(children)) return { content: next, groupProps: null }
   const copy = list.slice()
   copy[idx] = next
   return { content: copy, groupProps: null }
 }
+
+const acceptsAriaLabelledby = type => (
+  type === Switch
+  || type === InlineText
+  || type === Choice
+  || type === Segmented
+  || type === SelectMenu
+)
 
 export function SettingRow({ label, hint = null, stack = false, asLabel = false, className = '', tour = null, settingId = null, children = null }) {
   const labelId = useId()
