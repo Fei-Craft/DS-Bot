@@ -484,6 +484,16 @@ const sectionOf = (node) => {
 }
 const sectionButton = (section, text) => collect(n => n.type === 'button' && flatten(n).join('') === text).find(n => sectionOf(n) === section)
 
+test('a recommended app is listed once, and under its category when that is picked', () => {
+  slots.length = 0
+  renderPage(pageWith(github()))
+  const tiles = () => has('bt-app-name').filter(node => flatten(node).join('') === 'GitHub').map(sectionOf)
+  assert.deepEqual(tiles(), ['Recommended'])
+  collect(n => n.type === 'button' && flatten(n).join('') === 'Developer')[0].props.onClick()
+  rerender()
+  assert.equal(tiles().length, 1)
+})
+
 test('a device sign-in shows its code on the clicked tile and says copied only once the write worked', async () => {
   slots.length = 0
   opened.length = 0
@@ -494,7 +504,7 @@ test('a device sign-in shows its code on the clicked tile and says copied only o
   const actions = { connectorConnect: () => Promise.resolve({ connectors: [pending] }) }
   const page = pageWith(github(), actions)
   renderPage(page)
-  sectionButton('Developer', 'Connect').props.onClick()
+  sectionButton('Recommended', 'Connect').props.onClick()
   // The host's update reaches the page while the clipboard write is still running.
   page.roster = pageWith(pending).roster
   await flush()
@@ -503,7 +513,7 @@ test('a device sign-in shows its code on the clicked tile and says copied only o
   assert.deepEqual(opened, [], 'the page waits for the clipboard: it takes the focus as it opens')
   assert.equal(has('bt-connector-code').length, 1, 'one tile draws the code')
   assert.equal(flatten(has('bt-connector-code')[0]).join(''), 'WDJB-MJHT')
-  assert.equal(sectionOf(has('bt-connector-code')[0]), 'Developer', 'on the tile that was clicked')
+  assert.equal(sectionOf(has('bt-connector-code')[0]), 'Recommended', 'on the tile that was clicked')
   assert.match(pageText(), /github\.com\/login\/device/)
   assert.doesNotMatch(pageText(), /Copied to clipboard/)
   finishCopy()

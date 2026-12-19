@@ -31,7 +31,7 @@ const load = (text) => {
   return module.exports
 }
 const shell = load(await bundle("export * from './src/client/settings-shell.js'"))
-const { SettingsDialog } = load(await bundle("export { SettingsDialog } from './src/client/settings.js'"))
+const { SettingsDialog } = load(await bundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'"))
 
 const walk = (node, match, out = []) => {
   if (Array.isArray(node)) { node.forEach(child => walk(child, match, out)); return out }
@@ -703,7 +703,8 @@ test('one Settings: DS Bot\'s grouped pages (with Account promoted), then DSH\'s
   assert.equal(labels.filter(label => label === 'Account').length, 1)
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
-  assert.equal(labels.filter(label => label === 'Plugins').length, 1)
+  assert.equal(labels.filter(label => label === 'Extensions').length, 1)
+  assert.ok(!labels.includes('Plugins') && !labels.includes('Connectors'), 'both are parts of Extensions')
   assert.equal(labels[0], 'Overview')
 })
 

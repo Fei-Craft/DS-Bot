@@ -1,6 +1,6 @@
 // Regression tests for PR #2447 review findings:
 // 1. Chat-shared and cross-page CSS must be available without opening sibling Settings pages.
-// 2. Retryable React.lazy boundaries for Terminal, SettingsDialog, Settings pages, and SettingsPalette.
+// 2. Retryable React.lazy boundaries for Terminal, SettingsDialog, and Settings pages.
 // 3. Locale load failure diagnostics & retryability; deep-link scroll settle on late sibling resize.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -642,10 +642,10 @@ test('reloadWindowSafely guards failed-send bar attachments when composer is emp
   }
 })
 
-test('SettingsPalette failure in SettingsDialog is caught locally without unmounting SettingsDialog', async () => {
+test('a Settings page that fails to load leaves the window, its input and the other pages working', async () => {
   const { outputFiles } = await build({
     stdin: {
-      contents: "export { SettingsDialog } from './ds-bot/src/client/settings.js'",
+      contents: "export { SettingsDialog } from './ds-bot/src/client/settings-home.js'",
       resolveDir: repoDir,
       loader: 'js',
     },
@@ -657,7 +657,7 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
     nodePaths: [`${appDir}/node_modules`],
     external: ['react', 'react-dom'],
     plugins: [{
-      name: 'palette-fail-stub',
+      name: 'page-fail-stub',
       setup(bundler) {
         bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives', namespace: 'stub' }))
         bundler.onResolve({ filter: /settings-pages\.js$/ }, () => ({ path: 'pages', namespace: 'stub' }))
@@ -668,11 +668,13 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
           return {
             contents: `
               import { createElement as h } from 'react'
+              import { SlotErrorBoundary } from ${JSON.stringify(fileURLToPath(new URL('../ui/src/slots.js', import.meta.url)))}
               const ok = name => () => h('div', { 'data-page': name }, name)
               export const OverviewPage = ok('overview')
               export const AboutPage = ok('about')
               export const ApiPage = ok('api')
-              export const AppearancePage = ok('appearance')
+              const Broken = () => { if (globalThis.__pageFail) throw new Error('appearance-page chunk failed'); return h('div', { 'data-page': 'appearance' }, 'Appearance ready') }
+              export const AppearancePage = () => h(SlotErrorBoundary, { slotName: 'settings:AppearancePage', resetKey: 'AppearancePage' }, h(Broken))
               export const BotModelsPage = ok('bot-models')
               export const BotSettingsForm = ok('bot-settings')
               export const BrowserPage = ok('browser')
@@ -697,14 +699,9 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
               export const SecretsPage = ok('secrets')
               export const ShortcutsPage = ok('shortcuts')
               export const UsagePage = ok('usage')
-              export function SettingsPalette() {
-                globalThis.__paletteAttempts = (globalThis.__paletteAttempts || 0) + 1
-                if (globalThis.__paletteFail) throw new Error('settings-palette chunk failed')
-                return h('div', { className: 'bt-palette-ok' }, 'Palette Ready')
-              }
-              SettingsPalette.reset = () => { globalThis.__paletteResets = (globalThis.__paletteResets || 0) + 1 }
             `,
             loader: 'js',
+            resolveDir: appDir,
           }
         })
       },
@@ -724,9 +721,9 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
     const sandbox = {
       module: mod,
       exports: mod.exports,
-      __paletteFail: true,
-      __paletteAttempts: 0,
-      __paletteResets: 0,
+      __pageFail: true,
+      getComputedStyle: node => ({ ...globalThis.window.getComputedStyle(node), getPropertyValue: () => '' }),
+      AbortController,
       window: globalThis.window,
       document: globalThis.document,
       navigator: globalThis.navigator,
@@ -756,28 +753,23 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
     const roster = { bots: [], rooms: [], byId: {}, roomsById: {}, models: [], prefs: {} }
     const actions = { openSettings() {}, closeSettings() {}, folders: async () => ({}) }
 
+    const opened = []
+    actions.openSettings = (page) => { opened.push(page) }
     await React.act(async () => {
       root.render(React.createElement(OuterBoundary, null,
-        React.createElement(SettingsDialog, { page: 'overview', roster, actions })))
+        React.createElement(SettingsDialog, { page: 'appearance', id: null, roster, actions })))
     })
+    const view = document.body
+    assert.equal(outerCaught, null, 'the failure must not leave the page')
+    assert.match(view.textContent, /could not be shown/i)
+    assert.ok(view.querySelector('.bt-settings') && view.querySelector('.bt-intent-input'), 'the window and its input stay')
+    await React.act(async () => { clickEl(view.querySelector('.bt-settings-item')) })
+    assert.deepEqual(opened, ['overview'], 'the other pages are a click away')
 
-    const searchBtn = container.querySelector('.bt-set-search')
-    assert.ok(searchBtn, 'Settings search button should exist')
-    await React.act(async () => {
-      clickEl(searchBtn)
-    })
-
-    assert.equal(outerCaught, null, 'SettingsPalette failure must NOT bubble out of SettingsDialog')
-    assert.ok(container.querySelector('.bt-settings'), 'SettingsDialog must remain mounted after palette failure')
-    assert.ok(sandbox.__paletteResets >= 1, 'SettingsPalette.reset() must be called so next attempt retries')
-    assert.match(container.textContent, /could not be shown|error/i, 'Settings should surface a palette load error')
-
-    // Now chunk recovers -> clicking Search again succeeds and renders the palette.
-    sandbox.__paletteFail = false
-    await React.act(async () => {
-      clickEl(container.querySelector('.bt-set-search'))
-    })
-    assert.ok(container.querySelector('.bt-palette-ok'), 'retrying SettingsPalette after recovery must succeed')
+    // The code arrives on the next try.
+    sandbox.__pageFail = false
+    await React.act(async () => { clickEl(view.querySelector('.dsb-slot-error').querySelector('button')) })
+    assert.match(view.textContent, /Appearance ready/)
 
     await React.act(async () => { root.unmount() })
     container.remove()
@@ -2557,7 +2549,7 @@ async function buildSettingsEntryBundle() {
         bundler.onLoad({ filter: /settings-entry-lazy\.js$/ }, (args) => {
           const src = readFileSync(args.path, 'utf8')
           let patched = src.replace(
-            "() => import('../../../ds-bot/src/client/settings.js')",
+            "() => import('../../../ds-bot/src/client/settings-home.js')",
             '() => globalThis.__TEST_LOAD_SETTINGS_CHUNK__()',
           )
           patched = patched.replace(
