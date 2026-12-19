@@ -491,8 +491,15 @@ export function install(rt) {
     const keep = (line, text = line.text) => lines.set(line.seq, typeof text === 'string'
       ? { ...line, text, length: line.length ?? text.length }
       : line)
-    for (const line of rt.roomOf(roomId)?.log ?? []) {
-      if (!Number.isInteger(line?.seq)) continue
+    const room = rt.roomOf(roomId)
+    const unversioned = room !== undefined && typeof room.seq !== 'number'
+    const log = Array.isArray(room?.log) ? room.log : []
+    for (let index = 0; index < log.length; index += 1) {
+      const rawLine = log[index]
+      if (rawLine === null || typeof rawLine !== 'object') continue
+      const seq = Number.isInteger(rawLine.seq) ? rawLine.seq : (unversioned ? index + 1 : undefined)
+      if (!Number.isInteger(seq)) continue
+      const line = rawLine.seq === seq ? rawLine : { ...rawLine, seq }
       let text = line.text
       if (line.length !== undefined) {
         try { text = readFileSync(join(rt.home, 'group-lines', roomId, `${line.seq}.txt`), 'utf8') } catch { /* only its start was kept */ }

@@ -404,3 +404,60 @@ test('openAsync and preload have active callers across store, routes, groups, de
   check('src/host/room-reports.js', /rt\.ledger(?:\?)?\.openAsync\(/)
   check('src/host/handoffs.js', /rt\.ledger(?:\?)?\.openAsync\(/)
 })
+
+test('preload/openAsync on a legacy unversioned room imports room.log lines with 1-based seq', async (t) => {
+  const home = makeTempHome(t, 'dsb-legacy-room-preload-')
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose?.())
+  const room = {
+    id: 'r1',
+    name: 'Legacy',
+    members: ['a', 'b'],
+    mode: 'everyone',
+    admin: 'a',
+    notice: '',
+    log: [
+      { who: 'User', text: 'Original prompt' },
+      { who: 'Writer', botId: 'b', text: 'Legacy reply body' },
+    ],
+  }
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {
+        a: { id: 'a', name: 'Chief', sessionId: 's-a' },
+        b: { id: 'b', name: 'Writer', sessionId: 's-b' },
+      },
+      rooms: { r1: room },
+    },
+    readOnly: () => undefined,
+    warn: () => {},
+    botOf: id => rt.state.bots[id],
+    roomOf: id => (id === 'r1' ? room : undefined),
+    sessionOfRoom: r => r?.sessionId ?? `room-sess-${r?.id}`,
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    roomProgress: new Map(),
+    teamTools: [],
+    pastOwners: new Map(),
+    save: async () => {},
+    load: async () => {},
+    onStoreAdopt: () => {},
+  }
+  installLedger(rt)
+  installGroups(rt)
+
+  // Opening/preloading before ensureRoomLog(room) must still import the unversioned lines.
+  await rt.ledger.preload(['group-r1'])
+  const imported = rt.ledger.records('group-r1')
+  assert.deepEqual(
+    imported.map(r => [r.seq, r.who, r.text]),
+    [
+      [1, 'User', 'Original prompt'],
+      [2, 'Writer', 'Legacy reply body'],
+    ],
+  )
+  rt.ensureRoomLog(room)
+  assert.equal(room.seq, 2)
+  assert.equal(rt.ledger.records('group-r1').length, 2)
+})
