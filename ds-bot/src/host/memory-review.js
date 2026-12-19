@@ -588,6 +588,7 @@ export function installReview(rt, memory) {
   // Check task ownership before chatOwners/pastOwners so both active and settled
   // background tasks keep their room routing and taskId.
   const reviewOf = (sessionId) => {
+    if (rt.isWorkerSession?.(sessionId) === true) return undefined
     const taskOwner = taskOwnerOf?.(sessionId) ?? rt.taskOwners?.get(sessionId)
     if (taskOwner !== undefined) {
       if (taskOwner.roomId !== undefined) {

@@ -29,6 +29,7 @@ import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { inboxRoutes } from './inbox.js'
+import { normalizeWorkerConfig, workerRoutes } from './workers.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -571,10 +572,12 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
+      const botWorkers = rt.publicWorkersOf?.(bot.id) ?? []
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
+        ...(botWorkers.length > 0 ? { workers: botWorkers } : {}),
         ...(kickoff ? { waiting: true } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
         ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
@@ -814,6 +817,7 @@ export function install(rt) {
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('workers', workerRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -864,6 +868,7 @@ export function install(rt) {
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+    if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1055,6 +1060,20 @@ export function install(rt) {
       rt.cancelApprovalReviews?.({})
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
+    }
+    if (body.workerConfig !== undefined) {
+      if (body.workerConfig === null) {
+        delete state.prefs.workerConfig
+      } else {
+        let cleaned
+        try {
+          cleaned = normalizeWorkerConfig(body.workerConfig)
+        } catch (error) {
+          throw invalid(error?.message ?? 'Invalid worker configuration')
+        }
+        if (!cleaned || Object.keys(cleaned).length === 0) delete state.prefs.workerConfig
+        else state.prefs.workerConfig = cleaned
+      }
     }
     rt.appearancePrefs(body)
     return { secretShellModeChanged, secretProvidersChanged }
@@ -1284,7 +1303,7 @@ export function install(rt) {
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, workMode: body.workMode, section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
         case 'update-bot':

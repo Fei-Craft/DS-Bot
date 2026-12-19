@@ -653,6 +653,11 @@ export function install(rt) {
     }
     const sid = sessionIdOf(target)
     if (sid !== undefined) {
+      const workerRef = rt.workerOwners?.get(sid)?.model
+      if (typeof workerRef === 'string' && workerRef !== '') {
+        const parsedWorker = splitRef(workerRef)
+        if (parsedWorker?.provider) return parsedWorker.provider
+      }
       const bot = rt.botOf?.(rt.selfOf?.(sid))
       const ref = bot?.model ?? bot?.appliedModel
       const parsed = splitRef(ref)
@@ -676,8 +681,9 @@ export function install(rt) {
     if (provider === undefined) {
       const sid = sessionIdOf(target)
       if (sid !== undefined && rt.isLocalAgentSession?.(sid) === true) {
+        const workerRef = rt.workerOwners?.get(sid)?.model
         const bot = rt.botOf?.(rt.selfOf?.(sid))
-        const ref = rt.localAgentOf?.(bot) ?? bot?.model ?? bot?.appliedModel
+        const ref = (typeof workerRef === 'string' && workerRef !== '') ? workerRef : (rt.localAgentOf?.(bot) ?? bot?.model ?? bot?.appliedModel)
         const parsed = splitRef(ref)
         const spec = parsed?.provider ? engineOf(parsed.provider, state?.localAgents?.custom) : undefined
         const base = capabilitiesForKind(spec?.kind ?? 'acp')

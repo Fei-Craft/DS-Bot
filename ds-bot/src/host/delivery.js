@@ -87,6 +87,7 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'worker-report') return `[Worker Session report · ${label}]`
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }

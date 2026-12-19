@@ -9,6 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
+import { ROUTER_ALLOWED_TOOLS } from '../constants.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
@@ -100,7 +101,7 @@ export function versionSupportsFork(kind, version) {
 // instead of the mode they asked for (#1539).
 export function presetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
   // runs on workspace-write while the review policy does the asking.
   const permission = room?.permission ?? bot?.permission
@@ -115,7 +116,7 @@ export function presetOf(rt, sessionId) {
 // holds it only if the CLI takes the mode, so its turns need the mode.
 function requiredPresetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   return bot === undefined && room === undefined && presetOf(rt, sessionId) === 'read-only' ? 'read-only' : undefined
 }
 
@@ -540,8 +541,10 @@ export function install(rt, {
       }
       rt.renewMemory?.(sessionId)
     },
-    switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && rt.readOnly?.() === undefined,
+    switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && rt.isWorkerSession?.(sessionId) !== true && rt.readOnly?.() === undefined,
     cwdFor: async (sessionId, session) => {
+      const workerDir = rt.workerOwners?.get(sessionId)?.workDir
+      if (workerDir && await rt.isFolder?.(workerDir)) return workerDir
       // A configured folder can be gone (deleted, or a drive that is not mounted); the CLI then
       // cannot start there, so fall back to where this Session really is, then to the team folder.
       try {
@@ -574,7 +577,15 @@ export function install(rt, {
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
-      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
+      const isWorker = sessionId !== undefined && rt.isWorkerSession?.(sessionId) === true
+      const isRouterPrimary = sessionId !== undefined && rt.isRouterPrimarySession?.(sessionId) === true
+      const hidden = sessionId !== undefined ? (rt.hiddenSessionTools?.(sessionId) ?? new Set()) : new Set()
+      const baseNames = isWorker
+        ? [...rt.teamTools.map(def => def.name), 'approve_agent_action']
+        : isRouterPrimary
+          ? [...ROUTER_ALLOWED_TOOLS, 'approve_agent_action']
+          : [...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS]
+      const names = new Set(baseNames.filter(name => !hidden.has(name)))
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) return live.filter(tool => names.has(tool.name))
@@ -602,7 +613,19 @@ export function install(rt, {
   let registeredRoutes = new Set()
   const llm = () => serviceOf(ctx, 'llm')
   const supported = () => typeof llm()?.registerAdapter === 'function'
-  const usedRefs = () => [...new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel]).filter(Boolean))]
+  const usedRefs = () => {
+    const workerCfg = state.prefs?.workerConfig
+    const liveWorkers = rt.existingCoordDb?.()?.workers?.list() ?? []
+    const workerRefs = [
+      workerCfg?.defaultModel,
+      ...(Array.isArray(workerCfg?.profiles) ? workerCfg.profiles.map(p => p?.model) : []),
+      ...liveWorkers.map(w => w?.model),
+    ]
+    return [...new Set([
+      ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel]),
+      ...workerRefs,
+    ].filter(Boolean))]
+  }
   // A route a Bot runs on stays registered when its CLI goes away: the turn then fails
   // with the repair card, and nothing moves the Bot to another run mode by itself.
   const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute))
@@ -692,6 +715,8 @@ export function install(rt, {
     return ref !== undefined && isLocalAgentRef(ref) ? ref : undefined
   }
   const isLocalAgentSession = (sessionId) => {
+    const workerModel = rt.workerOwners?.get(sessionId)?.model
+    if (typeof workerModel === 'string' && workerModel !== '') return isLocalAgentRef(workerModel)
     const bot = rt.botOf(rt.selfOf(sessionId))
     return bot !== undefined && localAgentOf(bot) !== undefined
   }
@@ -701,10 +726,13 @@ export function install(rt, {
   // and serialize per CLI session — without locking the shared workspace folder so
   // multiple local CLI Bots can work concurrently in the same team folder.
   const localAgentCapability = (botOrId) => {
+    const workerModel = typeof botOrId === 'string' ? rt.workerOwners?.get(botOrId)?.model : undefined
     const bot = typeof botOrId === 'string'
       ? (rt.botOf?.(botOrId) ?? rt.botOf?.(rt.selfOf?.(botOrId)))
       : botOrId
-    const ref = localAgentOf(bot)
+    const ref = (typeof workerModel === 'string' && workerModel !== '')
+      ? (isLocalAgentRef(workerModel) ? workerModel : undefined)
+      : localAgentOf(bot)
     if (ref === undefined) {
       return {
         isLocalAgent: false,
@@ -1623,6 +1651,7 @@ export function install(rt, {
 
   Object.assign(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
+    syncLocalAgentRoutes: applyRoutes,
     localAgentCapability,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),

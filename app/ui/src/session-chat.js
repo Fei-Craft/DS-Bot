@@ -31,6 +31,7 @@ import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
 import { AssistantImages, UserImageThumb } from './delivered-image.js'
+import { WorkerTurnTail } from './lazy-client/worker-lazy.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
@@ -1482,6 +1483,7 @@ const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actio
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
   return h(Fragment, null,
     h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
+    h(WorkerTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
     h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
 })
 

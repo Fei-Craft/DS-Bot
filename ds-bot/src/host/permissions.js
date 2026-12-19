@@ -25,7 +25,7 @@ export function install(rt) {
     return { options: choices, defaultPreset }
   }
 
-  const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   const stagedSessions = new WeakMap()
 
   // `name` may be a function: it is read once the agent resolves, so a change asked
@@ -89,10 +89,14 @@ export function install(rt) {
     // The Bot's own chat may have background parts opened while it was busy: a stricter
     // preset must reach those live Sessions too, or the user would think it applied.
     // Group tasks follow their group's permission below (inheriting bot.permission if unset).
-    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId)]
-      .filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
+    const own = () => [
+      rt.chatOf(bot.id),
+      ...(rt.activeWorkerSessionsOf?.(bot.id, '') ?? []),
+      ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId),
+    ].filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const groupSessions = () => [
       ...rt.groupSessionsOf(bot.id),
+      ...(rt.roomsOf?.(bot.id)?.flatMap(room => rt.activeWorkerSessionsOf?.(bot.id, room.id) ?? []) ?? []),
       ...activeTasksOf(bot).filter(task => task.roomId !== undefined).map(task => task.sessionId),
     ].filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const cancelReviews = () => {

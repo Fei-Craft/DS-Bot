@@ -2113,7 +2113,7 @@ export function install(rt) {
   }
 
   function sectionFor(sessionId) {
-    if (sessionId === undefined) return ''
+    if (sessionId === undefined || rt.isWorkerSession?.(sessionId) === true) return ''
     const bot = rt.botOf(rt.selfOf(sessionId))
     if (bot === undefined) return ''
     // The system prompt carries only the static memory rules so every Session of
@@ -2155,7 +2155,7 @@ export function install(rt) {
   }
   const renewGen = new Map()
   async function sectionForAsync(sessionId) {
-    if (sessionId === undefined) return ''
+    if (sessionId === undefined || rt.isWorkerSession?.(sessionId) === true) return ''
     const bot = rt.botOf(rt.selfOf(sessionId))
     if (bot === undefined) return ''
     const marks = [memoryRules(reviewOn()), teamRule(rt.isMain(bot.id), writesTeam(bot.id), rt.isPrivate(bot.id))]

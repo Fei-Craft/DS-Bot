@@ -75,7 +75,7 @@ export function install(rt) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
-  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
+  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, workers: {}, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
   let loaded = null
   let storeReady = false
   let hadPersistedTeam = false
@@ -607,6 +607,7 @@ export function install(rt) {
       }
     }
     if (!Array.isArray(state.exchanges)) state.exchanges = []
+    if (state.workers === null || typeof state.workers !== 'object' || Array.isArray(state.workers)) state.workers = {}
     state.prefs ??= {}
     if (state.contextParts === null || typeof state.contextParts !== 'object' || Array.isArray(state.contextParts)) state.contextParts = {}
     // Teams saved before the DSH Agent existed carry no `agents`; corrupt values reset.
@@ -1723,16 +1724,17 @@ export function install(rt) {
     rt.syncScopedTools?.()
     restoreCurrent()
   }
-  // The Bot a Session speaks for: its own chat, one of its group Sessions, or an
+  // The Bot a Session speaks for: its own chat, one of its group Sessions, a Worker Session, or an
   // earlier segment of either.
-  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
+  const selfOf = id => chatOwners.get(id) ?? rt.workerOwners?.get(id)?.botId ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
   // A Session where the Bot speaks now, as opposed to an archived segment.
-  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id)
+  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || rt.workerOwners?.has(id) === true
   // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,
-  // hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
+  // Worker Sessions, hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
   const isTeamSession = id => typeof id === 'string' && id !== '' && (
     chatOwners.has(id)
     || taskOwners.has(id)
+    || rt.workerOwners?.has(id) === true
     || groupOwners.has(id)
     || roomOwners.has(id)
     || pastOwners.has(id)
@@ -1747,6 +1749,7 @@ export function install(rt) {
       && (sessionIdOf(task.sessionId) !== undefined || task.segments?.some(segment => sessionIdOf(segment?.sessionId) !== undefined)))
   const dropGroupSession = (room, botId) => {
     rt.clearGroupPresented?.(room.id, botId)
+    void rt.cleanupWorkersForRoom?.(room.id, botId)
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
     const sessionId = room.sessions?.[botId]
     if (sessionId !== undefined) {
@@ -1856,7 +1859,7 @@ export function install(rt) {
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
-    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
+    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners, reindex: indexSessions,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, hasGroupVaultHistory, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
   })

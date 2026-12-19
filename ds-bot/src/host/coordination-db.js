@@ -11,6 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { homeLock, processStartDefault } from './home-lock.js'
 import { terminalWorkResultText } from './work-result.js'
+import { WORKER_SCHEMA, workerJournal } from './worker-journal.js'
 
 const activeRecoveryLocks = new Set()
 let cachedOwnProcessStart
@@ -938,6 +939,9 @@ export function openCoordinationDb({
         }
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
+        }
+        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_sessions'").get()) {
+          schemaTransaction(() => conn.exec(WORKER_SCHEMA))
         }
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
@@ -5860,6 +5864,7 @@ export function openCoordinationDb({
     assertWritable: ensureWritable,
     schemaVersion,
     transaction,
+    workers: workerJournal(db, transaction),
     close,
     onWorkSettled(listener) {
       if (typeof listener !== 'function') return () => {}

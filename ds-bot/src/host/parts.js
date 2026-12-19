@@ -6316,6 +6316,8 @@ export function install(rt) {
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
   // the wrapper.
   ctx.on('agent/pre-step', async (payload, next) => {
+    // Worker Sessions have their own model, folder, and lifecycle; they must never rotate the Bot's DM.
+    if (rt.workerOwners?.has(payload?.agent?.id)) return next()
     await rt.load()
     const { agent } = payload
     // A raw user-authored prompt must never be consumed by a background task: the

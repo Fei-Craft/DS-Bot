@@ -41,6 +41,7 @@ export const TEAM_ENDPOINTS = new Set([
   'providers', 'push-register', 'push-unregister', 'remove-agent',
   'repo-stars', 'recover-session', 'resume', 'resume-room-pause', 'resume-work',
   'room-chat', 'room-progress', 'room-todo', 'run-stats',
+  'worker-list', 'worker-read', 'worker-send', 'worker-stop',
   'schedule-create', 'schedule-delete', 'schedule-pause', 'schedule-run', 'schedules',
   'secret-allow', 'secret-cancel', 'secret-decrypt', 'secret-delete',
   'secret-encrypt', 'secret-refresh-external', 'secret-set', 'secret-store',

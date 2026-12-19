@@ -1287,6 +1287,7 @@ export function install(rt) {
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
+      await rt.recoverWorkers?.().catch(error => rt.warn?.('ds-bot: recovering workers failed: %s', error?.message ?? error))
       await rt.kickScheduler?.()
     })().finally(() => {
       if (startupRecovery === recovery) startupRecovery = null
