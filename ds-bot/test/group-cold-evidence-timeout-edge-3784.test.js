@@ -59,7 +59,14 @@ function makeHarness(t) {
         const plan = observationPlans.get(sessionId)
         const step = Array.isArray(plan) ? plan[Math.min(attempt, plan.length - 1)] : plan
         const delayMs = step?.delayMs ?? 0
-        if (delayMs > 0) {
+        if (typeof step?.wait === 'function') {
+          try {
+            await step.wait(options.signal)
+          } catch (error) {
+            abortedObservations.push(sessionId)
+            throw error
+          }
+        } else if (delayMs > 0) {
           try {
             await waitForSignal(delayMs, options.signal, 'session observation was aborted')
           } catch (error) {
@@ -213,7 +220,7 @@ function makeHarness(t) {
   }
 }
 
-function installColdRoom(h, { roomId = 'r3784', parts, memberCount = 1, mode = 'admin' } = {}) {
+function installColdRoom(h, { roomId = 'r3784', parts, segments, memberCount = 1, mode = 'admin' } = {}) {
   const { rt } = h
   const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
   const bots = { [admin.id]: admin }
@@ -233,6 +240,7 @@ function installColdRoom(h, { roomId = 'r3784', parts, memberCount = 1, mode = '
     name: 'BigHistoryColdRoom',
     sessionId: h.roomSid,
     ...(parts === undefined ? {} : { parts }),
+    ...(segments === undefined ? {} : { segments }),
     admin: admin.id,
     mode,
     members,
@@ -713,4 +721,448 @@ test('cold member receipts are read with bounded concurrency under one recovery 
   assert.ok(h.getMaxConcurrentObservations() >= 2, `member receipt reads must run concurrently (max ${h.getMaxConcurrentObservations()})`)
   assert.ok(h.getMaxConcurrentObservations() <= 4, `member receipt reads must stay within the concurrency cap (max ${h.getMaxConcurrentObservations()})`)
   assert.equal(h.abortedObservations.length, 0, 'the shared recovery budget must cover every member read')
+})
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function scaleHistoryAbortTimeout(t, scaledMs) {
+  const originalTimeout = AbortSignal.timeout
+  const calls = []
+  AbortSignal.timeout = (ms) => {
+    calls.push(ms)
+    return originalTimeout.call(AbortSignal, ms === 20_000 ? scaledMs : ms)
+  }
+  t.after(() => {
+    AbortSignal.timeout = originalTimeout
+  })
+  return calls
+}
+
+test('untimed round.abort.signal in roomTurn still enforces HISTORY_TIMEOUT_MS on member receipt reads (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const memberSid = 'm-b1-3784'
+  const text = '活跃轮次槽位无超时父信号仍需 20s 上限'
+  await queuePendingUserMessage(h.rt, book, { text, rpcId: 'rpc-round-timeout', messageId: 'msg-round-timeout' })
+  // Pass 1 (recovery precheck): member read returns immediately so startRound opens a live round.
+  // Pass 2 (inside roomTurn, where only the untimed round.abort.signal is passed): stall for 5s.
+  h.observationPlans.set(h.roomSid, { delayMs: 0, source: 'prepared' })
+  h.observationPlans.set(memberSid, [
+    { delayMs: 0, source: 'prepared' },
+    { delayMs: 5000, source: 'prepared' },
+  ])
+  const timeoutCalls = scaleHistoryAbortTimeout(t, 120)
+
+  const startedAt = Date.now()
+  const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.ok(opened >= 1, 'recovery must open the dispatch round')
+  await waitFor(
+    () => h.abortedObservations.includes(memberSid),
+    1500,
+    'roomTurn member receipt read to abort at HISTORY_TIMEOUT_MS',
+  )
+  await waitFor(
+    () => !h.rt.roomActive(room.id),
+    1500,
+    'the live round to settle after failing closed on timeout',
+  )
+
+  assert.ok(Date.now() - startedAt < 2000, 'roomTurn must abort promptly instead of waiting indefinitely on untimed round.abort.signal')
+  assert.ok(
+    timeoutCalls.filter(ms => ms === 20_000).length >= 2,
+    'evidenceReadSignal must compose HISTORY_TIMEOUT_MS even when parentSignal is an untimed AbortSignal',
+  )
+  assert.equal(h.delivered.length, 0, 'timed-out member receipt check in roomTurn must fail closed without re-delivering')
+})
+
+test('lazy member segment prewarm stops at the active segment when all pending receipts hit (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const oldSeg1 = 'm-b1-old-1'
+  const oldSeg2 = 'm-b1-old-2'
+  const { admin, room, book } = installColdRoom(h, {
+    segments: {
+      b1: [
+        { sessionId: oldSeg1, endedAt: 1_733_000_000_000 },
+        { sessionId: oldSeg2, endedAt: 1_733_100_000_000 },
+      ],
+    },
+  })
+  const memberSid = room.sessions[admin.id]
+  const now = Date.now()
+  h.eventsBySession.set(memberSid, [{
+    seq: 1,
+    type: 'user/message',
+    time: now,
+    data: {
+      content: [{ type: 'text', text: '已在当前分段消费' }],
+      source: {
+        kind: 'bot',
+        role: 'room',
+        roomId: room.id,
+        ledgerDispatchSeqs: [1],
+        roomMessageIdentities: ['rpc:rpc-lazy-hit', 'msg:msg-lazy-hit'],
+      },
+    },
+  }])
+  h.observationPlans.set(oldSeg1, { delayMs: 5000, source: 'prepared' })
+  h.observationPlans.set(oldSeg2, { delayMs: 5000, source: 'prepared' })
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '已在当前分段消费',
+    rpcId: 'rpc-lazy-hit',
+    messageId: 'msg-lazy-hit',
+  })
+
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+
+  assert.equal(h.delivered.length, 0, 'an already-consumed receipt must not be redelivered')
+  assert.ok(
+    h.rt.ledger.records(book).some(record => record.event === 'dispatched' && record.targetSeq === 1 && record.botId === admin.id),
+    'the receipt from the active segment must close the pending line',
+  )
+  assert.equal(h.observationCounts.get(oldSeg2) ?? 0, 0, 'newer archived segment must not be read when active segment already resolves all seqs')
+  assert.equal(h.observationCounts.get(oldSeg1) ?? 0, 0, 'older archived segment must not be read when active segment already resolves all seqs')
+})
+
+test('lazy member segment prewarm probes older segments only until every pending seq is resolved (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const oldestSeg = 'm-b1-oldest'
+  const recentSeg = 'm-b1-recent'
+  const { admin, room, book } = installColdRoom(h, {
+    segments: {
+      b1: [
+        { sessionId: oldestSeg, endedAt: 1_733_000_000_000 },
+        { sessionId: recentSeg, endedAt: 1_733_100_000_000 },
+      ],
+    },
+  })
+  const memberSid = room.sessions[admin.id]
+  const now = Date.now()
+  h.eventsBySession.set(memberSid, [{
+    seq: 1,
+    type: 'user/message',
+    time: now,
+    data: {
+      content: [{ type: 'text', text: '新消息在活跃段' }],
+      source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [2] },
+    },
+  }])
+  h.eventsBySession.set(recentSeg, [{
+    seq: 1,
+    type: 'user/message',
+    time: now - 1000,
+    data: {
+      content: [{ type: 'text', text: '旧消息在最近归档段' }],
+      source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [1] },
+    },
+  }])
+  h.observationPlans.set(oldestSeg, { delayMs: 5000, source: 'prepared' })
+  await queuePendingUserMessage(h.rt, book, { seq: 1, text: '旧消息在最近归档段', rpcId: 'rpc-seg-1', messageId: 'msg-seg-1' })
+  await queuePendingUserMessage(h.rt, book, { seq: 2, text: '新消息在活跃段', rpcId: 'rpc-seg-2', messageId: 'msg-seg-2' })
+
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+
+  assert.equal(h.observationCounts.get(memberSid), 1, 'active segment must be read once')
+  assert.equal(h.observationCounts.get(recentSeg), 1, 'recent archived segment must be read once to resolve seq 1')
+  assert.equal(h.observationCounts.get(oldestSeg) ?? 0, 0, 'oldest archived segment must not be read once all pending seqs are resolved')
+  assert.ok(
+    h.rt.ledger.records(book).some(record => record.event === 'dispatched' && record.targetSeq === 1 && record.botId === admin.id),
+    'seq 1 receipt from recent archived segment must be marked dispatched',
+  )
+  assert.ok(
+    h.rt.ledger.records(book).some(record => record.event === 'dispatched' && record.targetSeq === 2 && record.botId === admin.id),
+    'seq 2 receipt from active segment must be marked dispatched',
+  )
+})
+
+test('member read timeout after stage-1 scan completes does not re-add pendingColdRoomReconstructions (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { admin, room, book } = installColdRoom(h)
+  const memberSid = room.sessions[admin.id]
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '阶段一已扫完但成员超时',
+    rpcId: 'rpc-stage1-done',
+    messageId: 'msg-stage1-done',
+  })
+  h.observationPlans.set(h.roomSid, { delayMs: 5, source: 'prepared' })
+  h.observationPlans.set(memberSid, { delayMs: 5000, source: 'prepared' })
+  scaleHistoryAbortTimeout(t, 120)
+
+  const firstOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(firstOpened, 0, 'member timeout must defer the first recovery pass')
+  assert.ok(h.abortedObservations.includes(memberSid), 'member observation must abort on recovery budget timeout')
+
+  // Close seq 1 and enqueue seq 2 while the room agent is running (which skips stage-1 scan).
+  // If the prior member timeout had falsely added room.id to pendingColdRoomReconstructions,
+  // minBlockedNativeOriginTime = -Infinity would block seq 2 from dispatching.
+  h.rt.ledger.append(book, { event: 'dispatched', targetSeq: 1, all: true, time: Date.now() })
+  const nextText = '阶段一已完成不应误触发冷重构队头屏障'
+  h.rt.ledger.append(book, {
+    seq: 2,
+    who: 'User',
+    text: nextText,
+    rpcId: 'rpc-stage2-unblocked',
+    messageId: 'msg-stage2-unblocked',
+    dispatch: 'pending',
+    time: Date.now(),
+  })
+  await h.rt.ledger.written(book)
+  h.observationPlans.set(memberSid, { delayMs: 5, source: 'prepared' })
+  const runningRoomAgent = installLiveSession(h, h.roomSid, [])
+  runningRoomAgent.status = 'running'
+
+  const secondOpened = await h.rt.recoverPendingRoomLedgerDispatches(room.id, runningRoomAgent)
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(nextText)),
+    2000,
+    'seq 2 to dispatch without being blocked by a stale cold reconstruction barrier',
+  )
+  assert.ok(secondOpened >= 1, 'subsequent recovery with running room agent must dispatch seq 2')
+})
+
+test('extraRefSessions timeout short-circuits immediately before legacy pruning or member reads (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const oldSid = 'room-3784-old-ref-timeout'
+  const { admin, room, book } = installColdRoom(h, {
+    parts: [{ sessionId: oldSid, endedAt: 1_733_000_000_000 }],
+  })
+  const memberSid = room.sessions[admin.id]
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '归档引用分片超时需立即短路',
+    hasReferences: true,
+    rpcId: 'rpc-ref-timeout',
+    messageId: 'msg-ref-timeout',
+    eventSeq: 1,
+    eventSession: oldSid,
+    originTime: Date.now(),
+  })
+  h.observationPlans.set(h.roomSid, { delayMs: 5, source: 'prepared' })
+  h.observationPlans.set(oldSid, { delayMs: 5000, source: 'prepared' })
+  h.observationPlans.set(memberSid, { delayMs: 0, source: 'prepared' })
+  scaleHistoryAbortTimeout(t, 120)
+
+  const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+
+  assert.equal(opened, 0, 'timed-out extraRefSessions read must defer without opening a round')
+  assert.ok(h.abortedObservations.includes(oldSid), 'extraRefSessions read must abort on shared budget timeout')
+  assert.equal(
+    h.observationCounts.get(memberSid) ?? 0,
+    0,
+    'recovery must short-circuit after extraRefSessions timeout instead of proceeding to member receipt reads',
+  )
+  assert.equal(
+    h.rt.ledger.records(book).some(record => record.event === 'dispatched' || record.event === 'supersede'),
+    false,
+    'aborted extraRefSessions read must not prune or settle pending ledger rows with partial eventsBySession',
+  )
+})
+
+test('coalesced caller carrying a live agent scans and dispatches its orphaned native turn (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { admin, room } = installColdRoom(h)
+  const gate = deferred()
+  h.observationPlans.set(h.roomSid, [
+    { wait: () => gate.promise, source: 'prepared' },
+    { delayMs: 0, source: 'prepared' },
+  ])
+
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(
+    () => (h.observationCounts.get(h.roomSid) ?? 0) >= 1,
+    1000,
+    'first cold recovery to enter read phase',
+  )
+
+  const orphanText = '合并调用方携带的活跃 agent 孤儿原生消息'
+  const orphanEvents = [{
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: {
+      id: 'msg-coalesced-agent',
+      content: [{ type: 'text', text: orphanText }],
+      source: { kind: 'user', rpcId: 'rpc-coalesced-agent' },
+    },
+  }]
+  // Do not register in ctx.agents so delivery proves existing.agent was propagated from the coalesced caller.
+  const liveRoomAgent = {
+    id: h.roomSid,
+    status: 'idle',
+    session: { id: h.roomSid, snapshotEvents: () => [...orphanEvents] },
+    inbox: { nextTurn: [], nextStep: [], remove: () => false },
+    followup: () => {},
+    whenIdle: async () => {},
+  }
+  h.persistencePlans.set(h.roomSid, { events: orphanEvents })
+
+  const second = h.rt.recoverPendingRoomLedgerDispatches(room.id, liveRoomAgent)
+  await delay(30)
+  assert.equal(h.observationCounts.get(h.roomSid), 1, 'caller arriving during cold read must coalesce onto the in-flight recovery without starting a parallel scan')
+  gate.resolve()
+
+  await Promise.all([first, second])
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(orphanText)),
+    2000,
+    'orphaned native turn from the coalesced live agent to be reconstructed and dispatched',
+  )
+})
+
+test('when allowRerun becomes false during a non-read gap, coalesced callers await nextPromise before resolving (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { admin, room, book } = installColdRoom(h)
+  const memberSid = room.sessions[admin.id]
+  const now = Date.now()
+  // Seq 1 is already consumed by member b1 so pass 1 marks it dispatched and awaits rt.ledger.written (reads === 0).
+  h.eventsBySession.set(memberSid, [{
+    seq: 1,
+    type: 'user/message',
+    time: now,
+    data: {
+      content: [{ type: 'text', text: '已消费的 seq 1' }],
+      source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [1] },
+    },
+  }])
+  await queuePendingUserMessage(h.rt, book, { seq: 1, text: '已消费的 seq 1', rpcId: 'rpc-handover-1', messageId: 'msg-handover-1' })
+
+  const gateRead1 = deferred()
+  const gateRead2 = deferred()
+  const gateWritten = deferred()
+  let writtenPaused = false
+  const origWritten = h.rt.ledger.written.bind(h.rt.ledger)
+  h.rt.ledger.written = async (targetBook) => {
+    await origWritten(targetBook)
+    if (
+      !writtenPaused
+      && targetBook === book
+      && h.rt.ledger.records(book).some(record => record.event === 'dispatched' && record.targetSeq === 1)
+    ) {
+      writtenPaused = true
+      await gateWritten.promise
+    }
+  }
+  h.observationPlans.set(h.roomSid, [
+    { wait: () => gateRead1.promise, source: 'prepared' },
+    { wait: () => gateRead2.promise, source: 'prepared' },
+    { delayMs: 0, source: 'prepared' },
+  ])
+
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(
+    () => (h.observationCounts.get(h.roomSid) ?? 0) === 1,
+    1000,
+    'pass 1 cold read to start',
+  )
+
+  const text2 = '合并后由 nextPromise 接力恢复的 seq 2'
+  h.rt.ledger.append(book, {
+    seq: 2,
+    who: 'User',
+    text: text2,
+    rpcId: 'rpc-handover-2',
+    messageId: 'msg-handover-2',
+    dispatch: 'pending',
+    time: Date.now(),
+  })
+  await origWritten(book)
+  const coalescedX = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  let coalescedSettled = false
+  coalescedX.finally(() => { coalescedSettled = true })
+  await delay(30)
+  assert.equal(h.observationCounts.get(h.roomSid), 1, 'caller X must coalesce onto entry A during reads > 0 without starting a second scan')
+
+  // Finish pass 1 cold reads so entry A reaches reads === 0 at rt.ledger.written.
+  gateRead1.resolve()
+  await waitFor(() => writtenPaused, 1500, 'entry A to pause in reads === 0 ledger.written')
+
+  // Caller B arrives during reads === 0, spawning entry B and setting entry A allowRerun = false / nextPromise = B.
+  const callerB = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(
+    () => (h.observationCounts.get(h.roomSid) ?? 0) === 2,
+    1500,
+    'entry B to start its cold read',
+  )
+
+  // Release entry A's ledger.written; entry A must await entry B instead of waking caller X early.
+  gateWritten.resolve()
+  await delay(100)
+  assert.equal(coalescedSettled, false, 'coalesced caller X must not resolve before nextPromise (entry B) finishes')
+
+  gateRead2.resolve()
+  await Promise.all([first, callerB])
+  assert.equal(coalescedSettled, true)
+  await waitFor(
+    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(text2)),
+    2000,
+    'entry B to dispatch seq 2 before waking coalesced caller X',
+  )
+})
+
+test('first-pass budget timeout does not start a second 20s tail rerun even when new pending work arrives (#3784)', async (t) => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  await queuePendingUserMessage(h.rt, book, {
+    seq: 1,
+    text: '首轮超时的消息 1',
+    rpcId: 'rpc-no-double-budget-1',
+    messageId: 'msg-no-double-budget-1',
+  })
+  h.observationPlans.set(h.roomSid, { delayMs: 5000, source: 'prepared' })
+  const timeoutCalls = scaleHistoryAbortTimeout(t, 120)
+
+  const startedAt = Date.now()
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(
+    () => (h.observationCounts.get(h.roomSid) ?? 0) === 1,
+    1000,
+    'first pass cold read to start',
+  )
+
+  // Append a new persisted pending line while the first pass is about to time out.
+  h.rt.ledger.append(book, {
+    seq: 2,
+    who: 'User',
+    text: '超时期间新落盘的消息 2',
+    rpcId: 'rpc-no-double-budget-2',
+    messageId: 'msg-no-double-budget-2',
+    dispatch: 'pending',
+    time: Date.now(),
+  })
+  await h.rt.ledger.written(book)
+  const coalesced = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+
+  const [opened, coalescedOpened] = await Promise.all([first, coalesced])
+  const elapsed = Date.now() - startedAt
+
+  assert.equal(opened, 0, 'timed-out recovery must return 0 and defer to background retry')
+  assert.equal(coalescedOpened, 0, 'coalesced caller must resolve with the same deferred result')
+  assert.equal(
+    h.observationCounts.get(h.roomSid),
+    1,
+    'aborted recovery must not start a second synchronous cold read pass',
+  )
+  assert.ok(elapsed < 1000, `aborted recovery must exit within one budget instead of stacking a second budget (took ${elapsed}ms)`)
+  assert.equal(
+    timeoutCalls.filter(ms => ms === 20_000).length,
+    1,
+    'only one shared HISTORY_TIMEOUT_MS budget may be allocated for the recovery entry',
+  )
 })
