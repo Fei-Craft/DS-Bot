@@ -425,7 +425,6 @@ export function install(rt) {
           followStop.abort(err)
           reject(err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
