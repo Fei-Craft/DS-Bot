@@ -22,6 +22,20 @@ import { HoverTip } from './ui/hover.js'
 
 const EMPTY_REVEALED_SECRETS = new Set()
 
+export function ImageInputStatus({ outcomes }) {
+  if (!outcomes?.some(outcome => outcome !== 'native')) return null
+  const uniform = outcomes.every(outcome => outcome === outcomes[0])
+  return h('div', { className: 'bt-image-input-status', role: 'status' },
+    (uniform ? [outcomes[0]] : outcomes).map((outcome, index) => {
+      const label = outcome === 'described' ? t('Converted to a text description')
+        : outcome === 'unavailable' ? t('No vision fallback is available. Configure or switch to an image-capable model.')
+        : outcome === 'failed' ? t('Image conversion failed. Try sending the image again.')
+        : null
+      return label === null ? null : h('div', { key: index, 'data-warning': outcome !== 'described' || undefined },
+        uniform ? label : t('Image {number}: {status}', { number: index + 1, status: label }))
+    }))
+}
+
 // -------------------------------------------------------------------------
 // The user's own messages. DS Bot owns the row (fold, time, IM tag, copy, steering
 // mark); how the contents are drawn depends on the DSH release:
@@ -462,7 +476,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
 const USER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'imVia', 'apiVia', 'api']
 
 // A sent message, or one that joined a running turn ("steering").
-export function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage, renderFactorySlot }) {
+export function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage, renderFactorySlot, imageInput }) {
   const data = node.data ?? {}
   const prev = useRef(null)
   const picked = useRoster((value) => {
@@ -523,6 +537,7 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
       prepared === undefined
         ? h(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs })
         : h(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, mentionRefs: shownMentionRefs }),
+      imageInput === undefined ? null : h(ImageInputStatus, { outcomes: imageInput }),
       (sentAt || via) ? h('div', { className: 'bt-utime', title: clockLabel(data.time) }, ...(via ? [h(ViaTag, { key: 'via', via })] : []), sentAt) : null),
     text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyButton, { text: copyText })))
 }

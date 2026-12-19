@@ -1,6 +1,10 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  'Converted to a text description': '已转为文字描述',
+  'No vision fallback is available. Configure or switch to an image-capable model.': '无可用的视觉兜底。请配置或切换到支持图像输入的模型。',
+  'Image conversion failed. Try sending the image again.': '图像转写失败，请重新发送图片。',
+  'Image {number}: {status}': '图片 {number}：{status}',
   'Image too large for {provider}. Send a smaller image or switch models.': '图片超出 {provider} 限制。请发送更小的图片或切换模型。',
   'Sign in to DeepSeek to use cloud speech recognition': '请登录 DeepSeek 账号以使用云端语音识别',
   'Session is busy. Try again shortly.': '当前会话正在运行中，请稍后再试。',

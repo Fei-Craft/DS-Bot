@@ -1,6 +1,10 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Converted to a text description': 'Convertie en description textuelle',
+  'No vision fallback is available. Configure or switch to an image-capable model.': 'Aucun modèle de vision de secours n’est disponible. Configurez ou sélectionnez un modèle qui accepte les images.',
+  'Image conversion failed. Try sending the image again.': 'La conversion de l’image a échoué. Essayez de l’envoyer à nouveau.',
+  'Image {number}: {status}': 'Image {number} : {status}',
   'Image too large for {provider}. Send a smaller image or switch models.': 'Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.',
   'Sign in to DeepSeek to use cloud speech recognition': 'Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud',
   'Session is busy. Try again shortly.': 'La session est occupée. Réessayez dans un instant.',

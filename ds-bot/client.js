@@ -50,6 +50,10 @@ var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Converted to a text description": "已转为文字描述",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "无可用的视觉兜底。请配置或切换到支持图像输入的模型。",
+      "Image conversion failed. Try sending the image again.": "图像转写失败，请重新发送图片。",
+      "Image {number}: {status}": "图片 {number}：{status}",
       "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
       "Sign in to DeepSeek to use cloud speech recognition": "请登录 DeepSeek 账号以使用云端语音识别",
       "Session is busy. Try again shortly.": "当前会话正在运行中，请稍后再试。",
@@ -4243,8 +4247,8 @@ var init_zh_tw = __esm({
       ["配置文件", "設定檔"],
       ["折叠", "摺疊"]
     ];
-    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅";
-    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢";
+    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅觉";
+    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢覺";
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
@@ -4298,6 +4302,10 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Converted to a text description": "テキストの説明に変換しました",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "代替の画像認識モデルがありません。画像入力に対応するモデルを設定するか、切り替えてください。",
+      "Image conversion failed. Try sending the image again.": "画像の変換に失敗しました。画像をもう一度送信してください。",
+      "Image {number}: {status}": "画像 {number}：{status}",
       "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
       "Sign in to DeepSeek to use cloud speech recognition": "クラウド音声認識を使うには DeepSeek にサインインしてください",
       "Session is busy. Try again shortly.": "セッションが処理中です。しばらくしてから再試行してください。",
@@ -8946,6 +8954,10 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Converted to a text description": "텍스트 설명으로 변환됨",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "사용할 수 있는 대체 비전 모델이 없습니다. 이미지 입력을 지원하는 모델을 설정하거나 선택하세요.",
+      "Image conversion failed. Try sending the image again.": "이미지 변환에 실패했습니다. 이미지를 다시 보내 주세요.",
+      "Image {number}: {status}": "이미지 {number}: {status}",
       "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
       "Sign in to DeepSeek to use cloud speech recognition": "클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요",
       "Session is busy. Try again shortly.": "세션이 사용 중입니다. 잠시 후 다시 시도하세요.",
@@ -13639,6 +13651,10 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Converted to a text description": "Convertida en una descripción de texto",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "No hay un modelo de visión alternativo. Configura un modelo que admita imágenes o cambia a uno.",
+      "Image conversion failed. Try sending the image again.": "No se pudo convertir la imagen. Intenta enviarla de nuevo.",
+      "Image {number}: {status}": "Imagen {number}: {status}",
       "Image too large for {provider}. Send a smaller image or switch models.": "La imagen es demasiado grande para {provider}. Envía una más pequeña o cambia de modelo.",
       "Sign in to DeepSeek to use cloud speech recognition": "Inicia sesión en DeepSeek para usar el reconocimiento de voz en la nube",
       "Session is busy. Try again shortly.": "La sesión está ocupada. Inténtalo de nuevo en un momento.",
@@ -18332,6 +18348,10 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Converted to a text description": "Convertie en description textuelle",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "Aucun modèle de vision de secours n’est disponible. Configurez ou sélectionnez un modèle qui accepte les images.",
+      "Image conversion failed. Try sending the image again.": "La conversion de l’image a échoué. Essayez de l’envoyer à nouveau.",
+      "Image {number}: {status}": "Image {number} : {status}",
       "Image too large for {provider}. Send a smaller image or switch models.": "Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.",
       "Sign in to DeepSeek to use cloud speech recognition": "Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud",
       "Session is busy. Try again shortly.": "La session est occupée. Réessayez dans un instant.",
@@ -22980,6 +23000,10 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Converted to a text description": "In eine Textbeschreibung umgewandelt",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "Kein Ersatzmodell für Bilder verfügbar. Konfiguriere oder wähle ein Modell mit Bildeingabe.",
+      "Image conversion failed. Try sending the image again.": "Bildumwandlung fehlgeschlagen. Sende das Bild erneut.",
+      "Image {number}: {status}": "Bild {number}: {status}",
       "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
       "Sign in to DeepSeek to use cloud speech recognition": "Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen",
       "Session is busy. Try again shortly.": "Die Sitzung ist beschäftigt. Versuche es gleich noch einmal.",
@@ -29717,6 +29741,13 @@ __export(index_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(index_exports);
+
+// src/shared/image-input.js
+var IMAGE_INPUT_EVENT = "plugin:ds-bot/image-input";
+function imageInputResults(event) {
+  if (event?.type !== IMAGE_INPUT_EVENT || event.ignorable !== true || !Array.isArray(event.data?.messages)) return [];
+  return event.data.messages.filter((entry) => Number.isSafeInteger(entry?.seq) && entry.seq >= 0 && Array.isArray(entry.outcomes) && entry.outcomes.length > 0 && entry.outcomes.every((outcome) => ["native", "described", "unavailable", "failed"].includes(outcome)));
+}
 
 // src/shared/failure-reason.js
 var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
@@ -46437,6 +46468,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
 .bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-image-input-status{font-size:12px;line-height:16px;color:var(--bt-ink-2);text-align:end}
+.bt-image-input-status>[data-warning]{color:var(--bt-warn)}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
@@ -80391,6 +80424,22 @@ init_mentions();
 init_i18n();
 init_text();
 var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
+function ImageInputStatus({ outcomes }) {
+  if (!outcomes?.some((outcome) => outcome !== "native")) return null;
+  const uniform = outcomes.every((outcome) => outcome === outcomes[0]);
+  return (0, import_react64.createElement)(
+    "div",
+    { className: "bt-image-input-status", role: "status" },
+    (uniform ? [outcomes[0]] : outcomes).map((outcome, index) => {
+      const label = outcome === "described" ? t("Converted to a text description") : outcome === "unavailable" ? t("No vision fallback is available. Configure or switch to an image-capable model.") : outcome === "failed" ? t("Image conversion failed. Try sending the image again.") : null;
+      return label === null ? null : (0, import_react64.createElement)(
+        "div",
+        { key: index, "data-warning": outcome !== "described" || void 0 },
+        uniform ? label : t("Image {number}: {status}", { number: index + 1, status: label })
+      );
+    })
+  );
+}
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
@@ -80815,7 +80864,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage: loadIm
   );
 }
 var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"];
-function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
+function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot, imageInput }) {
   const data = node.data ?? {};
   const prev = (0, import_react64.useRef)(null);
   const picked = useRoster((value) => {
@@ -80880,6 +80929,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       "div",
       { className: "bt-ustack" },
       prepared === void 0 ? (0, import_react64.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react64.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
+      imageInput === void 0 ? null : (0, import_react64.createElement)(ImageInputStatus, { outcomes: imageInput }),
       sentAt || via ? (0, import_react64.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react64.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
     text === "" ? null : (0, import_react64.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react64.createElement)(CopyButton, { text: copyText }))
@@ -81733,6 +81783,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       !hasRich && row.images ? (0, import_react65.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react65.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
+    row.imageInput === void 0 ? null : (0, import_react65.createElement)(ImageInputStatus, { outcomes: row.imageInput }),
     hasMeta ? (0, import_react65.createElement)(
       "div",
       { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
@@ -127258,7 +127309,40 @@ ${rules.join("\n")}` : rules.join("\n");
       return (0, import_react148.createElement)(DeepViewHtmlFence, { ...props, t: fenceT });
     }))),
     ...canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
-      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: face }, UserMessageCell));
+      const imageInputWindows = /* @__PURE__ */ new WeakMap();
+      function imageInputOf(window2, seq) {
+        if (!Array.isArray(window2?.entries)) return void 0;
+        let bySeq = imageInputWindows.get(window2);
+        if (bySeq === void 0) {
+          bySeq = /* @__PURE__ */ new Map();
+          for (const { event } of window2.entries) {
+            for (const result of imageInputResults(event)) bySeq.set(result.seq, result.outcomes);
+          }
+          imageInputWindows.set(window2, bySeq);
+        }
+        return bySeq.get(seq);
+      }
+      function ImageInputUserMessageCell({ useImageInputEvents, ...props }) {
+        const { seq } = props.node.data;
+        const imageInput = useImageInputEvents((window2) => imageInputOf(window2, seq));
+        return (0, import_react148.createElement)(UserMessageCell, { ...props, imageInput });
+      }
+      function BotImageUserMessageSeat({ useImageInputEvents, ...props }) {
+        const dm = props.useRoster(({ byId }) => {
+          const bot = byId?.[props.sessionId];
+          return bot !== void 0 && ((bot.sessionId ?? bot.id) === props.sessionId || bot.parts?.includes(props.sessionId) === true);
+        });
+        return dm ? (0, import_react148.createElement)(ImageInputUserMessageCell, { ...props, useImageInputEvents }) : (0, import_react148.createElement)(UserMessageCell, props);
+      }
+      function UserMessageSeat({ useImageInputEvents, ...props }) {
+        const data = props.node.data;
+        return useImageInputEvents && Array.isArray(data?.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react148.createElement)(BotImageUserMessageSeat, { ...props, useImageInputEvents }) : (0, import_react148.createElement)(UserMessageCell, props);
+      }
+      const inject2 = (sessionId) => {
+        const imageInputEvents = ctx.sessions?.binding?.(sessionId)?.eventSource;
+        return imageInputEvents === void 0 ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } };
+      };
+      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: inject2 }, UserMessageSeat));
       return () => {
         for (const off of offs) off();
       };

@@ -4,6 +4,8 @@
 // prompt cache still hits.
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { IMAGE_INPUT_EVENT, imageInputResults } from '../shared/image-input.js'
 import { carryPrefixReusableCompaction, isSessionPrefixWarm } from './cache-prefix.js'
 import { OCR_CACHE_MAX, OCR_PROMPT, OCR_RETRY_MS, OCR_TIMEOUT_MS } from './constants.js'
 import { replaceFile } from './files.js'
@@ -243,6 +245,9 @@ export function install(rt) {
   const ocrFailed = new Map()
   const checkedSessions = new WeakSet()
   const sessionsWithImages = new Set()
+  // The turn (`turn/start` seq) of the last request seen per session, so the first model
+  // step of a new turn can be told from its later steps.
+  const lastRequestTurn = new Map()
   let closed = false
 
   const noteOcrFailed = (id) => {
@@ -322,7 +327,7 @@ export function install(rt) {
   // `sessionId` is the Session the reading is for; its usage counts there.
   async function readImage(attachment, sessionId) {
     const route = await ocrRoute()
-    if (route === undefined) throw new Error('no vision model is available')
+    if (route === undefined) return undefined
     const callOptions = {
       provider: route.provider,
       model: route.model,
@@ -345,17 +350,18 @@ export function install(rt) {
     return { text, model }
   }
 
-  // Resolves to the cached reading, or to null when the image cannot be read now.
-  async function imageReading(attachment, sessionId) {
+  // Undefined means no route; null means a failed attempt (including its retry cooldown).
+  async function imageReading(attachment, sessionId, retryFailed = false) {
     const id = String(attachment.attachmentId)
     if (ocrCache.has(id)) return ocrCache.get(id)
     const failed = ocrFailed.get(id)
     if (failed) {
-      if (Date.now() - failed.at < OCR_RETRY_MS) return null
+      if (!retryFailed && Date.now() - failed.at < OCR_RETRY_MS) return null
       ocrFailed.delete(id)
     }
     if (!ocrPending.has(id)) {
       ocrPending.set(id, readImage(attachment, sessionId).then((reading) => {
+        if (reading === undefined) return undefined
         ocrCache.set(id, reading)
         ocrFailed.delete(id)
         saveOcr()
@@ -438,16 +444,18 @@ export function install(rt) {
   // so only team sessions get the hints (an rt without isBotSession treats none as team).
   const isTeamSession = sessionId => rt.isBotSession?.(sessionId) === true
 
-  function imageAsText(attachment, reading, team) {
+  function imageAsText(attachment, reading, team, dm) {
     const label = imageLabel(attachment)
     const path = imagePath(attachment)
     const saved = path === undefined ? '' : ` Read-only copy saved at ${JSON.stringify(path)}.`
     const ocr = ocrHint(attachment, team)
     return {
       type: 'text',
-      text: reading === null
-        ? `[Image ${label}: you cannot see images and it could not be read right now.${saved}${ocr} Ask the user what it shows if it matters.]`
-        : `[Image ${label}.${saved} You cannot see images, so ${reading.model} read it for you:${ocr}]\n${reading.text}\n[End of image ${label}]`,
+      text: reading == null
+        ? dm
+          ? `[Image ${label}: your current model cannot see images directly. ${reading === undefined ? 'No vision fallback is available.' : 'Conversion to a text description failed.'} Do not call read_image on this image.${saved}${ocr} Ask the user what it shows if it matters.]`
+          : `[Image ${label}: you cannot see images and it could not be read right now.${saved}${ocr} Ask the user what it shows if it matters.]`
+        : `[Image ${label}.${saved} You cannot see images, so ${reading.model} read it for you${dm ? '. Do not call read_image on this image.' : ':'}${ocr}]\n${reading.text}\n[End of image ${label}]`,
     }
   }
 
@@ -465,13 +473,13 @@ export function install(rt) {
       // receive the raw image block alongside this line, and text-only members get their
       // own "you cannot see images" fallback from withImagesAsText().
       const ocr = ocrHint(attachment)
-      return reading === null
+      return reading == null
         ? `[Image ${label}${saved} attached${ocr}]`
         : `[Image ${label}${saved}, read by ${reading.model}:${ocr}]\n${reading.text}\n[End of image ${label}]`
     }))
   }
 
-  async function withImagesAsText(messages, sessionId) {
+  async function withImagesAsText(messages, sessionId, dm, pending) {
     await loadOcr()
     const images = new Map()
     for (const message of messages) {
@@ -480,16 +488,101 @@ export function install(rt) {
         if (block?.type === 'image' && !block.offloaded) images.set(String(block.attachment.attachmentId), block.attachment)
       }
     }
-    const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) => [id, await imageReading(attachment, sessionId)])))
+    const retryIds = new Set(pending.flatMap(({ blocks, previous, retry }) => (retry === true || previous === undefined)
+      ? blocks.filter(block => !block.offloaded).map(block => String(block.attachment.attachmentId)) : []))
+    const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) =>
+      [id, await imageReading(attachment, sessionId, retryIds.has(id))])))
     const team = isTeamSession(sessionId)
-    return messages.map(message => (liveImages(message)
+    return { readings, messages: messages.map(message => (liveImages(message)
       ? {
           ...message,
           content: message.content.map(block => (block?.type === 'image' && !block.offloaded
-            ? imageAsText(block.attachment, readings.get(String(block.attachment.attachmentId)), team)
+            ? imageAsText(block.attachment, readings.get(String(block.attachment.attachmentId)), team, dm)
             : block)),
         }
-      : message))
+      : message)) }
+  }
+
+  function isDirectChat(sessionId) {
+    return rt.chatOwners?.has(sessionId) === true && !rt.taskOwners?.has(sessionId)
+  }
+
+  // Every user message whose live images this request still carries, wherever it sits in
+  // the log: a retry or a later turn reads images of earlier turns again, so what the
+  // model receives now has to reach the bubble that already shows an older outcome.
+  // The scan stops once every delivered message is found, and a replacement event is
+  // passed over because the client shows rows by the seq of the appended one.
+  function pendingImageInputs(session, incoming) {
+    if (typeof session?.eventAt !== 'function' || rt.readOnly?.() !== undefined) return []
+    const latest = new Map()
+    const messages = []
+    const delivered = new Set(incoming.filter(message => message.role === 'user' && liveImages(message)))
+    if (delivered.size === 0) return []
+    const byId = new Map([...delivered].filter(message => typeof message.id === 'string' && message.id !== '')
+      .map(message => [message.id, message]))
+    const unread = new Set(delivered)
+    const floor = Number.isInteger(session.baseSeq) && session.baseSeq > 0 ? session.baseSeq : 0
+    const turnStart = typeof session.id === 'string' ? lastTurnStart(session) : undefined
+    const firstStep = turnStart !== undefined && lastRequestTurn.get(session.id) !== turnStart
+    if (turnStart !== undefined) lastRequestTurn.set(session.id, turnStart)
+    for (let seq = session.seq - 1; seq >= floor && unread.size > 0; seq -= 1) {
+      const event = session.eventAt(seq)
+      for (const result of imageInputResults(event)) {
+        if (!latest.has(result.seq)) latest.set(result.seq, result.outcomes)
+      }
+      if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+      if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') continue
+      const derived = session.deriveEventMessage(event)
+      const message = byId.get(derived?.id) ?? (delivered.has(derived) ? derived : undefined)
+      if (message === undefined || !unread.delete(message)) continue
+      const liveIds = new Set(message.content.filter(block => block?.type === 'image' && !block.offloaded)
+        .map(block => String(block.attachment.attachmentId)))
+      const blocks = derived.content.filter(block => block?.type === 'image')
+        .map(block => block.offloaded || liveIds.has(String(block.attachment.attachmentId))
+          ? block : { ...block, offloaded: true })
+      const previous = latest.get(seq)
+      messages.push({
+        seq,
+        blocks,
+        previous,
+        // A new turn is the user asking again, so its first model step reads a live image
+        // whose last outcome was `failed` once more, past the cooldown. Later steps of the
+        // same turn keep the cooldown, so one failing image is not read again and again.
+        retry: firstStep && seq < turnStart
+          && previous?.some((outcome, index) => outcome === 'failed' && blocks[index]?.offloaded !== true) === true,
+      })
+    }
+    return messages.reverse()
+  }
+
+  function recordImageInput(session, pending, signal, readings) {
+    if (pending.length === 0 || signal?.aborted || rt.readOnly?.() !== undefined) return
+    const messages = pending.flatMap(({ seq, blocks, previous }) => {
+      const outcomes = []
+      for (const [index, { attachment, offloaded }] of blocks.entries()) {
+        // An offloaded image reaches the model as neither the image nor a description of
+        // it, so this position keeps what the last request recorded for it; one that was
+        // never recorded leaves the message unrecorded rather than claiming `native`.
+        if (offloaded) {
+          const kept = previous?.[index]
+          if (kept === undefined) return []
+          outcomes.push(kept)
+        } else if (readings === undefined) {
+          outcomes.push('native')
+        } else {
+          const reading = readings.get(String(attachment.attachmentId))
+          outcomes.push(reading === undefined ? 'unavailable' : reading === null ? 'failed' : 'described')
+        }
+      }
+      return previous?.length === outcomes.length && outcomes.every((outcome, index) => outcome === previous[index])
+        ? [] : [{ seq, outcomes }]
+    })
+    if (messages.length === 0) return
+    try {
+      appendPluginRecord(session, IMAGE_INPUT_EVENT, { messages })
+    } catch (error) {
+      rt.warn('ds-bot: could not record image input for %s: %s', session.id, error)
+    }
   }
 
   // Offloaded image blocks become their deterministic placeholder text before
@@ -580,14 +673,19 @@ export function install(rt) {
         : undefined
       const projected = bot ? withOffloadedImagesAsText(incoming, session) : incoming
       const hinted = withFileHints(projected, isTeamSession(options.sessionId))
+      const dm = session !== undefined && options.purpose === undefined && isDirectChat(options.sessionId)
+      const pending = dm ? pendingImageInputs(session, incoming) : []
       // `next` cannot take new messages, so a rewritten request starts over. Its
       // file blocks are already followed by their hints and its converted
       // images are text, so this listener lets that request through untouched.
-      if (rt.roomOf(options.sessionId) !== undefined || await readsImages(options.provider, options.model) || !hinted.some(liveImages)) {
+      if (rt.roomOf(options.sessionId) !== undefined || !hinted.some(liveImages) || await readsImages(options.provider, options.model)) {
+        recordImageInput(session, pending, options.signal)
         yield* hinted === incoming ? next() : ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: hinted }))
         return
       }
-      yield* ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: await withImagesAsText(hinted, options.sessionId) }))
+      const converted = await withImagesAsText(hinted, options.sessionId, dm, pending)
+      recordImageInput(session, pending, options.signal, converted.readings)
+      yield* ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: converted.messages }))
     })()
   })
 
@@ -599,13 +697,30 @@ export function install(rt) {
   ctx.on('agent/disposed', ({ agent }) => {
     if (agent?.session) checkedSessions.delete(agent.session)
     const id = agent?.session?.id ?? agent?.id
-    if (typeof id === 'string') sessionsWithImages.delete(id)
+    if (typeof id === 'string') {
+      sessionsWithImages.delete(id)
+      lastRequestTurn.delete(id)
+    }
   })
   rt.onSessionReleased?.((id, { agent } = {}) => {
     const session = agent?.session ?? ctx.get?.('sessions')?.get?.(id)
     if (session) checkedSessions.delete(session)
     sessionsWithImages.delete(id)
+    lastRequestTurn.delete(id)
   })
+
+  // The seq of the `turn/start` this request belongs to, or undefined when it is out of
+  // reach: without it a request is never taken for the first step of a new turn.
+  const lastTurnStart = (session) => {
+    if (typeof session?.eventAt !== 'function') return undefined
+    const latest = (session.seq ?? 0) - 1
+    if (!Number.isInteger(latest) || latest < 0) return undefined
+    const floor = Math.max(0, latest - 199)
+    for (let seq = latest; seq >= floor; seq -= 1) {
+      if (session.eventAt(seq)?.type === 'turn/start') return seq
+    }
+    return undefined
+  }
 
   const lastTurnEnd = (session) => {
     if (typeof session?.eventAt !== 'function') return undefined
