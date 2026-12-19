@@ -403,29 +403,41 @@ export function install(rt) {
       ? rawOpeningTimeout
       : OPENING_SNAPSHOT_TIMEOUT_MS
     const followStop = new AbortController()
-    const onParentAbort = () => followStop.abort(signal?.reason)
-    if (signal?.aborted) followStop.abort(signal.reason)
-    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
     let openingTimedOut = false
     let openingTimer = null
+    let rejectOpening = null
     const clearOpeningTimer = () => {
       if (openingTimer !== null) {
         clearTimeout(openingTimer)
         openingTimer = null
       }
     }
+    const onParentAbort = () => {
+      followStop.abort(signal?.reason)
+      clearOpeningTimer()
+      const reject = rejectOpening
+      rejectOpening = null
+      reject?.(signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    }
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
     const stream = controller().follow(request, followStop.signal)
     const iterator = stream[Symbol.asyncIterator]()
     try {
       const openingPhase = await new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          return
+        }
+        rejectOpening = reject
         openingTimer = setTimeout(() => {
           openingTimer = null
+          rejectOpening = null
           openingTimedOut = true
           const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
           followStop.abort(err)
           reject(err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
@@ -435,8 +447,8 @@ export function install(rt) {
             : []
           return { done: false, gap, opening }
         })().then(
-          (res) => { clearOpeningTimer(); resolve(res) },
-          (err) => { clearOpeningTimer(); reject(err) },
+          (res) => { clearOpeningTimer(); rejectOpening = null; resolve(res) },
+          (err) => { clearOpeningTimer(); rejectOpening = null; reject(err) },
         )
       })
       if (openingPhase.done) return
