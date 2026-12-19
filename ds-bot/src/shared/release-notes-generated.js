@@ -1,6 +1,34 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.14",
+    "date": "2026-12-19",
+    "notes": {
+      "zh": {
+        "items": [
+          "内置浏览器成为默认 Bot 浏览器，支持侧栏多标签预览文件与网页",
+          "手机端新增实时灵动岛、@ 提及与 / 指令选择，优化切换模型与群权限",
+          "大幅优化超长历史群聊加载与发送速度，修复启动卡顿和内存暴涨",
+          "损坏会话支持页面引导一键恢复，并修复电脑操控步骤与关闭思考开关",
+          "修复偶发发送卡死、切聊丢消息、长会话漏回复与插件退出死锁问题",
+          "提升内置连接器启用、HTTP/2 稳定性和 Windows 自动更新可靠性"
+        ],
+        "intro": "内置浏览器与侧栏预览升级，手机新增灵动岛，多项卡顿与崩溃修复。"
+      },
+      "en": {
+        "items": [
+          "Made the built-in browser the default Bot Browser with tabbed sidebar file previews",
+          "Added mobile Dynamic Island, @ mentions, / command pickers, and smoother model switching",
+          "Sped up long group chat loading and sending, fixing startup stalls and high memory usage",
+          "Added guided recovery for corrupt sessions, clearer Computer Use steps, and reasoning toggle fixes",
+          "Fixed stuck sends, lost messages on chat switch, missed long-chat replies, and plugin unload deadlocks",
+          "Improved built-in connector loading, HTTP/2 stability, and Windows auto-update reliability"
+        ],
+        "intro": "Upgraded built-in browser and file preview, mobile Dynamic Island, and major stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.13",
     "date": "2026-12-15",
     "notes": {
