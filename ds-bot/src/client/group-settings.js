@@ -26,7 +26,10 @@ export function roomSubtitle(room, roster) {
 // One preset for every member in the group, or each member's own. Turning it on starts
 // from DSH's default preset.
 function GroupPermission({ room, catalog, update, disabled = false }) {
-  if (!catalog?.options?.length) return null
+  if (!catalog?.options?.length) {
+    return h(Card, { title: t('Permissions') },
+      h('div', { className: 'bt-note' }, t('Permission presets are unavailable in this profile.')))
+  }
   const shared = room.permission !== undefined
   return h(Card, { title: t('Permissions') },
     h(SwitchRow, {
