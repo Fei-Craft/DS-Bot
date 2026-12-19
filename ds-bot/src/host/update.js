@@ -101,10 +101,75 @@ export function sourceOf(spec) {
 const normalizeRegistry = url => `${String(url).trim().replace(/\/+$/, '')}/`
 export const encodeName = name => (name.startsWith('@') ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name))
 
+// Match the socket transport's lowercase precedence and HTTP(S)-only policy.
+// Never pass malformed proxy URLs (which may contain credentials) to error logs.
+const proxyUrl = raw => {
+  if (!raw) return ''
+  try {
+    const url = new URL(raw.includes('://') ? raw : `http://${raw}`)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    // Undici decodes both proxies' userinfo before checking NO_PROXY.
+    decodeURIComponent(url.username)
+    decodeURIComponent(url.password)
+    return url.href
+  } catch {}
+  return ''
+}
+
+const nativeFetch = globalThis.fetch
+const legacyDispatcher = Symbol.for('undici.globalDispatcher.1')
+
+function usesDefaultTransport(Agent) {
+  if (globalThis.fetch !== nativeFetch) return false
+  // Node 22 starts with only the legacy slot. Undici 8 mirrors even its own
+  // default Agent there as a wrapper, just like a host-installed routing Agent.
+  const legacy = globalThis[legacyDispatcher]
+  if (!legacy) return true
+  const wrapped = legacy.constructor?.name === 'Dispatcher1Wrapper'
+  const agent = wrapped ? globalThis[Symbol.for('undici.globalDispatcher.2')] : legacy
+  if (agent?.constructor?.name !== 'Agent' || agent.dispatch !== agent.constructor.prototype.dispatch) return false
+  // There is no public default-agent flag. Defer to the host for any custom
+  // factory, connection options or unrecognized layout.
+  const symbols = Object.getOwnPropertySymbols(agent)
+  const factory = symbols.find(key => key.description === 'factory')
+  const options = agent[symbols.find(key => key.description === 'options')]
+  if (!options || agent[factory]?.name !== 'defaultFactory') return false
+  // For a wrapped Agent, verify the actual factory once Undici is loaded.
+  if (wrapped && Agent && agent[factory] !== new Agent()[factory]) return false
+  return Object.entries(options).every(([name, value]) => value === undefined || (name === 'maxOrigins' && value === Infinity))
+}
+
+function updateProxy() {
+  const http = (process.env.http_proxy ?? process.env.HTTP_PROXY)?.trim()
+  const https = (process.env.https_proxy ?? process.env.HTTPS_PROXY)?.trim()
+  if ((!http && !https) || !usesDefaultTransport()) return
+  const httpProxy = proxyUrl(http)
+  const httpsProxy = https ? proxyUrl(https) : httpProxy
+  if (httpProxy || httpsProxy) return { httpProxy, httpsProxy }
+}
+
 export const fetchJson = async (url, headers = {}) => {
-  const response = await fetch(url, { headers: { accept: 'application/json', ...headers }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`)
-  return response.json()
+  const options = { headers: new Headers({ accept: 'application/json', ...headers }), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
+  const proxy = updateProxy()
+  let dispatcher
+  if (proxy) {
+    const { Agent, Dispatcher1Wrapper, EnvHttpProxyAgent } = await import('undici')
+    if (usesDefaultTransport(Agent)) {
+      dispatcher = new Dispatcher1Wrapper(new EnvHttpProxyAgent(proxy))
+      // EnvHttpProxyAgent treats an empty HTTPS slot as HTTP fallback. An
+      // explicitly unsupported HTTPS proxy must stay direct even on redirects.
+      const direct = globalThis[legacyDispatcher]
+      options.dispatcher = proxy.httpsProxy ? dispatcher : dispatcher.compose(dispatch => (opts, handler) =>
+        new URL(opts.origin).protocol === 'https:' ? direct.dispatch(opts, handler) : dispatch(opts, handler))
+    }
+  }
+  try {
+    const response = await fetch(url, options)
+    if (!response.ok) throw new Error(`${url} answered ${response.status}`)
+    return await response.json()
+  } finally {
+    await dispatcher?.destroy()
+  }
 }
 
 // The registries the plugin manager installs from, in its order: its configured
