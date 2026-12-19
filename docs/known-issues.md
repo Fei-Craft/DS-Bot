@@ -54,7 +54,7 @@ If a session fails to load with `tool/result is outside an open turn` or `tool/r
 
 ## "@Name" shows as a file in a message that is not sent yet
 
-**Where:** your own message while it waits: just after you press Send, or while it waits in the queue for a Bot that is busy.
+**Where:** DSH Web / DSH Desktop plugin mode only (the standalone desktop app is unaffected because its own frontend renders waiting messages without DSH's file-reference parser). Occurs on your own message while it waits: just after you press Send, or while it waits in the queue for a Bot that is busy.
 
 **What you see:** DeepSeek Harness draws the "@" part of that message as a file reference, with a file icon. In these cases it also cuts the name:
 
@@ -103,14 +103,14 @@ Error: configured web provider "auto" is not registered
 
 The error code is `WEB_PROVIDER_CONFIGURED_MISSING`.
 
-The standalone desktop app reconciles this selector on its next launch when its own base bundles supply a `web` row (`app/src/search-patch.mjs`). Restart the app first. The manual recovery below is for plugin hosts, or when no usable base selection exists.
+The standalone desktop app reconciles both `web-search-auto` (`searchProvider`) and `web-fetch-auto` (`fetchProvider`) on its next launch when its own base bundles supply a `web` row (`app/src/search-patch.mjs`). Restart the app first. The manual recovery below is for plugin hosts, or when no usable base selection exists.
 
-**Why:** DS Bot's `cordis.patch.yml` sets the `web` row's `searchProvider` to `auto` whether or not the `web-search-auto` row is on, and DeepSeek Harness does not fall back to another provider when the one it names is missing.
+**Why:** DS Bot's `cordis.patch.yml` sets `searchProvider: auto` (`web-search-auto`) and `fetchProvider: auto` (`web-fetch-auto`) on the `web` row whether or not those plugin rows are enabled, and DeepSeek Harness does not fall back to another provider when the configured one is missing.
 
 **What to do:** the profile folder is the same as in the entry above.
 
 1. Quit DSH.
-2. Open `cordis.patch.yml` in the profile folder. Next to the row that turns off `web-search-auto`, add a `web` row that names another search provider. This row replaces the whole config of the `web` row, so keep `fetchProvider` in it:
+2. Open `cordis.patch.yml` in the profile folder. Next to the row that turns off `web-search-auto` (or `web-fetch-auto`), add a `web` row that names another provider. Because this row replaces the whole config of `web`, restate both `searchProvider` and `fetchProvider` (keep `fetchProvider: auto` unless you also disabled `web-fetch-auto`, in which case set `fetchProvider: http`):
 
    ```yaml
    - id: web-search-auto
@@ -120,7 +120,7 @@ The standalone desktop app reconciles this selector on its next launch when its 
      name: '@deepseek-ai/dsh-web'
      config:
        searchProvider: deepseek-official
-       fetchProvider: http
+       fetchProvider: auto
    ```
 
 3. Start DSH again.

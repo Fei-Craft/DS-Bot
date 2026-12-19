@@ -10,7 +10,7 @@ const loadMod = createChunkLoader(
     impl.ensureDeepViewWorkspaceImageReader()
     return mod
   },
-  /\/widget-cell(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'widget-cell',
 )
 
 export const WidgetCell = createLazyPass(loadMod, 'WidgetCell')

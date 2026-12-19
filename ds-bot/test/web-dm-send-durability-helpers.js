@@ -65,7 +65,9 @@ export const withTimeout = async (promise, ms = 6000, label = 'operation timed o
         reject(err)
       }
     }, budget)
-    timer.unref?.()
+    // Keep the deadline timer ref'd until `finally { clearTimeout(timer) }`: on Node 22,
+    // awaiting a promise backed only by unref'd production retry timers drains the event loop
+    // early with "Promise resolution is still pending but the event loop has already resolved".
   })
   try {
     return await Promise.race([promise, timeoutPromise])
@@ -349,7 +351,7 @@ export async function createRealDshWebHost(t, {
     processPath: p => p,
     resolve: async p => p,
   })
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   await (root.workspaceRegistry.resolveByPath(teamDir) ?? root.workspaceRegistry.create(teamDir, 'DS Bot'))
 

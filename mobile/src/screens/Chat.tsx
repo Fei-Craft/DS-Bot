@@ -32,6 +32,7 @@ import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
 import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
@@ -40,6 +41,8 @@ import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRe
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
 import { directChatBlock, ownWorkOf, workMarkState } from '../team/mark-state.ts'
+import { ModelSheetContent } from './model-menu.tsx'
+import { currentChatFailure } from './chat/failure-copy.ts'
 
 // Feed events refresh the chat as things happen; the poll only catches what a
 // dropped event missed, so it runs rarely.
@@ -461,6 +464,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const width = Math.min(100, Math.max(50, team?.prefs?.width ?? 80))
   const [chatWidth, setChatWidth] = useState(() => Math.max(0, Dimensions.get('window').width - 24))
   const [menuText, setMenuText] = useState<string | null>(null)
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [modelPickerBusy, setModelPickerBusy] = useState(false)
+  useEffect(() => { setModelPickerOpen(false); setModelPickerBusy(false) }, [chatKey])
   const [readerText, setReaderText] = useState<string | null>(null)
   const [readerTitle, setReaderTitle] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -689,6 +695,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [call, callBinary, canChunkUpload, hostId, kind, id])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const send = async (text: string, attachments: DraftAttachment[]) => {
     const localId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
     const localImages = attachments.filter(a => a.item.kind === 'image' && a.item.previewUri !== undefined).map(a => a.item.previewUri!)
@@ -737,6 +748,37 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     else if (bot !== undefined) void call('stop-chat', { botId: bot.id }).catch(() => {})
     else if (agent !== undefined) void call('stop-agent', { agentId: agent.id }).catch(() => {})
   }
+  const canSide = kind === 'bot' && bot !== undefined && sessionId !== undefined
+  const canSchedules = kind === 'bot' && bot !== undefined
+  const canDetails = (kind === 'bot' && bot !== undefined) || (kind === 'room' && room !== undefined)
+  const canMemory = team?.memory !== false && ((kind === 'bot' && bot !== undefined) || (kind === 'room' && room !== undefined))
+  const handleSlashAction = useCallback(async (action: Exclude<LocalSlashAction, { kind: 'error' }>) => {
+    if (action.kind === 'schedules') {
+      if (bot !== undefined) navigation.navigate('Schedules', { botId: bot.id, name: bot.name, sessionId: bot.sessionId })
+      return
+    }
+    if (action.kind === 'details') {
+      if (bot !== undefined) navigation.navigate('BotDetails', { botId: bot.id })
+      else if (room !== undefined) navigation.navigate('GroupDetails', { roomId: room.id })
+      return
+    }
+    if (action.kind === 'memory') {
+      if (bot !== undefined) navigation.navigate('Memory', { id: bot.id, name: bot.name, group: false })
+      else if (room !== undefined) navigation.navigate('Memory', { id: room.id, name: roomTitle(room), group: true })
+      return
+    }
+    if (action.kind === 'side' && bot !== undefined && sessionId !== undefined) {
+      const activeKey = chatKey
+      const res = await call('side-ask', { sessionId, recent: true, text: action.text }) as { chatId?: string } | undefined
+      if (!shouldOpenSideAfterSubmit({
+        mounted: mountedRef.current,
+        focused: focusedRef.current,
+        activeKey,
+        latestKey: latestKey.current,
+      })) return
+      navigation.navigate('Side', { bot, sessionId, chatId: res?.chatId })
+    }
+  }, [bot, room, sessionId, chatKey, call, navigation])
 
   // Chronological rows (oldest first) with stable keys and the desktop's time stamps.
   const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
@@ -794,7 +836,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     [computerHoldActive, bot?.id, rawComputerHold?.reason, rawComputerHold?.note],
   )
   const botBlocked = bot !== undefined && directChatBlock(bot) !== undefined ? bot.blocked : undefined
-  const providerName = botBlocked !== undefined ? ((team?.models ?? []).find(model => model.ref.split('/')[0] === botBlocked.provider)?.providerName ?? botBlocked.provider ?? '') : ''
+  const providerNameFor = (provider?: string) => (team?.models ?? []).find(model => model.ref.split('/')[0] === provider)?.providerName ?? provider ?? ''
+  const providerName = botBlocked !== undefined ? providerNameFor(botBlocked.provider) : ''
+  // The current turn failure of this chat's part, from the host's `bot.failures`
+  // (turns.js rememberFailure). A failure a later turn already superseded — or the one
+  // `bot.blocked` already reports — must not double as a second card, and a page still
+  // on an older part shows none: the host's turn count is the current part's.
+  const chatFailure = useMemo(
+    () => (bot === undefined ? undefined : currentChatFailure(
+      bot.failures,
+      sessionId,
+      team?.botTails?.[bot.id]?.latestTurn ?? bot.latestTurn,
+      directChatBlock(bot),
+      bot.sessionId,
+    )),
+    [bot, team?.botTails, sessionId],
+  )
+  const failureProviderName = chatFailure !== undefined ? providerNameFor(chatFailure.provider ?? bot?.model?.split('/')[0] ?? bot?.appliedModel?.split('/')[0]) : ''
   // A jump reminder belongs to an inline view card that is not the newest transcript
   // row: the newest one already sits in reach.
   const jumpEntries = useMemo(
@@ -803,6 +861,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   )
   const tailSpecs = useMemo(() => buildTailCards({
     ...(botBlocked !== undefined && bot !== undefined ? { blocked: { bot, ...(providerName !== '' ? { providerName } : {}) } } : {}),
+    ...(chatFailure !== undefined && bot?.name !== undefined
+      ? { failure: { failure: chatFailure, botId: bot.id, botName: bot.name, sessionId, ...(failureProviderName !== '' ? { providerName: failureProviderName } : {}) } }
+      : {}),
     computerAsks,
     ...(computerHold !== undefined ? { computerHold } : {}),
     learning,
@@ -822,7 +883,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     })),
     btw,
     sessionId,
-  }), [botBlocked, bot, providerName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, sessionId])
+  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, sessionId])
 
   // FlatList data: index 0 is the screen bottom. The tail rows lead reversed, then
   // the streaming seam, then the newest-first messages — the visual seam between the
@@ -941,7 +1002,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onViewSettled={handleViewSettled}
             onJumpToRow={jumpToRowKey}
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
-            onOpenBotDetails={() => { if (bot !== undefined) navigation.navigate('BotDetails', { botId: bot.id }) }}
+            onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
             onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')} />
         </ErrorBoundary>
       )
@@ -1059,6 +1120,15 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       <Composer
         key={chatKey}
         chatKey={chatKey}
+        chatKind={kind}
+        bot={bot}
+        room={room}
+        bots={team?.bots ?? []}
+        capabilities={team?.capabilities ?? []}
+        canSide={canSide}
+        canSchedules={canSchedules}
+        canDetails={canDetails}
+        canMemory={canMemory}
         name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''}
         running={running}
         canStop={canStop}
@@ -1069,8 +1139,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         maxFileBytes={team?.imageLimits?.maxFileBytes}
         sends={sends}
         onSend={send}
+        onSlashAction={handleSlashAction}
         onStop={stop}
         p={p}
+        dark={dark}
       />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
@@ -1100,6 +1172,17 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
                 : preview.body.kind === 'html' ? <DocumentView content={preview.body.content} p={p} />
                   : <ScrollView contentContainerStyle={{ padding: 20 }}><Text selectable style={[type.bubble, { color: p.ink }]}>{preview.body.content}</Text></ScrollView>}
           </View>
+        ) : null}
+      </Modal>
+      <Modal visible={modelPickerOpen && bot !== undefined} transparent animationType="slide" onRequestClose={() => { if (!modelPickerBusy) setModelPickerOpen(false) }}>
+        {modelPickerOpen && bot !== undefined ? (
+          <ModelSheetContent
+            bot={bot}
+            fallback={team?.defaultModel}
+            onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
+            onBusyChange={setModelPickerBusy}
+            onClose={() => setModelPickerOpen(false)}
+          />
         ) : null}
       </Modal>
       <PhotoViewer open={photos} onClose={() => setPhotos(null)} />
