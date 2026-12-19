@@ -6,6 +6,16 @@ import { LOCALE_ASSETS_ROUTE, LOCALE_CHUNK_KEYS, localeAssetFile } from '../shar
 
 export const LOCALE_ASSETS_DIR = new URL('../../assets/locales/', import.meta.url)
 
+function matchesIfNoneMatch(headerValue, etag) {
+  if (typeof headerValue !== 'string' || !headerValue) return false
+  const trimmed = headerValue.trim()
+  if (trimmed === '*') return true
+  return trimmed.split(',').some((candidate) => {
+    const tag = candidate.trim()
+    return tag === etag || tag === `W/${etag}`
+  })
+}
+
 export function createLocaleAssetRoute(chunkKey, fileUrl = new URL(localeAssetFile(chunkKey), LOCALE_ASSETS_DIR)) {
   const file = localeAssetFile(chunkKey)
   return {
@@ -19,8 +29,12 @@ export function createLocaleAssetRoute(chunkKey, fileUrl = new URL(localeAssetFi
       // the tag on each load instead of keeping a stale copy for a fixed time.
       const etag = `"${info.size.toString(36)}-${Math.trunc(info.mtimeMs).toString(36)}"`
       const headers = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-cache', etag }
-      if (request?.headers?.get('if-none-match') === etag) return new Response(null, { status: 304, headers })
-      return new Response(await readFile(fileUrl), { status: 200, headers })
+      if (matchesIfNoneMatch(request?.headers?.get('if-none-match'), etag)) {
+        return new Response(null, { status: 304, headers })
+      }
+      let body
+      try { body = await readFile(fileUrl) } catch { return new Response('Not found', { status: 404 }) }
+      return new Response(body, { status: 200, headers })
     },
   }
 }

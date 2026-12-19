@@ -5,11 +5,14 @@ import { LOCALE_ASSETS_ROUTE, LOCALE_GLOBAL_KEY, localeAssetFile } from '../../s
 
 const pendingScripts = new Map()
 
-function resolveLocaleUrl(chunkKey, attempt = 0) {
+export const DEFAULT_LOCALE_LOAD_TIMEOUT_MS = 15_000
+
+export function resolveLocaleUrl(chunkKey, attempt = 0) {
   const rel = `${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`
   let href = `/${rel}`
   if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '') {
-    try { href = new URL(rel, document.baseURI).href } catch {}
+    const hasBaseTag = Boolean(document.querySelector?.('base[href]'))
+    try { href = new URL(hasBaseTag ? rel : `/${rel}`, document.baseURI).href } catch {}
   }
   if (attempt > 0) {
     const sep = href.includes('?') ? '&' : '?'
@@ -18,7 +21,7 @@ function resolveLocaleUrl(chunkKey, attempt = 0) {
   return href
 }
 
-export function loadPluginLocaleChunk(chunkKey, attempt = 0) {
+export function loadPluginLocaleChunk(chunkKey, attempt = 0, { timeoutMs = DEFAULT_LOCALE_LOAD_TIMEOUT_MS } = {}) {
   const existing = globalThis?.[LOCALE_GLOBAL_KEY]?.[chunkKey]
   if (existing && typeof existing === 'object') return Promise.resolve(existing)
   const inflight = pendingScripts.get(chunkKey)
@@ -30,9 +33,28 @@ export function loadPluginLocaleChunk(chunkKey, attempt = 0) {
     const script = document.createElement('script')
     script.src = resolveLocaleUrl(chunkKey, attempt)
     script.async = true
-    script.onload = () => {
+    let settled = false
+    let timer = null
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      script.onload = null
+      script.onerror = null
       script.remove()
       pendingScripts.delete(chunkKey)
+    }
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+    script.onload = () => {
+      if (settled) return
+      settled = true
+      cleanup()
       const mod = globalThis?.[LOCALE_GLOBAL_KEY]?.[chunkKey]
       if (!mod || typeof mod !== 'object') {
         reject(new Error(`Locale bundle "${chunkKey}" did not register its exports`))
@@ -41,9 +63,12 @@ export function loadPluginLocaleChunk(chunkKey, attempt = 0) {
       resolve(mod)
     }
     script.onerror = () => {
-      script.remove()
-      pendingScripts.delete(chunkKey)
-      reject(new Error(`Failed to load ${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`))
+      fail(new Error(`Failed to load ${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`))
+    }
+    if (timeoutMs > 0 && typeof setTimeout === 'function') {
+      timer = setTimeout(() => {
+        fail(new Error(`Timed out loading ${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`))
+      }, timeoutMs)
     }
     document.head.appendChild(script)
   })
