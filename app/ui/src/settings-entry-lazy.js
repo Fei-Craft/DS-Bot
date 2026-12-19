@@ -9,8 +9,8 @@ import { pluginRuntime } from './plugin-runtime.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
 const loadSettingsChunk = createChunkLoader(
-  () => import('../../../ds-bot/src/client/settings.js'),
-  /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  () => import('../../../ds-bot/src/client/settings-home.js'),
+  /\/settings-home(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const loadEngineSettingsBridgeRaw = createChunkLoader(
   () => import('./engine-settings-bridge.js'),
@@ -161,7 +161,6 @@ export function SettingsDialog(props) {
     import('./settings-pages-lazy.js')
       .then((mod) => {
         mod.OverviewPage?.preload?.()
-        mod.SettingsPalette?.preload?.()
         mod.AppearancePage?.preload?.()
         mod.BotModelsPage?.preload?.()
         mod.ProvidersPage?.preload?.()
