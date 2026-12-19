@@ -532,17 +532,18 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
       }
 
       // 3. When created by a Bot, constrain folder watches to that Bot's permitted working folders.
+      //    Fail closed when neither an explicit workDir nor team workspace resolves.
       if (!isUser && callerBotId) {
         const bot = rt.botOf?.(callerBotId)
         const rawAllowed = [
-          rt.workDirOf?.({ botId: callerBotId }),
+          rt.workDirOf?.({ botId: callerBotId }) ?? teamWorkspaceReal(),
           ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
         ].filter(Boolean)
         const allowed = rawAllowed.map(realOrResolve)
         const candidateReal = realOrResolve(candidatePath)
         const ok = allowed.some(root => within(candidateReal, root))
           || (preStat && rawAllowed.some(root => within(candidatePath, resolve(root))))
-        if (allowed.length > 0 && !ok) {
+        if (allowed.length === 0 || !ok) {
           throw forbidden('Bots can only watch folders inside their own working directory or extra directories')
         }
       }

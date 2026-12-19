@@ -200,13 +200,13 @@ export function canBotReadEvent(rt, botId, event) {
   }
   if (scope?.roomId) {
     const room = rt?.roomOf?.(scope.roomId)
-    if (room && !room.members.includes(botId)) {
+    if (!room || !room.members.includes(botId)) {
       return { allowed: false, reason: 'Cannot read events from a group chat you do not belong to' }
     }
   }
   if (event.target?.kind === 'room') {
     const room = rt?.roomOf?.(event.target.roomId)
-    if (room && !rt?.isMain?.(botId) && !room.members.includes(botId)) {
+    if (!rt?.isMain?.(botId) && (!room || !room.members.includes(botId))) {
       return { allowed: false, reason: 'Cannot read events targeting a group chat you do not belong to' }
     }
   }

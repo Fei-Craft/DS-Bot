@@ -822,17 +822,31 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     const now = Date.now()
-    const enabled = input.enabled !== undefined ? Boolean(input.enabled) : (existing?.enabled ?? true)
+    const isCircuitPaused = Boolean(
+      existing
+      && existing.status === 'paused'
+      && (existing.pauseReason === 'rate_limit' || existing.pauseReason === 'causal_loop'),
+    )
+    const enabled = isCircuitPaused
+      ? false
+      : (input.enabled !== undefined ? Boolean(input.enabled) : (existing?.enabled ?? true))
     let status = existing?.status ?? (enabled ? 'active' : 'disabled')
     let pauseReason = existing?.pauseReason ?? null
     let lastError = existing?.lastError ?? null
-    if (enabled) {
+    if (isCircuitPaused) {
+      // Circuit-broken watches (rate_limit / causal_loop) stay paused across edits
+      // and require an explicit resumeWatch() or toggleWatch(id, true) transition.
+      status = 'paused'
+      pauseReason = existing.pauseReason
+    } else if (enabled) {
       status = 'active'
       pauseReason = null
       if (existing && !existing.enabled) lastError = null
     } else if (input.enabled === false) {
-      status = 'disabled'
-      pauseReason = null
+      if (!existing || existing.enabled || existing.status === 'disabled') {
+        status = 'disabled'
+        pauseReason = null
+      }
     }
 
     const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 100) || `${kind} watch (${targetKey(target)})`
@@ -894,7 +908,7 @@ export function createEventRouter(rt, eventLedger, {
       watch.status = 'active'
       watch.pauseReason = null
       watch.lastError = null
-      hourHits.delete(watch.id)
+      if (!wasEnabled) hourHits.delete(watch.id)
     } else {
       watch.status = 'disabled'
       watch.pauseReason = null
@@ -2931,6 +2945,31 @@ export function createEventRouter(rt, eventLedger, {
         outcome: 'skipped_stale_watch',
         skipped: true,
         reason,
+        targetKey: tKey,
+      }
+    }
+
+    const access = canWatchReceiveEvent(rt, liveWatch, event)
+    if (!access.allowed) {
+      await eventLedger.recordDecision({
+        eventId: event.id,
+        deliveryKey: dKey,
+        watchId: liveWatch.id,
+        subId: liveWatch.id,
+        outcome: 'denied_source_scope',
+        reason: access.reason,
+        target: liveWatch.target,
+      }, { privateBotId: priv, nowMs })
+      if (claimedForThisKey) {
+        completeWatch(liveWatch.id, { nowMs, token: activeToken })
+      }
+      removePending(dKey, activeToken)
+      return {
+        watchId: liveWatch.id,
+        ...(entry.isPrimaryWatch ? {} : { subId: liveWatch.id }),
+        outcome: 'denied_source_scope',
+        denied: true,
+        reason: access.reason,
         targetKey: tKey,
       }
     }

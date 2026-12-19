@@ -2406,3 +2406,185 @@ test('R4-P2-1: Room two-member concurrent pre-step rejects A without losing A or
   const consumedAAgain = h.rt.events.router.consumeContextForSession('g_b1')
   assert.equal(consumedAAgain.length, 1, 'restoreContext with sessionId must undo g_b1 consumedBy on existing room copy')
 })
+
+// =============================================================================
+// R5-P1-1: Bot folder Watch must fail-closed when bot has no explicit workDir / extraDirs
+// =============================================================================
+test('R5-P1-1: Bot folder watch without explicit workDir falls back to team workspace and rejects outside absolute paths (and fails closed if no workspace)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // Clear explicit workDir & extraDirs on bot b1 so rt.workDirOf({ botId: 'b1' }) returns undefined.
+  const b1 = h.rt.botOf('b1')
+  delete b1.workDir
+  delete b1.extraDirs
+  assert.equal(h.rt.workDirOf({ botId: 'b1' }), undefined)
+
+  // Register h.workRoot as the team workspace (matching production workspaceRegistry).
+  const origWsGet = h.ctx.workspaceRegistry.get
+  h.ctx.workspaceRegistry.get = () => ({ id: 'w1', path: h.workRoot })
+  t.after(() => { h.ctx.workspaceRegistry.get = origWsGet })
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-ev-r5-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  // Bot trying to watch an outside absolute directory MUST be rejected.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Escape folder watch',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: outsideDir },
+    }, { isUser: false, callerBotId: 'b1' }),
+    /working directory|extra directories/i,
+  )
+
+  // Watching inside the team workspace (fallback when bot has no explicit workDir) MUST succeed.
+  const insideDir = join(h.workRoot, 'team-shared-sub')
+  mkdirSync(insideDir, { recursive: true })
+  const saved = await h.rt.events.saveWatch({
+    name: 'Team workspace watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: insideDir },
+  }, { isUser: false, callerBotId: 'b1' })
+  assert.equal(saved.kind, 'folder')
+
+  // Even when team workspace is also absent, Bot folder watch MUST fail closed.
+  const origTeamFolder = h.rt.teamFolder
+  const origDefaultTeamFolder = h.rt.defaultTeamFolder
+  h.rt.teamFolder = () => undefined
+  h.rt.defaultTeamFolder = () => undefined
+  t.after(() => {
+    h.rt.teamFolder = origTeamFolder
+    h.rt.defaultTeamFolder = origDefaultTeamFolder
+  })
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'No workspace watch',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: insideDir },
+    }, { isUser: false, callerBotId: 'b1' }),
+    /working directory|extra directories/i,
+  )
+})
+
+// =============================================================================
+// R5-P2-1: canBotReadEvent must fail-closed when source or target group chat was deleted
+// =============================================================================
+test('R5-P2-1: canBotReadEvent denies reading events from or targeting a deleted group chat', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const sourceRoomEvent = {
+    id: 'ev_deleted_room_src',
+    source: { kind: 'room', id: 'room:r_deleted', name: 'Deleted Room' },
+    eventType: 'room.message',
+    summary: 'Historical secret group chat message',
+    meta: { roomId: 'r_deleted' },
+  }
+  const srcCheck = envelopeMod.canBotReadEvent(h.rt, 'b1', sourceRoomEvent)
+  assert.equal(srcCheck.allowed, false, 'non-existent source room must fail closed')
+
+  const targetRoomEvent = {
+    id: 'ev_deleted_room_tgt',
+    source: { kind: 'api', id: 'ext', name: 'Ext' },
+    eventType: 'deploy.alert',
+    summary: 'Alert targeting deleted room',
+    target: { kind: 'room', roomId: 'r_deleted' },
+  }
+  // b2 is non-main, must be denied when target room is deleted.
+  const tgtCheckB2 = envelopeMod.canBotReadEvent(h.rt, 'b2', targetRoomEvent)
+  assert.equal(tgtCheckB2.allowed, false, 'non-main Bot must not read events targeting a deleted room')
+})
+
+// =============================================================================
+// R5-P2-2 & R5-P2-3: saveWatch preserves circuit-breaker pause (rate_limit / causal_loop)
+// and dispatchPlanEntry enforces canWatchReceiveEvent on primary watch entries
+// =============================================================================
+test('R5-P2-3: saveWatch on a rate_limit-paused watch preserves paused state and hourHits until explicit resumeWatch', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const watch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Strict rate limit watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-edit-src' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+
+  // 1st event succeeds, 2nd triggers rate_limit pause.
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 1',
+    dedupeKey: 'r5-rl-1',
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 2 (trips rate limit)',
+    dedupeKey: 'r5-rl-2',
+  })
+  const paused = h.rt.events.router.getWatch(watch.id)
+  assert.equal(paused.status, 'paused')
+  assert.equal(paused.pauseReason, 'rate_limit')
+  assert.equal(paused.enabled, false)
+
+  // Editing the watch via saveWatch (with enabled: false from UI OR enabled: true from API) must NOT clear rate_limit pause!
+  const editedFalse = (await h.call('events-watch-save', {
+    watch: {
+      id: watch.id,
+      name: 'Renamed while paused',
+      kind: 'push',
+      enabled: false,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-edit-src' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+  assert.equal(editedFalse.name, 'Renamed while paused')
+  assert.equal(editedFalse.status, 'paused', 'editing paused watch with enabled:false must keep status=paused')
+  assert.equal(editedFalse.pauseReason, 'rate_limit', 'editing paused watch must keep pauseReason=rate_limit')
+  assert.equal(editedFalse.enabled, false)
+
+  const editedTrue = (await h.call('events-watch-save', {
+    watch: {
+      id: watch.id,
+      name: 'Attempt silent re-enable',
+      kind: 'push',
+      enabled: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-edit-src' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+  assert.equal(editedTrue.status, 'paused', 'saveWatch(enabled:true) must NOT bypass rate_limit circuit breaker')
+  assert.equal(editedTrue.pauseReason, 'rate_limit')
+  assert.equal(editedTrue.enabled, false)
+
+  // Explicit resumeWatch restores active state and clears pauseReason + quota.
+  const resumed = (await h.call('events-watch-resume', { id: watch.id })).value.watch
+  assert.equal(resumed.status, 'active')
+  assert.equal(resumed.pauseReason, null)
+  assert.equal(resumed.enabled, true)
+
+  // Calling toggleWatch(id, true) while ALREADY active must NOT clear hourHits!
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 3 (consumes 1/hour quota)',
+    dedupeKey: 'r5-rl-3',
+  })
+  await h.call('events-watch-toggle', { id: watch.id, enabled: true })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 4 (must STILL trip rate limit because no-op toggle must not reset hourHits)',
+    dedupeKey: 'r5-rl-4',
+  })
+  const pausedAgain = h.rt.events.router.getWatch(watch.id)
+  assert.equal(pausedAgain.status, 'paused')
+  assert.equal(pausedAgain.pauseReason, 'rate_limit')
+})
