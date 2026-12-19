@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { resolveRef } from './schema-utils.js'
 
 export const TOP_LEVEL_ONLY_TOOLS = new Set([
   // Interactive / cards
@@ -185,15 +186,54 @@ export function buildBindings(tools, mode = 'script') {
   return bindings
 }
 
-function resolveRef(ref, root) {
-  if (typeof ref !== 'string' || !ref.startsWith('#/') || !root || typeof root !== 'object') return undefined
-  const parts = ref.slice(2).split('/').map(seg => seg.replace(/~1/g, '/').replace(/~0/g, '~'))
-  let cur = root
-  for (const part of parts) {
-    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, part)) return undefined
-    cur = cur[part]
+export function normalizeTopLevelTools(topLevelTools) {
+  if (!topLevelTools) return TOP_LEVEL_ONLY_TOOLS
+  if (topLevelTools instanceof Set) return topLevelTools
+  if (Array.isArray(topLevelTools)) return new Set(topLevelTools)
+  return TOP_LEVEL_ONLY_TOOLS
+}
+
+export function matchUnloadedPack(segments, dotPath, unloadedPacks) {
+  if (!Array.isArray(unloadedPacks) || unloadedPacks.length === 0) return null
+  for (const entry of unloadedPacks) {
+    if (!entry || typeof entry !== 'object') continue
+    const packName = entry.packName ?? entry.name
+    if (!packName) continue
+
+    if (typeof entry.serverName === 'string' && entry.serverName.length > 0) {
+      if (
+        segments[0] === 'mcp' &&
+        segments.length >= 2 &&
+        (segments[1] === entry.serverName || segments[1] === safeIdent(entry.serverName))
+      ) {
+        return packName
+      }
+    }
+
+    if (typeof entry.prefix === 'string' && entry.prefix.length > 0) {
+      const prefix = entry.prefix
+      if (prefix.startsWith('mcp__')) {
+        const rest = prefix.slice(5)
+        const server = rest.endsWith('__') ? rest.slice(0, -2) : rest.split('__')[0]
+        if (
+          server &&
+          segments[0] === 'mcp' &&
+          segments.length >= 2 &&
+          (segments[1] === server || segments[1] === safeIdent(server))
+        ) {
+          return packName
+        }
+      } else if (prefix.includes('.')) {
+        const trimmed = prefix.endsWith('.') ? prefix.slice(0, -1) : prefix
+        if (dotPath === trimmed || dotPath.startsWith(`${trimmed}.`)) {
+          return packName
+        }
+      } else if (segments.length === 1 && segments[0].startsWith(prefix)) {
+        return packName
+      }
+    }
   }
-  return cur && typeof cur === 'object' ? cur : undefined
+  return null
 }
 
 function formatPropKey(key) {
