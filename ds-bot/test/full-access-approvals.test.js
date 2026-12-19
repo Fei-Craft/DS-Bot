@@ -2185,16 +2185,23 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   await rt.load()
   assert.equal(rt.isFullAccessSession(agent), true)
 
-  // Register two tools callable from Code Mode:
-  // 1) `slow_no_approval`: sleeps 180ms without approval (must trip the 80ms foreground timeout).
-  // 2) `plugin_manager`: triggers a real `directLocal` approval under Full access.
+  // Advance the same foreground budget inside each tool, after dispatch. Time
+  // spent scheduling the nested call on a busy runner is outside this test.
+  const foregroundWaitMs = 80
+  const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+  const exceedBudget = async () => {
+    await nextTurn()
+    t.mock.timers.tick(foregroundWaitMs * 2)
+    // Let an unpaused foreground waiter publish its result before the tool returns.
+    await nextTurn()
+  }
   const disposeSlow = ctx.tools.register(defineTool({
     name: 'slow_no_approval',
-    description: 'Sleeps without approval to verify foreground timer works',
+    description: 'Exceeds the foreground budget without approval',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(cmTiming.slowToolMs)
+      await exceedBudget()
       return 'slow-finished'
     },
   }))
@@ -2225,7 +2232,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     },
     dispose() {},
   }
-  const manager = new ScriptRunManager({ foregroundWaitMs: cmTiming.foregroundWaitMs })
+  const manager = new ScriptRunManager({ foregroundWaitMs })
   let agentScope
   let executor
   const cmFiber = ctx.plugin({
@@ -2263,27 +2270,23 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   })
   const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
-  // 1. Control: without any approval pause, a slow call exceeds foregroundWaitMs and backgrounds.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  // Control: the same elapsed time without an approval must background the call.
   const controlText = textOf(await runCode('return await tools.slow_no_approval({})', 'cm-control-1'))
-  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit 80ms foreground timeout')
-  await delay(cmTiming.settleMs)
+  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'unpaused foreground timer must expire')
 
-  // 2. A directLocal approval held open well past foregroundWaitMs MUST pause
-  //    Code Mode's foreground timer and complete INLINE once answered, without entering DSH waterfall.
   dshWaterfallHits = 0
-  let openedCard = null
+  const opened = Promise.withResolvers()
   const offApproval = rt.onApproval((kind, entry) => {
-    if (kind !== 'open' || openedCard !== null) return
-    openedCard = entry
-    setTimeout(() => {
-      rt.answerApproval(entry.id, 'allow')
-    }, cmTiming.approvalHoldMs)
+    if (kind === 'open') opened.resolve(entry)
   })
-  const directRes = await runCode('return await tools.direct_local_gate({ action: "install" })', 'cm-direct-1')
-  offApproval()
-
-  const directText = textOf(directRes)
-  assert.ok(openedCard, 'directLocal approval card must open')
+  t.after(offApproval)
+  const pending = runCode('return await tools.direct_local_gate({ action: "install" })', 'cm-direct-1')
+  const card = await Promise.race([opened.promise, pending.then(() => null)])
+  assert.ok(card, 'directLocal approval card must open')
+  await exceedBudget()
+  rt.answerApproval(card.id, 'allow')
+  const directText = textOf(await pending)
   assert.equal(dshWaterfallHits, 0, 'directLocal approval must not re-enter DSH approval/request waterfall')
   assert.doesNotMatch(directText, /\[Script running/, 'directLocal wait must pause foreground timer instead of backgrounding')
   assert.match(directText, /plugin-outcome:allowed-once/, 'script must complete inline after directLocal approval')
