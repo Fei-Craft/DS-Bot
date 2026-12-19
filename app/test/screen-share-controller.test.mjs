@@ -1,0 +1,370 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createScreenShareController, screenShareModeOf } from '../ui/src/screen-share-controller.js'
+
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+const waitFor = async (check, what = 'the expected state', ms = 2_000) => {
+  const until = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+function fakeTrack() {
+  const listeners = new Map()
+  return {
+    enabled: true,
+    stopped: false,
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    stop() { this.stopped = true },
+    emitEnded() { listeners.get('ended')?.() },
+  }
+}
+
+function fakeStream() {
+  const track = fakeTrack()
+  return { track, getTracks: () => [track], getVideoTracks: () => [track] }
+}
+
+function fakeDocument() {
+  const video = {
+    srcObject: null, style: {}, setAttribute() {}, play() { return Promise.resolve() },
+  }
+  return {
+    video,
+    createElement(tag) { return tag === 'video' ? video : {} },
+    body: { appendChild() {} },
+  }
+}
+
+function electronEnv() {
+  const state = { listener: null, chosen: [], cancelled: [], permission: 'granted', media: [] }
+  const env = {
+    dsBotApp: {
+      screenShare: {
+        onPick(listener) { state.listener = listener; return () => { state.listener = null } },
+        choose(requestId, sourceId) { state.chosen.push([requestId, sourceId]); return Promise.resolve(true) },
+        cancel(requestId) { state.cancelled.push(requestId); return Promise.resolve(true) },
+        permission() { return Promise.resolve({ state: state.permission }) },
+      },
+    },
+    navigator: {
+      mediaDevices: {
+        getDisplayMedia(options) {
+          state.media.push(options)
+          return new Promise((resolve, reject) => { state.resolve = resolve; state.reject = reject })
+        },
+      },
+    },
+    document: fakeDocument(),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  return { env, state }
+}
+
+function pickEvent(state, requestId = 'r1') {
+  state.listener?.({
+    requestId,
+    sources: [
+      { id: 's1', name: 'Main screen', kind: 'screen', thumbnail: '' },
+      { id: 'w1', name: 'Docs window', kind: 'window', thumbnail: '' },
+    ],
+  })
+}
+
+test('screenShareModeOf: electron bridge, browser fallback, otherwise hidden', () => {
+  assert.equal(screenShareModeOf({}), null)
+  assert.equal(screenShareModeOf({ navigator: { mediaDevices: { getDisplayMedia() {} } } }), 'browser')
+  assert.equal(screenShareModeOf({
+    navigator: { mediaDevices: { getDisplayMedia() {} } },
+    isSecureContext: false,
+  }), null)
+  assert.equal(screenShareModeOf({
+    dsBotApp: { screenShare: { onPick() {}, choose() {}, cancel() {} } },
+  }), 'electron')
+})
+
+test('electron picker: pick list, choose, live, pause/resume, stop', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().supported, true)
+
+  assert.equal(controller.begin({ chatId: 'b1', sessionId: 's1' }), true)
+  assert.equal(controller.getSnapshot().phase, 'picking')
+  assert.deepEqual(state.media.at(-1), { video: true, audio: false })
+
+  pickEvent(state)
+  assert.deepEqual(controller.getSnapshot().pick.sources.map(s => s.id), ['s1', 'w1'])
+  assert.equal(await controller.choose('r1', 's1'), true)
+  assert.deepEqual(state.chosen, [['r1', 's1']])
+  assert.equal(controller.getSnapshot().pick, null)
+
+  const stream = fakeStream()
+  state.resolve(stream)
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'live')
+  assert.equal(controller.getSnapshot().sourceName, 'Main screen')
+  assert.equal(controller.getStream(), stream)
+  assert.equal(controller.getVideo().srcObject, stream)
+
+  assert.equal(controller.pause(), true)
+  assert.equal(controller.getSnapshot().phase, 'paused')
+  assert.equal(stream.track.enabled, false)
+  assert.equal(controller.resume(), true)
+  assert.equal(stream.track.enabled, true)
+
+  assert.equal(controller.stop(), true)
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(stream.track.stopped, true)
+  assert.equal(controller.getStream(), null)
+})
+
+test('track ended stops the share; setContext mismatch or blocked stops it', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state)
+  await controller.choose('r1', 's1')
+  const stream = fakeStream()
+  state.resolve(stream)
+  await flush()
+  stream.track.emitEnded()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(stream.track.stopped, true)
+
+  // again, then switch chat context
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r2')
+  await controller.choose('r2', 's1')
+  const stream2 = fakeStream()
+  state.resolve(stream2)
+  await flush()
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(stream2.track.stopped, true)
+
+  controller.begin({ chatId: 'b2', sessionId: 's2' })
+  pickEvent(state, 'r3')
+  await controller.choose('r3', 's1')
+  const stream3 = fakeStream()
+  state.resolve(stream3)
+  await flush()
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: true })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+})
+
+test('cancel pick, timeout auto-close and permission error stay safe', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env, timeoutMs: 60 })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state)
+  assert.equal(controller.cancelPick(), true)
+  assert.equal(controller.getSnapshot().pick, null)
+  assert.deepEqual(state.cancelled, ['r1'])
+  state.reject(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, null, 'a user cancel must not surface a permission error')
+
+  // A real denial (without cancel) shows the permission guidance and records the bridge state.
+  state.permission = 'denied'
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r-deny')
+  state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, 'permission')
+  assert.equal(controller.getSnapshot().permission, 'denied')
+
+  controller.clearError()
+  assert.equal(controller.getSnapshot().error, null)
+
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r2')
+  await waitFor(() => controller.getSnapshot().pick === null, 'the picker timeout')
+  assert.ok(state.cancelled.includes('r2'))
+  state.reject(Object.assign(new Error('timeout'), { name: 'AbortError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, null)
+})
+
+test('switching source keeps the old stream on cancel and replaces once a new one arrives', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  const first = fakeStream()
+  state.resolve(first)
+  await flush()
+
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  assert.equal(controller.getSnapshot().phase, 'live')
+  pickEvent(state, 'r2')
+  assert.equal(controller.cancelPick(), true)
+  state.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'live')
+  assert.equal(controller.getStream(), first)
+  assert.equal(first.track.stopped, false)
+
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r3')
+  await controller.choose('r3', 'w1')
+  const second = fakeStream()
+  state.resolve(second)
+  await flush()
+  assert.equal(controller.getStream(), second)
+  assert.equal(first.track.stopped, true)
+  assert.equal(controller.getSnapshot().sourceName, 'Docs window')
+})
+
+test('switching source publishes the new generation only once the new stream is adopted', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  const first = fakeStream()
+  state.resolve(first)
+  await flush()
+  const adopted = controller.getSnapshot().generation
+
+  assert.equal(controller.begin({ chatId: 'b1', sessionId: 's1' }), true)
+  pickEvent(state, 'r2')
+  assert.equal(controller.getSnapshot().generation, adopted, 'the published generation must still describe the live stream')
+  assert.equal(controller.getStream(), first)
+
+  await controller.choose('r2', 'w1')
+  const second = fakeStream()
+  state.resolve(second)
+  await flush()
+  assert.notEqual(controller.getSnapshot().generation, adopted, 'adopting the new stream must publish its generation')
+  assert.equal(controller.getStream(), second)
+})
+
+test('a switch cancelled while its request is in flight never replaces the live stream', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r1')
+  await controller.choose('r1', 's1')
+  const first = fakeStream()
+  state.resolve(first)
+  await flush()
+
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  pickEvent(state, 'r2')
+  assert.equal(controller.cancelPick(), true)
+  const late = fakeStream()
+  state.resolve(late)
+  await flush()
+  assert.equal(controller.getStream(), first)
+  assert.equal(first.track.stopped, false)
+  assert.equal(late.track.stopped, true, 'a stream the user cancelled must be released')
+  assert.equal(controller.getSnapshot().phase, 'live')
+})
+
+test('a late stream after stop is released and never becomes live', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  controller.stop()
+  const late = fakeStream()
+  state.resolve(late)
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(late.track.stopped, true)
+  assert.equal(controller.getStream(), null)
+})
+
+test('browser fallback uses getDisplayMedia directly and pagehide stops', async () => {
+  let handler = null
+  let options = null
+  const stream = fakeStream()
+  const env = {
+    navigator: { mediaDevices: { getDisplayMedia(o) { options = o; return Promise.resolve(stream) } } },
+    document: fakeDocument(),
+    addEventListener(type, fn) { if (type === 'pagehide') handler = fn },
+    removeEventListener() {},
+  }
+  const controller = createScreenShareController({ env })
+  assert.equal(controller.getSnapshot().supported, true)
+  assert.equal(controller.begin({ chatId: 'r1', sessionId: 'r1' }), true)
+  await flush()
+  assert.deepEqual(options, { video: true, audio: false })
+  assert.equal(controller.getSnapshot().phase, 'live')
+  assert.ok(handler)
+  handler()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(stream.track.stopped, true)
+})
+
+test('switching context clears an idle permission error', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, 'permission')
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
+  assert.equal(controller.getSnapshot().error, null, 'an error must not follow the user to another chat')
+
+  controller.begin({ chatId: 'b2', sessionId: 's2' })
+  state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().error, 'permission')
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: true })
+  assert.equal(controller.getSnapshot().error, null, 'entering Classic clears the error too')
+})
+
+test('a late pick event after its context is gone is cancelled in the main process', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  pickEvent(state, 'r-late')
+  assert.deepEqual(state.cancelled, ['r-late'])
+  assert.equal(controller.getSnapshot().pick, null)
+  assert.equal(controller.getSnapshot().phase, 'idle')
+})
+
+test('browser fallback treats a picker cancel as a silent cancel', async () => {
+  const env = {
+    navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('cancel'), { name: 'NotAllowedError' })) } } },
+    document: fakeDocument(),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const controller = createScreenShareController({ env })
+  assert.equal(controller.begin({ chatId: 'r1', sessionId: 'r1' }), true)
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, null, 'a browser cancel must not show the macOS permission guide')
+
+  const failing = {
+    navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('no source'), { name: 'NotFoundError' })) } } },
+    document: fakeDocument(),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const failed = createScreenShareController({ env: failing })
+  failed.begin({ chatId: 'r1', sessionId: 'r1' })
+  await flush()
+  assert.equal(failed.getSnapshot().error, 'failed')
+})
+
+test('refreshPermission records the bridge permission state', async () => {
+  const { env, state } = electronEnv()
+  state.permission = 'denied'
+  const controller = createScreenShareController({ env })
+  assert.equal(await controller.refreshPermission(), 'denied')
+  assert.equal(controller.getSnapshot().permission, 'denied')
+})

@@ -7,7 +7,7 @@
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
-import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, desktopCapturer, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
@@ -99,6 +99,7 @@ const IPC = {
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
+  screenShareChoose: 'ds-bot:screen-share-choose', screenShareCancel: 'ds-bot:screen-share-cancel', screenSharePermission: 'ds-bot:screen-share-permission',
 }
 // A cookie export larger than this is not a cookie export.
 const IMPORT_FILE_MAX = 32 * 1024 * 1024
@@ -157,6 +158,7 @@ let BotBrowserGuests, partitionOf, BotViews, isBotId, probeSource, importFromBro
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
 let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
 let watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
+let createScreenShare, screenShare
 
 let mainWindow
 let mainReady = false
@@ -799,11 +801,12 @@ async function prepare() {
 }
 
 async function loadModules() {
-  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, macUpdaterModule, updatePrefsModule, boot, updater] = await Promise.all([
+  const [browser, views, sources, cookies, cookieFiles, downloads, firstRun, hostProcess, imports, flows, moves, profile, updatesModule, macUpdaterModule, updatePrefsModule, boot, updater, screenShareModule] = await Promise.all([
     import('./bot-browser.mjs'), import('./bot-views.mjs'), import('./browser-sources.mjs'), import('./cookie-import.mjs'),
     import('./cookie-parse.mjs'), import('./downloads.mjs'), import('./first-run.mjs'), import('./host-process.mjs'),
     import('./import.mjs'), import('./import-flow.mjs'), import('./move-data.mjs'), import('./profile.mjs'), import('./updates.mjs'),
     import('./mac-updater.mjs'), import('./update-prefs.mjs'), import('@deepseek-ai/dsh-app-boot'), import('electron-updater'),
+    import('./screen-share.mjs'),
   ])
   ;({ BotBrowserGuests, partitionOf } = browser)
   ;({ BotViews, isBotId } = views)
@@ -821,6 +824,7 @@ async function loadModules() {
   ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
   ;({ readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel } = updatePrefsModule)
   ;({ getDshRuntimeVersion } = boot)
+  ;({ createScreenShare } = screenShareModule)
   electronUpdater = updater.default
   browserGuests = new BotBrowserGuests({
     session,
@@ -1392,6 +1396,7 @@ function handleIpc() {
     powerMonitor.off?.('unlock-screen', onUnlockScreen)
     computerIndicator.dispose()
     computerCursor.dispose()
+    screenShare?.dispose()
   })
   ipcMain.handle(IPC.systemLanguage, (event) => {
     if (!fromWindow(event)) return ''
@@ -1936,6 +1941,19 @@ function handleIpc() {
       if (fromWindow(event) && cssColor(color) && cssColor(symbolColor)) mainWindow.setTitleBarOverlay({ color, symbolColor })
     })
   }
+  // Screen sharing: a display media request from the team page becomes a picker dialog in that
+  // page; only the source the user picks there is handed to Electron.
+  screenShare = createScreenShare({
+    session: session.defaultSession,
+    desktopCapturer,
+    systemPreferences,
+    getWindow: () => mainWindow,
+    getOrigin: () => origin,
+  })
+  screenShare.install()
+  ipcMain.handle(IPC.screenShareChoose, (event, requestId, sourceId) => (fromWindow(event) ? screenShare.choose(requestId, sourceId) : false))
+  ipcMain.handle(IPC.screenShareCancel, (event, requestId) => (fromWindow(event) ? screenShare.cancel(requestId) : false))
+  ipcMain.handle(IPC.screenSharePermission, (event) => (fromWindow(event) ? screenShare.permission() : { state: 'unknown' }))
 }
 
 // The window that a dialog belongs to: the start window while it shows, then the team window.
@@ -2427,6 +2445,7 @@ function createWindow() {
   })
   if (material === 'vibrancy') keepVibrancy(win, sidebarFill)
   mainWindow = win
+  screenShare?.watch(win)
   mainReady = false
   mainReadySince = undefined
   mainHadRenderer = false
