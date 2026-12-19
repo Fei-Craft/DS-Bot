@@ -3099,3 +3099,1047 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
   releaseOutOfQueueWrite()
   await slotSwitchPromise
 })
+
+test('native slot provider re-enable during teardown avoids a writer-lock deadlock and late mounts are disposed', async (t) => {
+  const pkg = 'native-slot-browser-pkg'
+  const nativeId = 'ext:native-slot-browser'
+  const makeBundle = (enabled) => ({
+    name: pkg,
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  })
+  const pluginState = (consent = {}) => ({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+    rooms: {},
+    plugins: {
+      slots: { browser: `provider:${nativeId}` },
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: {},
+      sources: [],
+      knownPrefixes: {},
+      consent,
+    },
+  })
+  const provider = (mount) => defineBrowserProvider({
+    id: nativeId,
+    name: 'Native Slot Browser',
+    packageName: pkg,
+    mount,
+  })
+
+  // Part 1: the native slot branch re-enables its disabled backing bundle through
+  // runReconcilePmWrite. While that PM write is blocked on DSH's profile writer lock,
+  // teardown must not deadlock waiting for the reconcile queue.
+  const bundleA = makeBundle(true)
+  const writesA = []
+  let blockEnableA = false
+  let enableEnteredA
+  const enableEnteredAPromise = new Promise((resolve) => { enableEnteredA = resolve })
+  let releaseEnableA
+  const enableGateA = new Promise((resolve) => { releaseEnableA = resolve })
+  const pmA = {
+    async listBundles() { return [{ ...bundleA }] },
+    async setBundleEnabled(name, enabled) {
+      writesA.push([name, enabled])
+      if (name === pkg && enabled === true && blockEnableA) {
+        enableEnteredA()
+        await enableGateA
+      }
+      if (name === pkg) bundleA.enabled = enabled
+      return {
+        changed: true,
+        application: enabled ? 'applied' : 'restart-required',
+        ...(enabled ? {} : { restartReason: 'no-hmr' }),
+        stage: enabled ? 'enable' : 'disable',
+        target: name,
+        enabled,
+      }
+    },
+  }
+  let mountCallsA = 0
+  let disposeCallsA = 0
+  const a = startRuntime({ state: pluginState(), services: { pluginManager: pmA } })
+  t.after(() => { releaseEnableA?.() })
+  await a.rt.load()
+  await a.rt.reconcilePlugins()
+  a.rt.plugins.registerNative(provider(() => {
+    mountCallsA += 1
+    return { dispose() { disposeCallsA += 1 } }
+  }))
+  await a.rt.reconcilePlugins()
+  assert.equal(a.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+  const consentBefore = structuredClone(a.rt.state.plugins.consent)
+  assert.ok(Object.keys(consentBefore).length > 0, 'the first activation records a consent baseline')
+
+  // Drift every consent record for the bundle so the enforcement pass disables it and
+  // keeps the package in enforcementDisabled (restart-required).
+  for (const record of Object.values(a.rt.state.plugins.consent)) record.fingerprint = 'stale-fingerprint'
+  await a.rt.reconcilePlugins()
+  assert.equal(bundleA.enabled, false)
+  assert.deepEqual(writesA, [[pkg, false]])
+
+  // Lift the block (consent matches again) and reconcile. The re-enable PM write now holds
+  // the writer lock: teardown must complete quickly instead of waiting on that write.
+  for (const [key, record] of Object.entries(consentBefore)) Object.assign(a.rt.state.plugins.consent[key], record)
+  blockEnableA = true
+  const liftedReconcile = a.rt.reconcilePlugins()
+  await Promise.race([
+    enableEnteredAPromise,
+    delay(2000).then(() => { throw new Error('native re-enable never reached setBundleEnabled') }),
+  ])
+  const stopResult = await Promise.race([
+    a.stop().then(() => 'stopped'),
+    delay(500).then(() => 'deadlocked'),
+  ])
+  assert.equal(stopResult, 'stopped', 'teardown must not deadlock on the native-slot re-enable pm write')
+  releaseEnableA()
+  await liftedReconcile
+  // A stopped reconcile must not register a late mount or repopulate runtimeStatus after
+  // unmountAll(); the mount created before teardown was disposed once.
+  assert.equal(mountCallsA, 1, 'a stopped reconcile must not mount again after teardown')
+  assert.equal(disposeCallsA, mountCallsA, 'every mount created before teardown must be disposed')
+  assert.deepEqual(writesA, [[pkg, false], [pkg, true]])
+  assert.equal(a.rt.plugins.getActiveMount('slot:browser') ?? null, null)
+  assert.notEqual(a.rt.plugins.summaryView().slots.browser.active, `provider:${nativeId}`)
+
+  // Part 2: a normal (non-blocked) re-enable still mounts the native provider.
+  const bundleB = makeBundle(true)
+  const writesB = []
+  const pmB = {
+    async listBundles() { return [{ ...bundleB }] },
+    async setBundleEnabled(name, enabled) {
+      writesB.push([name, enabled])
+      if (name === pkg) bundleB.enabled = enabled
+      return {
+        changed: true,
+        application: enabled ? 'applied' : 'restart-required',
+        ...(enabled ? {} : { restartReason: 'no-hmr' }),
+        stage: enabled ? 'enable' : 'disable',
+        target: name,
+        enabled,
+      }
+    },
+  }
+  const b = startRuntime({ state: pluginState(), services: { pluginManager: pmB } })
+  t.after(b.stop)
+  await b.rt.load()
+  await b.rt.reconcilePlugins()
+  b.rt.plugins.registerNative(provider(() => ({ dispose() {} })))
+  await b.rt.reconcilePlugins()
+  const consentBeforeB = structuredClone(b.rt.state.plugins.consent)
+  for (const record of Object.values(b.rt.state.plugins.consent)) record.fingerprint = 'stale-fingerprint'
+  await b.rt.reconcilePlugins()
+  assert.equal(bundleB.enabled, false)
+  for (const [key, record] of Object.entries(consentBeforeB)) Object.assign(b.rt.state.plugins.consent[key], record)
+  await b.rt.reconcilePlugins()
+  assert.equal(bundleB.enabled, true)
+  assert.equal(b.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+  assert.equal(b.rt.plugins.getActiveMount('slot:browser')?.kind, 'provider')
+  assert.deepEqual(writesB, [[pkg, false], [pkg, true]])
+
+  // Part 3: a native mount that finishes after teardown started is disposed, never
+  // registered into activeMounts.
+  const bundleC = makeBundle(true)
+  const pmC = {
+    async listBundles() { return [{ ...bundleC }] },
+    async setBundleEnabled(name, enabled) {
+      if (name === pkg) bundleC.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const c = startRuntime({ state: pluginState(), services: { pluginManager: pmC } })
+  let mountEnteredC
+  const mountEnteredCPromise = new Promise((resolve) => { mountEnteredC = resolve })
+  let releaseMountC
+  const mountGateC = new Promise((resolve) => { releaseMountC = resolve })
+  let mountCallsC = 0
+  let disposeCallsC = 0
+  await c.rt.load()
+  await c.rt.reconcilePlugins()
+  c.rt.plugins.registerNative(defineBrowserProvider({
+    id: nativeId,
+    name: 'Native Slot Browser',
+    packageName: pkg,
+    async mount() {
+      mountCallsC += 1
+      mountEnteredC()
+      await mountGateC
+      return { dispose() { disposeCallsC += 1 } }
+    },
+  }))
+  const pendingC = c.rt.reconcilePlugins()
+  await mountEnteredCPromise
+  const stoppingC = c.stop()
+  await delay(20)
+  releaseMountC()
+  await stoppingC
+  await pendingC
+  assert.equal(mountCallsC, 1)
+  assert.equal(disposeCallsC, 1, 'a mount that resolves after stopped must be disposed')
+  assert.equal(c.rt.plugins.getActiveMount('slot:browser') ?? null, null)
+})
+
+test('host plugins view excludes @deepseek-ai/dsh-cua-bundle, filters uninstalled unsupported/unlisted bundles, and formats unsupported-platform errors', async (t) => {
+  const pmCalls = []
+  const pm = {
+    async listBundles() {
+      return [
+        {
+          name: '@deepseek-ai/dsh-cua-bundle',
+          official: true,
+          availability: 'installation',
+          version: '0.2.2-rc.5',
+          enabled: false,
+          installed: true,
+          optional: true,
+          listedByDefault: false,
+          removable: false,
+          updatable: false,
+          meta: { title: 'Computer use', description: 'macOS CUA bundle' },
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        },
+        {
+          name: '@vendor/uninstalled-mac-bundle',
+          official: false,
+          availability: 'installation',
+          version: '1.0.0',
+          enabled: false,
+          installed: false,
+          optional: true,
+          listedByDefault: false,
+          removable: false,
+          updatable: false,
+          meta: { title: 'Uninstalled Mac Bundle' },
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        },
+        {
+          name: '@vendor/installed-mac-bundle',
+          official: false,
+          availability: 'profile',
+          version: '1.0.0',
+          enabled: false,
+          installed: true,
+          optional: false,
+          listedByDefault: false,
+          removable: true,
+          updatable: false,
+          meta: { title: 'Installed Mac Bundle' },
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        },
+      ]
+    },
+    async setBundleEnabled(name, enabled) {
+      pmCalls.push([name, enabled])
+      return { changed: false, application: 'failed', error: { code: 'unsupported-platform' } }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  const listRes = await h.call('plugins-list', {})
+  assert.equal(listRes.ok, true)
+  const view = listRes.value
+  const ids = view.plugins.map(p => p.id)
+  assert.equal(ids.includes('dsh:@deepseek-ai/dsh-cua-bundle'), false, 'DSH CUA bundle must never leak into Bot Plugins')
+  assert.equal(ids.includes('dsh:@vendor/uninstalled-mac-bundle'), false, 'uninstalled unsupported/unlisted bundle stays hidden')
+  const installedMac = view.plugins.find(p => p.id === 'dsh:@vendor/installed-mac-bundle')
+  assert.ok(installedMac, 'user-installed unsupported bundle stays visible so it can be inspected or removed')
+  assert.equal(installedMac.unsupportedPlatform, true)
+  assert.equal(installedMac.error, 'Not supported on this platform.')
+
+  // Summary count excludes @deepseek-ai/dsh-cua-bundle (2 built-in browser plugins + 1 user-installed bundle = 3).
+  assert.equal(h.rt.pluginsSummary().installedCount, 3)
+
+  // Enabling an unsupported-platform bundle fails with human-readable error before mutating consent or calling PM.
+  const toggleRes = await h.call('plugins-toggle', { id: 'dsh:@vendor/installed-mac-bundle', enabled: true })
+  assert.equal(toggleRes.ok, false)
+  assert.match(String(toggleRes.error?.message ?? toggleRes.error ?? ''), /Not supported on this platform\./)
+  assert.equal(pmCalls.length, 0, 'unsupported-platform bundle is refused before calling setBundleEnabled')
+  assert.equal(h.rt.state.plugins?.consent?.['dsh:@vendor/installed-mac-bundle'], undefined, 'no consent baseline written for unsupported bundle')
+
+  // Refusing Bot-side registration of @deepseek-ai/dsh-cua-bundle prevents creating unreachable custom entries.
+  const customSaveRes = await h.call('plugins-custom-save', {
+    kind: 'dsh',
+    name: 'Computer Use',
+    spec: '@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    packageName: '@deepseek-ai/dsh-cua-bundle',
+  })
+  assert.equal(customSaveRes.ok, false)
+  assert.match(String(customSaveRes.error?.message ?? customSaveRes.error ?? ''), /Settings → Tools → Computer use/)
+  assert.equal(h.rt.state.plugins?.custom?.['dsh:@deepseek-ai/dsh-cua-bundle'], undefined)
+
+  // Direct install (versioned spec and alias resolving to @deepseek-ai/dsh-cua-bundle) is refused cleanly
+  // without uninstalling an already-installed Engine copy of @deepseek-ai/dsh-cua-bundle.
+  const removedReserved = []
+  let cuaBundleRemovable = true
+  let cuaBundleInstalled = true
+  let cuaBundleEnabled = true
+  const baseListBundles = pm.listBundles.bind(pm)
+  pm.listBundles = async () => {
+    const list = await baseListBundles()
+    return list
+      .filter(b => b.name !== '@deepseek-ai/dsh-cua-bundle' || cuaBundleInstalled)
+      .map(b => (b.name === '@deepseek-ai/dsh-cua-bundle'
+        ? { ...b, installed: cuaBundleInstalled, enabled: cuaBundleEnabled, removable: cuaBundleRemovable, error: undefined }
+        : b))
+  }
+  const installSpecsCalled = []
+  pm.installBundle = async (spec) => {
+    installSpecsCalled.push(spec)
+    if (spec === 'alias:cua-tarball') {
+      cuaBundleInstalled = true
+      return { application: 'applied', bundle: '@deepseek-ai/dsh-cua-bundle' }
+    }
+    return { application: 'applied', bundle: spec }
+  }
+  pm.removeBundle = async (name) => {
+    removedReserved.push(name)
+    if (name === '@deepseek-ai/dsh-cua-bundle') cuaBundleInstalled = false
+    return { application: 'applied' }
+  }
+  const directInstallRes = await h.call('plugins-install', {
+    spec: '@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    customMeta: { name: 'Named CUA' },
+  })
+  assert.equal(directInstallRes.ok, false)
+  assert.match(String(directInstallRes.error?.message ?? directInstallRes.error ?? ''), /Settings → Tools → Computer use/)
+  assert.equal(h.rt.state.plugins?.custom?.['dsh:@deepseek-ai/dsh-cua-bundle'], undefined)
+
+  // Existing Engine CUA bundle blocks opaque git/tarball installs BEFORE pm.installBundle runs
+  // so pnpm can never overwrite or hot-reload Computer use, and never uninstalls it.
+  const existingAliasRes = await h.call('plugins-install', {
+    spec: 'alias:cua-tarball',
+    customMeta: { name: 'Alias CUA' },
+  })
+  assert.equal(existingAliasRes.ok, false)
+  assert.match(String(existingAliasRes.error?.message ?? existingAliasRes.error ?? ''), /@deepseek-ai\/dsh-cua-bundle/)
+  assert.deepEqual(installSpecsCalled, [], 'opaque spec is blocked pre-install while Engine CUA is installed/enabled')
+  assert.deepEqual(removedReserved, [], 'refused install must not uninstall an already-installed Engine CUA bundle')
+
+  // Freshly created removable install (not installed or enabled beforehand) IS rolled back cleanly on refusal.
+  cuaBundleInstalled = false
+  cuaBundleEnabled = false
+  const freshAliasRes = await h.call('plugins-install', {
+    spec: 'alias:cua-tarball',
+    customMeta: { name: 'Fresh Alias CUA' },
+  })
+  assert.equal(freshAliasRes.ok, false)
+  assert.deepEqual(removedReserved, ['@deepseek-ai/dsh-cua-bundle'], 'freshly installed reserved bundle is rolled back')
+  assert.equal(cuaBundleInstalled, false)
+
+  // Removing a legacy custom CUA entry cleans only Bot state without removing or disabling an enabled Engine CUA bundle.
+  cuaBundleInstalled = true
+  cuaBundleEnabled = true
+  cuaBundleRemovable = true
+  removedReserved.length = 0
+  pmCalls.length = 0
+  h.rt.state.plugins.custom['dsh:@deepseek-ai/dsh-cua-bundle'] = {
+    id: 'dsh:@deepseek-ai/dsh-cua-bundle',
+    name: 'Legacy CUA',
+    kind: 'dsh',
+    packageName: '@deepseek-ai/dsh-cua-bundle',
+    install: { spec: '@deepseek-ai/dsh-cua-bundle', packageName: '@deepseek-ai/dsh-cua-bundle' },
+  }
+  await h.rt.save()
+  const removeLegacyRes = await h.call('plugins-remove', { id: 'dsh:@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(removeLegacyRes.ok, true)
+  assert.equal(h.rt.state.plugins.custom['dsh:@deepseek-ai/dsh-cua-bundle'], undefined, 'legacy custom Bot entry deleted')
+  assert.deepEqual(removedReserved, [], 'removing legacy custom entry must not uninstall Engine CUA bundle')
+  assert.deepEqual(pmCalls, [], 'removing legacy custom entry must not disable Engine CUA bundle')
+
+  // Without any Bot-owned record, plugins-remove / plugins-slot-set / plugins-update / plugins-consent
+  // all refuse @deepseek-ai/dsh-cua-bundle cleanly with the Computer use guidance.
+  const removePlainRes = await h.call('plugins-remove', { id: 'dsh:@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(removePlainRes.ok, false)
+  assert.match(String(removePlainRes.error?.message ?? removePlainRes.error ?? ''), /Settings → Tools → Computer use/)
+
+  const slotCuaRes = await h.call('plugins-slot-set', { slot: 'browser', id: 'dsh:@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(slotCuaRes.ok, false)
+  assert.match(String(slotCuaRes.error?.message ?? slotCuaRes.error ?? ''), /Settings → Tools → Computer use/)
+
+  pm.updateBundle = async () => ({ application: 'applied' })
+  const updateCuaRes = await h.call('plugins-update', { id: 'dsh:@deepseek-ai/dsh-cua-bundle', version: '0.2.3' })
+  assert.equal(updateCuaRes.ok, false)
+  assert.match(String(updateCuaRes.error?.message ?? updateCuaRes.error ?? ''), /Settings → Tools → Computer use/)
+
+  const consentCuaRes = await h.call('plugins-consent', { id: 'dsh:@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(consentCuaRes.ok, false)
+  assert.match(String(consentCuaRes.error?.message ?? consentCuaRes.error ?? ''), /Settings → Tools → Computer use/)
+
+  // Engine-managed CUA bundle stays enabled without writing a Bot consent baseline during reconcile.
+  pmCalls.length = 0
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.state.plugins?.consent?.['dsh:@deepseek-ai/dsh-cua-bundle'], undefined, 'no Bot consent baseline recorded for Engine CUA bundle')
+  assert.deepEqual(pmCalls, [], 'Engine-enabled CUA bundle is not disabled by reconcile when healthy')
+})
+
+test('enforceBundleGateAlignment still enforces kill list on @deepseek-ai/dsh-cua-bundle without baseline-locking healthy Engine CUA', async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const cuaDir = mkdtempSync(join(tmpdir(), 'ds-bot-cua-kill-'))
+  t.after(() => rmSync(cuaDir, { recursive: true, force: true }))
+  writeFileSync(join(cuaDir, 'index.js'), 'export const rev = 1\n')
+
+  const disabled = []
+  let cuaEnabled = true
+  const pm = {
+    async listBundles() {
+      return [{
+        name: '@deepseek-ai/dsh-cua-bundle',
+        official: true,
+        availability: 'installation',
+        version: '0.2.2-rc.5',
+        enabled: cuaEnabled,
+        installed: true,
+        optional: true,
+        listedByDefault: false,
+        removable: false,
+        updatable: false,
+        source: `link:${cuaDir}`,
+        rows: [],
+        overrides: [],
+      }]
+    },
+    async setBundleEnabled(name, enabled) {
+      disabled.push([name, enabled])
+      if (name === '@deepseek-ai/dsh-cua-bundle') cuaEnabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: 'dsh:@deepseek-ai/dsh-cua-bundle', reason: 'critical cua vulnerability' }],
+        },
+      }),
+    },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, false, 'kill-list rule must still disable @deepseek-ai/dsh-cua-bundle in the profile')
+  assert.ok(disabled.some(([name, enabled]) => name === '@deepseek-ai/dsh-cua-bundle' && enabled === false))
+})
+
+test('stale legacy Bot consent on @deepseek-ai/dsh-cua-bundle never disables upgraded Engine CUA while unverifiable bundles still fail closed', async (t) => {
+  const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const cuaDir = mkdtempSync(join(tmpdir(), 'ds-bot-cua-upgrade-'))
+  const outsideFile = join(tmpdir(), `ds-bot-cua-outside-${Date.now()}.txt`)
+  t.after(() => {
+    rmSync(cuaDir, { recursive: true, force: true })
+    rmSync(outsideFile, { force: true })
+  })
+  writeFileSync(join(cuaDir, 'index.js'), 'export const version = "0.2.3"\n')
+  writeFileSync(outsideFile, 'outside')
+
+  let cuaEnabled = true
+  const pmDisableCalls = []
+  const pm = {
+    async listBundles() {
+      return [{
+        name: '@deepseek-ai/dsh-cua-bundle',
+        official: true,
+        availability: 'installation',
+        version: '0.2.3',
+        enabled: cuaEnabled,
+        installed: true,
+        optional: true,
+        listedByDefault: false,
+        removable: false,
+        updatable: false,
+        source: `link:${cuaDir}`,
+        rows: [],
+        overrides: [],
+      }]
+    },
+    async setBundleEnabled(name, enabled) {
+      pmDisableCalls.push([name, enabled])
+      if (name === '@deepseek-ai/dsh-cua-bundle') cuaEnabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        // Persisted legacy Bot consent from an older 0.2.2 installation before upgrade to 0.2.3.
+        consent: {
+          'dsh:@deepseek-ai/dsh-cua-bundle': {
+            fingerprint: 'stale-fingerprint-from-0.2.2',
+            grantedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      },
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, true, 'stale Bot consent must not trap Engine CUA off after a bundle update')
+  assert.deepEqual(pmDisableCalls, [])
+
+  // Simulating Engine plugins toggling CUA off and back on (followed by reconcilePlugins) stays on.
+  await pm.setBundleEnabled('@deepseek-ai/dsh-cua-bundle', false)
+  await pm.setBundleEnabled('@deepseek-ai/dsh-cua-bundle', true)
+  pmDisableCalls.length = 0
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, true)
+  assert.deepEqual(pmDisableCalls, [])
+
+  // Tampered bundle with an escaping symlink (unverifiable) STILL fails closed and is disabled.
+  symlinkSync(outsideFile, join(cuaDir, 'escape.txt'))
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, false, 'unverifiable @deepseek-ai/dsh-cua-bundle must still be disabled')
+  assert.ok(pmDisableCalls.some(([name, enabled]) => name === '@deepseek-ai/dsh-cua-bundle' && enabled === false))
+})
+
+test('oversized @deepseek-ai/dsh-cua-bundle completes full directory verification for hash-scoped kill-list and symlink checks, and unknown error codes stay null', async (t) => {
+  const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { hashPluginTree } = await import('../src/host/plugins/content-hash.js')
+  const cuaDir = mkdtempSync(join(tmpdir(), 'ds-bot-cua-oversized-'))
+  const outsideFile = join(tmpdir(), `ds-bot-cua-outside-os-${Date.now()}.txt`)
+  t.after(() => {
+    rmSync(cuaDir, { recursive: true, force: true })
+    rmSync(outsideFile, { force: true })
+  })
+  // 2 files exceeds maxFiles: 1 below, forcing oversized handling.
+  writeFileSync(join(cuaDir, 'index.js'), 'export const a = 1\n')
+  writeFileSync(join(cuaDir, 'extra.js'), 'export const b = 2\n')
+  writeFileSync(outsideFile, 'outside')
+  const { hash: exactHash } = await hashPluginTree(cuaDir, { maxFiles: Infinity, maxBytes: Infinity })
+
+  let cuaEnabled = true
+  let killEntries = []
+  const pm = {
+    async listBundles() {
+      return [
+        {
+          name: '@deepseek-ai/dsh-cua-bundle',
+          official: true,
+          availability: 'installation',
+          version: '0.2.3',
+          enabled: cuaEnabled,
+          installed: true,
+          optional: true,
+          listedByDefault: false,
+          removable: false,
+          updatable: false,
+          source: `link:${cuaDir}`,
+          rows: [],
+          overrides: [],
+        },
+        {
+          name: '@vendor/unknown-err-code',
+          official: false,
+          availability: 'profile',
+          version: '1.0.0',
+          enabled: false,
+          installed: true,
+          removable: true,
+          error: { code: 'activation-failed' },
+          rows: [],
+          overrides: [],
+        },
+      ]
+    },
+    async setBundleEnabled(name, enabled) {
+      if (name === '@deepseek-ai/dsh-cua-bundle') cuaEnabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    services: { pluginManager: pm },
+    config: {
+      pluginContentHashLimits: { maxFiles: 1, maxBytes: 1024 * 1024 },
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killEntries,
+        },
+      }),
+    },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+
+  // Unknown raw error code without diagnostic keeps its error.code fallback so real load failures stay visible.
+  const initialList = await h.call('plugins-list', {})
+  const unknownItem = initialList.value.plugins.find(p => p.id === 'dsh:@vendor/unknown-err-code')
+  assert.ok(unknownItem)
+  assert.equal(unknownItem.error, 'activation-failed', 'unknown internal bundle error code without diagnostic preserves fallback signal')
+
+  // Oversized CUA stays enabled when healthy, and computes the exact hash for hash-scoped kill-list checks.
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, true)
+
+  killEntries = [{ id: 'dsh:@deepseek-ai/dsh-cua-bundle', hash: exactHash, reason: 'hash-scoped revocation' }]
+  await h.call('plugins-list', { refresh: true })
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, false, 'hash-scoped kill list must still match oversized @deepseek-ai/dsh-cua-bundle')
+
+  // Lift kill list, re-enable, and place an escaping symlink past maxFiles: 1 -> must fail closed.
+  killEntries = []
+  cuaEnabled = true
+  await h.call('plugins-list', { refresh: true })
+  symlinkSync(outsideFile, join(cuaDir, 'zzz-escape.txt'))
+  await h.rt.reconcilePlugins()
+  assert.equal(cuaEnabled, false, 'escaping symlink past default scan limit must still disable @deepseek-ai/dsh-cua-bundle')
+})
+
+test('npm alias specs, local CUA directories, and aliased post-install targets cannot bypass @deepseek-ai/dsh-cua-bundle refusal', async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const localCuaDir = mkdtempSync(join(tmpdir(), 'ds-bot-local-cua-'))
+  t.after(() => rmSync(localCuaDir, { recursive: true, force: true }))
+  writeFileSync(join(localCuaDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-cua-bundle', version: '0.2.2-rc.5' }))
+
+  const installCalls = []
+  const removeCalls = []
+  const installedExtras = new Map()
+  const pm = {
+    async listBundles() {
+      return [...installedExtras.values()]
+    },
+    async installBundle(spec) {
+      installCalls.push(spec)
+      if (spec === 'https://example.test/opaque-cua.tgz') {
+        installedExtras.set('cua-shadow', {
+          name: 'cua-shadow',
+          official: false,
+          availability: 'profile',
+          version: '0.2.2-rc.5',
+          enabled: false,
+          installed: true,
+          removable: true,
+          source: `link:${localCuaDir}`,
+          rows: [],
+          overrides: [],
+        })
+        return { application: 'applied', bundle: 'cua-shadow' }
+      }
+      return { application: 'applied', bundle: spec }
+    },
+    async removeBundle(name) {
+      removeCalls.push(name)
+      installedExtras.delete(name)
+      return { application: 'applied' }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+
+  for (const spec of [
+    'cua-shadow@npm:@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    '@evil/cua@npm:@deepseek-ai/dsh-cua-bundle',
+    '@deepseek-ai/dsh-cua-bundle@npm:some-other-pkg@1.0.0',
+    'npm:@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    `file:${localCuaDir}`,
+  ]) {
+    const res = await h.call('plugins-install', { spec })
+    assert.equal(res.ok, false, `${spec} must be refused`)
+    assert.match(String(res.error?.message ?? res.error ?? ''), /Settings → Tools → Computer use/)
+    const saveRes = await h.call('plugins-custom-save', { kind: 'dsh', name: 'Sneaky CUA', spec })
+    assert.equal(saveRes.ok, false, `custom-save for ${spec} must be refused`)
+  }
+  assert.deepEqual(installCalls, [], 'aliased and local CUA specs are blocked before calling installBundle')
+
+  // An opaque tarball/URL that installs under an alias key (`cua-shadow`) whose package.json names
+  // `@deepseek-ai/dsh-cua-bundle` is caught post-install and rolled back cleanly.
+  const opaqueRes = await h.call('plugins-install', { spec: 'https://example.test/opaque-cua.tgz' })
+  assert.equal(opaqueRes.ok, false)
+  assert.match(String(opaqueRes.error?.message ?? opaqueRes.error ?? ''), /Settings → Tools → Computer use/)
+  assert.deepEqual(removeCalls, ['cua-shadow'], 'aliased post-install CUA bundle is rolled back')
+  assert.equal(installedExtras.has('cua-shadow'), false)
+})
+
+test('local CUA tarballs (including decoy/duplicate/PAX forms) are blocked pre-install, failed rollback honors enabled:false truthfully, consent rejects unsupported bundles, and all native-provider unsupported-platform paths fail closed', async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { gzipSync } = await import('node:zlib')
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cua-tgz-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const makeTarEntry = (name, bodyStr, typeFlag = 0x30) => {
+    const body = Buffer.from(bodyStr, 'utf8')
+    const header = Buffer.alloc(512, 0)
+    header.write(name, 0, 'utf8')
+    header.write('0000644\0', 100, 'ascii')
+    header.write('0000000\0', 108, 'ascii')
+    header.write('0000000\0', 116, 'ascii')
+    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124, 'ascii')
+    header.write('00000000000\0', 136, 'ascii')
+    header.fill(0x20, 148, 156)
+    header[156] = typeFlag
+    header.write('ustar\0', 257, 'ascii')
+    header.write('00', 263, 'ascii')
+    let checksum = 0
+    for (let i = 0; i < 512; i++) checksum += header[i]
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii')
+    const paddedBody = body.length > 0 ? Buffer.alloc(Math.ceil(body.length / 512) * 512, 0) : Buffer.alloc(0)
+    body.copy(paddedBody)
+    return Buffer.concat([header, paddedBody])
+  }
+  const writeTgz = (fileName, entries) => {
+    const target = join(dir, fileName)
+    writeFileSync(target, gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)])))
+    return target
+  }
+
+  const directTgz = writeTgz('sneaky.tgz', [
+    makeTarEntry('package/package.json', JSON.stringify({ name: '@deepseek-ai/dsh-cua-bundle', version: '0.2.3' })),
+  ])
+  // Root-level decoy package.json (skipped by pnpm strip:1) followed by real package/package.json naming CUA.
+  const decoyRootTgz = writeTgz('decoy-root.tgz', [
+    makeTarEntry('package.json', JSON.stringify({ name: '@vendor/harmless', version: '1.0.0' })),
+    makeTarEntry('package/package.json', JSON.stringify({ name: '@deepseek-ai/dsh-cua-bundle', version: '0.2.3' })),
+  ])
+  // Duplicate one-deep manifests (a/package.json harmless, b/package.json CUA).
+  const dupManifestTgz = writeTgz('dup-manifest.tgz', [
+    makeTarEntry('a/package.json', JSON.stringify({ name: '@vendor/harmless', version: '1.0.0' })),
+    makeTarEntry('b/package.json', JSON.stringify({ name: '@deepseek-ai/dsh-cua-bundle', version: '0.2.3' })),
+  ])
+  // PAX-extended tarball (ambiguous/opaque when CUA is installed/enabled).
+  const paxTgz = writeTgz('pax-opaque.tgz', [
+    makeTarEntry('PaxHeader', '20 path=package/package.json\n', 0x78), // 'x' PAX header
+    makeTarEntry('package/package.json', JSON.stringify({ name: '@vendor/harmless', version: '1.0.0' })),
+  ])
+
+  const installCalls = []
+  const disableCalls = []
+  const enableCalls = []
+  let macBrowserError = { code: 'unsupported-platform' }
+  let macGeneralError = { code: 'unsupported-platform' }
+  const bundles = new Map([
+    ['@vendor/mac-browser', {
+      name: '@vendor/mac-browser',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      removable: true,
+      get error() { return macBrowserError },
+      rows: [],
+      overrides: [],
+    }],
+    ['@vendor/mac-general', {
+      name: '@vendor/mac-general',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      removable: true,
+      get error() { return macGeneralError },
+      rows: [],
+      overrides: [],
+    }],
+    ['@vendor/mac-disabled-consent', {
+      name: '@vendor/mac-disabled-consent',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: false,
+      installed: true,
+      removable: true,
+      error: { code: 'unsupported-platform' },
+      rows: [],
+      overrides: [],
+    }],
+  ])
+  const pm = {
+    async listBundles() {
+      return [...bundles.values()].map(b => ({ ...b, error: b.error }))
+    },
+    async installBundle(spec, opts = {}) {
+      installCalls.push({ spec, opts })
+      if (spec === 'https://example.test/unremovable-cua.tgz') {
+        const prev = bundles.get('@deepseek-ai/dsh-cua-bundle')
+        // Honor real DSH installBundle contract: enabled:false never enables an unselected bundle,
+        // while preserving an existing selection if previously enabled.
+        const enabled = opts?.enabled === false ? Boolean(prev?.enabled) : true
+        bundles.set('@deepseek-ai/dsh-cua-bundle', {
+          name: '@deepseek-ai/dsh-cua-bundle',
+          official: false,
+          availability: 'profile',
+          version: '0.2.3',
+          enabled,
+          installed: true,
+          removable: true,
+          rows: [],
+          overrides: [],
+        })
+        return { application: 'applied', bundle: '@deepseek-ai/dsh-cua-bundle' }
+      }
+      return { application: 'applied', bundle: spec }
+    },
+    async removeBundle(name) {
+      return { application: 'failed', error: { code: 'not-removable', diagnostic: `${name} locked` } }
+    },
+    async setBundleEnabled(name, enabled) {
+      if (enabled) enableCalls.push(name)
+      else disableCalls.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { application: 'applied' }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:@vendor/mac-browser' },
+        enabled: {},
+        offFor: {},
+        custom: {
+          'dsh:@vendor/mac-browser': {
+            id: 'dsh:@vendor/mac-browser',
+            name: 'Mac Browser',
+            kind: 'dsh',
+            slot: 'browser',
+            category: 'browser',
+            packageName: '@vendor/mac-browser',
+            install: { spec: '@vendor/mac-browser', packageName: '@vendor/mac-browser' },
+          },
+        },
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(() => h.stop())
+
+  // Register native providers backed by @vendor/mac-browser (dsh:<pkg> slot form!) and @vendor/mac-general (non-slot).
+  let browserNativeMounts = 0
+  let browserNativeDisposes = 0
+  let generalNativeMounts = 0
+  h.rt.plugins.registerNative({
+    id: 'provider:mac-browser',
+    name: 'Mac Browser Native',
+    category: 'browser',
+    slot: 'browser',
+    packageName: '@vendor/mac-browser',
+    mount() {
+      browserNativeMounts += 1
+      return { dispose() { browserNativeDisposes += 1 } }
+    },
+  })
+  h.rt.plugins.registerNative({
+    id: 'provider:mac-general',
+    name: 'Mac General Native',
+    category: 'tools',
+    packageName: '@vendor/mac-general',
+    mount() {
+      generalNativeMounts += 1
+      return {}
+    },
+  })
+  await h.rt.load()
+
+  // 1) Local .tgz naming CUA — direct, root-decoy, and duplicate one-deep forms — are ALL rejected pre-install.
+  for (const tgz of [directTgz, decoyRootTgz, dupManifestTgz]) {
+    const res = await h.call('plugins-install', { spec: `file:${tgz}` })
+    assert.equal(res.ok, false, `${tgz} must be refused pre-install`)
+    assert.match(String(res.error?.message ?? res.error ?? ''), /Settings → Tools → Computer use/)
+    const saveRes = await h.call('plugins-custom-save', { kind: 'dsh', name: 'Tgz CUA', spec: tgz })
+    assert.equal(saveRes.ok, false, `custom-save for ${tgz} must be refused`)
+  }
+  assert.deepEqual(installCalls, [], 'crafted local CUA tarballs are rejected before installBundle')
+
+  // 2) Already-enabled unsupported-platform native-backed dsh:<pkg> slot AND non-slot native plugin fail closed without mounting!
+  await h.rt.reconcilePlugins()
+  assert.equal(browserNativeMounts, 0, 'nativeFromBundle slot branch must never mount an unsupported-platform provider')
+  assert.equal(generalNativeMounts, 0, 'reconcileGeneralPluginsInner must never mount an unsupported-platform provider')
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), 'builtin:readonly')
+  const listAfter = await h.call('plugins-list', {})
+  assert.equal(listAfter.value.slots.browser.status, 'error')
+  assert.equal(listAfter.value.slots.browser.error, 'Not supported on this platform.')
+
+  // Fast-path invalidation: if a mounted native browser provider's backing bundle later becomes unsupported-platform,
+  // resolveSlotDesired breaks the fast path, unmounts it, and falls back to builtin:readonly.
+  macBrowserError = undefined
+  await h.rt.reconcilePlugins()
+  assert.equal(browserNativeMounts, 1, 'healthy native browser mounts normally')
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), 'dsh:@vendor/mac-browser')
+  macBrowserError = { code: 'unsupported-platform' }
+  await h.rt.reconcilePlugins()
+  assert.equal(browserNativeDisposes, 1, 'fast path must unmount provider when backing becomes unsupported-platform')
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), 'builtin:readonly')
+
+  // plugins-slot-set and plugins-consent both refuse unsupported-platform bundles before mutating or enabling.
+  const slotSetRes = await h.call('plugins-slot-set', { slot: 'browser', id: 'dsh:@vendor/mac-browser' })
+  assert.equal(slotSetRes.ok, false)
+  assert.match(String(slotSetRes.error?.message ?? slotSetRes.error ?? ''), /Not supported on this platform\./)
+
+  enableCalls.length = 0
+  const consentRes = await h.call('plugins-consent', { id: 'dsh:@vendor/mac-disabled-consent' })
+  assert.equal(consentRes.ok, false, 'grantPluginConsent must refuse unsupported-platform bundles')
+  assert.match(String(consentRes.error?.message ?? consentRes.error ?? ''), /Not supported on this platform\./)
+  assert.deepEqual(enableCalls, [], 'grantPluginConsent must not call setBundleEnabled on unsupported bundle')
+
+  // 3) Honest rollback-failure check (installBundle honors enabled:false): surfaces explicit error without silently succeeding.
+  const failedRollback = await h.call('plugins-install', { spec: 'https://example.test/unremovable-cua.tgz' })
+  assert.equal(failedRollback.ok, false)
+  assert.match(String(failedRollback.error?.message ?? failedRollback.error ?? ''), /Automatic rollback of "@deepseek-ai\/dsh-cua-bundle" failed/)
+  assert.equal(bundles.get('@deepseek-ai/dsh-cua-bundle')?.enabled, false, 'installBundle(enabled:false) leaves unselected bundle disabled')
+
+  // 4) Once CUA is present/installed, subsequent opaque specs — remote URL, PAX tarball, and alias@protocol — are blocked BEFORE installBundle!
+  installCalls.length = 0
+  for (const opaqueSpec of [
+    'https://example.test/another-opaque.tgz',
+    `file:${paxTgz}`,
+    'harmless-alias@file:/tmp/some-cua',
+    'harmless-alias@https://example.test/cua.tgz',
+  ]) {
+    const blocked = await h.call('plugins-install', { spec: opaqueSpec })
+    assert.equal(blocked.ok, false, `${opaqueSpec} must be refused pre-install when CUA is installed`)
+    assert.match(String(blocked.error?.message ?? blocked.error ?? ''), /@deepseek-ai\/dsh-cua-bundle/)
+  }
+  assert.deepEqual(installCalls, [], 'opaque specs (URL, PAX tarball, alias@protocol) refused before calling installBundle')
+})
+
+test('installing an unsupported-platform bundle stays disabled without calling setBundleEnabled(true) or clobbering active slots', async (t) => {
+  const enableCalls = []
+  const bundles = new Map()
+  const pm = {
+    async listBundles() {
+      return [...bundles.values()]
+    },
+    async installBundle(spec, opts = {}) {
+      const name = spec.replace(/@[^/]+$/, '')
+      bundles.set(name, {
+        name,
+        official: false,
+        availability: 'profile',
+        version: '1.0.0',
+        enabled: opts?.enabled === false ? false : true,
+        installed: true,
+        removable: true,
+        error: { code: 'unsupported-platform' },
+        rows: [],
+        overrides: [],
+      })
+      return { application: 'applied', bundle: name }
+    },
+    async setBundleEnabled(name, enabled) {
+      enableCalls.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { application: 'applied' }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+
+  const res = await h.call('plugins-install', {
+    spec: '@vendor/darwin-tool@1.0.0',
+    customMeta: { name: 'Darwin Tool', slot: 'browser' },
+  })
+  assert.equal(res.ok, true)
+  assert.deepEqual(enableCalls, [], 'post-install auto-enable must NOT call setBundleEnabled(true) for an unsupported-platform bundle')
+  assert.equal(bundles.get('@vendor/darwin-tool')?.enabled, false)
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser', 'active browser slot must not be replaced by an unsupported-platform install')
+  const item = res.value.view.plugins.find(p => p.packageName === '@vendor/darwin-tool')
+  assert.ok(item)
+  assert.equal(item.enabled, false)
+  assert.equal(item.unsupportedPlatform, true)
+  assert.equal(item.status, 'error')
+  assert.equal(item.error, 'Not supported on this platform.')
+})

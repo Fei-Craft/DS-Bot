@@ -1407,12 +1407,22 @@ test('mountBrowserPlugin waits for an evicted session to finish closing before r
     },
   })
 
+  const awaitWithRef = (promise, label, timeoutMs = 5_000) => {
+    let timer
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), timeoutMs)
+      }),
+    ]).finally(() => clearTimeout(timer))
+  }
+
   const firstClosePromise = new Promise(resolve => { firstCloseStarted = resolve })
   const tool = registered.get('probe_open')
   assert.equal(await tool.execute({}, { signal: new AbortController().signal }), 'ok:1')
 
   // Wait for the idle timer to start closing session 1.
-  await firstClosePromise
+  await awaitWithRef(firstClosePromise, 'first evicted session close')
   assert.deepEqual(events, ['open:1', 'close-start:1'])
 
   // Trigger a new call on the same Bot while session 1 is still closing: open:2 must wait for close-end:1.
@@ -1457,7 +1467,7 @@ test('mountBrowserPlugin waits for an evicted session to finish closing before r
     },
   })
   assert.equal(await reg2.get('probe_drop').execute({}, { signal: new AbortController().signal }), 1)
-  await secondClosePromise
+  await awaitWithRef(secondClosePromise, 'second evicted session close')
   const blockedOpen = reg2.get('probe_drop').execute({}, { signal: new AbortController().signal })
   // Let `keyOf()` settle so `blockedOpen` enters `sessions` and waits on the evicted close.
   await Promise.resolve()

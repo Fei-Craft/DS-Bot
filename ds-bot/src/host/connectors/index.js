@@ -19,9 +19,9 @@ import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
+import { createMcpClientLoader } from '../mcp-client-loader.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const BOT_RETRY_COOLDOWN_MS = 5_000
@@ -63,7 +63,6 @@ export function install(rt) {
   const connectionEpochs = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
-  const pluginP = { p: null }
   let xApi = null
 
   // An added remote server that signs in with OAuth takes the same shape as a
@@ -98,6 +97,13 @@ export function install(rt) {
     return entry
   }
   const reason = (error) => rt.redactSecrets([error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'error').slice(0, 300)
+  const isAllowlistBlocked = (entry) => Boolean(entry?.auth?.allowlist && !entry.auth.client?.id)
+  const allowlistMessage = (entry) => {
+    const localUrl = entry.auth?.allowlist?.localUrl
+    return localUrl
+      ? `${entry.name} remote MCP only allows approved clients. Use the desktop local MCP server (${localUrl}) under Settings → Connectors → Custom instead.`
+      : `${entry.name} remote MCP only allows approved clients.`
+  }
 
   // --- credentials ------------------------------------------------------
 
@@ -178,15 +184,7 @@ export function install(rt) {
     return gateways.gw
   }
 
-  const loadMcpPlugin = async () => {
-    pluginP.p ??= (async () => {
-      const loader = ctx.get?.('loader')
-      if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load connectors')
-      const mod = await loader.import(MCP_CLIENT)
-      return loader.unwrapExports?.(mod) ?? mod?.default ?? mod
-    })()
-    return pluginP.p
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load connectors' })
 
   const resolveRefs = (value) => String(value).replace(SECRET_REF, (_m, name) => rt.secretValue(name) ?? '')
 
@@ -853,6 +851,7 @@ export function install(rt) {
   async function beginSignIn(id) {
     const entry = known(id)
     if (entry.auth.kind !== 'oauth') throw new Error('This connector does not sign in')
+    if (isAllowlistBlocked(entry)) throw new Error(allowlistMessage(entry))
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
     const currentStatus = statuses.get(id)
@@ -1091,6 +1090,10 @@ export function install(rt) {
           const { state: s } = connectorState(entry.id)
           if (s === 'ready') return 'connected'
           if (s === 'connecting') return 'connecting'
+          if ((s === 'off' || s === 'needs-sign-in') && isAllowlistBlocked(entry)) {
+            const localUrl = entry.auth.allowlist.localUrl
+            return localUrl ? `remote unavailable (allowlist; use local MCP ${localUrl} via Custom)` : 'remote unavailable (allowlist)'
+          }
           if (s === 'needs-sign-in') return 'needs sign-in'
           if (s === 'error') return 'error'
           return 'not connected'
@@ -1229,6 +1232,7 @@ export function install(rt) {
       if (connected && !signIn && !offFor(id).includes(bot.id)) {
         return `${entry.name} is already connected; use its tools (${toolHint(id)}).`
       }
+      if ((!connected || signIn) && isAllowlistBlocked(entry)) return allowlistMessage(entry)
       if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
       if (rt.taskOwners?.has(agentId)) return 'Background tasks cannot show connector cards. Finish or report back to your own chat so it can ask the user.'
       if (rt.groupOwners.has(agentId)) return 'Connector cards only work in your own chat. Tell the group you will ask the user in your own chat, and call request_connector there.'
