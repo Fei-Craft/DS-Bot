@@ -41,6 +41,7 @@ import {
   sanitizeErrorSource,
 } from './browser-preview.js'
 import { ESCAPE_PRIORITY, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
+import { CaptionDrag } from './caption-drag.js'
 
 // Bind built-in file Side Apps lazily when the panel chunk loads, keeping Canvas
 // and Reader out of the cold-start graph while sharing one registry contract.
@@ -1417,11 +1418,13 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   const openFile = (path) => actions.openSideApp(pane.id, { v: 1, app: 'reader', workspaceTag: fileTab.workspaceTag, displayPath: path, sessionId: fileTab.sessionId })
   return h('aside', {
     ref: root, className: 'bt-panel', 'data-view': view,
+    // The panel reaches the window top, so it carries the same strip the panes do.
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
+    h(CaptionDrag),
     leaving || overlay ? null : h('div', { className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'), onPointerDown: startResize }),
     // Over the whole window while dragging: the cursor stays a resize cursor and the
     // pages underneath (the chat, the guest) see no pointer.

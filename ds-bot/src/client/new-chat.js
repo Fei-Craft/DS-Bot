@@ -9,6 +9,7 @@ import { t } from './i18n.js'
 import { sendsOnEnter } from './enter-key.js'
 import { PasteCard, foldPastedText } from './paste-card.js'
 import { sendDraft } from './send-request.js'
+import { CaptionDrag } from './caption-drag.js'
 
 export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   const [query, setQuery] = useState('')
@@ -148,6 +149,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   }, [active, listed])
   if (draft) {
     return h('div', { className: 'bt-pane', style: { left: paneLeft } },
+      h(CaptionDrag),
       h(CreateBot, {
         roster, actions, start: draft, brief: draftText().trim(), canGoBack: draft.fromList,
         onBack: draft.fromList ? () => { setDraft(null); setTimeout(() => inputRef.current?.focus()) } : close,
@@ -162,6 +164,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     else if (admin !== null) setAdmin(null)
   }
   return h('div', { className: 'bt-pane', style: { left: paneLeft } },
+    h(CaptionDrag),
     h(Dialog, { variant: 'sheet', ariaModal: true, label: mode === 'search' ? t('Search') : t('New chat'), onClose: close, className: 'bt-newchat' },
       h('div', { className: 'bt-to-wrap' },
         h('div', { className: 'bt-to' },
