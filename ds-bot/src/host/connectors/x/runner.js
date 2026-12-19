@@ -31,7 +31,7 @@ import {
   grokSocketIsolationAvailable,
 } from '../../local-agents/engines.js'
 
-export { MIN_GROK_SOCKET_VERSION, grokSocketIsolationAvailable }
+export { MIN_GROK_SOCKET_VERSION }
 export const DEFAULT_QUERY_TIMEOUT_MS = 120_000
 export const MAX_QUERY_OUTPUT_BYTES = 4 * 1024 * 1024
 export const MAX_HANDLES = 20

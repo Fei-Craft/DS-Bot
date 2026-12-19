@@ -1,8 +1,8 @@
 // Pure offline release-notes utilities shared across host, desktop UI, plugin client, and mobile.
 import { RELEASE_NOTES } from './release-notes-generated.js'
-import { cleanSemver, compareSemver, isNewerRelease, parseSemver } from './semver.js'
+import { cleanSemver, compareSemver, parseSemver } from './semver.js'
 
-export { cleanSemver, compareSemver, isNewerRelease, parseSemver, RELEASE_NOTES }
+export { cleanSemver, compareSemver, RELEASE_NOTES }
 
 /**
  * @typedef {{ title: string, body: string, provider?: string, url?: string, ctaLabel?: string, setupLabel?: string }} ReleaseSponsorNote

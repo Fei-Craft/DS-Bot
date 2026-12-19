@@ -7,7 +7,6 @@ import { BoltIcon, CheckIcon, ChevronDownIcon, CloseIcon, GripIcon, ImageIcon, P
 import { SPRING_SHAPE, reducedMotion, useFlip, useMorph } from './motion.js'
 import { t } from './i18n.js'
 import { SelectMenu, Switch } from './ui/controls.js'
-export { Switch }
 
 const SCALE = { k: 1000, m: 1000000 }
 const CAPACITY = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/

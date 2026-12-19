@@ -110549,9 +110549,6 @@ function compareSemver(a, b2) {
   }
   return 0;
 }
-function isNewerRelease(candidate, current2) {
-  return parseSemver(candidate) !== null && parseSemver(current2) !== null && compareSemver(candidate, current2) > 0;
-}
 
 // src/shared/release-notes.js
 var SPONSOR_PROVIDER_ID = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
