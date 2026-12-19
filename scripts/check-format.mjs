@@ -3,7 +3,7 @@
 //
 // Enforces the rules in root .editorconfig:
 //   charset = utf-8 (no BOM, valid UTF-8)
-//   end_of_line = lf (no CRLF or bare CR)
+//   end_of_line = lf (no CRLF or bare CR; *.cmd uses crlf per .gitattributes)
 //   insert_final_newline = true
 //   indent_style = space (no tab indentation)
 //   trim_trailing_whitespace = true (except *.md)
@@ -57,7 +57,14 @@ export function checkBuffer(relPath, buf) {
     return violations
   }
 
-  if (text.includes('\r')) {
+  const isCmd = normalized.endsWith('.cmd')
+  if (isCmd) {
+    const bareCr = text.search(/\r(?!\n)/)
+    if (bareCr !== -1) {
+      const crLine = text.slice(0, bareCr).split('\n').length
+      violations.push({ file: normalized, line: crLine, rule: 'end_of_line', message: 'bare CR line ending found (end_of_line = crlf)' })
+    }
+  } else if (text.includes('\r')) {
     const crLine = text.slice(0, text.indexOf('\r')).split('\n').length
     violations.push({ file: normalized, line: crLine, rule: 'end_of_line', message: 'CRLF/CR line ending found (end_of_line = lf)' })
   }

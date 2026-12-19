@@ -84,6 +84,8 @@ function createHookTestRepo({ lintExit = 0, buildClientExit = 0, buildLinkExit =
 test('checkBuffer enforces .editorconfig rules and respects *.md exception', () => {
   assert.deepEqual(checkBuffer('src/ok.js', Buffer.from('const x = 1\n')), [])
   assert.deepEqual(checkBuffer('docs/note.md', Buffer.from('line with trailing spaces  \n')), [])
+  assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\r\nexit /b 0\r\n')), [])
+  assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n')), [])
   assert.deepEqual(checkBuffer('bin/data', Buffer.from([0x00, 0x01, 0x02])), [])
 
   const bom = checkBuffer('src/bom.js', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('x\n')]))
