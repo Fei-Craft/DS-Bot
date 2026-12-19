@@ -1339,6 +1339,9 @@ var init_zh = __esm({
       "Stopped by the security kill list": "已被安全拦截列表停用",
       "Approval needed": "需要重新批准",
       Unverifiable: "无法验证",
+      "Not supported": "不支持",
+      "Not supported on this platform.": "当前系统不支持此插件。",
+      "Computer use is managed in Settings → Tools → Computer use (and Engine plugins).": "电脑操控请在「设置 → 工具 → 电脑操控」（或引擎插件）中管理。",
       "Plugin files cannot be verified": "插件文件无法验证",
       "Approving…": "批准中…",
       "Execution tier": "执行层级",
@@ -7100,6 +7103,9 @@ var init_ja = __esm({
       "Stopped by the security kill list": "セキュリティキルリストによって停止されました",
       "Approval needed": "再承認が必要",
       "Unverifiable": "検証できません",
+      "Not supported": "非対応",
+      "Not supported on this platform.": "このプラットフォームではサポートされていません。",
+      "Computer use is managed in Settings → Tools → Computer use (and Engine plugins).": "Computer use は「設定 → ツール → Computer use」（およびエンジンプラグイン）で管理されます。",
       "Plugin files cannot be verified": "プラグインファイルを検証できません",
       "Approving…": "承認中…",
       "Execution tier": "実行ティア",
@@ -11880,6 +11886,9 @@ var init_ko = __esm({
       "Stopped by the security kill list": "보안 킬 리스트에 의해 중지됨",
       "Approval needed": "재승인 필요",
       "Unverifiable": "검증할 수 없음",
+      "Not supported": "지원되지 않음",
+      "Not supported on this platform.": "이 플랫폼에서는 지원되지 않습니다.",
+      "Computer use is managed in Settings → Tools → Computer use (and Engine plugins).": "Computer use는 설정 → 도구 → Computer use(및 엔진 플러그인)에서 관리됩니다.",
       "Plugin files cannot be verified": "플러그인 파일을 검증할 수 없습니다",
       "Approving…": "승인 중…",
       "Execution tier": "실행 계층",
@@ -16661,6 +16670,9 @@ var init_es = __esm({
       "Stopped by the security kill list": "Detenido por la lista de bloqueo de seguridad",
       "Approval needed": "Requiere aprobación",
       "Unverifiable": "No verificable",
+      "Not supported": "No compatible",
+      "Not supported on this platform.": "No es compatible con esta plataforma.",
+      "Computer use is managed in Settings → Tools → Computer use (and Engine plugins).": "Computer use se gestiona en Ajustes → Herramientas → Computer use (y en Plugins del motor).",
       "Plugin files cannot be verified": "No se pueden verificar los archivos del plugin",
       "Approving…": "Aprobando…",
       "Execution tier": "Nivel de ejecución",
@@ -21398,6 +21410,9 @@ var init_fr = __esm({
       "Stopped by the security kill list": "Arrêté par la liste de blocage de sécurité",
       "Approval needed": "Approbation requise",
       "Unverifiable": "Invérifiable",
+      "Not supported": "Non pris en charge",
+      "Not supported on this platform.": "Non pris en charge sur cette plateforme.",
+      "Computer use is managed in Settings → Tools → Computer use (and Engine plugins).": "Computer use se gère dans Paramètres → Outils → Computer use (et dans Extensions du moteur).",
       "Plugin files cannot be verified": "Les fichiers du plugin ne peuvent pas être vérifiés",
       "Approving…": "Approbation…",
       "Execution tier": "Niveau d'exécution",
@@ -26178,6 +26193,9 @@ var init_de = __esm({
       "Stopped by the security kill list": "Von der Sicherheits-Kill-Liste gestoppt",
       "Approval needed": "Genehmigung erforderlich",
       "Unverifiable": "Nicht verifizierbar",
+      "Not supported": "Nicht unterstützt",
+      "Not supported on this platform.": "Auf dieser Plattform nicht unterstützt.",
+      "Computer use is managed in Settings → Tools → Computer use (and Engine plugins).": "Computer use wird unter Einstellungen → Werkzeuge → Computer use (und in den Engine-Plugins) verwaltet.",
       "Plugin files cannot be verified": "Plugin-Dateien können nicht verifiziert werden",
       "Approving…": "Genehmigen…",
       "Execution tier": "Ausführungsebene",
@@ -45768,50 +45786,60 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-refresh[data-spinning] svg{animation:bt-plg-spin .8s linear infinite}
 @keyframes bt-plg-spin{to{transform:rotate(360deg)}}
 .bt-plg-cats{display:flex;flex-wrap:wrap;gap:6px}
-.bt-plg-cats button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-cats button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-cats button:hover{background:var(--bt-active)}
 .bt-plg-cats button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
-.bt-plg-engine-link{flex:none;display:inline-flex;align-items:center;gap:3px;min-height:28px;border:0;border-radius:6px;background:none;padding:0 8px;margin-right:-8px;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-engine-link{flex:none;display:inline-flex;align-items:center;gap:3px;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-engine-link:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-plg-engine-link svg{width:12px;height:12px}
-.bt-plg-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
-.bt-plg-banner[data-tone=error]{border-color:color-mix(in srgb,var(--bt-danger) 38%,transparent);background:color-mix(in srgb,var(--bt-danger) 8%,var(--bt-card));color:var(--bt-danger)}
-.bt-plg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--bt-warn) 42%,transparent);background:color-mix(in srgb,var(--bt-warn) 10%,var(--bt-card));color:var(--bt-warn)}
+.bt-plg-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);font-size:12px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-plg-banner>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.bt-plg-banner[data-tone=error]{border-color:color-mix(in srgb,var(--bt-danger) 30%,transparent);background:color-mix(in srgb,var(--bt-danger) 7%,var(--bt-card));color:var(--bt-danger)}
+.bt-plg-banner[data-tone=warn]{border-color:color-mix(in srgb,var(--bt-warn) 34%,transparent);background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card));color:var(--bt-warn)}
 .bt-plg-banner-actions{flex:none;display:inline-flex;align-items:center;gap:6px}
-.bt-plg-section{display:flex;flex-direction:column;gap:8px;margin-top:6px}
-.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
-.bt-plg-sec-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-section{display:flex;flex-direction:column;gap:8px;margin-top:2px}
+.bt-plg-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding:0 2px}
+.bt-plg-sec-head h3{margin:0;font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink-2)}
 .bt-plg-sec-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
-.bt-plg-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 8px;margin-right:-8px;color:var(--bt-ink-3);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 6px;color:var(--bt-ink-3);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card)}
-.bt-plg-stage-bar{display:flex;align-items:center;gap:10px;height:30px;padding:0 12px;border-bottom:.5px solid var(--bt-line);background:var(--bt-sidebar)}
-.bt-plg-stage-dots{flex:none;display:inline-flex;align-items:center;gap:5px}
-.bt-plg-stage-dots i{display:block;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-line-2)}
-.bt-plg-stage-url{flex:1;min-width:0;max-width:260px;height:20px;padding:0 10px;border-radius:999px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line);font-family:var(--bt-mono);font-size:11px;line-height:20px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-status{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-plg-stage{position:relative;overflow:hidden;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-plg-stage-body{display:flex;align-items:center;gap:14px;padding:14px 16px}
+.bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
+.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:flex-start;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-plg-stage-main:focus-visible,.bt-plg-stage-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
+.bt-plg-stage .bt-plg-icon{margin-top:1px;border-radius:10px}
+.bt-plg-stage .bt-plg-icon svg{width:22px;height:22px}
+.bt-plg-stage[data-tone=off] .bt-plg-icon :is(svg,.bt-plg-mono),.bt-plg-stage[data-tone=error] .bt-plg-icon :is(svg,.bt-plg-mono){filter:grayscale(1);opacity:.55}
+.bt-plg-stage-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.bt-plg-stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
+.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-status{flex:none;display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-hover);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2);white-space:nowrap}
+.bt-plg-stage[data-tone=ready] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-ink-2)}
+.bt-plg-stage[data-tone=warn] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.bt-plg-stage[data-tone=error] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
 .bt-plg-stage-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
-.bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:12px 14px}
-.bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
-.bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.bt-plg-stage-main:focus-visible,.bt-plg-stage-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
-.bt-plg-stage .bt-plg-icon{border-radius:10px}
-.bt-plg-stage .bt-plg-icon svg{width:24px;height:24px}
-.bt-plg-stage-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-stage-name{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-desc{font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-desc{font-size:12.5px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .bt-plg-stage-traits{margin-top:1px;font-size:11.5px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-plg-stage-btn{flex:none;display:inline-flex;align-items:center;gap:3px;height:28px;padding:0 12px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:12.5px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-stage-btn{flex:none;display:inline-flex;align-items:center;gap:3px;height:28px;padding:0 12px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-2);font:inherit;font-size:12.5px;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-stage-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-plg-stage-btn svg{width:12px;height:12px}
+.bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 22%,var(--bt-line));background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
+.bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
 .bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop .5s cubic-bezier(.3,1.5,.5,1)}
 .bt-plg-stage[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-plg-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px;align-items:start}
-@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-bar{gap:6px}.bt-plg-stage-url{max-width:none}}
-.bt-plg-tile{position:relative;overflow:hidden;display:flex;align-items:center;gap:10px;min-height:60px;padding:4px 8px;margin:0 -8px;border-radius:12px;transition:background-color .12s ease}
+.bt-plg-list{display:flex;flex-direction:column;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:clip}
+.bt-plg-list>.bt-plg-tile{margin:0;min-height:60px;padding:12px 16px;border-radius:0}
+.bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:.5px solid var(--bt-line)}
+.bt-plg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:stretch}
+.bt-plg-grid>.bt-plg-tile{margin:0;padding:12px 14px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-plg-grid>.bt-plg-tile .bt-plg-sub{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;text-wrap:pretty}
+.bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
+@container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:12px;min-height:60px;padding:12px 14px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 :is(.bt-plg-main,.bt-plg-cats button,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
@@ -50813,11 +50841,9 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (!content || typeof ResizeObserver !== "function") return void 0;
     const observer2 = new ResizeObserver(() => pour());
     observer2.observe(content);
-    return () => {
-      observer2.disconnect();
-      springs.current.stop();
-    };
+    return () => observer2.disconnect();
   }, []);
+  (0, import_react14.useEffect)(() => () => springs.current.stop(), []);
   return (0, import_react14.createElement)(
     "div",
     {
@@ -74987,7 +75013,8 @@ function useResting(value, save, delay = 350, scope = void 0) {
     setShown(next);
     pending.current = { value: next, save };
     clearTimeout(timer3.current);
-    timer3.current = setTimeout(flush, delay);
+    if (delay === 0) flush();
+    else timer3.current = setTimeout(flush, delay);
   };
   const cancel = () => {
     clearTimeout(timer3.current);
@@ -97000,12 +97027,25 @@ function isBlockedEngineBundle(name, { desktop = false, enabled = false } = {}) 
 
 // src/client/plugin-text.js
 init_i18n();
+var RESERVED_CUA_BUNDLE = "@deepseek-ai/dsh-cua-bundle";
+function isUnsupportedPlatform(plugin) {
+  return Boolean(plugin?.unsupportedPlatform || plugin?.error === "unsupported-platform");
+}
+function pluginPackageName(plugin) {
+  return String(plugin?.packageName ?? (String(plugin?.id ?? "").startsWith("dsh:") ? String(plugin.id).slice(4) : "")).trim();
+}
+function isReservedCuaPlugin(plugin) {
+  return pluginPackageName(plugin) === RESERVED_CUA_BUNDLE;
+}
 function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
   if (plugin.slot) return false;
-  if (plugin.sourceId === "installed" && !plugin.installed && !plugin.error && !plugin.enabled) return true;
-  const pkg = String(plugin.packageName ?? (String(plugin.id ?? "").startsWith("dsh:") ? String(plugin.id).slice(4) : "")).trim();
+  const pkg = pluginPackageName(plugin);
+  if (pkg === RESERVED_CUA_BUNDLE && !plugin.custom) return true;
+  if (plugin.sourceId === "installed" && !plugin.installed && !plugin.enabled) {
+    if (!plugin.error || isUnsupportedPlatform(plugin)) return true;
+  }
   if (!pkg) return false;
-  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || plugin.error) });
+  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || plugin.installed && plugin.error) });
 }
 function pluginText(plugin, field) {
   const lang = String(language?.() ?? "en").toLowerCase();
@@ -97058,6 +97098,12 @@ var SLOT_CHOICES = [
   ["browser", "Browser slot"]
 ];
 var SAFE_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+$/;
+function pluginErrorText(raw) {
+  if (!raw) return "";
+  const text = String(raw).trim();
+  if (text === "unsupported-platform") return t("Not supported on this platform.");
+  return hostText(text);
+}
 function safeExternalUrl(raw) {
   if (typeof raw !== "string") return null;
   const text = raw.trim();
@@ -97139,7 +97185,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react95.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, isOff = false, onToggle = null, toggleDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -97156,24 +97202,6 @@ function BrowserStage({ plugin, slotStatus, isOff = false, onToggle = null, togg
     },
     (0, import_react95.createElement)(
       "div",
-      { className: "bt-plg-stage-bar" },
-      (0, import_react95.createElement)(
-        "span",
-        { className: "bt-plg-stage-dots", "aria-hidden": true },
-        (0, import_react95.createElement)("i", null),
-        (0, import_react95.createElement)("i", null),
-        (0, import_react95.createElement)("i", null)
-      ),
-      (0, import_react95.createElement)("span", { className: "bt-plg-stage-url", title: meta.url }, meta.url),
-      (0, import_react95.createElement)(
-        "span",
-        { className: "bt-plg-stage-status" },
-        (0, import_react95.createElement)("span", { className: "bt-plg-stage-dot", "aria-hidden": true }),
-        statusLabel
-      )
-    ),
-    (0, import_react95.createElement)(
-      "div",
       { className: "bt-plg-stage-body" },
       (0, import_react95.createElement)(
         "button",
@@ -97182,11 +97210,21 @@ function BrowserStage({ plugin, slotStatus, isOff = false, onToggle = null, togg
           className: "bt-plg-stage-main",
           onClick: () => onOpen(plugin.id)
         },
-        (0, import_react95.createElement)(PluginIcon, { plugin, size: 44 }),
+        (0, import_react95.createElement)(PluginIcon, { plugin, size: 40 }),
         (0, import_react95.createElement)(
           "div",
           { className: "bt-plg-stage-copy" },
-          (0, import_react95.createElement)("span", { className: "bt-plg-stage-name" }, name),
+          (0, import_react95.createElement)(
+            "span",
+            { className: "bt-plg-stage-head" },
+            (0, import_react95.createElement)("span", { className: "bt-plg-stage-name" }, name),
+            (0, import_react95.createElement)(
+              "span",
+              { className: "bt-plg-stage-status" },
+              (0, import_react95.createElement)("span", { className: "bt-plg-stage-dot", "aria-hidden": true }),
+              statusLabel
+            )
+          ),
           desc ? (0, import_react95.createElement)("span", { className: "bt-plg-stage-desc" }, desc) : null,
           meta.traits.length > 0 ? (0, import_react95.createElement)(
             "span",
@@ -97210,7 +97248,18 @@ function BrowserStage({ plugin, slotStatus, isOff = false, onToggle = null, togg
           onClick: () => onOpen(plugin.id)
         }, t("Details"), (0, import_react95.createElement)(ChevronRightIcon))
       )
-    )
+    ),
+    slotError ? (0, import_react95.createElement)(
+      "div",
+      { className: "bt-plg-stage-alert", role: "alert" },
+      (0, import_react95.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
+      onRetry ? (0, import_react95.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        disabled: retryDisabled,
+        onClick: onRetry
+      }, t("Try again")) : null
+    ) : null
   );
 }
 function RefreshGlyph({ spinning }) {
@@ -97242,6 +97291,8 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
   const disabled = readOnly || busyId !== null;
   const isSlot = Boolean(plugin.slot);
   if (plugin.killed || plugin.status === "unverifiable") return null;
+  if (isReservedCuaPlugin(plugin)) return null;
+  if (isUnsupportedPlatform(plugin) && !plugin.enabled && !plugin.active) return null;
   if (plugin.consentRequired) {
     return (0, import_react95.createElement)("button", {
       type: "button",
@@ -97323,9 +97374,15 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
   const externalBrowser = isExternalBrowserPlugin(plugin);
+  const unsupportedPlatform = isUnsupportedPlatform(plugin);
+  const unsupportedBlocked = unsupportedPlatform && !plugin.enabled && !plugin.active;
+  const reservedCua = isReservedCuaPlugin(plugin);
+  const showConsentNeeded = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !reservedCua);
   const fresh = useJustActivated(isActive);
-  const subtitle = plugin.error ? hostText(plugin.error) : plugin.status === "restart-required" ? t("Restart required") : desc;
-  const tone = plugin.status === "error" || plugin.status === "unavailable" || plugin.killed || plugin.status === "unverifiable" || plugin.error && !plugin.consentRequired ? "error" : plugin.status === "restart-required" || plugin.consentRequired ? "warn" : void 0;
+  const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : desc;
+  const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
+  const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react95.createElement)(
     "div",
     {
@@ -97350,11 +97407,12 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
           "span",
           { className: "bt-plg-name" },
           (0, import_react95.createElement)("span", { className: "bt-plg-label" }, name),
-          externalBrowser && !plugin.killed && !plugin.consentRequired && plugin.status !== "unverifiable" ? (0, import_react95.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
-          plugin.custom && !plugin.killed && !plugin.consentRequired && plugin.status !== "unverifiable" ? (0, import_react95.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
+          externalBrowser && !blockedTag ? (0, import_react95.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
+          plugin.custom && !blockedTag ? (0, import_react95.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
           plugin.killed ? (0, import_react95.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
-          plugin.consentRequired ? (0, import_react95.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
-          plugin.status === "unverifiable" ? (0, import_react95.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null
+          showConsentNeeded ? (0, import_react95.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Approval needed")) : null,
+          plugin.status === "unverifiable" ? (0, import_react95.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Unverifiable")) : null,
+          !plugin.killed && !showConsentNeeded && plugin.status !== "unverifiable" && unsupportedPlatform ? (0, import_react95.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Not supported")) : null
         ),
         subtitle ? (0, import_react95.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
       )
@@ -97380,6 +97438,10 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
     plugin.slot === "browser" || plugin.packageName || plugin.installSpec && plugin.installSpec !== plugin.packageName || plugin.mcp?.url || plugin.mcp?.command || plugin.toolPrefixes?.length || homepageUrl || repoUrl || plugin.updatable && plugin.installed || plugin.removable
   );
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
+  const unsupportedPlatform = isUnsupportedPlatform(plugin);
+  const unsupportedBlocked = unsupportedPlatform && !plugin.enabled && !plugin.active;
+  const showConsentBanner = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
+  const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react95.createElement)(
     Subview3,
     { title: name, onBack },
@@ -97396,11 +97458,11 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
           (0, import_react95.createElement)("span", { className: "bt-plg-detail-name" }, name),
           metaParts ? (0, import_react95.createElement)("span", { className: "bt-plg-detail-meta" }, metaParts) : null
         ),
-        plugin.consentRequired ? null : (0, import_react95.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+        showConsentBanner ? null : (0, import_react95.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      plugin.error && !plugin.consentRequired ? (0, import_react95.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, hostText(plugin.error)) : null
+      detailErrText && !showConsentBanner ? (0, import_react95.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
-    plugin.consentRequired ? (0, import_react95.createElement)(
+    showConsentBanner ? (0, import_react95.createElement)(
       "div",
       { className: "bt-plg-banner", "data-tone": "warn", role: "alert" },
       (0, import_react95.createElement)("span", null, plugin.error ? hostText(plugin.error) : t("This plugin changed since it was approved — its capabilities, execution tier, executable entry, content, or placement. It stays stopped until you approve the plugin exactly as it is now.")),
@@ -97574,7 +97636,11 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   return (0, import_react95.createElement)(
     Subview3,
     { title: t("Add plugin"), onBack },
-    localError ? (0, import_react95.createElement)("div", { className: "bt-error", role: "alert" }, localError) : null,
+    localError ? (0, import_react95.createElement)(
+      "div",
+      { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
+      (0, import_react95.createElement)("span", null, pluginErrorText(localError))
+    ) : null,
     (0, import_react95.createElement)(
       Section2,
       { title: t("Install or add a plugin") },
@@ -97920,6 +97986,12 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     }
     return CATEGORIES2.filter(([id]) => present.has(id));
   }, [plugins]);
+  (0, import_react95.useEffect)(() => {
+    if (!view || loading) return;
+    if (category !== "all" && !availableCategories.some(([id]) => id === category)) {
+      setCategory("all");
+    }
+  }, [view, loading, category, availableCategories]);
   const allVisibleBrowsers = (0, import_react95.useMemo)(
     () => plugins.filter((p) => p.slot === "browser" && p.id !== "builtin:readonly"),
     [plugins]
@@ -97954,13 +98026,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => filtered.filter((p) => !p.slot && !p.installed && !p.builtin),
     [filtered]
   );
+  const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
+  const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
+  const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin);
+  const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
   const banners = [
     readOnly ? (0, import_react95.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react95.createElement)("span", null, hostText(roster.readOnly))
     ) : null,
-    error ? (0, import_react95.createElement)("div", { key: "err", className: "bt-error", role: "alert" }, error) : null,
+    error ? (0, import_react95.createElement)(
+      "div",
+      { key: "err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
+      (0, import_react95.createElement)("span", null, pluginErrorText(error)),
+      (0, import_react95.createElement)("button", { type: "button", className: "bt-x", "aria-label": t("Dismiss"), onClick: () => setError("") }, "×")
+    ) : null,
     pendingApproval ? (0, import_react95.createElement)(
       "div",
       { key: "approval", className: "bt-plg-banner", "data-tone": "warn", role: "alert" },
@@ -97972,10 +98054,10 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react95.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? (0, import_react95.createElement)(
+    browserSlotError && !stageShownInMain ? (0, import_react95.createElement)(
       "div",
       { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
-      (0, import_react95.createElement)("span", null, hostText(browserSlot.error || t("Active browser plugin failed to load."))),
+      (0, import_react95.createElement)("span", null, browserSlotError),
       (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
     ) : null,
     hasPendingRestart ? (0, import_react95.createElement)(
@@ -97989,7 +98071,6 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react95.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
     ) : null
   ].filter(Boolean);
-  const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
   if (detailPlugin) {
     return (0, import_react95.createElement)(
       "div",
@@ -98059,7 +98140,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           ),
           (0, import_react95.createElement)(
             "div",
-            { className: "bt-plg-grid" },
+            { className: "bt-plg-list" },
             installedBrowser.map((plugin) => (0, import_react95.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
@@ -98082,7 +98163,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           (0, import_react95.createElement)("div", { className: "bt-plg-sec-head" }, (0, import_react95.createElement)("h3", null, t("Installed plugins"))),
           (0, import_react95.createElement)(
             "div",
-            { className: "bt-plg-grid" },
+            { className: "bt-plg-list" },
             installedOther.map((plugin) => (0, import_react95.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
@@ -98117,7 +98198,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       onConsent: handleConsent
     }) : null);
   }
-  const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
+  const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleDiscover = category !== "all" || showAllDiscover ? generalDiscover : generalDiscover.slice(0, PREVIEW_COUNT);
   const hasMoreDiscover = category === "all" && !showAllDiscover && generalDiscover.length > PREVIEW_COUNT;
   return (0, import_react95.createElement)(
@@ -98127,8 +98208,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     (0, import_react95.createElement)(
       "div",
       { className: "bt-plg-bar" },
-      // Two filters that show the same list are no choice.
-      availableCategories.length > 2 ? (0, import_react95.createElement)(
+      // Two filters that show the same list are no choice (unless deep-linked into a specific filter).
+      showCategories ? (0, import_react95.createElement)(
         "div",
         { className: "bt-plg-cats", role: "group", "aria-label": t("Categories") },
         availableCategories.map(([id, label]) => (0, import_react95.createElement)("button", {
@@ -98183,9 +98264,12 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         stagePlugin ? (0, import_react95.createElement)(BrowserStage, {
           plugin: stagePlugin,
           slotStatus: stageSlotStatus,
+          slotError: browserSlotError,
           isOff: stageIsOff,
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
+          onRetry: handleRetry,
+          retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
         browserList.length > 1 ? (0, import_react95.createElement)(
@@ -98217,7 +98301,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         ),
         (0, import_react95.createElement)(
           "div",
-          { className: "bt-plg-grid" },
+          { className: "bt-plg-list" },
           generalInstalled.map((plugin) => (0, import_react95.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
@@ -98244,7 +98328,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         ),
         (0, import_react95.createElement)(
           "div",
-          { className: "bt-plg-grid" },
+          { className: visibleDiscover.length > 1 ? "bt-plg-grid" : "bt-plg-list" },
           visibleDiscover.map((plugin) => (0, import_react95.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
@@ -110297,6 +110381,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       (0, import_react_dom20.flushSync)(() => {
         pagesRef?.current?.dismissTour();
       });
+      latest.current.leaveDone();
       toInput(true);
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -110490,16 +110575,19 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2("preview", rows2.map(({ id, hit }) => ({ id, hit })));
     }
   };
+  latest.current.leaveDone = () => {
+    if (phase === "done" && !paged) (0, import_react_dom20.flushSync)(() => {
+      setDone(null);
+      show2("idle");
+    });
+  };
   latest.current.catchLetter = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key?.length !== 1 && event.key !== "Process" || event.key === " ") return;
     if (phase === "thinking" || phase === "saving" || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return;
     if (event.target?.nodeType !== 1 || event.target !== document.body && !dialog.current?.contains(event.target)) return;
     if (event.target.closest("input,textarea,select,[contenteditable],[role=listbox],[role=menu],[aria-haspopup][aria-expanded=true],.bt-tour-layer")) return;
     if (dialog.current.querySelector(".bt-tour-layer")) return;
-    if (phase === "done" && !paged) (0, import_react_dom20.flushSync)(() => {
-      setDone(null);
-      show2("idle");
-    });
+    latest.current.leaveDone();
     toInput(true);
   };
   const walk2 = (event) => {
