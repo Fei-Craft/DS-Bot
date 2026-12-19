@@ -959,3 +959,28 @@ test('the row keeps the engine badge next to the name and puts the role tag afte
   const order = walk(name, node => ['bt-row-title', 'bt-agent-badge', 'bt-tag'].some(cls => classes(node).includes(cls))).map(node => node.props.className)
   assert.deepEqual(order, ['bt-row-title', 'bt-agent-badge', 'bt-tag'])
 })
+
+test('working rooms keep a static badge in both sidebar widths, including the active room (#4017)', () => {
+  const bot = { id: 'reviewer', name: 'Reviewer', createdAt: 1 }
+  const room = { id: 'r1', name: 'Review Group', members: [bot.id], sessionId: 's1', createdAt: 2 }
+  const work = { waiting: {}, rooms: { r1: [{ botId: bot.id, tool: 'bash' }] }, approvals: [] }
+  for (const wide of [true, false]) {
+    const row = options => walk(renderSidebar({ bots: [bot], rooms: [room], wide, ...options }), node => node.props?.['data-room-id'] === room.id)[0]
+    const badges = node => walk(node, child => classes(child).includes('bt-badge-working'))
+    assert.equal(badges(row({})).length, 0)
+    const noWorker = row({ work: { ...work, rooms: { r1: [{ tool: 'bash' }], r2: work.rooms.r1 } } })
+    assert.doesNotMatch(noWorker.props['aria-label'], /Working/)
+    assert.equal(badges(noWorker).length, 0)
+    const active = row({ work, activeSession: room.sessionId })
+    assert.equal(active.props['aria-current'], 'page')
+    assert.match(active.props['aria-label'], /Working/)
+    assert.equal(badges(active).length, 1)
+    assert.equal(badges(active)[0].props['aria-hidden'], true)
+    const unread = row({ work, markedUnread: { r1: true } })
+    assert.equal(badges(unread).length, 1)
+    assert.equal(walk(unread, node => classes(node).includes(wide ? 'bt-unread' : 'bt-dot')).length, 1)
+    const waitingRow = row({ work, rosterExtra: waiting(['approval', 'a1', { botId: bot.id, roomId: room.id }]) })
+    assert.equal(badges(waitingRow).length, 0)
+    assert.equal(walk(waitingRow, node => classes(node).includes(wide ? 'bt-unread-wait' : 'bt-dot-wait')).length, 1)
+  }
+})
