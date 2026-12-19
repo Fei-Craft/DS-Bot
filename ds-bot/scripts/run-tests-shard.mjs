@@ -1,11 +1,12 @@
 // Deterministic, size-balanced sharded runner for ds-bot unit tests.
-// Usage: node scripts/run-tests-shard.mjs --shard <index>/<total> [--concurrency <n>] [--timeout <ms>] [--list] [-- <extra node --test args>]
+// Usage: node scripts/run-tests-shard.mjs --shard <index>/<total> [--concurrency <n>] [--timeout <ms>] [--no-force-exit] [--list] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+export const ALLOWLIST_PATH = join(PLUGIN_ROOT, 'test', 'force-exit-allowlist.json')
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
 
@@ -87,10 +88,30 @@ export function discoverTopLevelTests(testDir = join(PLUGIN_ROOT, 'test')) {
   return entries
 }
 
+export function readForceExitAllowlist(allowlistPath = ALLOWLIST_PATH) {
+  const parsed = JSON.parse(readFileSync(allowlistPath, 'utf8'))
+  if (!parsed || !Array.isArray(parsed.files)) {
+    throw new Error(`Invalid force-exit allowlist format at ${allowlistPath}`)
+  }
+  return new Set(parsed.files.map(f => String(f).split('\\').join('/')))
+}
+
+export function splitByForceExitAllowlist(files, allowlist, { strict = false } = {}) {
+  if (strict) return { clean: [...files], allowlisted: [] }
+  const clean = []
+  const allowlisted = []
+  for (const file of files) {
+    if (allowlist.has(file)) allowlisted.push(file)
+    else clean.push(file)
+  }
+  return { clean, allowlisted }
+}
+
 export function parseCliArgs(argv, env = process.env) {
   let shardRaw = env.TEST_SHARD || ''
   let concurrency = DEFAULT_CONCURRENCY
   let timeoutMs = DEFAULT_TIMEOUT_MS
+  let strict = false
   let listOnly = false
   const extraArgs = []
 
@@ -102,6 +123,8 @@ export function parseCliArgs(argv, env = process.env) {
     }
     if (arg === '--list') {
       listOnly = true
+    } else if (arg === '--no-force-exit' || arg === '--strict') {
+      strict = true
     } else if (arg === '--shard') {
       shardRaw = argv[++i] ?? ''
     } else if (arg.startsWith('--shard=')) {
@@ -126,7 +149,32 @@ export function parseCliArgs(argv, env = process.env) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error(`Invalid timeout: ${String(timeoutMs)}`)
   }
-  return { index, total, concurrency, timeoutMs, listOnly, extraArgs }
+  return { index, total, concurrency, timeoutMs, strict, listOnly, extraArgs }
+}
+
+function runShardBatch(files, { forceExit, concurrency, timeoutMs, extraArgs }) {
+  const nodeArgs = [
+    '--import', './test/harness-resolve.mjs',
+    '--test',
+    `--test-concurrency=${String(concurrency)}`,
+    `--test-timeout=${String(timeoutMs)}`,
+  ]
+  if (forceExit) nodeArgs.push('--test-force-exit')
+  nodeArgs.push(...extraArgs, ...files)
+
+  const res = spawnSync(process.execPath, nodeArgs, {
+    cwd: PLUGIN_ROOT,
+    stdio: 'inherit',
+  })
+  if (res.error) {
+    console.error(`run-tests-shard: failed to spawn node: ${res.error.message}`)
+    return 1
+  }
+  if (res.signal) {
+    console.error(`run-tests-shard: terminated by signal ${res.signal}`)
+    return 1
+  }
+  return res.status ?? 1
 }
 
 function main(argv) {
@@ -154,28 +202,33 @@ function main(argv) {
   )
   if (selected.length === 0) return
 
-  const nodeArgs = [
-    '--import', './test/harness-resolve.mjs',
-    '--test',
-    `--test-concurrency=${String(opts.concurrency)}`,
-    `--test-timeout=${String(opts.timeoutMs)}`,
-    '--test-force-exit',
-    ...opts.extraArgs,
-    ...selected,
-  ]
-  const res = spawnSync(process.execPath, nodeArgs, {
-    cwd: PLUGIN_ROOT,
-    stdio: 'inherit',
-  })
-  if (res.error) {
-    console.error(`run-tests-shard: failed to spawn node: ${res.error.message}`)
-    process.exit(1)
+  const allowlist = readForceExitAllowlist()
+  const { clean, allowlisted } = splitByForceExitAllowlist(selected, allowlist, { strict: opts.strict })
+
+  let exitCode = 0
+  if (clean.length > 0) {
+    console.error(`run-tests-shard: running ${String(clean.length)} test file(s) without --test-force-exit`)
+    const status = runShardBatch(clean, {
+      forceExit: false,
+      concurrency: opts.concurrency,
+      timeoutMs: opts.timeoutMs,
+      extraArgs: opts.extraArgs,
+    })
+    if (status !== 0 && exitCode === 0) exitCode = status
   }
-  if (res.signal) {
-    console.error(`run-tests-shard: terminated by signal ${res.signal}`)
-    process.exit(1)
+
+  if (allowlisted.length > 0) {
+    console.error(`run-tests-shard: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
+    const status = runShardBatch(allowlisted, {
+      forceExit: true,
+      concurrency: opts.concurrency,
+      timeoutMs: opts.timeoutMs,
+      extraArgs: opts.extraArgs,
+    })
+    if (status !== 0 && exitCode === 0) exitCode = status
   }
-  process.exit(res.status ?? 1)
+
+  process.exit(exitCode)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

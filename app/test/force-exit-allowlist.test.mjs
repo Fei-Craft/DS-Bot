@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  ALLOWLIST_PATH,
+  parseCliArgs,
+  splitByForceExitAllowlist,
+} from '../scripts/run-tests.mjs'
+
+const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const REPO_ROOT = resolve(APP_ROOT, '..')
+const RUNNER_SCRIPT = join(APP_ROOT, 'scripts', 'run-tests.mjs')
+
+test('app force-exit allowlist is sorted, deduplicated, references existing tests, and never exceeds maxFiles', () => {
+  const data = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8'))
+  assert.ok(Number.isSafeInteger(data.maxFiles) && data.maxFiles >= 0, 'maxFiles must be a non-negative integer')
+  assert.ok(Array.isArray(data.files), 'files must be an array')
+  assert.ok(
+    data.files.length <= data.maxFiles,
+    `allowlist grew past maxFiles (${data.files.length} > ${data.maxFiles}); fix leaks instead of adding entries`,
+  )
+
+  const seen = new Set()
+  for (const file of data.files) {
+    assert.equal(typeof file, 'string')
+    assert.match(file, /^test\/[^/]+\.test\.mjs$/u, `invalid allowlist entry: ${file}`)
+    assert.ok(!seen.has(file), `duplicate allowlist entry: ${file}`)
+    seen.add(file)
+    assert.ok(existsSync(join(APP_ROOT, file)), `stale allowlist entry (file missing): ${file}`)
+  }
+
+  const sorted = [...data.files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  assert.deepEqual(data.files, sorted, 'allowlist files must be sorted in ASCII order')
+})
+
+test('pull requests do not add new test files to app force-exit allowlist without approval', () => {
+  if (process.env.FORCE_EXIT_ALLOWLIST_APPROVED === '1') return
+  const baseRef = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null
+  if (!baseRef) return
+
+  const show = spawnSync('git', ['show', `${baseRef}:app/test/force-exit-allowlist.json`], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  })
+  if (show.status !== 0) return
+
+  const baseData = JSON.parse(show.stdout)
+  const headData = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8'))
+  const baseSet = new Set(baseData.files ?? [])
+  const added = (headData.files ?? []).filter(file => !baseSet.has(file))
+  assert.deepEqual(
+    added,
+    [],
+    `New test files cannot be added to app/test/force-exit-allowlist.json without explicit approval: ${added.join(', ')}`,
+  )
+})
+
+test('app test runner splits allowlisted files and supports --no-force-exit strict mode', () => {
+  const allowlist = new Set(['test/host.test.mjs'])
+  const files = ['test/a.test.mjs', 'test/host.test.mjs', 'test/z.test.mjs']
+
+  assert.deepEqual(splitByForceExitAllowlist(files, allowlist), {
+    clean: ['test/a.test.mjs', 'test/z.test.mjs'],
+    allowlisted: ['test/host.test.mjs'],
+  })
+  assert.deepEqual(splitByForceExitAllowlist(files, allowlist, { strict: true }), {
+    clean: files,
+    allowlisted: [],
+  })
+
+  const parsed = parseCliArgs(['--no-force-exit', '--timeout=5000', 'test/host.test.mjs'])
+  assert.equal(parsed.strict, true)
+  assert.equal(parsed.timeoutMs, 5000)
+  assert.deepEqual(parsed.explicitFiles, ['test/host.test.mjs'])
+})
+
+test('non-allowlisted app test fails if it leaves an open handle behind', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-app-leak-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const leakingFile = join(dir, 'leaking.test.mjs')
+  writeFileSync(leakingFile, [
+    "import { test } from 'node:test'",
+    "test('leaks an unrefed interval', () => { setInterval(() => {}, 60_000) })",
+    '',
+  ].join('\n'))
+
+  const childEnv = { ...process.env }
+  delete childEnv.NODE_TEST_CONTEXT
+  const res = spawnSync(process.execPath, [RUNNER_SCRIPT, '--timeout=1500', leakingFile], {
+    cwd: APP_ROOT,
+    env: childEnv,
+    encoding: 'utf8',
+  })
+  assert.notEqual(res.status, 0, 'non-allowlisted leaking test must fail without --test-force-exit')
+})

@@ -255,6 +255,12 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(testWf.jobs['test-browser'])
     const browserSaveHarness = testWf.jobs['test-browser'].steps.find((s) => s.name === 'Save DSH test harness')
     assert.match(String(browserSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
+    assert.ok(testWf.jobs['test-smoke'])
+    assert.equal(testWf.jobs['test-smoke']['runs-on'], 'ubuntu-latest')
+    const smokeRunStep = testWf.jobs['test-smoke'].steps.find((s) => String(s.run || '').includes('dev/smoke.mjs'))
+    assert.ok(smokeRunStep, 'test-smoke must invoke ds-bot/dev/smoke.mjs')
+    const smokeStopStep = testWf.jobs['test-smoke'].steps.find((s) => String(s.run || '').includes('dev/bench.sh') && String(s.run || '').includes('stop'))
+    assert.equal(smokeStopStep?.if, 'always()', 'test-smoke must stop bench processes in an always() cleanup step')
     assert.ok(testWf.jobs['test-windows'])
     assert.equal(testWf.jobs['test-windows']['runs-on'], 'windows-latest')
     assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4])
@@ -880,6 +886,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(heavy.checkout_ref, '')
     assert.equal(fast.ds_bot, 'true')
     assert.equal(fast.ds_bot_browser, 'false')
+    assert.equal(fast.ds_bot_smoke, 'true')
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.node22, 'false')
     assert.equal(fast.app_unit, 'true')
@@ -902,6 +909,17 @@ describe('CI workflow separation and path classification', () => {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot_browser, 'true', `${file} must trigger ds_bot_browser`)
       assert.equal(fast.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
+    }
+  })
+
+  it('triggers test-smoke on ds-bot/index.js, ds-bot/src/host/, and ds-bot/dev/ changes only', () => {
+    for (const file of ['ds-bot/index.js', 'ds-bot/src/host/turns.js', 'ds-bot/dev/smoke.mjs', 'ds-bot/dev/bench.sh']) {
+      const res = runClassifier('test.yml', [file])
+      assert.equal(res.ds_bot_smoke, 'true', `${file} must trigger ds_bot_smoke`)
+    }
+    for (const file of ['ds-bot/src/client/themes.js', 'mobile/src/App.tsx', 'app/ui/src/App.jsx']) {
+      const res = runClassifier('test.yml', [file])
+      assert.equal(res.ds_bot_smoke, 'false', `${file} must not trigger ds_bot_smoke on everyday PRs`)
     }
   })
 
@@ -977,6 +995,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.release_pr, expectReleasePr ? 'true' : 'false')
       assert.equal(fast.ds_bot, 'true')
       assert.equal(fast.ds_bot_browser, 'true')
+      assert.equal(fast.ds_bot_smoke, 'true')
       assert.equal(fast.ds_bot_win, 'true')
       assert.equal(fast.node22, 'true')
       assert.equal(fast.app_unit, 'true')

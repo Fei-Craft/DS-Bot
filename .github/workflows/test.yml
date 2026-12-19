@@ -43,6 +43,7 @@ jobs:
       release_pr: ${{ steps.filter.outputs.release_pr }}
       ds_bot: ${{ steps.filter.outputs.ds_bot }}
       ds_bot_browser: ${{ steps.filter.outputs.ds_bot_browser }}
+      ds_bot_smoke: ${{ steps.filter.outputs.ds_bot_smoke }}
       ds_bot_win: ${{ steps.filter.outputs.ds_bot_win }}
       node22: ${{ steps.filter.outputs.node22 }}
       app_unit: ${{ steps.filter.outputs.app_unit }}
@@ -129,6 +130,7 @@ jobs:
           if [ "$full" = "true" ]; then
             ds_bot=true
             ds_bot_browser=true
+            ds_bot_smoke=true
             ds_bot_win=true
             node22=true
             app_unit=true
@@ -140,6 +142,7 @@ jobs:
           elif [ "$main_push" = "true" ]; then
             ds_bot=true
             ds_bot_browser=true
+            ds_bot_smoke=true
             ds_bot_win=false
             node22=true
             app_unit=true
@@ -151,6 +154,7 @@ jobs:
           else
             ds_bot=false
             ds_bot_browser=false
+            ds_bot_smoke=false
             ds_bot_win=false
             node22=false
             app_unit=false
@@ -161,6 +165,7 @@ jobs:
             docker=false
             if has '^(ds-bot/|link/|cloud-auth/|start\.ps1$|CHANGELOG\.md$|scripts/(alpha-version|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
+            if has '^ds-bot/(index\.js$|src/host/|dev/)'; then ds_bot_smoke=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
             if has '^link/'; then link=true; fi
@@ -196,6 +201,7 @@ jobs:
             echo "release_pr=$release_pr"
             echo "ds_bot=$ds_bot"
             echo "ds_bot_browser=$ds_bot_browser"
+            echo "ds_bot_smoke=$ds_bot_smoke"
             echo "ds_bot_win=$ds_bot_win"
             echo "node22=$node22"
             echo "app_unit=$app_unit"
@@ -251,7 +257,7 @@ jobs:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
-        run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=120000 --test-force-exit "test/*.test.js"
+        run: node scripts/run-tests.mjs --test-shard=${{ matrix.shard }}/3 --timeout=120000
       - name: Lint
         if: matrix.shard == 1
         run: npm run lint
@@ -314,6 +320,59 @@ jobs:
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
       - name: Browser tests
         run: npm run test:browser
+
+  test-smoke:
+    name: Mock-LLM smoke test (ubuntu-latest)
+    needs: changes
+    if: needs.changes.outputs.ds_bot_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: ds-bot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
+          cache-dependency-path: |
+            ds-bot/package-lock.json
+            link/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - name: Install the phone link's packages
+        run: npm ci --no-fund --no-audit --prefix ../link
+      - name: Restore DSH test harness
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        run: npm run harness
+      - name: Save DSH test harness
+        if: needs.changes.outputs.ds_bot != 'true' && needs.changes.outputs.ds_bot_browser != 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: ${{ steps.harness-cache.outputs.cache-primary-key }}
+      - name: Run mock-LLM smoke suite
+        env:
+          CONTEXT_WINDOW: '120000'
+          CHECK_RATIO: '0.50'
+          MOCK_DELAY_MS: '20'
+          DSH_BENCH_MODE: harness
+        run: |
+          set -euo pipefail
+          dev/bench.sh smoke 3096 8796 reset
+          node dev/smoke.mjs smoke 3096
+      - name: Stop mock-LLM bench
+        if: always()
+        run: dev/bench.sh smoke 3096 8796 stop || true
 
   test-windows:
     name: windows-latest · Node 24 (shard ${{ matrix.shard }}/4)
@@ -675,7 +734,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: Test result
-    needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
+    needs: [changes, test, test-browser, test-smoke, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -687,6 +746,8 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           RUN_DS_BOT_BROWSER: ${{ needs.changes.outputs.ds_bot_browser }}
           TEST_BROWSER_RESULT: ${{ needs.test-browser.result }}
+          RUN_DS_BOT_SMOKE: ${{ needs.changes.outputs.ds_bot_smoke }}
+          TEST_SMOKE_RESULT: ${{ needs.test-smoke.result }}
           RUN_DS_BOT_WIN: ${{ needs.changes.outputs.ds_bot_win }}
           TEST_WIN_RESULT: ${{ needs.test-windows.result }}
           RUN_NODE22: ${{ needs.changes.outputs.node22 }}
@@ -729,6 +790,7 @@ jobs:
           check "scan" "true" "$SCAN_RESULT"
           check "test" "$RUN_DS_BOT" "$TEST_RESULT"
           check "test-browser" "$RUN_DS_BOT_BROWSER" "$TEST_BROWSER_RESULT"
+          check "test-smoke" "$RUN_DS_BOT_SMOKE" "$TEST_SMOKE_RESULT"
           check "test-windows" "$RUN_DS_BOT_WIN" "$TEST_WIN_RESULT"
           check "test-node22" "$RUN_NODE22" "$NODE22_RESULT"
           check "release-milestone" "$RUN_RELEASE_MILESTONE" "$RELEASE_MILESTONE_RESULT"
