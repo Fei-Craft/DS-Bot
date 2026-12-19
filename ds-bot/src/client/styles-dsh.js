@@ -12,6 +12,8 @@ const SHELL_SIDEBAR = `:has(>[class*="_sidebarCol"],>.dshDesktopSidebarSurface $
 const SHELL_CENTER = ':is([class*="_centerCol"],.dshDesktopConversationSurface)'
 const COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-collapsed]`
 const COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`
+const FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])'
+const FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])'
 
 // Maps DSH's private `--dsh-*` tokens onto DS Bot's `--bt-*` contract at the exact
 // DOM element level where DSH declares each token (CSS custom properties resolve var()
@@ -85,6 +87,11 @@ html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"
 body :is([data-composer-card],[class*="_toBottomSlot"]>button){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body[data-bt-effects=off] [class*="_centerCol"]{transition:none!important}
 [data-composer-overlay] [data-menu-material],[data-trigger-menu]{--dsw-menu-surface-fill:var(--bt-card);--dsw-specific-menu:var(--bt-card)}
+/* Fullscreen rightbar sits over the sidebar and conversation while custom backgrounds
+   set --dsw-alias-bg-base to transparent; restore the opaque theme surface inside it
+   without painting the .panel wrapper (which stays 100vw while collapsed). */
+${FULLSCREEN_RIGHTBAR_COL},[data-sidebar-right-panel="fullscreen"]{--dsw-alias-bg-base:var(--bt-solid-main)}
+${FULLSCREEN_RIGHTBAR_COL},${FULLSCREEN_RIGHTBAR_PANES}{background:var(--bt-solid-main)}
 `
 
 // Adapts DSH's conversation DOM (header, scroller, step-process, composer card,
@@ -102,7 +109,9 @@ export const DSH_CONVERSATION_CSS = `
 [data-step-process]:has(> [data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]):not(:has(> [data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied]))){display:none!important}
 [class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
 header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
-header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(60px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main),color-mix(in srgb,var(--bt-main) 0%,transparent));pointer-events:none;z-index:-1}
+header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(74px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(28px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(52px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
+body[data-bt-goal] header[class*="_header"]:has(.bt-head)::before{height:calc(102px + env(safe-area-inset-top,0px))}
+body[data-bt-goal="2"] header[class*="_header"]:has(.bt-head)::before{height:calc(132px + env(safe-area-inset-top,0px))}
 header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"]{position:absolute;left:12px;top:10px;z-index:1;pointer-events:auto}
 header[class*="_header"] .bt-head{flex:1 1 auto;width:100%}
 /* The phone host already insets the root vertically. Its floating buttons
@@ -113,7 +122,7 @@ html.dsh-native-mobile-active header[class*="_header"]:has(.bt-head)::before,hea
 html.dsh-native-mobile-active header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"],header[class*="_header"][data-dsh-mobile-header]:has(.bt-head)>[class*="_headerLeading"]{top:calc(10px + env(safe-area-inset-top,0px))}
 html[data-platform=darwin] header[class*="_header"]:has(.bt-head) .bt-head{pointer-events:auto;-webkit-app-region:drag}
 html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,input,textarea,select,[role=button],[role=menuitem],[role=menu],[contenteditable=true]){-webkit-app-region:no-drag}
-[data-slot="main.conversation"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-factory="conversation.content"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-item]>[class*="_root"]>[class*="_body"]{--dsh-chat-content-width:min(960px,100%);--bt-chat-w:min(960px,100%)}
+[data-slot="main.conversation"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-factory="conversation.content"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-item]>[class*="_root"]>[class*="_body"]{--dsh-chat-content-width:min(780px,100%);--bt-chat-w:min(780px,100%)}
 @property --dsh-conversation-column-width{syntax:"*";inherits:false}
 @property --dsh-chat-user-width{syntax:"*";inherits:false}
 [data-turn-tail]>:not([data-slot="conversation.chat.turnTail"]){display:none!important}
@@ -122,12 +131,13 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
 [data-content-phase=hero] [class*="_composerHero"]{align-self:stretch!important;width:auto!important;padding-bottom:0!important}
 [data-content-phase=hero] [class*="_composerHero"]>[class$="_root"],[data-content-phase=hero] [class*="_heroWorkspaceRow"]{display:none!important}
 [data-content-phase=hero] [class*="_composerHero"] [class*="_input"]{min-height:0!important}
-[class*="_scroll"]:has(> [class*="_column"]){padding:calc(60px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))!important}
-body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(90px + env(safe-area-inset-top,0px))!important}
-body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important}
+[class*="_scroll"]:has(> [class*="_column"]){padding:calc(60px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))!important;scroll-padding-top:calc(64px + env(safe-area-inset-top,0px));--bt-top-fade-a:26px;--bt-top-fade-b:40px;--bt-top-fade-c:52px;--bt-top-fade-d:60px;-webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--bt-top-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--bt-top-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--bt-top-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--bt-top-fade-d) + env(safe-area-inset-top,0px)),#000 100%);mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--bt-top-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--bt-top-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--bt-top-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--bt-top-fade-d) + env(safe-area-inset-top,0px)),#000 100%)}
+body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(90px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(94px + env(safe-area-inset-top,0px));--bt-top-fade-a:52px;--bt-top-fade-b:68px;--bt-top-fade-c:82px;--bt-top-fade-d:90px}
+body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(124px + env(safe-area-inset-top,0px));--bt-top-fade-a:80px;--bt-top-fade-b:96px;--bt-top-fade-c:110px;--bt-top-fade-d:120px}
+html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:has([data-dsh-mobile-header]) [class*="_scroll"]:has(> [class*="_column"]){-webkit-mask-image:none;mask-image:none}
 [data-composer-card]:has(> [data-slot="conversation.input.attachments"] :not([data-slot-item])),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
-[class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(992px,100%)!important}
+[class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(812px,100%)!important}
 @media (max-width:${DSH_NARROW - 1}px) and (pointer:coarse){
 [class*="_root"]:has(> [data-composer-card]){padding-left:max(16px,env(safe-area-inset-left,0px))!important;padding-right:max(16px,env(safe-area-inset-right,0px))!important;padding-bottom:max(24px,env(safe-area-inset-bottom,0px))!important}
 }

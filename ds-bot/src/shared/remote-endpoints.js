@@ -84,6 +84,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'side-app-preview',
   'side-app-opened',
   'side-app-bytes',
+  // Plans changes to this window's own settings, computer-only ones among them.
+  'settings-intent',
   // Reads a repository's history out of this computer's own working folders.
   'git-repo',
   'git-log',

@@ -1394,7 +1394,7 @@ export function install(rt, {
         if (typeof sid === 'string') privateArchiveIds.add(sid)
       }
     }
-    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const archivedRaw = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
     const restorableArchived = new Set()
     if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
       for (const sid of archivedRaw) {
@@ -1566,7 +1566,7 @@ export function install(rt, {
         if (typeof sid === 'string') privateArchiveIds.add(sid)
       }
     }
-    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const archivedRaw = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
     const restorableArchived = new Set()
     if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
       for (const sid of archivedRaw) {
@@ -1640,6 +1640,7 @@ export function install(rt, {
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),
     closeLocalAgentSession: (sessionId, reason) => adapter.closeSession(sessionId, reason),
+    hasWarmLocalAgentSession: sessionId => adapter.hasWarmSession(sessionId),
     localAgentLaunchPreset: sessionId => adapter.live.get(String(sessionId))?.preset,
     // The parts module's view of a CLI session's context, and the requests it makes of
     // the CLI when the conversation grows long: condense, write the handoff note, and
