@@ -3099,3 +3099,194 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
   releaseOutOfQueueWrite()
   await slotSwitchPromise
 })
+
+test('native slot provider re-enable during teardown avoids a writer-lock deadlock and late mounts are disposed', async (t) => {
+  const pkg = 'native-slot-browser-pkg'
+  const nativeId = 'ext:native-slot-browser'
+  const makeBundle = (enabled) => ({
+    name: pkg,
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  })
+  const pluginState = (consent = {}) => ({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+    rooms: {},
+    plugins: {
+      slots: { browser: `provider:${nativeId}` },
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: {},
+      sources: [],
+      knownPrefixes: {},
+      consent,
+    },
+  })
+  const provider = (mount) => defineBrowserProvider({
+    id: nativeId,
+    name: 'Native Slot Browser',
+    packageName: pkg,
+    mount,
+  })
+
+  // Part 1: the native slot branch re-enables its disabled backing bundle through
+  // runReconcilePmWrite. While that PM write is blocked on DSH's profile writer lock,
+  // teardown must not deadlock waiting for the reconcile queue.
+  const bundleA = makeBundle(true)
+  const writesA = []
+  let blockEnableA = false
+  let enableEnteredA
+  const enableEnteredAPromise = new Promise((resolve) => { enableEnteredA = resolve })
+  let releaseEnableA
+  const enableGateA = new Promise((resolve) => { releaseEnableA = resolve })
+  const pmA = {
+    async listBundles() { return [{ ...bundleA }] },
+    async setBundleEnabled(name, enabled) {
+      writesA.push([name, enabled])
+      if (name === pkg && enabled === true && blockEnableA) {
+        enableEnteredA()
+        await enableGateA
+      }
+      if (name === pkg) bundleA.enabled = enabled
+      return {
+        changed: true,
+        application: enabled ? 'applied' : 'restart-required',
+        ...(enabled ? {} : { restartReason: 'no-hmr' }),
+        stage: enabled ? 'enable' : 'disable',
+        target: name,
+        enabled,
+      }
+    },
+  }
+  let mountCallsA = 0
+  let disposeCallsA = 0
+  const a = startRuntime({ state: pluginState(), services: { pluginManager: pmA } })
+  t.after(() => { releaseEnableA?.() })
+  await a.rt.load()
+  await a.rt.reconcilePlugins()
+  a.rt.plugins.registerNative(provider(() => {
+    mountCallsA += 1
+    return { dispose() { disposeCallsA += 1 } }
+  }))
+  await a.rt.reconcilePlugins()
+  assert.equal(a.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+  const consentBefore = structuredClone(a.rt.state.plugins.consent)
+  assert.ok(Object.keys(consentBefore).length > 0, 'the first activation records a consent baseline')
+
+  // Drift every consent record for the bundle so the enforcement pass disables it and
+  // keeps the package in enforcementDisabled (restart-required).
+  for (const record of Object.values(a.rt.state.plugins.consent)) record.fingerprint = 'stale-fingerprint'
+  await a.rt.reconcilePlugins()
+  assert.equal(bundleA.enabled, false)
+  assert.deepEqual(writesA, [[pkg, false]])
+
+  // Lift the block (consent matches again) and reconcile. The re-enable PM write now holds
+  // the writer lock: teardown must complete quickly instead of waiting on that write.
+  for (const [key, record] of Object.entries(consentBefore)) Object.assign(a.rt.state.plugins.consent[key], record)
+  blockEnableA = true
+  const liftedReconcile = a.rt.reconcilePlugins()
+  await Promise.race([
+    enableEnteredAPromise,
+    delay(2000).then(() => { throw new Error('native re-enable never reached setBundleEnabled') }),
+  ])
+  const stopResult = await Promise.race([
+    a.stop().then(() => 'stopped'),
+    delay(500).then(() => 'deadlocked'),
+  ])
+  assert.equal(stopResult, 'stopped', 'teardown must not deadlock on the native-slot re-enable pm write')
+  releaseEnableA()
+  await liftedReconcile
+  // A stopped reconcile must not register a late mount or repopulate runtimeStatus after
+  // unmountAll(); the mount created before teardown was disposed once.
+  assert.equal(mountCallsA, 1, 'a stopped reconcile must not mount again after teardown')
+  assert.equal(disposeCallsA, mountCallsA, 'every mount created before teardown must be disposed')
+  assert.deepEqual(writesA, [[pkg, false], [pkg, true]])
+  assert.equal(a.rt.plugins.getActiveMount('slot:browser') ?? null, null)
+  assert.notEqual(a.rt.plugins.summaryView().slots.browser.active, `provider:${nativeId}`)
+
+  // Part 2: a normal (non-blocked) re-enable still mounts the native provider.
+  const bundleB = makeBundle(true)
+  const writesB = []
+  const pmB = {
+    async listBundles() { return [{ ...bundleB }] },
+    async setBundleEnabled(name, enabled) {
+      writesB.push([name, enabled])
+      if (name === pkg) bundleB.enabled = enabled
+      return {
+        changed: true,
+        application: enabled ? 'applied' : 'restart-required',
+        ...(enabled ? {} : { restartReason: 'no-hmr' }),
+        stage: enabled ? 'enable' : 'disable',
+        target: name,
+        enabled,
+      }
+    },
+  }
+  const b = startRuntime({ state: pluginState(), services: { pluginManager: pmB } })
+  t.after(b.stop)
+  await b.rt.load()
+  await b.rt.reconcilePlugins()
+  b.rt.plugins.registerNative(provider(() => ({ dispose() {} })))
+  await b.rt.reconcilePlugins()
+  const consentBeforeB = structuredClone(b.rt.state.plugins.consent)
+  for (const record of Object.values(b.rt.state.plugins.consent)) record.fingerprint = 'stale-fingerprint'
+  await b.rt.reconcilePlugins()
+  assert.equal(bundleB.enabled, false)
+  for (const [key, record] of Object.entries(consentBeforeB)) Object.assign(b.rt.state.plugins.consent[key], record)
+  await b.rt.reconcilePlugins()
+  assert.equal(bundleB.enabled, true)
+  assert.equal(b.rt.plugins.getSlotActiveId('browser'), `provider:${nativeId}`)
+  assert.equal(b.rt.plugins.getActiveMount('slot:browser')?.kind, 'provider')
+  assert.deepEqual(writesB, [[pkg, false], [pkg, true]])
+
+  // Part 3: a native mount that finishes after teardown started is disposed, never
+  // registered into activeMounts.
+  const bundleC = makeBundle(true)
+  const pmC = {
+    async listBundles() { return [{ ...bundleC }] },
+    async setBundleEnabled(name, enabled) {
+      if (name === pkg) bundleC.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const c = startRuntime({ state: pluginState(), services: { pluginManager: pmC } })
+  let mountEnteredC
+  const mountEnteredCPromise = new Promise((resolve) => { mountEnteredC = resolve })
+  let releaseMountC
+  const mountGateC = new Promise((resolve) => { releaseMountC = resolve })
+  let mountCallsC = 0
+  let disposeCallsC = 0
+  await c.rt.load()
+  await c.rt.reconcilePlugins()
+  c.rt.plugins.registerNative(defineBrowserProvider({
+    id: nativeId,
+    name: 'Native Slot Browser',
+    packageName: pkg,
+    async mount() {
+      mountCallsC += 1
+      mountEnteredC()
+      await mountGateC
+      return { dispose() { disposeCallsC += 1 } }
+    },
+  }))
+  const pendingC = c.rt.reconcilePlugins()
+  await mountEnteredCPromise
+  const stoppingC = c.stop()
+  await delay(20)
+  releaseMountC()
+  await stoppingC
+  await pendingC
+  assert.equal(mountCallsC, 1)
+  assert.equal(disposeCallsC, 1, 'a mount that resolves after stopped must be disposed')
+  assert.equal(c.rt.plugins.getActiveMount('slot:browser') ?? null, null)
+})

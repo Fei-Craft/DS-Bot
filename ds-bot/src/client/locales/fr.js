@@ -3224,7 +3224,7 @@ export const FR = {
   "Search fonts…": "Rechercher des polices…",
   "No matching fonts": "Aucune police correspondante",
   "Use \"{font}\"": "Utiliser « {font} »",
-  "Built-in engine": "Moteur intégré",
+  "Model API": "API de modèle",
   "No newline at end of file": "Aucune nouvelle ligne en fin de fichier",
   "Binary": "Binaire",
   "Large": "Volumineux",
