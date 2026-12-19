@@ -78,6 +78,13 @@ const TEXT_RULES = [
   { id: 'not-public-path-in-docs', level: MUST, re: new RegExp(NOT_PUBLIC.source, 'g'), files: /\.md$/ },
   { id: 'not-public-path-in-code', level: KEEP, re: new RegExp(NOT_PUBLIC.source, 'g'), notFiles: /\.md$/ },
   { id: 'public-ip', level: KEEP, re: /\b(?!(127|10|0)\.)(?!192\.168\.)(?!172\.(1[6-9]|2\d|3[01])\.)(?!192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|169\.254\.)(\d{1,3}\.){3}\d{1,3}\b/g, unless: /version|v\d|@\d/i },
+  // GitHub Actions workflows must pin external actions to a 40-character commit SHA.
+  {
+    id: 'unpinned-github-action',
+    level: MUST,
+    files: /^\.github\/workflows\/[^/]+\.ya?ml$/,
+    re: /^\s*(?:-\s*)?uses:\s*['"]?(?!\.\/)(?![^\s@'"]+@[0-9a-f]{40}(?:['"]|\s|#|$))\S+/g,
+  },
 ]
 
 const FORBIDDEN_FILES = [

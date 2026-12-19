@@ -54,11 +54,11 @@ jobs:
       android_fallback_version: ${{ steps.plan.outputs.android_fallback_version }}
       android_fallback_size: ${{ steps.plan.outputs.android_fallback_size }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: dev
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: Compute next semantic Alpha version and change scope
@@ -224,7 +224,7 @@ jobs:
 
       - name: Upload Alpha release notes draft
         if: steps.plan.outputs.should_run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-notes
           path: ${{ runner.temp }}/notes/alpha-notes.md
@@ -242,10 +242,10 @@ jobs:
         shell: bash
         working-directory: ds-bot
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -261,7 +261,7 @@ jobs:
       - run: npm ci --no-fund --no-audit
       - name: Restore DSH test harness
         id: harness-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ds-bot/dev/harness/node_modules
           key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
@@ -273,7 +273,7 @@ jobs:
       - name: Pack plugin tarball
         run: npm pack
       - name: Upload plugin tarball artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-plugin
           path: ds-bot/ds-bot-*.tgz
@@ -291,10 +291,10 @@ jobs:
         shell: bash
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -315,7 +315,7 @@ jobs:
           echo "key=${prefix}${BUILDER_HASH}" >> "$GITHUB_OUTPUT"
       - name: Restore Electron and the build tools
         id: downloads
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/AppData/Local/electron/Cache
@@ -328,7 +328,7 @@ jobs:
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
@@ -340,7 +340,7 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           ls -l "dist-pack/DS-Bot-$version-win-x64.exe" "dist-pack/DS-Bot-$version-win-x64.exe.blockmap" dist-pack/alpha.yml
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-win-x64
           path: |
@@ -362,10 +362,10 @@ jobs:
         shell: bash
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -386,7 +386,7 @@ jobs:
           echo "key=${prefix}${BUILDER_HASH}" >> "$GITHUB_OUTPUT"
       - name: Restore Electron and the build tools
         id: downloads
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/Library/Caches/electron
@@ -399,7 +399,7 @@ jobs:
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
@@ -413,7 +413,7 @@ jobs:
       - name: Check the packaged app
         run: node scripts/check-packed.mjs
       - name: Upload zip artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-mac-arm64
           path: app/dist-pack/DS-Bot-*-mac-arm64.zip
@@ -432,10 +432,10 @@ jobs:
         shell: bash
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -456,7 +456,7 @@ jobs:
           echo "key=${prefix}${BUILDER_HASH}" >> "$GITHUB_OUTPUT"
       - name: Restore Electron and the build tools
         id: downloads
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/Library/Caches/electron
@@ -469,7 +469,7 @@ jobs:
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
@@ -483,7 +483,7 @@ jobs:
       - name: Check the packaged app
         run: node scripts/check-packed.mjs
       - name: Upload zip artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-mac-x64
           path: app/dist-pack/DS-Bot-*-mac-x64.zip
@@ -502,10 +502,10 @@ jobs:
         shell: bash
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -526,7 +526,7 @@ jobs:
           echo "key=${prefix}${BUILDER_HASH}" >> "$GITHUB_OUTPUT"
       - name: Restore Electron and the build tools
         id: downloads
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cache/electron
@@ -539,7 +539,7 @@ jobs:
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
@@ -553,7 +553,7 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           ls -l "dist-pack/DS-Bot-$version-linux-x86_64.AppImage" "dist-pack/DS-Bot-$version-linux-amd64.deb" dist-pack/alpha-linux.yml
       - name: Upload Linux packages artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-linux-x64
           path: |
@@ -575,10 +575,10 @@ jobs:
         shell: bash
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -589,7 +589,7 @@ jobs:
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
         run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: 17
@@ -606,12 +606,12 @@ jobs:
           echo "CCACHE_BIN=$(command -v ccache)" >> "$GITHUB_ENV"
       - name: Restore Android C++ ccache
         id: ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.ccache
           key: android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/plugins/**', '.github/gradle/ccache.init.gradle') }}
           restore-keys: android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           cache-read-only: false
       - name: Build the signed Alpha APK
@@ -660,7 +660,7 @@ jobs:
             exit 1
           fi
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-android
           path: mobile/dist/DS-Bot-*-android.apk
@@ -692,37 +692,37 @@ jobs:
       ANDROID_FALLBACK_VERSION: ${{ needs.plan.outputs.android_fallback_version }}
       ANDROID_FALLBACK_SIZE: ${{ needs.plan.outputs.android_fallback_size }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
           fetch-depth: 1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: Download primary Alpha artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-notes
           path: ${{ runner.temp }}/notes
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-plugin
           path: ${{ runner.temp }}/packages
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-win-x64
           path: ${{ runner.temp }}/packages
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-mac-arm64
           path: ${{ runner.temp }}/packages
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-linux-x64
           path: ${{ runner.temp }}/packages
       - name: Download Android Alpha artifact
         if: needs.plan.outputs.build_android == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-android
           path: ${{ runner.temp }}/packages
@@ -762,7 +762,7 @@ jobs:
           ls -lh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/attach"
           cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Alpha manifest for async macOS x64 attachment
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alpha-manifest
           path: ${{ runner.temp }}/manifest/alpha-manifest.json
@@ -800,17 +800,17 @@ jobs:
     env:
       ALPHA_VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
           fetch-depth: 1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
       # Trusted Publishing needs npm 11.5.1 or later.
       - run: npm install -g npm@11.6.2 --no-fund --no-audit
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-plugin
           path: ${{ runner.temp }}/packages
@@ -846,17 +846,17 @@ jobs:
       ALPHA_VERSION: ${{ needs.plan.outputs.version }}
       ALPHA_TAG: ${{ needs.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.plan.outputs.dev_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-manifest
           path: ${{ runner.temp }}/manifest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: alpha-mac-x64
           path: ${{ runner.temp }}/packages

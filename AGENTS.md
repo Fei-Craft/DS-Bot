@@ -32,6 +32,7 @@ Instructions for AI coding agents. Full workflow: [CONTRIBUTING.md](CONTRIBUTING
    - Zero ESM cycles in `ds-bot/index.js` + `ds-bot/src/host/` (`host-cycles.test.js`); keep `rt` contract & types synced (`rt-contract.test.js`, `node scripts/rt-contract.mjs --write-types`).
    - No `--dsh-*` vars or DSH-private selectors in `app/ui/src/` outside `*-dsh.js` (`scripts/check-desktop-selectors.mjs`).
    - Every `t('...')` key in `ds-bot/src/{client,shared}/` must be translated in `ds-bot/src/client/locales/{zh,ja,ko,es,fr,de}.js` (`i18n.test.js`).
+8. **Pin GitHub Actions to full commit SHAs.** Every external `uses:` reference in `.github/workflows/*.{yml,yaml}` must pin to a 40-character commit SHA with a trailing `# vX.Y.Z` version comment (local `./` workflow calls are allowed). Enforced by `scripts/scan.mjs` (CI `Leak scan` job) and kept updated via `.github/dependabot.yml`.
 
 ## Commands
 
@@ -52,7 +53,7 @@ dev/bench.sh smoke 3096 8796 stop             # always stop benches you start
 # mobile/:    npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 # cloud-auth/ & telemetry/: npm test
 
-# Repo-wide leak/hygiene scan (run from repo root; CI-enforced on every PR)
+# Repo-wide leak/hygiene/workflow SHA-pin scan (run from repo root; CI-enforced on every PR)
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 

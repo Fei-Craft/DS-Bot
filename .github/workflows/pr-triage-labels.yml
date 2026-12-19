@@ -33,7 +33,7 @@ jobs:
     steps:
       - name: Checkout pure-sync verifier from trusted base
         if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -42,7 +42,7 @@ jobs:
             scripts/check-pure-base-sync.mjs
           sparse-checkout-cone-mode: false
       - name: Sync labels from PR metadata and review comments
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
