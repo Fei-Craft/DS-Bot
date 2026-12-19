@@ -11,6 +11,7 @@ import { useAppUpdate } from '../team/app-update-store.ts'
 import { currentAppVersion } from '../team/app-version.ts'
 import { openMobileReleaseNotes } from '../team/release-notes.ts'
 import { ReleaseNotesModal } from '../ui/ReleaseNotesModal.tsx'
+import { useAsyncAction } from '../ui/async-action.ts'
 import { t } from '../ui/i18n.ts'
 import { ChevronLeftIcon, ChevronRightIcon } from '../ui/icons.tsx'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -48,10 +49,10 @@ function Section({ label, children }: { label: string; children: React.ReactNode
     </View>
   )
 }
-function Row({ label, hint, value, onPress, end }: { label: string; hint?: string; value?: string; onPress?: () => void; end?: React.ReactNode }) {
+function Row({ label, hint, value, onPress, disabled, end }: { label: string; hint?: string; value?: string; onPress?: () => void; disabled?: boolean; end?: React.ReactNode }) {
   const { p } = useTheme()
   const body = (
-    <View style={styles.row}>
+    <View style={[styles.row, disabled ? { opacity: 0.45 } : null]}>
       <View style={{ flex: 1, minWidth: 96 }}>
         <Text style={[typeScale.settingsRow, { color: p.ink }]}>{label}</Text>
         {hint ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{hint}</Text> : null}
@@ -61,7 +62,7 @@ function Row({ label, hint, value, onPress, end }: { label: string; hint?: strin
       {onPress ? <View style={{ flexShrink: 0 }}><ChevronRightIcon size={16} color={p.ink3} /></View> : null}
     </View>
   )
-  return onPress ? <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => pressed ? { backgroundColor: p.hover } : null}>{body}</Pressable> : body
+  return onPress && !disabled ? <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => pressed ? { backgroundColor: p.hover } : null}>{body}</Pressable> : body
 }
 
 // ------------------------------------------------------------ Providers
@@ -695,11 +696,25 @@ export function Updates({ navigation }: any) {
   const [diag, setDiag] = useState<{ total?: number; entries?: { text?: string }[] } | null>(null)
   const [log, setLog] = useState<string[] | null>(null)
   const [copied, setCopied] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const check = () => { setBusy(true); void call('update-check').then(v => { const r = v as { update?: typeof update; dsh?: typeof dsh } | typeof update; setUpdate((r as { update?: typeof update }).update ?? (r as typeof update)); setDsh((r as { dsh?: typeof dsh }).dsh ?? null) }).catch(() => {}).finally(() => setBusy(false)) }
+  const checkAction = useAsyncAction()
+  const diagAction = useAsyncAction()
+  const logAction = useAsyncAction()
+  const clearAction = useAsyncAction()
+  const installAction = useAsyncAction()
+  const installDshAction = useAsyncAction()
+  const loadDiagnostics = () => {
+    void diagAction.once('diagnostics', undefined, v => setDiag(v as typeof diag))
+  }
+  const check = () => {
+    void checkAction.once('update-check', undefined, (v) => {
+      const r = v as { update?: typeof update; dsh?: typeof dsh } | typeof update
+      setUpdate((r as { update?: typeof update }).update ?? (r as typeof update))
+      setDsh((r as { dsh?: typeof dsh }).dsh ?? null)
+    })
+  }
   useEffect(() => {
     check()
-    void call('diagnostics').then(v => setDiag(v as typeof diag)).catch(() => {})
+    loadDiagnostics()
   }, [])
   const updateText = (u: typeof update) => {
     if (u === null) return '—'
@@ -723,25 +738,61 @@ export function Updates({ navigation }: any) {
     if (d.available) return t('DSH {version} is available', { version: d.verified ?? d.latest ?? '' })
     return t('Up to date')
   }
-  const loadLog = () => { if (log !== null) { setLog(null); return } void call('diagnostics-log').then(v => setLog(typeof v === 'string' ? v.split('\n') : [])).catch(() => {}) }
-  const clearDiag = () => { void call('diagnostics-clear').catch(() => {}) }
+  const loadLog = () => {
+    if (log !== null) { setLog(null); return }
+    void logAction.once('diagnostics-log', undefined, v => setLog(typeof v === 'string' ? v.split('\n') : []))
+  }
+  const clearDiag = () => {
+    void clearAction.execute(async () => {
+      await call('diagnostics-clear')
+      setLog(null)
+      const next = await call('diagnostics')
+      setDiag(next as typeof diag)
+    })
+  }
+  const installUpdate = () => {
+    void installAction.once('update-install', undefined, () => { check() })
+  }
+  const installDshUpdate = () => {
+    void installDshAction.once('dsh-update-install', undefined, () => { check() })
+  }
   return (
     <Screen><Back title={t('Updates & diagnostics')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <Section label={t('DS Bot')}>
           <Row label={update?.current ? `DS Bot ${update.current}` : t('DS Bot')} value={updateText(update)} />
           {update?.notes ? <Row label={t('What is new')} value={update.notes} /> : null}
-          {update?.available === true ? <Row label={t('Install update')} onPress={() => void call('update-install')} /> : null}
-          <Row label={busy ? t('Checking for updates…') : t('Check for updates')} onPress={busy ? undefined : check} />
+          {update?.available === true ? (
+            <Row
+              label={installAction.busy ? t('Updating DS Bot…') : t('Install update')}
+              disabled={installAction.busy}
+              onPress={installAction.busy ? undefined : installUpdate}
+            />
+          ) : null}
+          <Row
+            label={checkAction.busy ? t('Checking for updates…') : t('Check for updates')}
+            disabled={checkAction.busy}
+            onPress={checkAction.busy ? undefined : check}
+          />
         </Section>
         <Section label={t('DSH')}>
           <Row label={dsh?.current ? `DSH ${dsh.current}` : t('DSH')} value={dshText(dsh)} />
-          {dsh?.available === true ? <Row label={t('Install DSH update')} onPress={() => void call('dsh-update-install')} /> : null}
+          {dsh?.available === true ? (
+            <Row
+              label={installDshAction.busy ? t('Updating DSH…') : t('Install DSH update')}
+              disabled={installDshAction.busy}
+              onPress={installDshAction.busy ? undefined : installDshUpdate}
+            />
+          ) : null}
         </Section>
         <Section label={t('Diagnostics')}>
           <Row label={t('Log entries')} value={diag !== null ? String(diag.total ?? diag.entries?.length ?? 0) : '—'} />
           {diag?.entries?.length ? <Row label={t('Last entry')} value={diag.entries[diag.entries.length - 1]?.text ?? ''} /> : null}
-          <Row label={log === null ? t('Diagnostics log') : t('Hide log')} onPress={loadLog} />
+          <Row
+            label={logAction.busy ? t('Loading…') : log === null ? t('Diagnostics log') : t('Hide log')}
+            disabled={logAction.busy}
+            onPress={logAction.busy ? undefined : loadLog}
+          />
           {log !== null ? (
             <View style={{ borderTopWidth: 1, borderTopColor: p.line, paddingHorizontal: 16, paddingVertical: 10 }}>
               <ScrollView style={{ maxHeight: 200 }}>
@@ -752,7 +803,11 @@ export function Updates({ navigation }: any) {
               </Pressable>
             </View>
           ) : null}
-          <Row label={t('Clear diagnostics')} onPress={() => confirmDanger(t('Clear diagnostics?'), t('Clear'), clearDiag)} />
+          <Row
+            label={clearAction.busy ? t('Clearing…') : t('Clear diagnostics')}
+            disabled={clearAction.busy}
+            onPress={clearAction.busy ? undefined : () => confirmDanger(t('Clear diagnostics?'), t('Clear'), clearDiag)}
+          />
         </Section>
       </ScrollView>
     </Screen>

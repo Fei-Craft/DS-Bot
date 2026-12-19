@@ -22,6 +22,8 @@ import { roomTitle } from '../ui/phrases.ts'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, GearIcon } from '../ui/icons.tsx'
 import { lookOf, PICKER_SHAPES } from '../../../ds-bot/src/shared/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
+import { ActionFeedbackToast } from '../ui/action-feedback.tsx'
+import { useAsyncAction } from '../ui/async-action.ts'
 import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
@@ -172,30 +174,6 @@ type Model = NonNullable<TeamState['models']>[number]
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
-  const { call } = useTeam()
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const inflight = useRef(false)
-  const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void) => {
-    try { const value = await call(name, body); setError(null); done?.(value) }
-    catch (failure) {
-      const code = (failure as { code?: string })?.code
-      if (code === 'unlock/canceled') return
-      setError((failure as Error)?.message ?? String(failure))
-    }
-  }
-  // For a write that leaves the screen when it lands: a second tap while the first is
-  // in flight would write twice and go back twice. A failure frees it to be tried again.
-  const once: typeof run = async (...args) => {
-    if (inflight.current) return
-    inflight.current = true
-    setBusy(true)
-    try { await run(...args) } finally { inflight.current = false; setBusy(false) }
-  }
-  return { run, once, error, busy }
-}
-
 // Like the desktop, a Bot or group the user just made (or duplicated) opens
 // its chat, once the team lists it.
 function useOpenWhenListed(navigation: any) {
@@ -216,7 +194,7 @@ function useOpenWhenListed(navigation: any) {
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useAsyncAction()
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -458,7 +436,7 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useAsyncAction()
   const [photoError, setPhotoError] = useState('')
   const open = useOpenWhenListed(navigation)
   const bot = botOf(team, route.params?.botId ?? '')
@@ -515,7 +493,7 @@ export function BotEdit({ route, navigation }: any) {
               on={main} onChange={next => void run('set-main', { id: bot.id, main: next })} />
           </Section>
         )}
-        <BotCapabilities bot={bot} team={team} run={run} />
+        <BotCapabilities bot={bot} team={team} run={async (endpoint, body) => { await run(endpoint, body) }} />
         <Section label={t('Bot')}>
           {bot.private === true ? null : <Row label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => void run('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id }))} />}
           <DangerRow label={t('Delete Bot')} confirm={t('Delete {name}?', { name: bot.name })} onConfirm={() => void run('delete-bot', { id: bot.id }, () => openChat(navigation))} />
@@ -548,7 +526,7 @@ function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useAsyncAction()
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -679,7 +657,7 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useAsyncAction()
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -800,7 +778,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useAsyncAction()
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -859,32 +837,50 @@ export function NewGroup({ navigation }: any) {
 
 export function Memory({ route, navigation }: any) {
   const { p } = useTheme()
-  const { call } = useTeam()
   const id = String(route.params?.id ?? '')
   const name = String(route.params?.name ?? '')
   const isGroup = route.params?.group === true
   const [view, setView] = useState<{ summary?: { text?: string; at?: number } | string | null; entries?: { scope: string; topic: string | null; text: string; added?: string | null; by?: string | null; source?: string | null }[]; error?: string | null } | null>(null)
-  const [asking, setAsking] = useState(false)
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<string | null>(null)
   const [editor, setEditor] = useState<{ index: number | null; scope: string; topic: string; text: string } | null>(null)
+  const loadAction = useAsyncAction()
+  const forgetAction = useAsyncAction()
+  const saveAction = useAsyncAction()
+  const askAction = useAsyncAction()
   const owner = isGroup ? { roomId: id } : { botId: id }
   const load = useCallback(() => {
-    void call('memory-view', isGroup ? { roomId: id } : { botId: id }).then(v => setView(v as typeof view)).catch(() => {})
-  }, [call, id, isGroup])
+    void loadAction.once('memory-view', isGroup ? { roomId: id } : { botId: id }, v => setView(v as typeof view))
+  }, [loadAction.once, id, isGroup])
   useEffect(() => { load() }, [load])
   const forget = (entry: { scope: string; topic: string | null; text: string }) =>
-    confirmDanger(t('Remove from memory'), t('Remove'), () => void call('memory-forget', { ...owner, scope: entry.scope, topic: entry.topic, text: entry.text }).then(load).catch(() => {}), entry.text)
+    confirmDanger(t('Remove from memory'), t('Remove'), () => {
+      void forgetAction.once('memory-forget', { ...owner, scope: entry.scope, topic: entry.topic, text: entry.text }, () => { load() })
+    }, entry.text)
+  const closeEditor = () => {
+    if (saveAction.busy) return
+    saveAction.clearError()
+    setEditor(null)
+  }
   const saveEditor = () => {
-    if (editor === null || !editor.text.trim()) return
+    if (editor === null || !editor.text.trim() || saveAction.busy) return
     const existing = editor.index !== null ? view?.entries?.[editor.index] : undefined
     const body = { ...owner, scope: editor.scope, topic: editor.topic.trim() || null, text: existing?.text ?? '', next: editor.text.trim() }
     const endpoint = existing === undefined ? 'memory-add' : 'memory-edit'
     const payload = existing === undefined ? { ...owner, scope: editor.scope, topic: editor.topic.trim() || null, text: editor.text.trim() } : body
-    setEditor(null)
-    void call(endpoint, payload).then(load).catch(() => {})
+    void saveAction.once(endpoint, payload, () => {
+      setEditor(null)
+      load()
+    })
   }
-  const ask = () => { if (!question.trim()) return; setAsking(true); void call('memory-ask', { ...owner, text: question.trim() }).then(v => { const r = v as { reply?: string; view?: typeof view }; setAnswer(typeof r.reply === 'string' ? r.reply : null); if (r.view !== undefined) setView(r.view) }).catch(() => {}).finally(() => setAsking(false)) }
+  const ask = () => {
+    if (!question.trim() || askAction.busy) return
+    void askAction.once('memory-ask', { ...owner, text: question.trim() }, (v) => {
+      const r = v as { reply?: string; view?: typeof view }
+      setAnswer(typeof r.reply === 'string' ? r.reply : null)
+      if (r.view !== undefined) setView(r.view)
+    })
+  }
   const summary = memorySummaryText(view?.summary)
   return (
     <Screen title={name}>
@@ -894,8 +890,10 @@ export function Memory({ route, navigation }: any) {
         <View style={[styles.card, { backgroundColor: p.card, borderColor: p.line, marginTop: 14 }]}>
           <View style={styles.row}>
             <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={question} onChangeText={setQuestion}
-              placeholder={t('Ask memory')} placeholderTextColor={p.ink3} onSubmitEditing={ask} />
-            <Pressable accessibilityRole="button" onPress={ask}><Text style={[typeScale.settingsRow, { color: p.accent }]}>{asking ? '…' : t('Ask')}</Text></Pressable>
+              placeholder={t('Ask memory')} placeholderTextColor={p.ink3} editable={!askAction.busy} onSubmitEditing={ask} />
+            <Pressable accessibilityRole="button" disabled={askAction.busy || !question.trim()} accessibilityState={{ disabled: askAction.busy || !question.trim() }} onPress={ask} style={askAction.busy ? { opacity: 0.5 } : null}>
+              <Text style={[typeScale.settingsRow, { color: p.accent }]}>{askAction.busy ? '…' : t('Ask')}</Text>
+            </Pressable>
           </View>
           {answer !== null ? <Text style={[typeScale.settingsRow, { color: p.ink, paddingHorizontal: 16, paddingBottom: 12 }]}>{answer}</Text> : null}
         </View>
@@ -904,36 +902,37 @@ export function Memory({ route, navigation }: any) {
             const by = entry.source === 'memory panel' ? t('by you') : entry.by ? t('by {name}', { name: entry.by }) : null
             const meta = [entry.added, by].filter(Boolean).join(' · ')
             return (
-              <Pressable key={i} accessibilityRole="button" onPress={() => setEditor({ index: i, scope: entry.scope, topic: entry.topic ?? '', text: entry.text })} style={styles.row}>
+              <Pressable key={i} accessibilityRole="button" onPress={() => { saveAction.clearError(); setEditor({ index: i, scope: entry.scope, topic: entry.topic ?? '', text: entry.text }) }} style={styles.row}>
                 <View style={{ flex: 1 }}>
                   {entry.topic ? <Text style={[typeScale.small, { color: p.ink3 }]}>{entry.topic}</Text> : null}
                   <Text style={[typeScale.settingsRow, { color: p.ink }]}>{entry.text}</Text>
                   {meta !== '' ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{meta}</Text> : null}
                 </View>
-                <Pressable accessibilityRole="button" accessibilityLabel={t('Remove from memory')} onPress={() => forget(entry)} hitSlop={8}
-                  style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('Remove from memory')} disabled={forgetAction.busy} accessibilityState={{ disabled: forgetAction.busy }} onPress={() => forget(entry)} hitSlop={8}
+                  style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: forgetAction.busy ? 0.45 : 1 }}>
                   <Text style={{ color: p.ink3, fontSize: 17 }}>×</Text>
                 </Pressable>
               </Pressable>
             )
           })}
           {view !== null && (view.entries ?? []).length === 0 ? <Row label={t('Nothing saved yet')} disabled /> : null}
-          <Row label={t('Add')} onPress={() => setEditor({ index: null, scope: 'own', topic: '', text: '' })} />
+          <Row label={t('Add')} onPress={() => { saveAction.clearError(); setEditor({ index: null, scope: 'own', topic: '', text: '' }) }} />
         </Section>
       </ScrollView>
-      <Modal visible={editor !== null} transparent animationType="fade" onRequestClose={() => setEditor(null)}>
+      <Modal visible={editor !== null} transparent animationType="fade" onRequestClose={closeEditor}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalWrap}>
-          <Pressable style={styles.scrim} onPress={() => setEditor(null)} />
+          <Pressable style={styles.scrim} onPress={closeEditor} disabled={saveAction.busy} />
           <View style={[styles.sheet, { backgroundColor: p.card, borderColor: p.line }]}>
-            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={editor?.topic ?? ''} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} placeholder={t('Topic')} placeholderTextColor={p.ink3} /></View>
+            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={editor?.topic ?? ''} editable={!saveAction.busy} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} placeholder={t('Topic')} placeholderTextColor={p.ink3} /></View>
             <View style={[styles.divider, { backgroundColor: p.line }]} />
-            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1, minHeight: 80, maxHeight: 180, textAlignVertical: 'top' }]} value={editor?.text ?? ''} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} placeholder={t('Text')} placeholderTextColor={p.ink3} multiline autoFocus /></View>
+            <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1, minHeight: 80, maxHeight: 180, textAlignVertical: 'top' }]} value={editor?.text ?? ''} editable={!saveAction.busy} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} placeholder={t('Text')} placeholderTextColor={p.ink3} multiline autoFocus /></View>
             <View style={[styles.divider, { backgroundColor: p.line }]} />
             <View style={styles.row}>
-              <Pressable accessibilityRole="button" onPress={() => setEditor(null)} style={{ flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center' }}><Text style={[typeScale.settingsRow, { color: p.ink2 }]}>{t('Cancel')}</Text></Pressable>
-              <Pressable accessibilityRole="button" onPress={saveEditor} style={{ flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center' }}><Text style={[typeScale.settingsRow, { color: p.accent, fontWeight: '600' }]}>{t('Save')}</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={saveAction.busy} accessibilityState={{ disabled: saveAction.busy }} onPress={closeEditor} style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: saveAction.busy ? 0.45 : 1 }}><Text style={[typeScale.settingsRow, { color: p.ink2 }]}>{t('Cancel')}</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={saveAction.busy || !editor?.text.trim()} accessibilityState={{ disabled: saveAction.busy || !editor?.text.trim() }} onPress={saveEditor} style={{ flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', opacity: saveAction.busy || !editor?.text.trim() ? 0.45 : 1 }}><Text style={[typeScale.settingsRow, { color: p.accent, fontWeight: '600' }]}>{saveAction.busy ? t('Saving…') : t('Save')}</Text></Pressable>
             </View>
           </View>
+          <ActionFeedbackToast inModal />
         </KeyboardAvoidingView>
       </Modal>
     </Screen>
@@ -970,8 +969,9 @@ const whenText = (task: { kind: string; time?: string; everySeconds?: number; mi
 
 export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
-  const { call } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const loadAction = useAsyncAction()
+  const createAction = useAsyncAction()
+  const mutateAction = useAsyncAction()
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: number }[]>([])
@@ -984,13 +984,14 @@ export function Schedules({ route, navigation }: any) {
   const [weekdays, setWeekdays] = useState<number[]>([1, 2, 3, 4, 5])
   const [count, setCount] = useState('1')
   const [unit, setUnit] = useState('hours')
-  const [adding, setAdding] = useState(false)
   const [canPause, setCanPause] = useState(false)
-  const load = () => void call('schedules').then((v) => {
-    const view = v as { tasks?: typeof tasks, canPause?: boolean }
-    setCanPause(view?.canPause === true)
-    setTasks((view?.tasks ?? []).filter(t2 => t2.botId === undefined || t2.botId === botId))
-  }).catch(() => {})
+  const load = () => {
+    void loadAction.once('schedules', undefined, (v) => {
+      const view = v as { tasks?: typeof tasks, canPause?: boolean }
+      setCanPause(view?.canPause === true)
+      setTasks((view?.tasks ?? []).filter(t2 => t2.botId === undefined || t2.botId === botId))
+    })
+  }
   // As on the desktop: a one-time task whose time has passed is neither paused nor resumed.
   const pausable = (task: typeof tasks[number]) => canPause && (task.status === 'active' || task.status === 'paused')
     && !((task.kind === 'at' || task.kind === 'after') && Date.parse(String(task.scheduledAt)) <= Date.now())
@@ -1000,13 +1001,12 @@ export function Schedules({ route, navigation }: any) {
     if (kind === 'every') { const minutes = Math.round(Number(count) * (UNITS.find(([id]) => id === unit)?.[1] ?? 60)); return minutes > 0 ? { kind, minutes } : null }
     return { kind, time, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(kind === 'weekly' ? { weekdays } : {}) }
   }
-  const create = () => {
+  const create = async () => {
     const timing = when()
-    if (!title.trim() || !prompt.trim() || timing === null) return
-    setAdding(true)
-    void run('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => { setTitle(''); setPrompt(''); load() })
-    setAdding(false)
+    if (!title.trim() || !prompt.trim() || timing === null || createAction.busy) return
+    await createAction.once('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => { setTitle(''); setPrompt(''); load() })
   }
+  const error = createAction.error ?? mutateAction.error
   return (
     <Screen title={String(route.params?.name ?? '')}>
       <BackRow title={t('Schedules')} onBack={() => navigation.goBack()} />
@@ -1019,11 +1019,11 @@ export function Schedules({ route, navigation }: any) {
                 <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{task.status === 'paused' ? `${whenText(task)} · ${t('Paused')}` : whenText(task)}</Text>
               </View>
               {pausable(task) ? (
-                <Pressable accessibilityRole="button" accessibilityLabel={task.status === 'active' ? t('Pause task') : t('Resume task')} onPress={() => void run('schedule-pause', { sessionId: task.sessionId ?? sessionId, id: task.id, active: task.status !== 'active' }).then(load)} hitSlop={8} style={{ marginRight: 14 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={task.status === 'active' ? t('Pause task') : t('Resume task')} disabled={mutateAction.busy} onPress={() => void mutateAction.once('schedule-pause', { sessionId: task.sessionId ?? sessionId, id: task.id, active: task.status !== 'active' }, load)} hitSlop={8} style={{ marginRight: 14, opacity: mutateAction.busy ? 0.45 : 1 }}>
                   <Text style={{ color: p.ink3, fontSize: 15 }}>{task.status === 'active' ? '‖' : '▶\uFE0E'}</Text>
                 </Pressable>
               ) : null}
-              <Pressable accessibilityRole="button" accessibilityLabel={t('Delete task')} onPress={() => void run('schedule-delete', { sessionId: task.sessionId ?? sessionId, id: task.id }, load)} hitSlop={8}>
+              <Pressable accessibilityRole="button" accessibilityLabel={t('Delete task')} disabled={mutateAction.busy} onPress={() => void mutateAction.once('schedule-delete', { sessionId: task.sessionId ?? sessionId, id: task.id }, load)} hitSlop={8} style={mutateAction.busy ? { opacity: 0.45 } : null}>
                 <Text style={{ color: p.ink3, fontSize: 17 }}>×</Text>
               </Pressable>
             </View>
@@ -1069,8 +1069,8 @@ export function Schedules({ route, navigation }: any) {
         </Section>
         <View style={{ paddingHorizontal: 18, marginTop: 14 }}>
           {error !== null ? <Text style={[typeScale.caption, { color: p.danger, marginTop: 6 }]}>{error}</Text> : null}
-          <Pressable accessibilityRole="button" disabled={!title.trim() || !prompt.trim() || adding} onPress={create} style={({ pressed }) => [styles.cta, { backgroundColor: p.accent, opacity: !title.trim() || !prompt.trim() ? 0.5 : pressed ? 0.85 : 1 }]}>
-            <Text style={[typeScale.settingsRow, { color: p.accentInk, fontWeight: '600' }]}>{t('Create task')}</Text>
+          <Pressable accessibilityRole="button" disabled={!title.trim() || !prompt.trim() || createAction.busy} accessibilityState={{ disabled: !title.trim() || !prompt.trim() || createAction.busy }} onPress={() => { void create() }} style={({ pressed }) => [styles.cta, { backgroundColor: p.accent, opacity: !title.trim() || !prompt.trim() || createAction.busy ? 0.5 : pressed ? 0.85 : 1 }]}>
+            <Text style={[typeScale.settingsRow, { color: p.accentInk, fontWeight: '600' }]}>{createAction.busy ? t('Saving…') : t('Create task')}</Text>
           </Pressable>
         </View>
       </ScrollView>
@@ -1083,7 +1083,7 @@ export function Schedules({ route, navigation }: any) {
 export function Folder({ route, navigation }: any) {
   const { p } = useTheme()
   const { call, team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, busy } = useAsyncAction()
   // Read live: the computer can turn read-only while this page is open.
   const readOnly = Boolean(team?.readOnly)
   const [path, setPath] = useState(String(route.params?.current ?? ''))
@@ -1268,7 +1268,7 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useAsyncAction()
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []
@@ -1358,7 +1358,10 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
     const timer = setInterval(refresh, 2000)
     return () => clearInterval(timer)
   }, [focused, refresh])
-  const act = (endpoint: string, payload: Record<string, unknown>) => void call(endpoint, payload).catch(() => {}).then(refresh)
+  const action = useAsyncAction()
+  const act = (endpoint: string, payload: Record<string, unknown>) => {
+    void action.once(endpoint, payload, () => { refresh() })
+  }
   return (
     <Screen title={t('Browser')}>
       <BackRow title={t('Browser')} onBack={() => navigation.goBack()} />
@@ -1374,15 +1377,15 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
         {(team as { browser?: unknown } | null)?.browser === false ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
           {hold?.callId !== undefined ? (
             <>
-              <Pressable accessibilityRole="button" onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'done', callId: hold.callId })} style={[styles.pillBtn, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk, fontWeight: '600' }}>{t('Done')}</Text></Pressable>
-              <Pressable accessibilityRole="button" onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'skip', callId: hold.callId })} style={[styles.pillBtn, { backgroundColor: p.hover }]}><Text style={{ color: p.ink }}>{t('Skip')}</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={action.busy} accessibilityState={{ disabled: action.busy }} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'done', callId: hold.callId })} style={[styles.pillBtn, { backgroundColor: p.accent, opacity: action.busy ? 0.5 : 1 }]}><Text style={{ color: p.accentInk, fontWeight: '600' }}>{t('Done')}</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={action.busy} accessibilityState={{ disabled: action.busy }} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'skip', callId: hold.callId })} style={[styles.pillBtn, { backgroundColor: p.hover, opacity: action.busy ? 0.5 : 1 }]}><Text style={{ color: p.ink }}>{t('Skip')}</Text></Pressable>
             </>
           ) : hold?.by === 'user' ? (
-            <Pressable accessibilityRole="button" onPress={() => act('browser-give-back', { botId: bot.id })} style={[styles.pillBtn, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk, fontWeight: '600' }}>{t('Give back')}</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={action.busy} accessibilityState={{ disabled: action.busy }} onPress={() => act('browser-give-back', { botId: bot.id })} style={[styles.pillBtn, { backgroundColor: p.accent, opacity: action.busy ? 0.5 : 1 }]}><Text style={{ color: p.accentInk, fontWeight: '600' }}>{t('Give back')}</Text></Pressable>
           ) : (
-            <Pressable accessibilityRole="button" onPress={() => act('browser-takeover', { botId: bot.id })} style={[styles.pillBtn, { backgroundColor: p.hover }]}><Text style={{ color: p.ink }}>{t('Take over')}</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={action.busy} accessibilityState={{ disabled: action.busy }} onPress={() => act('browser-takeover', { botId: bot.id })} style={[styles.pillBtn, { backgroundColor: p.hover, opacity: action.busy ? 0.5 : 1 }]}><Text style={{ color: p.ink }}>{t('Take over')}</Text></Pressable>
           )}
-          <Pressable accessibilityRole="button" onPress={() => act('browser-stop', { botId: bot.id })} style={[styles.pillBtn, { backgroundColor: p.hover }]}><Text style={{ color: p.danger }}>{t('Stop')}</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={action.busy} accessibilityState={{ disabled: action.busy }} onPress={() => act('browser-stop', { botId: bot.id })} style={[styles.pillBtn, { backgroundColor: p.hover, opacity: action.busy ? 0.5 : 1 }]}><Text style={{ color: p.danger }}>{t('Stop')}</Text></Pressable>
         </View>}
       </ScrollView>
     </Screen>

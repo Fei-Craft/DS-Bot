@@ -44,6 +44,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Tools': '工具调用',
   'Steps': '步数', 'Context used': '上下文占用',
   'Retry': '重试',
+  'Dismiss': '关闭',
   'Poke': '戳一戳',
   'Pet': '摸一摸',
   'Add photos': '添加照片',

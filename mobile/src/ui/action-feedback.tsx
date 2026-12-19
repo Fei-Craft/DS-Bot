@@ -1,0 +1,177 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { createFeedbackStore, type FeedbackNotice, type FeedbackStore, type FeedbackTone } from './async-action-core.ts'
+import { t } from './i18n.ts'
+import { radius, shadow, type as typeScale, useTheme } from './tokens.ts'
+
+const NOTICE_AUTO_DISMISS_MS = 4000
+
+interface FeedbackContextValue {
+  store: FeedbackStore
+  showError: (message: string, options?: { ownerId?: string; onRetry?: () => void }) => number
+  showNotice: (message: string, options?: { tone?: Exclude<FeedbackTone, 'error'>; ownerId?: string }) => number
+  dismiss: (id?: number) => void
+  dismissByOwner: (ownerId: string) => void
+  modalHostCount: number
+  registerModalHost: () => () => void
+}
+
+const FeedbackContext = createContext<FeedbackContextValue | null>(null)
+
+export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
+  const storeRef = useRef<FeedbackStore | null>(null)
+  if (storeRef.current === null) storeRef.current = createFeedbackStore()
+  const store = storeRef.current
+  const [modalHostCount, setModalHostCount] = useState(0)
+
+  const value = useMemo<FeedbackContextValue>(() => ({
+    store,
+    showError: (message, options) => store.show({ tone: 'error', message, ownerId: options?.ownerId, onRetry: options?.onRetry }),
+    showNotice: (message, options) => store.show({ tone: options?.tone ?? 'info', message, ownerId: options?.ownerId }),
+    dismiss: (id) => store.dismiss(id),
+    dismissByOwner: (ownerId) => store.dismissByOwner(ownerId),
+    modalHostCount,
+    registerModalHost: () => {
+      setModalHostCount(count => count + 1)
+      return () => setModalHostCount(count => Math.max(0, count - 1))
+    },
+  }), [store, modalHostCount])
+
+  return <FeedbackContext.Provider value={value}>{children}</FeedbackContext.Provider>
+}
+
+export function useActionFeedback(): FeedbackContextValue | null {
+  return useContext(FeedbackContext)
+}
+
+function useActiveNotice(store: FeedbackStore | null): FeedbackNotice | null {
+  const subscribe = useMemo(
+    () => (store ? store.subscribe : () => () => {}),
+    [store],
+  )
+  const getSnapshot = useMemo(
+    () => (store ? store.getSnapshot : () => null),
+    [store],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+// Floating dismissible feedback toast layered above active screens and modal sheets.
+// Non-blocking notices auto-dismiss; errors stay visible until dismissed or retried.
+export function ActionFeedbackToast({ inModal = false }: { inModal?: boolean }) {
+  const ctx = useActionFeedback()
+  const { p } = useTheme()
+  const insets = useSafeAreaInsets()
+  const notice = useActiveNotice(ctx?.store ?? null)
+
+  useEffect(() => {
+    if (!inModal || ctx === null) return undefined
+    return ctx.registerModalHost()
+  }, [inModal, ctx])
+
+  // Yield root toast to an active modal-hosted toast so native Modal windows show
+  // the error above the modal scrim without rendering a duplicate on web.
+  const suppressed = !inModal && (ctx?.modalHostCount ?? 0) > 0
+  const active = suppressed ? null : notice
+
+  useEffect(() => {
+    if (active === null) return undefined
+    AccessibilityInfo.announceForAccessibility?.(active.message)
+    if (active.tone === 'error') return undefined
+    const timer = setTimeout(() => ctx?.dismiss(active.id), NOTICE_AUTO_DISMISS_MS)
+    return () => clearTimeout(timer)
+  }, [active?.id, active?.tone, active?.message, ctx])
+
+  if (active === null || ctx === null) return null
+  const isError = active.tone === 'error'
+  const accentBar = isError ? p.danger : active.tone === 'success' ? p.green : p.accent
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={[styles.host, { bottom: Math.max(insets.bottom, 16) + 8 }]}
+    >
+      <View
+        accessible
+        accessibilityRole={isError ? 'alert' : 'summary'}
+        accessibilityLiveRegion={isError ? 'assertive' : 'polite'}
+        style={[
+          styles.card,
+          shadow(3),
+          {
+            backgroundColor: p.card,
+            borderLeftColor: accentBar,
+          },
+        ]}
+      >
+        <Text style={[typeScale.small, styles.message, { color: p.ink }]} numberOfLines={2}>
+          {active.message}
+        </Text>
+        {active.onRetry !== undefined ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('Retry')}
+            onPress={() => {
+              const retry = active.onRetry
+              ctx.dismiss(active.id)
+              retry?.()
+            }}
+            style={({ pressed }) => [styles.retryBtn, pressed && { opacity: 0.7 }]}
+          >
+            <Text style={[typeScale.small, { color: p.accent, fontWeight: '600' }]}>{t('Retry')}</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('Dismiss')}
+          onPress={() => ctx.dismiss(active.id)}
+          style={({ pressed }) => [styles.dismissBtn, pressed && { opacity: 0.7 }]}
+        >
+          <Text style={[styles.dismissText, { color: p.ink2 }]}>×</Text>
+        </Pressable>
+      </View>
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  host: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 1000,
+    elevation: 16,
+  },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: radius.card,
+    borderLeftWidth: 4,
+    paddingLeft: 14,
+    paddingRight: 4,
+    paddingVertical: 6,
+    minHeight: 48,
+  },
+  message: {
+    flex: 1,
+    paddingVertical: 4,
+  },
+  retryBtn: {
+    minHeight: 44,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dismissBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dismissText: {
+    fontSize: 20,
+    lineHeight: 22,
+  },
+})
