@@ -6,6 +6,7 @@ import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 import { composerSendQueuedPlaceholder } from './copy.js'
+export { composerSendQueuedPlaceholder }
 import { insertComposerNewline, sendsOnEnter } from './enter-key.js'
 import { syncHostAncestors } from './chat-room.js'
 import { emptyAccelQueueKey, enterSteers, steerable } from './enter-steer.js'

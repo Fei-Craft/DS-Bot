@@ -1,7 +1,7 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { ComposerPlus, ComposerVoice, composerSendQueuedPlaceholder } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -23,7 +23,6 @@ import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { composerSendQueuedPlaceholder } from '../../../ds-bot/src/client/copy.js'
 import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'

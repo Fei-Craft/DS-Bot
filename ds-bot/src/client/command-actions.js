@@ -17,6 +17,7 @@ import { quietly } from './diagnostics.js'
 import { ClockIcon, RefreshIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { freshConversationDescription, freshConversationLabel } from './copy.js'
+export { freshConversationDescription }
 import { NEW_PART_ALIASES } from './new-part-syntax.js'
 import { currentPart } from './text.js'
 
