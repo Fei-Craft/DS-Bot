@@ -14,6 +14,12 @@ import { rootOf, serviceOf, unwrapService } from './services.js'
 
 const DEFAULT_RECOVERY_WINDOW_MS = 60_000
 const CONGESTION_CODES = new Set(['TIMEOUT', 'RATE_LIMIT', 'SERVER', 'TRANSPORT'])
+// Interactive and turn-blocking auxiliary purposes with tight user/turn timeouts
+// that must never be starved behind pure background chores (`auxPaced`).
+const BLOCKING_AUX_PURPOSES = new Set(['aside', 'compaction', 'handoff', 'steward'])
+// DSH synchronous subagent delegation tools (`turns.js` SUBAGENT_TOOLS).
+const SUBAGENT_DELEGATION_TOOLS = new Set(['subagent', 'subagent_fork'])
+const STICKY_AUX_SUBAGENTS_MAX = 512
 // Preserve active entries, queued waiters, and learned congestion windows across
 // in-place plugin reloads without mutating DSH services.
 const GATE_STORES_KEY = Symbol.for('ds-bot:provider-gate-stores')
@@ -34,12 +40,14 @@ function storeKeyOf(ctx) {
 
 function storeOf(ctx) {
   const key = storeKeyOf(ctx)
-  if (key === undefined) return { providers: new Map(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
+  if (key === undefined) return { providers: new Map(), auxSubagents: new Set(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
   const stores = gateStores()
   let store = stores.get(key)
   if (store === undefined) {
-    store = { providers: new Map(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
+    store = { providers: new Map(), auxSubagents: new Set(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
     stores.set(key, store)
+  } else if (!(store.auxSubagents instanceof Set)) {
+    store.auxSubagents = new Set()
   }
   return store
 }
@@ -90,16 +98,234 @@ function isResumeOpeningRequest(rt, options, logicalSessionId) {
   return isResumeSource(turnUsers.at(-1)?.source)
 }
 
-function classifyRequest(rt, options) {
+function hasActiveSession(state, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '' || !(state?.active instanceof Set)) return false
+  for (const entry of state.active) {
+    if (entry?.isAux !== true && entry?.logicalSessionId === sessionId) return true
+  }
+  return false
+}
+
+function hasActiveForegroundSession(store, state, sessionId) {
+  if (hasActiveSession(state, sessionId)) return true
+  if (store?.providers instanceof Map) {
+    for (const providerState of store.providers.values()) {
+      if (providerState !== state && hasActiveSession(providerState, sessionId)) return true
+    }
+  }
+  return false
+}
+
+function markStickyAuxSubagent(store, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  if (store === undefined || store === null || typeof store !== 'object') return
+  if (!(store.auxSubagents instanceof Set)) store.auxSubagents = new Set()
+  store.auxSubagents.delete(sessionId)
+  store.auxSubagents.add(sessionId)
+  while (store.auxSubagents.size > STICKY_AUX_SUBAGENTS_MAX) {
+    store.auxSubagents.delete(store.auxSubagents.values().next().value)
+  }
+}
+
+function firstNonEmptyId(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') return value
+  }
+  return undefined
+}
+
+function addNonEmptyIds(target, ...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') target.add(value)
+  }
+}
+
+// Verifies that `sessionId` currently has an open turn (`turn/start` without a
+// subsequent `turn/end`) AND at least one unsettled synchronous delegation tool
+// call (`subagent` / `subagent_fork`, either direct `tool/call` or PTC
+// `tool/ptc-dispatch-start`). Fails closed when the agent is explicitly non-running
+// or when no open-turn delegation evidence exists.
+function hasPendingDelegationInOpenTurn(rt, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const agents = serviceOf(rt.ctx, 'agents')
+  const hasAgentsService = typeof agents?.get === 'function'
+  const agent = hasAgentsService ? agents.get(sessionId) : undefined
+  if (hasAgentsService && (agent === undefined || (typeof agent.status === 'string' && agent.status !== 'running'))) {
+    return false
+  }
+  const session = agent?.session ?? serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
+  if (session === undefined || session === null) return false
+
+  const useEventAt = typeof session.eventAt === 'function' && Number.isInteger(session.seq) && session.seq > 0
+  let snapshot
+  if (!useEventAt) {
+    if (typeof session.snapshotEvents === 'function') {
+      try { snapshot = session.snapshotEvents() } catch { return false }
+    } else if (Array.isArray(session.events)) {
+      snapshot = session.events
+    }
+    if (!Array.isArray(snapshot) || snapshot.length === 0) return false
+  }
+
+  const count = useEventAt ? session.seq : snapshot.length
+  const settledDirect = new Set()
+  const settledPtc = new Set()
+  let hasPendingDelegation = false
+  let sawTurnStart = false
+
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const ev = useEventAt ? session.eventAt(i) : snapshot[i]
+    if (ev === undefined || ev === null) continue
+    if (ev.type === 'turn/end') return false
+    if (ev.type === 'turn/start') {
+      sawTurnStart = true
+      break
+    }
+    if (ev.type === 'tool/result') {
+      const msg = ev.data?.message
+      addNonEmptyIds(settledDirect, msg?.toolCallId, msg?.source?.callId, ev.data?.callId, ev.data?.toolCallId, ev.data?.id)
+    } else if (ev.type === 'tool/ptc-dispatch') {
+      addNonEmptyIds(settledPtc, ev.data?.subCallId, ev.data?.callId, ev.data?.id)
+    } else if (ev.type === 'tool/call') {
+      const name = String(ev.data?.name ?? '')
+      if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
+        const callId = firstNonEmptyId(ev.data?.callId, ev.data?.toolCallId, ev.data?.id)
+        if (callId === undefined || !settledDirect.has(callId)) hasPendingDelegation = true
+      }
+    } else if (ev.type === 'tool/ptc-dispatch-start') {
+      const name = String(ev.data?.name ?? '')
+      if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
+        const subCallId = firstNonEmptyId(ev.data?.subCallId, ev.data?.callId, ev.data?.id)
+        if (subCallId === undefined || !settledPtc.has(subCallId)) hasPendingDelegation = true
+      }
+    }
+  }
+  return sawTurnStart && hasPendingDelegation
+}
+
+function isKnownTeamOrAgentSession(rt, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  return rt.isTeamSession?.(sessionId) === true
+    || rt.isBotSession?.(sessionId) === true
+    || rt.agentOf?.(sessionId) !== undefined
+    || rt.chatOwners?.has(sessionId) === true
+    || rt.groupOwners?.has(sessionId) === true
+    || rt.taskOwners?.has(sessionId) === true
+    || rt.roomOwners?.has(sessionId) === true
+    || rt.pastOwners?.has(sessionId) === true
+}
+
+function workspaceListOf(rt) {
+  const registry = serviceOf(rt.ctx, 'workspaceRegistry')
+  if (registry === undefined || typeof registry.list !== 'function') return undefined
+  try {
+    const list = registry.list()
+    return Array.isArray(list) ? list : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isWorkspaceSession(workspaces, sessionId) {
+  if (!Array.isArray(workspaces) || typeof sessionId !== 'string' || sessionId === '') return false
+  return workspaces.some(ws => Array.isArray(ws?.sessionIds) && ws.sessionIds.includes(sessionId))
+}
+
+function hasActiveTeamSessions(rt) {
+  return (rt.chatOwners?.size ?? 0) > 0
+    || (rt.groupOwners?.size ?? 0) > 0
+    || (rt.taskOwners?.size ?? 0) > 0
+    || (rt.roomOwners?.size ?? 0) > 0
+    || (rt.pastOwners?.size ?? 0) > 0
+    || Object.keys(rt.state?.bots ?? {}).length > 0
+    || Object.keys(rt.state?.rooms ?? {}).length > 0
+    || Object.keys(rt.state?.agents ?? {}).length > 0
+}
+
+function isForegroundRootSession(rt, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return true
+  if (isKnownTeamOrAgentSession(rt, sessionId)) return true
+  const workspaces = workspaceListOf(rt)
+  if (isWorkspaceSession(workspaces, sessionId)) return true
+  if (Array.isArray(workspaces) && workspaces.length > 0) return false
+  if (!hasActiveTeamSessions(rt)) return true
+  const session = serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
+  return typeof session?.header?.cwd === 'string' && session.header.cwd !== ''
+}
+
+function isSubagentObject(session) {
+  return session?.origin === 'subagent' || session?.header?.origin === 'subagent'
+}
+
+function syncForegroundAncestorOfSubagent(rt, store, state, sessionId) {
+  const sessions = serviceOf(rt.ctx, 'sessions')
+  if (sessions === undefined || typeof sessions.get !== 'function') return undefined
+  const seen = new Set([sessionId])
+  let current = sessions.get(sessionId)
+  for (let depth = 0; depth < 8; depth += 1) {
+    const parentId = current?.header?.parentSession ?? current?.parentSession
+    if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
+    seen.add(parentId)
+    // Every ancestor link must NOT currently be streaming an LLM call and MUST be
+    // waiting on an unsettled synchronous delegation tool call in an open turn.
+    if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
+      return undefined
+    }
+    const parent = sessions.get(parentId)
+    if (!isSubagentObject(parent)) {
+      return isForegroundRootSession(rt, parentId) ? parentId : undefined
+    }
+    current = parent
+  }
+  return undefined
+}
+
+function isBlockingOwnRequest(options) {
+  const sid = options?.sessionId
+  if (typeof sid === 'string' && (sid.startsWith('h:approval:') || sid.startsWith('h:browser-task:'))) return true
+  const messages = Array.isArray(options?.messages) ? options.messages : []
+  return messages.some(msg => Array.isArray(msg?.content) && msg.content.some(block => block?.type === 'image'))
+}
+
+function classifyRequest(rt, options, state, store) {
   const logicalSessionId = rt.originalSessionId?.(options) ?? options?.sessionId
-  const isAux = options?.purpose !== undefined || rt.ownRequest?.(options) === true
-  const isResume = !isAux && isResumeOpeningRequest(rt, options, logicalSessionId)
-  if (isAux || isResume) return { priority: 2, isResume, logicalSessionId }
+  if (options?.purpose !== undefined) {
+    const isBlockingAux = BLOCKING_AUX_PURPOSES.has(options.purpose)
+    return { priority: isBlockingAux ? 1 : 2, isResume: false, isAux: true, isBlockingAux, logicalSessionId }
+  }
+  if (rt.ownRequest?.(options) === true) {
+    const isBlockingAux = isBlockingOwnRequest(options)
+    return { priority: isBlockingAux ? 1 : 2, isResume: false, isAux: true, isBlockingAux, logicalSessionId }
+  }
+  if (typeof logicalSessionId === 'string' && logicalSessionId !== '') {
+    const session = serviceOf(rt.ctx, 'sessions')?.get?.(logicalSessionId)
+    if (isSubagentObject(session)) {
+      if (store?.auxSubagents instanceof Set && store.auxSubagents.has(logicalSessionId)) {
+        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+      }
+      // Only a subagent whose ancestor chain up to a foreground root is currently
+      // waiting on an unsettled synchronous delegation tool (`subagent`/`subagent_fork`)
+      // in an open turn keeps foreground priority; idle/background subagents (such as
+      // `dsh-mnemon` review or subagents launched during non-delegation tool gaps) are
+      // classified as sticky background aux.
+      const ancestor = syncForegroundAncestorOfSubagent(rt, store, state, logicalSessionId)
+      if (ancestor === undefined) {
+        markStickyAuxSubagent(store, logicalSessionId)
+        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+      }
+      return { priority: 1, isResume: false, isAux: false, isBlockingAux: false, logicalSessionId }
+    }
+    if (!isForegroundRootSession(rt, logicalSessionId)) {
+      return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+    }
+  }
+  const isResume = isResumeOpeningRequest(rt, options, logicalSessionId)
+  if (isResume) return { priority: 2, isResume: true, isAux: false, isBlockingAux: false, logicalSessionId }
   const isInteractiveDm = typeof logicalSessionId === 'string' && logicalSessionId !== ''
     && rt.chatOwners?.has(logicalSessionId) === true
     && rt.taskOwners?.has(logicalSessionId) !== true
     && rt.groupOwners?.has(logicalSessionId) !== true
-  return { priority: isInteractiveDm ? 0 : 1, isResume: false, logicalSessionId }
+  return { priority: isInteractiveDm ? 0 : 1, isResume: false, isAux: false, isBlockingAux: false, logicalSessionId }
 }
 
 function abortedChunk(message = 'Request aborted') {
@@ -131,6 +357,30 @@ export function install(rt) {
     return store.lastRecoveryWindowMs ?? DEFAULT_RECOVERY_WINDOW_MS
   }
 
+  const syncInFlightCounts = (state) => {
+    if (state.active instanceof Set) {
+      let fg = 0
+      let aux = 0
+      let resume = 0
+      for (const entry of state.active) {
+        if (entry?.isAux === true) aux += 1
+        else fg += 1
+        if (entry?.isResume === true) resume += 1
+      }
+      state.foregroundInFlight = fg
+      state.auxInFlight = aux
+      state.resumeInFlight = resume
+      state.inFlight = state.active.size
+      return
+    }
+    if (state.inFlight <= 0) {
+      state.inFlight = 0
+      state.foregroundInFlight = 0
+      state.auxInFlight = 0
+      state.resumeInFlight = 0
+    }
+  }
+
   const stateOf = (provider) => {
     let state = providers.get(provider)
     if (state === undefined) {
@@ -138,58 +388,218 @@ export function install(rt) {
         provider,
         limit: Infinity,
         inFlight: 0,
+        foregroundInFlight: 0,
+        auxInFlight: 0,
         resumeInFlight: 0,
         cleanStreak: 0,
         lastCongestedAt: 0,
+        lastRecoveryStepAt: 0,
         congestedEpoch: 0,
+        auxPaced: false,
+        auxLastCongestedAt: 0,
+        auxLimit: Infinity,
+        auxRecoveryStepAt: 0,
+        recoveryTimer: undefined,
+        recoveryTimerDueAt: 0,
         active: new Set(),
         queue: [],
       }
       providers.set(provider, state)
+    } else {
+      state.lastRecoveryStepAt ??= 0
+      state.auxPaced ??= false
+      state.auxLastCongestedAt ??= 0
+      state.auxLimit ??= Infinity
+      state.auxRecoveryStepAt ??= 0
+      state.recoveryTimerDueAt ??= 0
+      syncInFlightCounts(state)
     }
     return state
   }
 
-  const maybeRecoverIdle = (state) => {
-    if (Number.isFinite(state.limit)
-      && state.inFlight === 0
-      && state.queue.length === 0
-      && state.lastCongestedAt > 0
-      && Date.now() - state.lastCongestedAt >= recoveryWindowMs()) {
-      state.limit = Infinity
-      state.cleanStreak = 0
-      state.lastCongestedAt = 0
+  const clearRecoveryTimer = (state) => {
+    if (state.recoveryTimer !== undefined) {
+      clearTimeout(state.recoveryTimer)
+      state.recoveryTimer = undefined
     }
+    state.recoveryTimerDueAt = 0
   }
 
-  const canAdmit = (state, isResume) => {
-    if (state.inFlight >= state.limit) return false
+  const isBgAux = item => item?.isAux === true && item?.isBlockingAux !== true
+
+  const isWaiterBlockedByLimit = (state, waiter) => {
+    if (!Number.isFinite(state.limit)) return false
+    if (waiter.isAux) {
+      if (waiter.isBlockingAux) {
+        return !hasActiveSession(state, waiter.logicalSessionId) && state.inFlight >= state.limit
+      }
+      if (state.auxPaced) return false
+      if (Number.isFinite(state.auxLimit) && state.auxInFlight >= state.auxLimit) return false
+      return state.auxInFlight < 1 && state.inFlight >= state.limit
+    }
+    if (waiter.isResume && state.resumeInFlight >= 1) return false
+    return state.foregroundInFlight >= state.limit
+  }
+
+  const hasLimitBlockedWaiter = (state, extraReq) => (
+    (extraReq !== undefined && isWaiterBlockedByLimit(state, extraReq))
+    || state.queue.some(waiter => isWaiterBlockedByLimit(state, waiter))
+  )
+
+  const nextRecoveryDueAt = (state) => {
+    if (state.queue.length === 0) return undefined
+    const windowMs = recoveryWindowMs()
+    let dueAt
+    if (Number.isFinite(state.limit) && state.lastCongestedAt > 0 && hasLimitBlockedWaiter(state)) {
+      dueAt = Math.max(state.lastCongestedAt, state.lastRecoveryStepAt) + windowMs
+    }
+    if (state.auxPaced && state.auxLastCongestedAt > 0 && state.queue.some(isBgAux)) {
+      const auxDue = state.auxLastCongestedAt + windowMs
+      dueAt = dueAt === undefined ? auxDue : Math.min(dueAt, auxDue)
+    } else if (!state.auxPaced
+      && Number.isFinite(state.auxLimit)
+      && state.auxRecoveryStepAt > 0
+      && state.auxInFlight >= state.auxLimit
+      && state.queue.some(isBgAux)) {
+      const auxStepDue = state.auxRecoveryStepAt + windowMs
+      dueAt = dueAt === undefined ? auxStepDue : Math.min(dueAt, auxStepDue)
+    }
+    return dueAt
+  }
+
+  const syncRecoveryTimer = (state, now = Date.now()) => {
+    const dueAt = nextRecoveryDueAt(state)
+    if (dueAt === undefined) {
+      clearRecoveryTimer(state)
+      return
+    }
+    if (state.recoveryTimer !== undefined && state.recoveryTimerDueAt === dueAt) return
+    clearRecoveryTimer(state)
+    const delay = Math.min(recoveryWindowMs(), Math.max(1, dueAt - now))
+    state.recoveryTimerDueAt = dueAt
+    state.recoveryTimer = setTimeout(() => {
+      state.recoveryTimer = undefined
+      state.recoveryTimerDueAt = 0
+      drain(state)
+    }, delay)
+    state.recoveryTimer.unref?.()
+  }
+
+  const maybeRecover = (state, now = Date.now(), extraReq = undefined) => {
+    const windowMs = recoveryWindowMs()
+    if (state.lastCongestedAt > now) state.lastCongestedAt = now
+    if (state.lastRecoveryStepAt > now) state.lastRecoveryStepAt = now
+    if (state.auxLastCongestedAt > now) state.auxLastCongestedAt = now
+    if (state.auxRecoveryStepAt > now) state.auxRecoveryStepAt = now
+    let changed = false
+
+    // 1) Background aux pacing recovery: step background concurrency back up from 1
+    // instead of releasing an entire queued background backlog onto an active foreground stream.
+    if (state.auxPaced && state.auxLastCongestedAt > 0 && now - state.auxLastCongestedAt >= windowMs) {
+      state.auxPaced = false
+      state.auxLastCongestedAt = 0
+      const queuedBgAux = state.queue.filter(isBgAux).length + (isBgAux(extraReq) ? 1 : 0)
+      if (state.inFlight > 0 || queuedBgAux > 1) {
+        state.auxLimit = 1
+        state.auxRecoveryStepAt = now
+      } else {
+        state.auxLimit = Infinity
+        state.auxRecoveryStepAt = 0
+      }
+      changed = true
+    } else if (!state.auxPaced && Number.isFinite(state.auxLimit)) {
+      const hasQueuedBg = state.queue.some(isBgAux)
+      if (state.inFlight === 0 && !hasQueuedBg) {
+        if (now - state.auxRecoveryStepAt >= windowMs) {
+          state.auxLimit = Infinity
+          state.auxRecoveryStepAt = 0
+          changed = true
+        }
+      } else if ((isBgAux(extraReq) || hasQueuedBg)
+        && state.auxInFlight >= state.auxLimit
+        && now - state.auxRecoveryStepAt >= windowMs) {
+        state.auxLimit += 1
+        state.auxRecoveryStepAt = now
+        changed = true
+      }
+    }
+
+    // 2) Foreground limit recovery: only reset to Infinity when completely idle (`inFlight === 0`
+    // and no queued foreground waiters); while `inFlight > 0`, step up by +1 only when a waiter is
+    // genuinely blocked by `state.limit` (never spinning on `isResume` waiters or bursting on empty queue).
+    if (!Number.isFinite(state.limit) || state.lastCongestedAt <= 0) return changed
+    if (state.inFlight === 0 && !state.queue.some(waiter => !waiter.isAux)) {
+      if (now - state.lastCongestedAt >= windowMs) {
+        state.limit = Infinity
+        state.cleanStreak = 0
+        state.lastCongestedAt = 0
+        state.lastRecoveryStepAt = 0
+        changed = true
+      }
+      return changed
+    }
+    const lastMark = Math.max(state.lastCongestedAt, state.lastRecoveryStepAt)
+    if (now - lastMark < windowMs) return changed
+    if (hasLimitBlockedWaiter(state, extraReq)) {
+      state.limit += 1
+      state.cleanStreak = 0
+      state.lastRecoveryStepAt = now
+      return true
+    }
+    return changed
+  }
+
+  const canAdmit = (state, { isResume, isAux, isBlockingAux, logicalSessionId }) => {
+    if (isAux) {
+      if (isBlockingAux) {
+        if (hasActiveSession(state, logicalSessionId)) return true
+        if (Number.isFinite(state.limit) && state.inFlight >= state.limit) return false
+        return true
+      }
+      if (state.auxPaced) {
+        return state.foregroundInFlight === 0 && state.auxInFlight < 1
+      }
+      if (Number.isFinite(state.auxLimit) && state.auxInFlight >= state.auxLimit) return false
+      if (Number.isFinite(state.limit)) {
+        return state.inFlight < state.limit && state.auxInFlight < 1
+      }
+      return true
+    }
+    if (state.foregroundInFlight >= state.limit) return false
     if (isResume && state.resumeInFlight >= 1) return false
     return true
   }
 
-  const admitEntry = (state, isResume) => {
+  const admitEntry = (state, { isResume, isAux, isBlockingAux, logicalSessionId }) => {
     state.inFlight += 1
+    if (isAux) state.auxInFlight += 1
+    else state.foregroundInFlight += 1
     if (isResume) state.resumeInFlight += 1
     const entry = {
       isResume,
+      isAux,
+      isBlockingAux: Boolean(isBlockingAux),
+      logicalSessionId,
       epoch: state.congestedEpoch,
       peakConcurrency: state.inFlight,
+      peakForegroundConcurrency: state.foregroundInFlight,
     }
     state.active.add(entry)
     for (const active of state.active) {
       if (state.inFlight > active.peakConcurrency) active.peakConcurrency = state.inFlight
+      if (state.foregroundInFlight > active.peakForegroundConcurrency) active.peakForegroundConcurrency = state.foregroundInFlight
     }
     return entry
   }
 
   const drain = (state) => {
-    maybeRecoverIdle(state)
+    syncInFlightCounts(state)
+    maybeRecover(state)
     while (state.queue.length > 0) {
       let pickedIndex = -1
       for (let i = 0; i < state.queue.length; i += 1) {
         const candidate = state.queue[i]
-        if (!canAdmit(state, candidate.isResume)) continue
+        if (!canAdmit(state, candidate)) continue
         if (pickedIndex === -1) {
           pickedIndex = i
           continue
@@ -206,24 +616,34 @@ export function install(rt) {
         waiter.resolve(undefined)
         continue
       }
-      const entry = admitEntry(state, waiter.isResume)
+      const entry = admitEntry(state, waiter)
       waiter.slot.entry = entry
       waiter.resolve(entry)
     }
+    syncRecoveryTimer(state)
   }
 
-  const acquire = (state, { priority, isResume }, signal, slot) => {
-    maybeRecoverIdle(state)
-    if (signal?.aborted) return Promise.resolve(undefined)
-    if (canAdmit(state, isResume)) {
-      const entry = admitEntry(state, isResume)
+  const acquire = (state, classification, signal, slot) => {
+    syncInFlightCounts(state)
+    if (signal?.aborted) {
+      maybeRecover(state)
+      syncRecoveryTimer(state)
+      return Promise.resolve(undefined)
+    }
+    maybeRecover(state, Date.now(), classification)
+    if (canAdmit(state, classification)) {
+      const entry = admitEntry(state, classification)
       slot.entry = entry
+      syncRecoveryTimer(state)
       return Promise.resolve(entry)
     }
     return new Promise((resolve) => {
       const waiter = {
-        priority,
-        isResume,
+        priority: classification.priority,
+        isResume: classification.isResume,
+        isAux: classification.isAux,
+        isBlockingAux: classification.isBlockingAux,
+        logicalSessionId: classification.logicalSessionId,
         seq: ++store.nextSeq,
         signal,
         slot,
@@ -234,14 +654,17 @@ export function install(rt) {
         const idx = state.queue.indexOf(waiter)
         if (idx !== -1) state.queue.splice(idx, 1)
         waiter.cleanup()
+        syncRecoveryTimer(state)
         resolve(undefined)
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       state.queue.push(waiter)
+      syncRecoveryTimer(state)
     })
   }
 
-  const recordSuccess = (state) => {
+  const recordSuccess = (state, entry) => {
+    if (entry?.isAux) return
     if (!Number.isFinite(state.limit)) return
     state.cleanStreak += 1
     if (state.cleanStreak >= Math.max(2, state.limit)) {
@@ -253,20 +676,45 @@ export function install(rt) {
   const recordFailure = (state, entry, failure) => {
     const kind = congestionKind(failure)
     if (kind === undefined || entry.peakConcurrency < 2) return
-    state.lastCongestedAt = Date.now()
+    const now = Date.now()
+    if (entry.isAux || entry.peakForegroundConcurrency < 2) {
+      const wasAuxPaced = state.auxPaced
+      state.auxPaced = true
+      state.auxLastCongestedAt = now
+      state.auxLimit = Infinity
+      state.auxRecoveryStepAt = 0
+      syncRecoveryTimer(state, now)
+      if (!wasAuxPaced) {
+        store.activeRt?.warn?.(
+          'ds-bot: provider %s showed %s under background overlap (concurrency %d); yielding auxiliary streams until healthy',
+          state.provider,
+          kind,
+          entry.peakConcurrency,
+        )
+      }
+      return
+    }
+    state.lastCongestedAt = now
+    state.lastRecoveryStepAt = 0
     state.cleanStreak = 0
-    if (entry.epoch < state.congestedEpoch && (kind !== 'timeout' || state.limit <= 1)) return
+    if (entry.epoch < state.congestedEpoch && (kind !== 'timeout' || state.limit <= 1)) {
+      syncRecoveryTimer(state, now)
+      return
+    }
     const previous = state.limit
-    const base = Number.isFinite(state.limit) ? Math.min(state.limit, entry.peakConcurrency) : entry.peakConcurrency
+    const base = Number.isFinite(state.limit)
+      ? Math.min(state.limit, entry.peakForegroundConcurrency)
+      : entry.peakForegroundConcurrency
     const nextLimit = kind === 'timeout' ? 1 : Math.max(1, Math.floor(base / 2))
     state.congestedEpoch += 1
     state.limit = Number.isFinite(state.limit) ? Math.min(state.limit, nextLimit) : nextLimit
+    syncRecoveryTimer(state, now)
     if (state.limit !== previous) {
       store.activeRt?.warn?.(
         'ds-bot: provider %s showed %s under concurrency %d; pacing concurrent streams to %d until healthy',
         state.provider,
         kind,
-        entry.peakConcurrency,
+        entry.peakForegroundConcurrency,
         state.limit,
       )
     }
@@ -300,7 +748,7 @@ export function install(rt) {
     // live DSH turns that the replacement runtime adopts.
     const signal = options.signal
     const state = stateOf(provider)
-    const classification = classifyRequest(rt, options)
+    const classification = classifyRequest(rt, options, state, store)
 
     return (async function* gatedStream() {
       if (signal?.aborted) {
@@ -332,7 +780,7 @@ export function install(rt) {
             completed = true
             if (!recorded) {
               recorded = true
-              recordSuccess(state)
+              recordSuccess(state, entry)
             }
             return
           }
@@ -342,7 +790,7 @@ export function install(rt) {
             if (kind === 'error') {
               recordFailure(state, entry, value.reason?.failure)
             } else if (kind === 'stop' || kind === 'tool-calls' || kind === 'max-tokens') {
-              recordSuccess(state)
+              recordSuccess(state, entry)
             }
           }
           yield value
@@ -365,8 +813,7 @@ export function install(rt) {
           const entry = slot.entry
           slot.entry = undefined
           state.active.delete(entry)
-          state.inFlight = Math.max(0, state.inFlight - 1)
-          if (entry.isResume) state.resumeInFlight = Math.max(0, state.resumeInFlight - 1)
+          syncInFlightCounts(state)
           drain(state)
         }
       }
@@ -376,13 +823,19 @@ export function install(rt) {
   const providerGateSnapshot = () => {
     const out = {}
     for (const [provider, state] of providers) {
-      maybeRecoverIdle(state)
+      syncInFlightCounts(state)
+      if (maybeRecover(state) && state.queue.length > 0) drain(state)
+      else syncRecoveryTimer(state)
       out[provider] = {
         limit: state.limit,
         inFlight: state.inFlight,
+        foregroundInFlight: state.foregroundInFlight,
+        auxInFlight: state.auxInFlight,
         resumeInFlight: state.resumeInFlight,
         queued: state.queue.length,
         cleanStreak: state.cleanStreak,
+        auxPaced: state.auxPaced,
+        auxLimit: state.auxLimit,
       }
     }
     return out
