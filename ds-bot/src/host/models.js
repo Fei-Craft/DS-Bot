@@ -2035,6 +2035,10 @@ export function install(rt) {
   }, 'ds-bot: auxiliary llm retry')
   const assembleLlm = options => assembleLlmStream(ctx, options, { signal: lifetime.signal, backoff: rt.config?.llmRetryBackoff })
 
+  rt.hooks?.on('sessionRetired', ({ sessionId, onlyCancelApprovals }) => {
+    if (!onlyCancelApprovals) forgetSessionModel(sessionId)
+  })
+
   Object.assign(rt, {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,

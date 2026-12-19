@@ -1116,6 +1116,9 @@ export function install(rt) {
     return blocked
   }
 
+  rt.hooks?.on('schedulesPending', () => schedulesPending() === true)
+  rt.hooks?.on('retirePartMoveSchedules', (sessionId, target, opts) => moveSchedules(sessionId, target, opts))
+
   Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
     blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

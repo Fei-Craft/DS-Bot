@@ -914,9 +914,9 @@ export function install(rt) {
   const waitsForApproval = (sessionId) => {
     if ([...pending.values()].some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
     if (rt.readOnly?.() !== undefined) {
-      return readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))
+      if (readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
     }
-    return false
+    return rt.hooks?.emitSome('approvalWaiting', sessionId) === true
   }
   const hasPendingApproval = sessionId => [...pending.values()].some(
     entry => entry.sessionId === sessionId
@@ -1070,7 +1070,8 @@ export function install(rt) {
       entry.cancel()
       cancelled = true
     }
-    return cancelled
+    const hookCancelled = rt.hooks?.emitAny('approvalsCancelled', sessionId, turnOrOptions) === true
+    return cancelled || hookCancelled
   }
   const cancelApprovalReviews = ({ botId, roomId } = {}) => {
     for (const entry of pending.values()) {
@@ -1115,5 +1116,8 @@ export function install(rt) {
       return false
     }
   }
+  rt.hooks?.on('sessionRetired', ({ sessionId, cancelApprovals: shouldCancel }) => {
+    if (shouldCancel) cancelApprovals(sessionId)
+  })
   Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
 }

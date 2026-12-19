@@ -298,6 +298,37 @@ function toSortedObject(map) {
   return out
 }
 
+export function extractModuleOrder(indexSource, pluginDir = PLUGIN_ROOT) {
+  const { acorn, walk } = loadParsers(pluginDir)
+  const ast = acorn.parse(indexSource, { ecmaVersion: 'latest', sourceType: 'module' })
+  const imports = new Map()
+  const order = Object.create(null)
+  order['index.js'] = -1
+
+  walk.simple(ast, {
+    ImportDeclaration(node) {
+      const source = node.source?.value
+      if (typeof source !== 'string' || !source.startsWith('./')) return
+      const relPath = source.slice(2).replaceAll('\\', '/')
+      for (const spec of node.specifiers ?? []) {
+        if (spec.local?.type === 'Identifier') imports.set(spec.local.name, relPath)
+      }
+    },
+    VariableDeclarator(node) {
+      if (node.id?.type !== 'Identifier' || node.id.name !== 'MODULES' || node.init?.type !== 'ArrayExpression') return
+      let idx = 0
+      for (const el of node.init.elements) {
+        if (el?.type === 'Identifier' && imports.has(el.name)) {
+          order[imports.get(el.name)] = idx
+        }
+        idx += 1
+      }
+    },
+  })
+
+  return order
+}
+
 export function scanRtContract(pluginDir = PLUGIN_ROOT) {
   const files = [join(pluginDir, 'index.js'), ...listJsFiles(join(pluginDir, 'src', 'host'))]
     .map(abs => ({ abs, rel: relative(pluginDir, abs).replaceAll('\\', '/') }))
@@ -306,9 +337,12 @@ export function scanRtContract(pluginDir = PLUGIN_ROOT) {
   const providesMap = new Map()
   const consumesMap = new Map()
   const dynamicAccesses = []
+  let indexSource = ''
 
   for (const { abs, rel } of files) {
-    const { provided, consumed, dynamicAccesses: fileDynamic } = scanSourceRtUsage(rel, readFileSync(abs, 'utf8'), pluginDir)
+    const source = readFileSync(abs, 'utf8')
+    if (rel === 'index.js') indexSource = source
+    const { provided, consumed, dynamicAccesses: fileDynamic } = scanSourceRtUsage(rel, source, pluginDir)
     for (const key of provided) addSet(providesMap, key, rel)
     for (const key of consumed) addSet(consumesMap, key, rel)
     dynamicAccesses.push(...fileDynamic)
@@ -324,6 +358,7 @@ export function scanRtContract(pluginDir = PLUGIN_ROOT) {
   for (const [key, readers] of Object.entries(consumes)) {
     if (!hasOwn(provides, key)) unprovided[key] = readers
   }
+  const moduleOrder = indexSource ? extractModuleOrder(indexSource, pluginDir) : Object.create(null)
 
   return {
     files: files.map(f => f.rel),
@@ -331,8 +366,31 @@ export function scanRtContract(pluginDir = PLUGIN_ROOT) {
     consumes,
     overwrites,
     unprovided,
+    moduleOrder,
     dynamicAccesses: dynamicAccesses.sort((a, b) => a.localeCompare(b)),
   }
+}
+
+export function findUpwardCalls(scan, guardedModules) {
+  const provides = scan.provides ?? Object.create(null)
+  const consumes = scan.consumes ?? Object.create(null)
+  const moduleOrder = scan.moduleOrder ?? Object.create(null)
+  const result = Object.create(null)
+
+  for (const modPath of guardedModules) {
+    if (!hasOwn(moduleOrder, modPath)) continue
+    const modIdx = moduleOrder[modPath]
+    const calls = Object.create(null)
+    for (const [key, readers] of Object.entries(consumes)) {
+      if (!readers.includes(modPath)) continue
+      const owners = hasOwn(provides, key) ? provides[key] : []
+      const upwardOwners = owners.filter(owner => owner !== modPath && owner !== 'index.js' && (!hasOwn(moduleOrder, owner) || moduleOrder[owner] > modIdx))
+      if (upwardOwners.length > 0) calls[key] = upwardOwners.sort((a, b) => a.localeCompare(b))
+    }
+    if (Object.keys(calls).length > 0) result[modPath] = calls
+  }
+
+  return result
 }
 
 export function readBaseline(baselinePath = BASELINE_PATH) {
@@ -384,7 +442,50 @@ export function evaluateRtContract(scan, baseline) {
     } else if (extra.length > 0) {
       newOverwrites.push(`rt.${key} gained new provider(s) (${extra.join(', ')}); allowed baseline: ${allowedOwners.join(', ')}`)
     } else if (liveOwners.length < allowedOwners.length) {
-      resolvedOverwrites.push(`rt.${key} reduced providers (${allowedOwners.join(', ')} -> ${liveOwners.join(', ')}); run \`node scripts/rt-contract.mjs --write\``)
+      resolvedOverwrites.push(`rt.${key} reduced providers (${allowedOwners.join(', ')}) -> (${liveOwners.join(', ')}); run \`node scripts/rt-contract.mjs --write\``)
+    }
+  }
+
+  const liveMemberCount = Object.keys(provides).length + Object.keys(externalHooks).length
+  const memberCountExceeded = []
+  const memberCountLowered = []
+  if (Number.isInteger(baseline?.maxMembers)) {
+    if (liveMemberCount > baseline.maxMembers) {
+      memberCountExceeded.push(
+        `HostRuntime member count grew to ${liveMemberCount} (max allowed: ${baseline.maxMembers}); reuse existing interfaces or remove unused rt.* members`,
+      )
+    } else if (liveMemberCount < baseline.maxMembers) {
+      memberCountLowered.push(
+        `HostRuntime member count dropped from ${baseline.maxMembers} to ${liveMemberCount}; run \`node scripts/rt-contract.mjs --write\` to tighten baseline`,
+      )
+    }
+  }
+
+  const guardedModules = Array.isArray(baseline?.noUpwardCallsFrom) ? baseline.noUpwardCallsFrom : []
+  const baselineUpward = baseline?.allowedUpwardCalls ?? Object.create(null)
+  const liveUpward = findUpwardCalls(scan, guardedModules)
+  const newUpwardCalls = []
+  const resolvedUpwardCalls = []
+
+  for (const modPath of new Set([...guardedModules, ...Object.keys(baselineUpward)])) {
+    const liveForMod = hasOwn(liveUpward, modPath) ? liveUpward[modPath] : Object.create(null)
+    const allowedKeys = hasOwn(baselineUpward, modPath) && Array.isArray(baselineUpward[modPath])
+      ? baselineUpward[modPath]
+      : []
+    const allowedSet = new Set(allowedKeys)
+    for (const [key, owners] of Object.entries(liveForMod)) {
+      if (!allowedSet.has(key)) {
+        newUpwardCalls.push(
+          `${modPath} calls upward rt.${key} (owned by ${owners.join(', ')}); subscribe via rt.hooks instead of calling later-installed modules`,
+        )
+      }
+    }
+    for (const key of allowedKeys) {
+      if (!hasOwn(liveForMod, key)) {
+        resolvedUpwardCalls.push(
+          `${modPath} no longer calls upward rt.${key}; run \`node scripts/rt-contract.mjs --write\` to tighten baseline`,
+        )
+      }
     }
   }
 
@@ -394,6 +495,10 @@ export function evaluateRtContract(scan, baseline) {
     staleExternalHooks: staleExternalHooks.sort((a, b) => a.localeCompare(b)),
     newOverwrites: newOverwrites.sort((a, b) => a.localeCompare(b)),
     resolvedOverwrites: resolvedOverwrites.sort((a, b) => a.localeCompare(b)),
+    memberCountExceeded,
+    memberCountLowered,
+    newUpwardCalls: newUpwardCalls.sort((a, b) => a.localeCompare(b)),
+    resolvedUpwardCalls: resolvedUpwardCalls.sort((a, b) => a.localeCompare(b)),
   }
 }
 
@@ -418,11 +523,35 @@ export function loweredBaseline(baseline, scan) {
       nextExternal[key] = srcExternal[key]
     }
   }
-  return {
+
+  const liveMemberCount = Object.keys(provides).length + Object.keys(nextExternal).length
+  const nextMaxMembers = Number.isInteger(baseline?.maxMembers)
+    ? Math.min(baseline.maxMembers, liveMemberCount)
+    : liveMemberCount
+
+  const guardedModules = Array.isArray(baseline?.noUpwardCallsFrom)
+    ? [...baseline.noUpwardCallsFrom].sort((a, b) => a.localeCompare(b))
+    : []
+  const srcAllowedUpward = baseline?.allowedUpwardCalls ?? Object.create(null)
+  const liveUpward = findUpwardCalls(scan, guardedModules)
+  const nextAllowedUpward = Object.create(null)
+  for (const modPath of Object.keys(srcAllowedUpward).sort((a, b) => a.localeCompare(b))) {
+    if (!guardedModules.includes(modPath)) continue
+    const liveForMod = hasOwn(liveUpward, modPath) ? liveUpward[modPath] : Object.create(null)
+    const allowed = Array.isArray(srcAllowedUpward[modPath]) ? srcAllowedUpward[modPath] : []
+    const kept = allowed.filter(key => hasOwn(liveForMod, key)).sort((a, b) => a.localeCompare(b))
+    if (kept.length > 0) nextAllowedUpward[modPath] = kept
+  }
+
+  const out = {
     ...baseline,
+    maxMembers: nextMaxMembers,
     overwrites: nextOverwrites,
+    ...(guardedModules.length > 0 ? { noUpwardCallsFrom: guardedModules } : {}),
+    ...(guardedModules.length > 0 ? { allowedUpwardCalls: nextAllowedUpward } : {}),
     externalHooks: nextExternal,
   }
+  return out
 }
 
 function formatTsKey(key) {
@@ -495,10 +624,15 @@ function main() {
     ...report.staleExternalHooks,
     ...report.newOverwrites,
     ...report.resolvedOverwrites,
+    ...report.memberCountExceeded,
+    ...report.memberCountLowered,
+    ...report.newUpwardCalls,
+    ...report.resolvedUpwardCalls,
     ...staleTypes,
   ]
 
-  console.log(`rt-contract: ${scan.files.length} files, ${Object.keys(scan.provides).length} provided members, ${Object.keys(scan.consumes).length} consumed, ${Object.keys(scan.overwrites).length} overwrites, ${Object.keys(scan.unprovided).length} external hooks`)
+  const totalMembers = Object.keys(scan.provides).length + Object.keys(baseline.externalHooks ?? {}).length
+  console.log(`rt-contract: ${scan.files.length} files, ${Object.keys(scan.provides).length} provided members, ${Object.keys(scan.consumes).length} consumed, ${Object.keys(scan.overwrites).length} overwrites, ${Object.keys(scan.unprovided).length} external hooks (${totalMembers} total HostRuntime members)`)
   for (const line of problems) console.log(`  - ${line}`)
   if (args.has('--check') && problems.length > 0) process.exit(1)
 }

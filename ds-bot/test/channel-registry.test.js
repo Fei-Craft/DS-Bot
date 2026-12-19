@@ -11,10 +11,9 @@ import { createChannelRegistry } from '../src/host/channel-registry.js'
 import { fakeContext } from './fake-ctx.js'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
-// Ratchet baseline for remaining inline `switch (endpoint)` cases in `src/host/channel.js`
-// (#3140 Step 2: 212 original cases minus 3 `diagnostics` and 5 `telemetry` pilot routes).
-// This number may only move down as domains migrate onto `registerChannelRoutes`.
-const MAX_INLINE_CHANNEL_CASES = 204
+// Ratchet baseline for remaining inline `switch (endpoint)` cases in `src/host/channel.js`.
+// All inline routes have been migrated onto `registerChannelRoutes` domain modules.
+const MAX_INLINE_CHANNEL_CASES = 0
 
 const TEAM = {
   version: 1,
@@ -466,9 +465,9 @@ test('runtime rt.registerChannelRoutes enforces collisions, read-only policy, an
   const { ctx, rt, call } = openRuntime(home)
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
 
-  // Collisions against migrated, inline, and prefix routes all throw synchronously.
+  // Collisions against migrated and prefix routes all throw synchronously.
   assert.throws(() => rt.registerChannelRoutes('dup', { diagnostics: { handler: () => true } }), /already registered/)
-  assert.throws(() => rt.registerChannelRoutes('dup', { state: { handler: () => true } }), /inline channel\.js switch case/)
+  assert.throws(() => rt.registerChannelRoutes('dup', { state: { handler: () => true } }), /already registered/)
   assert.throws(() => rt.registerChannelRoutes('dup', { 'computer-stop': { handler: () => true } }), /prefix domain "computer"/)
 
   rt.registerChannelRoutes('sample-domain', {
@@ -491,5 +490,50 @@ test('runtime rt.registerChannelRoutes enforces collisions, read-only policy, an
   assert.deepEqual(await call('sample-write', { v: 4 }), {
     ok: false,
     error: { code: 'bot/read-only', message: 'Locked elsewhere', details: {} },
+  })
+})
+
+test('migrated channel-routes preserve read-only policy, remote refusals, and domain error codes', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-registry-migrated-'))
+  const { ctx, rt, call } = openRuntime(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Custom non-bot/* error code preserved on room-todo.
+  assert.deepEqual(await call('room-todo', { roomId: 'missing-room', id: 't1' }), {
+    ok: false,
+    error: { code: 'room/not-found', message: 'Unknown group chat', details: {} },
+  })
+
+  // Remote refusal parity for release-notes-claim, approval-answer always, and image parent.
+  assert.deepEqual(await rt.channelCall('release-notes-claim', { version: '1.0.0' }, undefined, true), {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Release notes can only be claimed on this computer', details: {} },
+  })
+  assert.deepEqual(await rt.channelCall('approval-answer', { id: 'a1', choice: 'always' }, undefined, true), {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Always allow is available on the computer', details: {} },
+  })
+  assert.deepEqual(await rt.channelCall('image', { parent: 'p1' }, undefined, true), {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} },
+  })
+
+  // Read-only parity: readOnly routes succeed, write routes fail with bot/read-only.
+  rt.readOnly = () => 'Team is locked elsewhere'
+  const stateRes = await call('state', {})
+  assert.equal(stateRes.ok, true)
+  const storeRes = await call('secret-store', {})
+  assert.equal(storeRes.ok, true)
+  assert.deepEqual(await call('secret-set', { name: 'K', value: 'V' }), {
+    ok: false,
+    error: { code: 'bot/read-only', message: 'Team is locked elsewhere', details: {} },
+  })
+  assert.deepEqual(await call('set-prefs', { thinking: true }), {
+    ok: false,
+    error: { code: 'bot/read-only', message: 'Team is locked elsewhere', details: {} },
+  })
+  assert.deepEqual(await call('approval-answer', { id: 'a1', choice: 'always' }), {
+    ok: false,
+    error: { code: 'bot/read-only', message: 'Team is locked elsewhere', details: {} },
   })
 })

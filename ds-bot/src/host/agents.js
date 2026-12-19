@@ -229,5 +229,7 @@ export function install(rt) {
     for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
 
+  rt.hooks?.on('sessionsIndexed', () => rt.indexAgents())
+
   Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, forkAgentSession, removeAgent })
 }

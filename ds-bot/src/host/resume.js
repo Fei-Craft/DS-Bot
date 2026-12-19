@@ -1422,6 +1422,12 @@ export function install(rt) {
     return undefined
   }
 
+  rt.hooks?.on('lockTakeover', ({ adoptable } = {}) => {
+    if (adoptable) {
+      void adoptLiveWork({ lazy: true }).catch(error => rt.warn?.('ds-bot: adopting work after lock takeover failed: %s', error))
+    }
+  })
+
   Object.assign(rt, {
     adoptLiveWork,
     isAdoptingLiveWork: () => adopting !== null,

@@ -847,6 +847,7 @@ export function install(rt) {
     void Promise.resolve(rt.load?.()).then(() => { syncOcrTool() }).catch(() => {})
   })
 
+  rt.hooks?.on('storeSync', () => syncOcrTool())
   const isDeepseekAsrDisabled = () => asrRegistration === 'upstream' && servicePrefs(rt).asr === false
   Object.assign(rt, { servicesStatus, deepseekEndpoint, servicePrefs: () => servicePrefs(rt), syncDeepseekTools: syncOcrTool, isDeepseekAsrDisabled })
 }

@@ -2643,9 +2643,25 @@ export function install(rt) {
     attachShellEnv({ shellEnv: ctx.get('shellEnv'), effect: (execute, label) => ctx.effect(execute, label) })
   }
 
-  rt.onStoreSync = () => {
+  const onStoreSync = () => {
     if (shouldReload()) void loadSecrets()
   }
+  const priorSecretsChanged = typeof rt.secretsChanged === 'function' ? rt.secretsChanged : undefined
+  rt.secretsChanged = () => {
+    priorSecretsChanged?.()
+    rt.hooks?.emit('secretsChanged')
+  }
+  rt.onStoreSync = onStoreSync
+  rt.hooks?.on('storeSync', onStoreSync)
+  rt.hooks?.on('groupSessionsDropped', ({ roomId, botId, sessionIds }) => {
+    cancelGroupSecretRequests(roomId, botId, sessionIds)
+  })
+  rt.hooks?.on('memberLeft', ({ botId }) => {
+    void mutate(async () => {
+      await loadSecrets()
+      await purgeGroupTombstones(botId)
+    }).catch(error => rt.warn?.('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
+  })
 
   ctx.effect(() => {
     void loadSecrets().then(async () => {

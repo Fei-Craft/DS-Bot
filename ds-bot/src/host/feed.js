@@ -249,6 +249,9 @@ export function install(rt) {
       try { fn(clients.size) } catch { /* isolated */ }
     }
   }
+  rt.hooks?.on('lockTakeover', ({ locked } = {}) => {
+    if (locked) rt.publishLocalFeed('team-lock-takeover', {})
+  })
   rt.publishLocalFeed = (event, data) => {
     publishLocal(event, data)
   }

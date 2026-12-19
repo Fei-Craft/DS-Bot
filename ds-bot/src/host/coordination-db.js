@@ -6099,5 +6099,6 @@ export function install(rt) {
     overrideValue = undefined
   }, 'ds-bot: coordination db')
 
+  rt.hooks?.on('storeSync', () => refreshCoordDb())
   Object.assign(rt, { refreshCoordDb, hasExistingCoordDb, existingCoordDb, coordDbError })
 }

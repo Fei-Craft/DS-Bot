@@ -4552,6 +4552,7 @@ export function install(rt) {
     }
     return projected
   }
+  rt.hooks?.on('sessionsIndexed', () => syncScopedTools())
   Object.assign(rt, {
     pickRoom,
     hideBotUnusedTools,
