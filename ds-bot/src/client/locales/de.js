@@ -1062,6 +1062,8 @@ export const DE = {
   Change: 'Ändern',
   'Can create and change Bots, and runs every group chat.': 'Kann Bots erstellen und ändern sowie alle Gruppenchats verwalten.',
   Sidebar: 'Seitenleiste',
+  'Sidebar navigation': 'Seitenleisten-Navigation',
+  'Skip to main content': 'Zum Hauptinhalt springen',
   'Search still finds it.': 'Über die Suche weiterhin auffindbar.',
   Manage: 'Verwalten',
 

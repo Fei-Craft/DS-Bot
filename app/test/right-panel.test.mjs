@@ -75,7 +75,7 @@ export const callKeepalive = (endpoint, payload) => {
 }
 
 const entryCode = `
-  export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng } from './ui/src/file-preview.js'
+  export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng, nextGridCell } from './ui/src/file-preview.js'
   export { parseJsonlTable, tryParseJsonPreview } from './ui/src/file-preview-renderers.js'
   export { parseFileTarget } from './ui/src/file-references.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
@@ -5983,5 +5983,86 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
     uiProbe.unmount()
     if (prevDesktopApi === undefined) delete sandbox.window.dsBotDesktop
     else sandbox.window.dsBotDesktop = prevDesktopApi
+  }
+})
+
+test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space selection, and merged-cell arrow navigation', () => {
+  const { nextGridCell, FilePreview } = mod.exports
+  const spans = new Map([['0:0', { rowSpan: 2, colSpan: 2 }]])
+  const originOf = new Map([
+    ['0:1', { r: 0, c: 0 }],
+    ['1:0', { r: 0, c: 0 }],
+    ['1:1', { r: 0, c: 0 }],
+  ])
+  const grid = { rowCount: 3, colCount: 3, spans, originOf }
+
+  const move = (r, c, key, extra = {}) => {
+    const res = nextGridCell(r, c, key, { ...grid, ...extra })
+    return res ? { r: res.r, c: res.c } : null
+  }
+
+  // Skipping merged 2x2 span at (0,0)
+  assert.deepEqual(move(0, 0, 'ArrowRight'), { r: 0, c: 2 })
+  assert.deepEqual(move(0, 0, 'ArrowDown'), { r: 2, c: 0 })
+  assert.deepEqual(move(0, 2, 'ArrowLeft'), { r: 0, c: 0 })
+  assert.deepEqual(move(2, 0, 'ArrowUp'), { r: 0, c: 0 })
+  assert.deepEqual(move(1, 2, 'ArrowLeft'), { r: 0, c: 0 })
+  assert.deepEqual(move(2, 1, 'ArrowUp'), { r: 0, c: 0 })
+  assert.deepEqual(move(2, 2, 'Home'), { r: 2, c: 0 })
+  assert.deepEqual(move(2, 0, 'End'), { r: 2, c: 2 })
+  assert.deepEqual(move(2, 2, 'Home', { ctrlKey: true }), { r: 0, c: 0 })
+  assert.deepEqual(move(0, 0, 'End', { ctrlKey: true }), { r: 2, c: 2 })
+  assert.equal(move(0, 0, 'ArrowUp'), null)
+  assert.equal(move(0, 0, 'ArrowLeft'), null)
+
+  const probe = mount(FilePreview)
+  try {
+    const file = {
+      kind: 'spreadsheet',
+      name: 'budget.xlsx',
+      path: 'budget.xlsx',
+      sheets: [{
+        name: 'Q1',
+        rowCount: 2,
+        colCount: 2,
+        rows: [
+          [{ v: 'Item' }, { v: 'Cost' }],
+          [{ v: 'Server' }, { v: '42', num: true }],
+        ],
+      }],
+    }
+    let tree = probe.render({ file })
+    const table = all(tree, n => n.type === 'table')[0]
+    assert.equal(table.props.role, 'grid')
+    assert.equal(table.props['aria-label'], 'Q1')
+
+    const cells = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(cells.length, 4)
+    assert.equal(cells[0].props.tabIndex, 0)
+    assert.equal(cells[1].props.tabIndex, -1)
+
+    let prevented = false
+    cells[0].props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true } })
+    assert.equal(prevented, true)
+    tree = probe.render({ file })
+    const afterRight = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterRight[0].props.tabIndex, -1)
+    assert.equal(afterRight[1].props.tabIndex, 0)
+
+    afterRight[1].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+    tree = probe.render({ file })
+    const afterEnter = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterEnter[1].props['aria-selected'], true)
+
+    afterEnter[1].props.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} })
+    tree = probe.render({ file })
+    const afterDown = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterDown[3].props.tabIndex, 0)
+    afterDown[3].props.onKeyDown({ key: ' ', preventDefault: () => {} })
+    tree = probe.render({ file })
+    const afterSpace = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterSpace[3].props['aria-selected'], true)
+  } finally {
+    probe.unmount()
   }
 })

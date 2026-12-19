@@ -66,7 +66,7 @@ function render(el, vars = {}) {
 const HTML_LANG = { zh: 'zh-CN', 'zh-TW': 'zh-TW', ja: 'ja', ko: 'ko', es: 'es', fr: 'fr', de: 'de', en: 'en' }
 function renderStatic() {
   root.lang = HTML_LANG[lang] ?? lang ?? 'en'
-  for (const el of document.querySelectorAll('.track [data-t], .footrow [data-t], .caption [data-t]')) render(el)
+  for (const el of document.querySelectorAll('.skip-link[data-t], .track [data-t], .footrow [data-t], .caption [data-t]')) render(el)
   $('.track').setAttribute('aria-label', say('status.track'))
   for (const st of document.querySelectorAll('.station')) st.querySelector('.sr').textContent = say(`status.state.${st.dataset.state}`)
   if (s) { fillBlock(shown); placeUI(s.place); timeUI() }
@@ -470,6 +470,12 @@ function copiedLabel(button) {
 
 // ---- input ----
 document.addEventListener('click', (event) => {
+  const skip = event.target.closest?.('a.skip-link')
+  if (skip) {
+    event.preventDefault()
+    stage?.focus?.()
+    return
+  }
   const button = event.target.closest?.('button[data-act]')
   if (!button) return
   const name = button.dataset.act

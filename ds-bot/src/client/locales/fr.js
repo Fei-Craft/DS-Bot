@@ -1045,6 +1045,8 @@ export const FR = {
   "Change": "Modifier",
   "Can create and change Bots, and runs every group chat.": "Peut créer et modifier des Bots, et gère toutes les discussions de groupe.",
   "Sidebar": "Barre latérale",
+  "Sidebar navigation": "Navigation latérale",
+  "Skip to main content": "Aller au contenu principal",
   "Search still finds it.": "Reste trouvable via la recherche.",
   "Manage": "Gérer",
   "Library": "Bibliothèque",

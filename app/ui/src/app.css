@@ -11,6 +11,8 @@ body[data-ds-dark-theme]{color-scheme:dark}
 
 .dsb-frame{display:grid;grid-template-columns:var(--dsb-side-w,280px) minmax(0,1fr);grid-template-rows:100%;height:100%;overflow:hidden;overflow:clip}
 .dsb-frame[data-surface=bot],.dsb-frame[data-surface=agent][data-collapsed]{grid-template-columns:minmax(0,1fr)}
+.dsb-skip-link{position:fixed;top:8px;left:8px;z-index:40;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;padding:6px 12px;border-radius:8px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:13px;font-weight:600;line-height:18px;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.22)}
+.dsb-skip-link:focus-visible{width:auto;height:auto;overflow:visible;clip-path:none;outline:2px solid var(--bt-ink);outline-offset:2px}
 .bt-leftcol{contain:style}
 
 /* The window has no title bar. A band along the top of the sidebar and of the conversation
@@ -56,6 +58,7 @@ html[data-windows-titlebar] body[data-bt-os=macos][data-bt-material=on] .bt-ui-d
 
 /* Conversation: a floating header pill over the transcript, and the composer below. */
 .dsb-main{position:relative;grid-row:1;display:flex;flex-direction:column;height:100%;min-width:0;min-height:0;overflow:hidden;overflow:clip;background:var(--bt-pane,var(--bt-main));--bt-chat-w:min(780px,100%)}
+.dsb-main:focus{outline:none}
 .dsb-head{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;justify-content:center;padding:16px 0 0;pointer-events:none}
 .dsb-head::before{content:"";position:absolute;inset:0 0 auto;height:calc(84px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(34px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(59px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
 body[data-bt-goal] .dsb-main:not([data-classic]) .dsb-head::before{height:calc(112px + env(safe-area-inset-top,0px))}
@@ -764,6 +767,7 @@ body[data-ds-dark-theme] .dsb-pv-md{color:color-mix(in srgb,var(--bt-ink) 86%,tr
 .dsb-pv-sheet-cell.is-err{color:var(--bt-danger);font-family:var(--bt-mono)}
 .dsb-pv-sheet-cell.has-formula::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-style:solid;border-width:0 6px 6px 0;border-color:transparent var(--bt-accent) transparent transparent;pointer-events:none}
 .dsb-pv-sheet-cell[data-selected]{box-shadow:inset 0 0 0 1.5px var(--bt-accent);background:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-main))}
+.dsb-pv-sheet-cell:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px;z-index:1}
 .dsb-pv-sheet-tabs{display:flex;align-items:center;gap:2px;padding:5px 8px;border-top:1px solid var(--bt-line);background:var(--bt-sidebar);overflow-x:auto;scrollbar-width:none;flex:none}
 .dsb-pv-sheet-tabs::-webkit-scrollbar{display:none}
 .dsb-pv-sheet-tab{flex:none;min-height:28px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}

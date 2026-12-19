@@ -322,7 +322,7 @@ export function fitSegmented(node) {
 
 // Buttons side by side (or in a responsive grid when narrow) over one thumb that glides
 // to the pressed one (aria-pressed).
-export function Segmented({ label, value, className, children }) {
+export function Segmented({ label, 'aria-labelledby': ariaLabelledby, value, className, children }) {
   const box = useRef(null)
   const fitRef = useRef({ sig: null, parentW: -1, rowW: -1, nodeW: -1, observer: null, node: null })
   const syncThumb = useRef(null)
@@ -380,7 +380,7 @@ export function Segmented({ label, value, className, children }) {
 
   const glide = useGlide(value, { axis: 'both', box })
   syncThumb.current = glide.sync
-  return h('div', { ref: box, className: className ? `bt-seg ${className}` : 'bt-seg', role: 'group', 'aria-label': label },
+  return h('div', { ref: box, className: className ? `bt-seg ${className}` : 'bt-seg', role: 'group', 'aria-label': label, 'aria-labelledby': label ? undefined : ariaLabelledby },
     h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }), children)
 }
 

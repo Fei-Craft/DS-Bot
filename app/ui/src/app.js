@@ -1123,13 +1123,21 @@ export function App({ initialTeam } = {}) {
     'data-drawer-open': drawerOpen ? '' : undefined,
     'data-surface': surfaceMode,
   },
+  h('a', {
+    className: 'dsb-skip-link',
+    href: '#main-content',
+    onClick: (event) => {
+      event.preventDefault()
+      mainRef.current?.focus?.()
+    },
+  }, t('Skip to main content')),
   drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
     ? h(Fragment, null,
       isNarrow ? null : h(ClassicTitleToggle, { hidden: classicHidden, onToggle: () => actions.toggleLeftHidden() }),
       classicHidden
         ? null
-        : h('aside', { className: 'dsb-side' },
+        : h('aside', { className: 'dsb-side', 'aria-label': t('Sidebar') },
           h('div', { className: 'dsb-band' }),
           h('div', { className: 'dsb-side-list' },
             h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, pluginRows: renderPluginRows(true) })),
@@ -1153,7 +1161,7 @@ export function App({ initialTeam } = {}) {
       renderFooterActions: wide => h(SidebarFooterActions, { wide }),
     }),
   // The unified right panel makes room by giving `[data-bt-center]` a right margin.
-  h('main', { ref: mainRef, className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent ? '' : undefined, 'aria-hidden': conversationCovered || undefined },
+  h('main', { ref: mainRef, id: 'main-content', tabIndex: -1, className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent ? '' : undefined, 'aria-hidden': conversationCovered || undefined },
     h('div', { className: 'dsb-band' }),
     (!shown || shownAgent) ? h(StandaloneIsland, {
       useConnection: hooks.useConnection,

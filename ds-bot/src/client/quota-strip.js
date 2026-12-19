@@ -529,6 +529,7 @@ function computePopoverPlace(rect, pathsOnly = false) {
 //   mouse-leave dismissal, making it easy to read multi-group quotas, click refresh, or copy paths.
 export function QuotaHoverRow({
   route = null,
+  label = '',
   supportsQuota = true,
   initialQuota = null,
   quota = undefined,
@@ -792,9 +793,13 @@ export function QuotaHoverRow({
     ? null
     : (typeof document !== 'undefined' && document.body ? createPortal(popNode, document.body) : popNode)
 
+  const rowLabel = label || (supportsQuota ? t('Quotas') : t('Details'))
+
   return h('div', {
     ref: anchorRef,
     className: supportsQuota ? 'bt-la-item bt-la-hover-quota' : 'bt-la-item bt-la-hover-detail',
+    role: canOpen ? 'button' : undefined,
+    'aria-label': canOpen ? rowLabel : undefined,
     tabIndex: canOpen ? 0 : undefined,
     'data-pinned': showPopover && pinned ? 'true' : undefined,
     'aria-expanded': canOpen ? String(showPopover) : undefined,

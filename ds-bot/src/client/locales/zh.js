@@ -950,6 +950,8 @@ export const ZH = {
   Change: '更换',
   'Can create and change Bots, and runs every group chat.': '可以创建和修改 Bot，并管理所有群聊。',
   Sidebar: '侧栏',
+  'Sidebar navigation': '侧栏导航',
+  'Skip to main content': '跳到主要内容',
   'Search still finds it.': '仍然可以搜索到。',
   Manage: '管理',
 

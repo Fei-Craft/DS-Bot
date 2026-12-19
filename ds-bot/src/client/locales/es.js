@@ -1062,6 +1062,8 @@ export const ES = {
   Change: 'Cambiar',
   'Can create and change Bots, and runs every group chat.': 'Puede crear y modificar Bots, y gestiona todos los chats grupales.',
   Sidebar: 'Barra lateral',
+  'Sidebar navigation': 'Navegación lateral',
+  'Skip to main content': 'Ir al contenido principal',
   'Search still finds it.': 'Aún aparece en la búsqueda.',
   Manage: 'Gestionar',
 

@@ -432,3 +432,12 @@ test('the generated blocks of the start page are current', () => {
   const result = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
 })
+
+test('start.html exposes a skip link targeting #main-content and an h1 before card h2 headings', () => {
+  assert.match(html, /<a class="skip-link" href="#main-content" data-t="status\.skipToMain">/u)
+  assert.match(html, /<main id="main-content" class="stage" tabindex="-1">/u)
+  const h1Index = html.indexOf('<h1 class="sr">')
+  const h2Index = html.indexOf('<h2 ')
+  assert.ok(h1Index >= 0, 'start.html includes an h1 heading')
+  assert.ok(h2Index > h1Index, 'h1 precedes h2 card headings')
+})
