@@ -82,14 +82,14 @@ test('non-default locale packs load lazily and keep the last loaded language vis
 })
 
 test('mobile-only packs cover all keys with matching placeholders and zero Simplified leaks in zh-TW', async () => {
-  const [tw, ja, ko, es, fr, de, { findSimplifiedLeaks }] = await Promise.all([
+  const [tw, ja, ko, es, fr, de, { toTraditional }] = await Promise.all([
     import('./locales/zh-tw.ts'),
     import('./locales/ja.ts'),
     import('./locales/ko.ts'),
     import('./locales/es.ts'),
     import('./locales/fr.ts'),
     import('./locales/de.ts'),
-    import('../../../ds-bot/scripts/build-zh-tw.mjs'),
+    import('../../../ds-bot/src/shared/locales/zh-tw.js'),
   ])
 
   const referenceKeys = Object.keys(ja.MOBILE_JA).sort()
@@ -122,8 +122,8 @@ test('mobile-only packs cover all keys with matching placeholders and zero Simpl
 
   const leaks: string[] = []
   for (const [key, value] of Object.entries(tw.MOBILE_ZH_TW)) {
-    const found = findSimplifiedLeaks(value)
-    if (found.length > 0) leaks.push(`${key}: ${found.join('')}`)
+    const converted = toTraditional(value)
+    if (converted !== value) leaks.push(`${key}: ${value} -> ${converted}`)
   }
   assert.deepEqual(leaks, [], `Simplified character leaks in MOBILE_ZH_TW:\n${leaks.join('\n')}`)
 })

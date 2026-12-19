@@ -812,5 +812,10 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks and prese
     const found = findSimplifiedLeaks(LOCAL_AGENT_HOST_ERRORS_TW[i][1])
     if (found.length) leaks.push(`LOCAL_AGENT_HOST_ERRORS_TW[${i}]: ${found.join('')}`)
   }
-  assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw.js:\n${leaks.join('\n')}`)
+  const mobileZhTwSrc = readFileSync(new URL('../../mobile/src/ui/locales/zh-tw.ts', import.meta.url), 'utf8')
+  for (const m of mobileZhTwSrc.matchAll(/:\s*'((?:\\.|[^'\\])*)'/g)) {
+    const found = findSimplifiedLeaks(m[1])
+    if (found.length) leaks.push(`MOBILE_ZH_TW: ${found.join('')} in ${m[1]}`)
+  }
+  assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)
 })

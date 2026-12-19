@@ -2,7 +2,7 @@ import {
   HOST_ERRORS as DESKTOP_HOST_ERRORS,
   LOCAL_AGENT_HOST_ERRORS as DESKTOP_LOCAL_AGENT_HOST_ERRORS,
   ZH as DESKTOP_ZH,
-} from '../../../ds-bot/src/client/locales/zh.js'
+} from '../../../ds-bot/src/shared/locales/zh.js'
 import {
   LOCALE_CATALOG,
   LOCALE_LABELS,
@@ -499,7 +499,7 @@ const ZH_PACK: LocalePack = {
 const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocalePack>> = {
   'zh-TW': async () => {
     const [desk, mob] = await Promise.all([
-      import('../../../ds-bot/src/client/locales/zh-tw.js'),
+      import('../../../ds-bot/src/shared/locales/zh-tw.js'),
       import('./locales/zh-tw.ts'),
     ])
     return {
@@ -511,7 +511,7 @@ const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocaleP
   },
   ja: async () => {
     const [desk, mob] = await Promise.all([
-      import('../../../ds-bot/src/client/locales/ja.js'),
+      import('../../../ds-bot/src/shared/locales/ja.js'),
       import('./locales/ja.ts'),
     ])
     return {
@@ -523,7 +523,7 @@ const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocaleP
   },
   ko: async () => {
     const [desk, mob] = await Promise.all([
-      import('../../../ds-bot/src/client/locales/ko.js'),
+      import('../../../ds-bot/src/shared/locales/ko.js'),
       import('./locales/ko.ts'),
     ])
     return {
@@ -535,7 +535,7 @@ const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocaleP
   },
   es: async () => {
     const [desk, mob] = await Promise.all([
-      import('../../../ds-bot/src/client/locales/es.js'),
+      import('../../../ds-bot/src/shared/locales/es.js'),
       import('./locales/es.ts'),
     ])
     return {
@@ -547,7 +547,7 @@ const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocaleP
   },
   fr: async () => {
     const [desk, mob] = await Promise.all([
-      import('../../../ds-bot/src/client/locales/fr.js'),
+      import('../../../ds-bot/src/shared/locales/fr.js'),
       import('./locales/fr.ts'),
     ])
     return {
@@ -559,7 +559,7 @@ const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocaleP
   },
   de: async () => {
     const [desk, mob] = await Promise.all([
-      import('../../../ds-bot/src/client/locales/de.js'),
+      import('../../../ds-bot/src/shared/locales/de.js'),
       import('./locales/de.ts'),
     ])
     return {
