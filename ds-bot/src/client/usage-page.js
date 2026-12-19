@@ -4,7 +4,7 @@ import { GRADIENTS, INKS, isHex, paintCss } from './inks.js'
 import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
-import { reducedMotion, useGlide } from './motion.js'
+import { SPRING_SHAPE, reducedMotion, useGlide } from './motion.js'
 import { dateLocale, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
@@ -907,7 +907,7 @@ export function UsagePage({ roster, actions, focusId }) {
 }
 
 export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
-.bt-us{--bt-us-ease:cubic-bezier(.22,1,.36,1);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
+.bt-us{--bt-us-ease:${SPRING_SHAPE.easing};--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
 .bt-us-top{position:relative;z-index:4;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 /* Scrolls instead of running past the page when the column is narrower than the tabs. */
 .bt-us-tabs{position:relative;display:inline-flex;flex:none;max-width:100%;overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:var(--bt-hover)}
@@ -938,9 +938,9 @@ export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-day[data-today]>b{color:var(--bt-accent);font-weight:600}
 .bt-us-day[data-has]::after{content:'';position:absolute;z-index:2;left:50%;bottom:6px;width:3px;height:3px;margin-left:-1.5px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-us-day[data-in]::before{background:color-mix(in srgb,var(--bt-accent) 13%,transparent)}
-.bt-us-day[data-in][data-l]::before{left:4px;border-radius:14px 0 0 14px}
-.bt-us-day[data-in][data-r]::before{right:4px;border-radius:0 14px 14px 0}
-.bt-us-day[data-in][data-l][data-r]::before{border-radius:14px}
+.bt-us-day[data-in][data-l]::before{left:4px;border-radius:999px 0 0 999px}
+.bt-us-day[data-in][data-r]::before{right:4px;border-radius:0 999px 999px 0}
+.bt-us-day[data-in][data-l][data-r]::before{border-radius:999px}
 .bt-us-day[data-in][data-start]::before{left:50%;border-radius:0}
 .bt-us-day[data-in][data-end]::before{right:50%;border-radius:0}
 .bt-us-day[data-in][data-start][data-r]::before,.bt-us-day[data-in][data-end][data-l]::before,.bt-us-day[data-in][data-start][data-end]::before{display:none}
@@ -1039,7 +1039,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-none{padding:18px 8px;font-size:12px;color:var(--bt-ink-3);text-align:center}
 .bt-us-glyph{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-us-glyph.bt-us-agent{color:var(--bt-ink)}
-.bt-us-model{display:inline-flex;align-items:center;justify-content:center;border-radius:30%;font-weight:600;line-height:1}
+.bt-us-model{display:inline-flex;align-items:center;justify-content:center;border-radius:10px;font-weight:600;line-height:1}
 .bt-us-profile{display:flex;align-items:center;gap:20px;padding:6px 4px 2px;animation:bt-us-in .45s var(--bt-us-ease) backwards}
 .bt-us-ring{position:relative;flex:none;width:96px;height:96px}
 .bt-us-ring>svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
@@ -1059,7 +1059,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-heat-grid{grid-template-rows:repeat(7,auto);grid-auto-flow:column}
 .bt-us-heat-grid .bt-us-cell[data-on]{outline:1.5px solid var(--bt-ink-2);outline-offset:1px}
 .bt-us-heat-tip{min-width:0;white-space:nowrap}
-.bt-us-cell{position:relative;aspect-ratio:1;border-radius:3px;background:var(--bt-hover);overflow:hidden}
+.bt-us-cell{position:relative;aspect-ratio:1;border-radius:4px;background:var(--bt-hover);overflow:hidden}
 .bt-us-heat-grid .bt-us-cell{animation:bt-us-cell .5s var(--bt-us-ease) backwards;animation-delay:calc(var(--w,0) * 7ms + 120ms)}
 .bt-us-cell>i{position:absolute;inset:0}
 .bt-us-cell[data-today]{outline:1.5px solid var(--bt-ink-3);outline-offset:1px}
