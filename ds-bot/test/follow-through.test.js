@@ -8,7 +8,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { fakeContext } from './fake-ctx.js'
-import { stripWrittenCalls, writesToolCall } from '../src/host/turns.js'
+import { cutOffText, cutOffTextFor, stripWrittenCalls, writesToolCall } from '../src/host/turns.js'
 
 // Chief in its own chat 'a'; Writer, the admin of group 'r1', speaks there from 'gb'.
 const seed = () => ({
@@ -396,6 +396,25 @@ test('a watched turn cut off without text tells the asker instead of finishing s
   assert.match(cutOff[0].text, /before it wrote anything \(gateway\/step-5\)/)
 })
 
+// #3685 review: the whole chain decides the numbers, not only the formatter. A stream that never
+// reports its final usage leaves `outputTokens: 0`, and `null` becomes 0 through Number(); both
+// must keep the plain sentence rather than claim "0 of <cap>".
+test('a cut-off turn whose usage reads 0 or null keeps the plain sentence (#3685)', async (t) => {
+  for (const usage of [{ outputTokens: 0 }, { outputTokens: null }]) {
+    const home = freshHome(t)
+    const host = await start(home)
+    await askWriter(host)
+    host.agentOf('b').session.requestHeader = () => ({ config: { provider: 'gateway', model: 'step-5', maxTokens: 6553 } })
+    host.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'Half.' }] }, usage })
+    host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+    await settle(() => host.agentOf('a').calls.length === 1)
+    const reply = text(host.agentOf('a').calls[0])
+    assert.match(reply, /Half\./)
+    assert.match(reply, /\[cut off at the model's output limit; the answer is not complete\]$/, JSON.stringify(usage))
+    assert.doesNotMatch(reply, /0 of/)
+  }
+})
+
 test('a watched turn cut off after writing text is passed on marked unfinished', async (t) => {
   const home = freshHome(t)
   const host = await start(home)
@@ -406,6 +425,48 @@ test('a watched turn cut off after writing text is passed on marked unfinished',
   const reply = text(host.agentOf('a').calls[0])
   assert.match(reply, /The first half\./)
   assert.match(reply, /\[cut off at the model's output limit; the answer is not complete\]$/)
+})
+
+// #3682/#3685: the numbers tell a cap set too low from an answer that is simply long. They are
+// optional and must be positive: a stream that never reports its final usage leaves 0 (or null
+// through Number()), and "0 of 6553" would mislead more than no number at all.
+test('a cut-off note carries the output tokens only when they are real (#3685)', () => {
+  const withNumbers = cutOffText('Half an answer.', { used: 6012, cap: 6553 })
+  assert.match(withNumbers, /Half an answer\./)
+  assert.match(withNumbers, /6012 of 6553 output tokens/)
+  assert.match(withNumbers, /the answer is not complete/)
+
+  for (const args of [
+    { used: 6012 },
+    { cap: 6553 },
+    { used: 0, cap: 6553 },
+    { used: null, cap: 6553 },
+    { used: Number.NaN, cap: 6553 },
+    { used: 6012, cap: 0 },
+    {},
+  ]) {
+    const plain = cutOffText('Half an answer.', args)
+    assert.equal(plain, "Half an answer.\n\n[cut off at the model's output limit; the answer is not complete]")
+    assert.doesNotMatch(plain, /undefined|NaN|0 of/)
+  }
+
+  // A turn cut off while still reasoning keeps its numbers too: that is what separates "the
+  // budget went to thinking" from "an empty response".
+  const emptyWithNumbers = cutOffText('', { used: 6012, cap: 6553 })
+  assert.match(emptyWithNumbers, /6012 of 6553 output tokens before it wrote anything/)
+  assert.equal(cutOffText('', { used: 0, cap: 6553 }), "[cut off at the model's output limit before it wrote anything]")
+  assert.equal(cutOffText(''), "[cut off at the model's output limit before it wrote anything]")
+
+  // The branch where earlier steps showed their text and this one wrote none keeps the numbers:
+  // it marks the cut-off without claiming the turn wrote nothing at all.
+  assert.match(
+    cutOffTextFor('', true, { used: 6012, cap: 6553 }),
+    /6012 of 6553 output tokens; the answer is not complete/,
+  )
+  assert.equal(cutOffTextFor('', true, { used: 0, cap: 6553 }), "[cut off at the model's output limit; the answer is not complete]")
+  assert.equal(cutOffTextFor('', true), "[cut off at the model's output limit; the answer is not complete]")
+  // A turn that wrote nothing at all still gets the "before it wrote anything" line.
+  assert.equal(cutOffTextFor('', false, { used: 6012, cap: 6553 }), cutOffText('', { used: 6012, cap: 6553 }))
 })
 
 test('the answer that goes up keeps what came back for the work in answerText', async (t) => {
