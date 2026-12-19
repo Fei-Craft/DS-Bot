@@ -191,6 +191,7 @@ if (startPage !== undefined) {
     },
     copyImage: (base64, mime) => ipcRenderer.invoke('ds-bot:copy-image', String(base64 ?? ''), typeof mime === 'string' ? mime : ''),
     saveImage: (base64, name) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png'),
+    captureScreen: (options) => ipcRenderer.invoke('ds-bot:capture-screen', captureScreenOptionsOf(options)),
     systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),
     onSystemLanguage: (run) => {
       if (typeof run !== 'function') return () => {}
@@ -229,6 +230,15 @@ if (startPage !== undefined) {
       dirPath: typeof dirPath === 'string' ? dirPath : '',
       expectedRoot: '',
     }
+  }
+  const captureScreenOptionsOf = (value) => {
+    const raw = value && typeof value === 'object' && value.labels && typeof value.labels === 'object' ? value.labels : null
+    if (!raw) return {}
+    const labels = {}
+    for (const [key, maxLen] of [['instruction', 120], ['cancel', 40], ['confirm', 40]]) {
+      if (typeof raw[key] === 'string' && raw[key].trim() !== '') labels[key] = raw[key].trim().slice(0, maxLen)
+    }
+    return { labels }
   }
   const cursorEventOf = (value) => {
     if (value === null || typeof value !== 'object') return undefined

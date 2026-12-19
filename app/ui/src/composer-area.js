@@ -86,6 +86,26 @@ function normalizeAttachmentMediaType(file) {
   return ''
 }
 
+export function captureResultToFile(result) {
+  if (!result || result.ok !== true || typeof File !== 'function') return null
+  let bytes = null
+  if (result.bytes instanceof Uint8Array) {
+    bytes = result.bytes
+  } else if (result.bytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(result.bytes)
+  } else if (ArrayBuffer.isView(result.bytes)) {
+    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength)
+  } else if (typeof result.base64 === 'string' && result.base64 !== '' && typeof atob === 'function') {
+    const bin = atob(result.base64)
+    bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+  }
+  if (!bytes || bytes.length === 0) return null
+  const name = typeof result.name === 'string' && result.name.trim() !== '' ? result.name.trim() : 'screenshot.png'
+  const type = typeof result.mime === 'string' && result.mime.trim() !== '' ? result.mime.trim() : 'image/png'
+  return new File([bytes], name, { type })
+}
+
 function isTransientUploadFailure(error, signal) {
   if (!error || signal?.aborted) return false
   if (error.name === 'AbortError') return true
@@ -1436,6 +1456,40 @@ export const Composer = memo(function Composer({
     addFiles(event.target?.files)
     if (event.target) event.target.value = ''
   }
+
+  const captureScreenshot = useCallback(async () => {
+    if (disabled) return
+    const capture = typeof window !== 'undefined' ? window.dsBotApp?.captureScreen : null
+    if (typeof capture !== 'function') return
+    try {
+      const result = await capture({
+        labels: {
+          instruction: t('Drag to select a region · Esc to cancel'),
+          cancel: t('Cancel'),
+          confirm: t('Confirm'),
+        },
+      })
+      if (!result || result.canceled || result.busy) {
+        field.current?.focus?.({ preventScroll: true })
+        return
+      }
+      if (!result.ok) {
+        if (result.error === 'permission-denied') {
+          setError(t('Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.'))
+        } else {
+          setError(t('Couldn’t capture screen'))
+        }
+        field.current?.focus?.({ preventScroll: true })
+        return
+      }
+      const file = captureResultToFile(result)
+      if (file) addFiles([file])
+      field.current?.focus?.({ preventScroll: true })
+    } catch {
+      setError(t('Couldn’t capture screen'))
+      field.current?.focus?.({ preventScroll: true })
+    }
+  }, [disabled, addFiles])
 
   const onPaste = (event) => {
     if (disabled) return
@@ -3208,7 +3262,7 @@ export const Composer = memo(function Composer({
         h('div', { className: 'dsb-classic-footer' },
           h('div', { className: 'dsb-classic-footer-left' },
             h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
+              h(AgentComposerPlus, { disabled, fileInput, actions, onCaptureScreen: captureScreenshot })),
             h(ClassicControls, {
               sessionId,
               controls: classicControls,
@@ -3223,7 +3277,7 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, onCaptureScreen: captureScreenshot })),
         inputField,
         trailingControls)))
 })

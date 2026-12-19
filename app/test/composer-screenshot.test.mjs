@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+
+const entryCode = `
+  export { ComposerPlus } from '../ds-bot/src/client/composer.js'
+  export { AgentComposerPlus } from './ui/src/composer-rails.js'
+  export { captureResultToFile } from './ui/src/composer-area.js'
+`
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: entryCode,
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    loader: 'js',
+  },
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+  write: false,
+  logLevel: 'silent',
+  external: ['react', 'react-dom'],
+  plugins: [{
+    name: 'composer-screenshot-stubs',
+    setup(bundler) {
+      bundler.onResolve({ filter: /(dsh-primitives|primitives)\.js$/ }, () => ({ path: 'primitives.js', namespace: 'stub' }))
+      bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: `
+          export const fileExtension = name => String(name ?? '').split('.').pop() ?? ''
+          export const fileSizeText = bytes => String(bytes) + ' B'
+          export const writeClipboard = async () => true
+          export const FishLogo = () => null
+          export const MarkdownText = () => null
+          export const JsonBlock = () => null
+        `,
+        loader: 'js',
+      }))
+    },
+  }],
+})
+
+function findAll(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) findAll(child, predicate, out)
+    return out
+  }
+  if (predicate(node)) out.push(node)
+  if (node.props?.children !== undefined) findAll(node.props.children, predicate, out)
+  return out
+}
+
+function textOf(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (!node || typeof node !== 'object') return ''
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return textOf(node.props?.children)
+}
+
+function makeHarness(dsBotApp) {
+  let fiber = { index: 0, slots: [] }
+  const fakeButton = {
+    getBoundingClientRect: () => ({ left: 10, top: 400, width: 32, height: 32 }),
+    closest: () => ({
+      getBoundingClientRect: () => ({ top: 380 }),
+      querySelector: () => ({ click() {} }),
+    }),
+    contains: () => false,
+  }
+  const react = {
+    Component: class { constructor(props) { this.props = props; this.state = {} } },
+    Fragment: 'fragment',
+    memo: fn => fn,
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
+    useState: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { value: typeof initial === 'function' ? initial() : initial }
+      const cell = fiber.slots[idx]
+      return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    },
+    useRef: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { current: initial === null ? fakeButton : initial }
+      return fiber.slots[idx]
+    },
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'id-1',
+    useSyncExternalStore: (_sub, snap) => snap(),
+    createContext: value => ({ _default: value, Provider: ({ children }) => children }),
+    useContext: ctx => ctx?._default,
+  }
+  const reactDom = {
+    createPortal: (children) => ({ type: 'portal', props: { children } }),
+  }
+  class FakeFile {
+    constructor(parts, name, opts = {}) {
+      this.parts = parts
+      this.name = name
+      this.type = opts.type ?? ''
+      this.size = parts.reduce((sum, p) => sum + (p?.byteLength ?? p?.length ?? 0), 0)
+    }
+  }
+  const win = {
+    innerHeight: 800,
+    visualViewport: null,
+    addEventListener() {},
+    removeEventListener() {},
+    ...(dsBotApp ? { dsBotApp } : {}),
+  }
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => (id === 'react' ? react : id === 'react-dom' ? reactDom : {}),
+    window: win,
+    document: { body: {}, documentElement: {} },
+    File: FakeFile,
+    Uint8Array,
+    ArrayBuffer,
+    console,
+    setTimeout,
+    clearTimeout,
+    atob: b64 => Buffer.from(b64, 'base64').toString('binary'),
+  })
+  const render = (Component, props) => {
+    fiber.index = 0
+    return Component(props)
+  }
+  const resetFiber = () => { fiber = { index: 0, slots: [] } }
+  return { exports: mod.exports, render, resetFiber, FakeFile }
+}
+
+test('ComposerPlus shows Screenshot menu item only when window.dsBotApp.captureScreen is available', () => {
+  const roster = {
+    prefs: {},
+    byId: { 'bot-1': { id: 'bot-1' } },
+    roomsById: {},
+  }
+  const baseProps = {
+    sessionId: 'bot-1',
+    inputActions: {},
+    useRoster: sel => sel(roster),
+    actions: { canReferenceChat: () => false, openSettings: () => {} },
+  }
+
+  // Desktop environment: captureScreen available
+  let captured = 0
+  const desktop = makeHarness({ captureScreen: async () => ({ ok: false, canceled: true }) })
+  const props = { ...baseProps, onCaptureScreen: () => { captured += 1 } }
+  let tree = desktop.render(desktop.exports.ComposerPlus, props)
+  const trigger = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0]
+  assert.ok(trigger, 'Bot ComposerPlus trigger button renders')
+  trigger.props.onClick()
+  tree = desktop.render(desktop.exports.ComposerPlus, props)
+  const items = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem')
+  const labels = items.map(textOf)
+  assert.ok(labels.includes('Add files'), 'Add files item present')
+  assert.ok(labels.includes('Screenshot'), 'Screenshot item present in desktop mode')
+  items.find(n => textOf(n) === 'Screenshot').props.onClick()
+  assert.equal(captured, 1, 'Clicking Screenshot invokes onCaptureScreen')
+
+  // Web-only environment: no window.dsBotApp
+  const web = makeHarness(null)
+  let webTree = web.render(web.exports.ComposerPlus, props)
+  findAll(webTree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  webTree = web.render(web.exports.ComposerPlus, props)
+  const webLabels = findAll(webTree, n => n.type === 'button' && n.props?.role === 'menuitem').map(textOf)
+  assert.ok(webLabels.includes('Add files'))
+  assert.equal(webLabels.includes('Screenshot'), false, 'Screenshot hidden when window.dsBotApp is absent')
+})
+
+test('AgentComposerPlus shows Screenshot menu item only when window.dsBotApp.captureScreen is available', () => {
+  const baseProps = {
+    disabled: false,
+    fileInput: { current: { click() {} } },
+    actions: { openFiles: () => {}, canOpenTerminal: () => false },
+  }
+
+  // Desktop environment
+  let captured = 0
+  const desktop = makeHarness({ captureScreen: async () => ({ ok: false, canceled: true }) })
+  const props = { ...baseProps, onCaptureScreen: () => { captured += 1 } }
+  let tree = desktop.render(desktop.exports.AgentComposerPlus, props)
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  tree = desktop.render(desktop.exports.AgentComposerPlus, props)
+  const items = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem')
+  const labels = items.map(textOf)
+  assert.ok(labels.includes('Add files'))
+  assert.ok(labels.includes('Screenshot'), 'Screenshot item present in Classic mode on desktop')
+  items.find(n => textOf(n) === 'Screenshot').props.onClick()
+  assert.equal(captured, 1, 'Clicking Screenshot in Classic mode invokes onCaptureScreen')
+
+  // Web-only environment
+  const web = makeHarness(null)
+  let webTree = web.render(web.exports.AgentComposerPlus, props)
+  findAll(webTree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  webTree = web.render(web.exports.AgentComposerPlus, props)
+  const webLabels = findAll(webTree, n => n.type === 'button' && n.props?.role === 'menuitem').map(textOf)
+  assert.equal(webLabels.includes('Screenshot'), false, 'Screenshot hidden in Classic mode when window.dsBotApp is absent')
+})
+
+test('captureResultToFile converts PNG bytes or base64 capture payloads into image/png File instances', () => {
+  const { exports, FakeFile } = makeHarness(null)
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  const fileFromBytes = exports.captureResultToFile({
+    ok: true,
+    bytes,
+    mime: 'image/png',
+    name: 'screenshot-1.png',
+  })
+  assert.ok(fileFromBytes instanceof FakeFile)
+  assert.equal(fileFromBytes.name, 'screenshot-1.png')
+  assert.equal(fileFromBytes.type, 'image/png')
+  assert.equal(fileFromBytes.size, 8)
+
+  const fileFromBase64 = exports.captureResultToFile({
+    ok: true,
+    base64: Buffer.from(bytes).toString('base64'),
+  })
+  assert.ok(fileFromBase64 instanceof FakeFile)
+  assert.equal(fileFromBase64.name, 'screenshot.png')
+  assert.equal(fileFromBase64.type, 'image/png')
+  assert.equal(fileFromBase64.size, 8)
+
+  assert.equal(exports.captureResultToFile({ ok: false, canceled: true }), null)
+  assert.equal(exports.captureResultToFile({ ok: true, bytes: new Uint8Array(0) }), null)
+})
