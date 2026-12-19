@@ -4,6 +4,7 @@ import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { memo } from '../../../ds-bot/src/client/memo.js'
 import { CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { PasteCard } from '../../../ds-bot/src/client/paste-card.js'
@@ -11,7 +12,7 @@ import { quotePreviewText } from '../../../ds-bot/src/client/text-annotation.js'
 
 const keepComposerFocus = event => event.preventDefault()
 
-export function ComposerQuotes({ items, onUpdateNote, onRemove }) {
+export const ComposerQuotes = /* @__PURE__ */ memo(function ComposerQuotes({ items, onUpdateNote, onRemove }) {
   const [expandedId, setExpandedId] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [draftNote, setDraftNote] = useState('')
@@ -107,9 +108,9 @@ export function ComposerQuotes({ items, onUpdateNote, onRemove }) {
         removeBtn),
       expanded ? h('blockquote', { className: 'dsb-quote-full' }, item.quote) : null)
   }))
-}
+})
 
-export function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBackPaste }) {
+export const ComposerAttachments = /* @__PURE__ */ memo(function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBackPaste }) {
   if (!items || items.length === 0) return null
   return h('div', { className: 'dsb-attach-rail' }, items.map((item) => {
     if (item.pastedText) {
@@ -186,11 +187,11 @@ export function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBac
     status === 'uploading' ? h('span', { className: 'dsb-attach-prog', role: 'progressbar', 'aria-valuenow': progress, 'aria-valuemin': 0, 'aria-valuemax': 100 },
       h('span', { className: 'dsb-attach-prog-bar', style: { width: `${progress}%` } })) : null)
   }))
-}
+})
 
 // The composer's "+" menu for DSH Agent sessions (in Bot & group chats, ComposerPlus owns
 // the seat). Shares the exact .bt-plus trigger, spring rotation, and portal menu chrome.
-export function AgentComposerPlus({ disabled, fileInput, actions }) {
+export const AgentComposerPlus = /* @__PURE__ */ memo(function AgentComposerPlus({ disabled, fileInput, actions }) {
   const [open, setOpen] = useState(false)
   const [shown, leaving] = useLinger(open, 120)
   const buttonRef = useRef(null)
@@ -267,4 +268,4 @@ export function AgentComposerPlus({ disabled, fileInput, actions }) {
     canAttach ? h('button', { type: 'button', role: 'menuitem', onClick: attach }, h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, t('Add files'))) : null,
     canFiles ? h('button', { type: 'button', role: 'menuitem', onClick: openFiles }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Files'))) : null,
     canTerminal ? h('button', { type: 'button', role: 'menuitem', onClick: openTerminal }, h(TerminalIcon), h('span', { className: 'bt-menu-label' }, t('Terminal'))) : null), document.body) : null)
-}
+})
