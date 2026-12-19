@@ -26,7 +26,7 @@ const TEAM = {
   questions: {},
 }
 
-function start({ follow, page, team = TEAM, services = {}, vault } = {}) {
+function start({ follow, page, team = TEAM, services = {}, vault, config = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-follow-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   if (vault !== undefined) writeFileSync(join(home, 'secrets.json'), JSON.stringify(vault), { mode: 0o600 })
@@ -49,7 +49,7 @@ function start({ follow, page, team = TEAM, services = {}, vault } = {}) {
     routes[options.path] = options
     return register(options)
   }
-  apply(ctx, { home })
+  apply(ctx, { home, ...config })
   const call = async (endpoint, payload) => {
     const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -908,4 +908,55 @@ test('session-page reads an earlier page through the channel', async (t) => {
   assert.equal((await call('session-page', { sessionId: 'session-main', throughSeq: -1 })).ok, true)
   assert.equal(asked.page.at(-1).throughSeq, -1)
   assert.equal((await call('session-nope', {})).error.code, 'bot/not-found')
+})
+
+test('session follow emits retryable bot/unavailable error when opening snapshot stalls past timeout', async (t) => {
+  let followSignalAborted = false
+  const { open, stop } = start({
+    config: { sessionFollowOpeningTimeoutMs: 40 },
+    // Simulate a wedged cold observation iterator that never yields and ignores abort.
+    follow: (_request, signal) => {
+      signal?.addEventListener?.('abort', () => { followSignalAborted = true }, { once: true })
+      return {
+        [Symbol.asyncIterator]() {
+          return {
+            next: () => new Promise(() => {}),
+            return: () => new Promise(() => {}),
+          }
+        },
+      }
+    },
+  })
+  t.after(stop)
+  const response = await open('id=m1')
+  assert.equal(response.status, 200)
+  const received = await events(response)
+  assert.equal(followSignalAborted, true, 'opening snapshot timeout must abort underlying follow signal')
+  assert.equal(received.length, 1)
+  assert.equal(received[0].event, 'error')
+  assert.equal(received[0].data.code, 'bot/unavailable')
+})
+
+test('session follow bounds reconnect gapBefore paging under the opening snapshot timeout', async (t) => {
+  let pageSignalAborted = false
+  const { open, stop } = start({
+    config: { sessionFollowOpeningTimeoutMs: 40 },
+    follow: (_request, signal) => frames([
+      { type: 'snapshot', cursor: 10, hasMore: true, records: [{ type: 'event', event: { seq: 10, type: 'turn/end', data: {} } }] },
+    ], signal),
+    page: (_request, signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener?.('abort', () => {
+        pageSignalAborted = true
+        reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }, { once: true })
+    }),
+  })
+  t.after(stop)
+  const response = await open('id=m1&after=1')
+  assert.equal(response.status, 200)
+  const received = await events(response)
+  assert.equal(pageSignalAborted, true, 'stalled gapBefore paging must abort when opening timeout expires')
+  assert.equal(received.length, 1)
+  assert.equal(received[0].event, 'error')
+  assert.equal(received[0].data.code, 'bot/unavailable')
 })
