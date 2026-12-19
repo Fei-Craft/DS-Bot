@@ -19,9 +19,9 @@ import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
+import { createMcpClientLoader } from '../mcp-client-loader.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const BOT_RETRY_COOLDOWN_MS = 5_000
@@ -63,7 +63,6 @@ export function install(rt) {
   const connectionEpochs = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
-  const pluginP = { p: null }
   let xApi = null
 
   // An added remote server that signs in with OAuth takes the same shape as a
@@ -178,15 +177,7 @@ export function install(rt) {
     return gateways.gw
   }
 
-  const loadMcpPlugin = async () => {
-    pluginP.p ??= (async () => {
-      const loader = ctx.get?.('loader')
-      if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load connectors')
-      const mod = await loader.import(MCP_CLIENT)
-      return loader.unwrapExports?.(mod) ?? mod?.default ?? mod
-    })()
-    return pluginP.p
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load connectors' })
 
   const resolveRefs = (value) => String(value).replace(SECRET_REF, (_m, name) => rt.secretValue(name) ?? '')
 
