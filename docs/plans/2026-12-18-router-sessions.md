@@ -4,19 +4,20 @@ Bot 保留身份和主对话。执行工作从第一步就交给独立的 Worker
 
 ## 产品边界
 
-- 新建内置模型 Bot 的表单默认选路由模式；已有 Bot、直接使用 CLI 的 Bot、未指定模式的 API 创建和首次引导保持兼容。只有用户可以配置工作模式和执行模型。Router 用内置模型，WS 可以跟随它、使用另一个模型或用用户配置的本地 Agent。CLI 原生工具不受模型工具列表控制，故不把 CLI 当成受限的 Router。
-- 路由针对与用户的直接对话。群成员会话和已有的 Bot 间委派沿用各自的执行与返回路径，不用一条「已受理」结束上游工作。路由与 Main Bot 权限无关。
-- Router 能澄清、查自己的历史、记住决定、协调团队和调用 `worker_start / worker_list / worker_send / worker_inspect / worker_stop`。拒绝直接运行执行工具和脚本。WS 从工作单起步，不自动读主对话，不开下一级 WS，不直接改 Bot 记忆。
+- 直接执行仍是默认。只有用户可以配置工作模式和执行模型。切换前先结束在途工作，用户确认后，私聊和已有群成员会话换新段。CLI 原生工具不受模型工具列表控制，故只允许内置模型作为 Router。
+- `prefs.workerConfig` 指定默认执行器和按用途命名的 `profiles`。显式档位优先，其次是 Bot 自己的 `workerModel`、团队默认执行器、主模型。工作单在受理时固定路由、执行器和目录；改档位不迁移在途工作。CLI 进程按现有适配器的空闲策略回收，不在每个回合结束时强关。
+- 用户私聊及群成员会话分别按 Bot 和群 ID 隔离。已有的 Bot 间委派沿用原执行与返回路径，不用一条「已受理」结束上游工作。Router 保留所属角色的团队管理、记忆与密钥申请能力，不直接运行命令和脚本。WS 不读取整段主对话，不再委派，不管理团队，不索要密钥。
 - 一项工作可以跨多轮修订。运行中的指令排在下一个安全边界，不抢占 CLI 的读取流。停止针对一项工作，不回滚已发生的改动。共享文件夹不是写隔离；并行写相同文件前需要先分工。
 
 ## 路径与故障语义
 
 1. 按调用标识保存工作单，返回 ID，不等模型、CLI 或工具完成。工作单固定执行路由和目录；目录不可用或模型失效时明确失败，不悄悄换一个。
 2. 宿主用 `createSession` 和 SessionPool 创建容器，绑定归属、权限、模型与能力。DSH 模型走普通 Agent Loop；CLI 通过 `LocalAgentAdapter` 映射到自己的原生会话。审批关联实际执行会话，主对话只负责展示和接收用户决定。
-3. `worker_report` 提交候选结果，不是结案。仅匹配当前执行标识的 `user/message` 到 `turn/end` 能结案。引擎错误优先；工具报错时保留缺口。未调用报告工具时从最后的可见答案取结果。只有答案本身就是交付物时才指定 `answer_only`。其余未核验的执行结果标为 `reported`，不冒充已完成。可在工作单声明 `output_file` 和 `measure`（`lines` 或 `distinct_lines`）。宿主只核对本轮成功 `write` 且内容仍与实际文件一致的工作区产物，只返回实测数字，不采信口述数字。不可核对时标为待核对。
-4. `worker_sessions` 与 `worker_actions` 在现有协调库中，沿用写锁和事务。结案与主线静默 `note` 同一事务。窗口从工作记录展示结果，主线在下次真实发言时读 note，不额外花一轮复述。不以等待锁占住主线。IM 原路返回之前重新验证配对和绑定。
+3. `worker_report` 提交候选结果，不是结案。仅匹配当前执行标识的 `user/message` 到 `turn/end` 能结案。引擎错误优先；工具报错或非零退出时保留缺口。未调用报告工具时从最后的可见答案取结果。`execution`、`outcome`、`confidence` 分开记录。只有答案本身就是交付物时才指定 `answer_only`。普通 CLI 回答标记为自述。单次写入产物在实际工作目录内按本轮成功写入记录逐字节核对；核对通过才返回实测数字。派单接口不要求指定文件格式或统计规则。
+4. `worker_sessions` 与 `worker_actions` 在现有协调库中，沿用写锁和事务。普通私聊回执和静默 `note` 同一事务；`delivery=silent` 不附加普通结果卡，问题和异常仍显示。`delivery=synthesize` 通过现有前台收件箱唤醒一次。`worker_batch` 原子受理多个独立工作单，最后一项结案时在事务里封存整批并写入唯一的汇总消息，`needs_input` 不提前触发汇总。两种模式都不让派单工具等结果。IM 原路返回前重新验证配对和绑定。
 5. 重启对账区分未投递、执行中、已结案。能从执行日志确认的补回执；无法证明副作用的标记为待核对，不自动重发。重复结束、过期结果和错误归属不能覆盖当前工作。
+6. 群内仅直接交付。群工作跟随群文件夹、权限与审批归属，回执先入同库 `worker_room_receipts`，再写原群账本；以 `runId` 去重，重启补投。删除群或移出成员时停止并回收相应 WS。私聊与群聊不共享工作列表、操作或回执。
 
 ## 验收
 
-在隔离的脚本模型环境使用 `worker-demo slow`、`worker-demo fast`、`worker-demo question`、`worker-demo approve`，依次检查主线可接话、结果锚定、问题续接、审批和单独停止。`test/worker-sessions.test.js` 使用 DSH Agent Loop 和仓内 ACP 子进程，另测 SQLite 回滚、关库重开、版本竞争和跨 Bot 访问。测试不需要真实模型账号。
+在隔离的脚本模型环境使用 `worker-demo slow`、`worker-demo fast`、`worker-demo question`、`worker-demo approve`，检查主线可接话、结果锚定、问题续接、审批和单独停止。指定 `research` 模型档位和 `coding` 测试 ACP 档位后运行 `worker-demo batch`，检查只收到一次统一结论；群内使用 `worker-demo group`，检查私聊不可见。`test/worker-sessions.test.js` 使用 DSH Agent Loop 和仓内 ACP 子进程，另测 SQLite 回滚、关库重开、版本竞争和跨会话访问。测试不需要真实模型账号。

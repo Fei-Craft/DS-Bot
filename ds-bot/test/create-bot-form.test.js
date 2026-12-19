@@ -107,6 +107,7 @@ const MODELS = [
 test('the form opens on Built-in engine and can create at once', () => {
   render({ models: MODELS })
   assert.equal(button('Built-in engine').props['aria-pressed'], true)
+  assert.equal(button('Work directly').props['aria-pressed'], true)
   assert.equal(button('Local agent').props['aria-pressed'], false)
   assert.equal(button('Create').props.disabled, false)
 })
@@ -194,6 +195,7 @@ test('a thinking level picked for a DS Bot model reaches the creation payload', 
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } } }
   rerender()
   modelMenuProps.onPickEffort('low')
+  button('Router').props.onClick()
   workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))

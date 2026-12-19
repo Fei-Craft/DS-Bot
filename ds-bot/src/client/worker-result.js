@@ -3,12 +3,12 @@ import { t } from './i18n.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-blocks.js'
 import { WorkerHistory, workerLabel } from './worker-island.js'
-export { WorkerIslandPod } from './worker-island.js'
+export { WorkerIslandPod, WorkerInspectorView } from './worker-island.js'
 
 function WorkerReply({ botId, worker, actions, readOnly }) {
   const [text, setText] = useState('')
   const { busy, error, run } = useCardAction(
-    () => actions.sendWorker(botId, worker.id, text.trim(), worker.revision),
+    () => actions.sendWorker(botId, worker.id, text.trim(), worker.revision, worker.roomId),
     { readOnly, onSuccess: () => setText('') },
   )
   const submit = () => { if (text.trim()) void run() }
@@ -26,10 +26,10 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
 }
 
 export function WorkerQuestionTail({ ctx }) {
-  const workers = ctx.use.roster(r => r?.byId?.[ctx.sessionId]?.workers)
+  const workers = ctx.use.roster(r => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers)
   if (ctx.isClassic || !workers) return null
   return workers.filter(w => w.status === 'needs_input').map(worker => h(WorkerReply, {
-    key: worker.id, botId: ctx.botId, worker, actions: ctx.actions, readOnly: ctx.readOnly,
+    key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions, readOnly: ctx.readOnly,
   }))
 }
 
@@ -51,6 +51,7 @@ function WorkerResult({ botId, worker, actions }) {
 export function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
   const bot = useRoster(r => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null)
   if (!bot) return null
-  return bot.workers.filter(w => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report && w.status !== 'needs_input')
+  return bot.workers.filter(w => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report && w.status !== 'needs_input'
+    && (!w.delivery || w.delivery === 'direct' || ['failed', 'needs_verification', 'partial', 'stopped'].includes(w.status)))
     .map(worker => h(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }))
 }

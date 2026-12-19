@@ -31,7 +31,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [library, setLibrary] = useState(false)
   const [name, setName] = useState(start?.name ?? '')
   const [mode, setMode] = useState('model')
-  const [routing, setRouting] = useState({ workMode: 'router' })
+  const [routing, setRouting] = useState({ workMode: 'direct' })
   const [model, setModel] = useState(() => startModel(roster))
   const [agentModel, setAgentModel] = useState('')
   const [ownLook, setOwnLook] = useState(false)
@@ -67,7 +67,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role: inline ? role : undefined, instructions: inline ? instructions : undefined, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
-      const bot = await actions.createBot(local ? payload : { ...payload, ...routing })
+      const bot = await actions.createBot(local || routing.workMode !== 'router' ? payload : { ...payload, ...routing })
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
