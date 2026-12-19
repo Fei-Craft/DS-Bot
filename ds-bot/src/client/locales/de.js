@@ -3841,6 +3841,8 @@ export const DE = {
   "Folders cannot be attached as files": "Ordner können nicht als Dateien angehängt werden",
   "Drop to reference file": "Ablegen, um Datei zu referenzieren",
   "Switch model": "Modell wechseln",
+  "Pick a model": "Modell auswählen",
+  "Change working folder": "Arbeitsordner ändern",
   "Choose model and thinking level": "Modell und Denkintensität wählen",
   "Attach files to this message": "Dateien an diese Nachricht anhängen",
   "Share feedback about this session…": "Feedback zu dieser Sitzung teilen…",

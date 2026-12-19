@@ -122,9 +122,13 @@ export function FolderMenu({
   run,
   onPick,
   onCommit,
+  onAfterPick,
   wide = false,
+  pill = false,
+  align = 'right',
   disabled = false,
   portalRef,
+  openRef,
 }) {
   const committedSel = normalizeSelection(value, extraDirs)
   const allowMultiple = multiple && !team && typeof onCommit === 'function'
@@ -204,7 +208,7 @@ export function FolderMenu({
     else commitStaged()
   }
 
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, 'right', handleDismiss)
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss)
 
   const menuSel = activeRef.current || leaving ? draftSel : committedSel
   const multi = allowMultiple && multiMode
@@ -255,7 +259,20 @@ export function FolderMenu({
     open()
   }
 
+  const openMenuRef = useRef(null)
+  openMenuRef.current = openMenu
+  useEffect(() => {
+    if (!openRef) return undefined
+    openRef.current = () => {
+      if (disabled) return
+      button.current?.focus?.()
+      if (!isOpen) openMenuRef.current?.()
+    }
+    return () => { openRef.current = undefined }
+  }, [openRef, disabled, isOpen, button])
+
   const toggle = () => {
+    if (disabled) return
     if (isOpen) {
       commitStaged()
       close()
@@ -271,6 +288,7 @@ export function FolderMenu({
     setDraftSel(next)
     if (next.workDir) rememberEntries([next.workDir])
     close()
+    onAfterPick?.()
     if (allowMultiple) {
       if (!sameSelection(next, initialRef.current)) {
         void onCommitRef.current?.({ workDir: next.workDir, extraDirs: [] })
@@ -322,6 +340,7 @@ export function FolderMenu({
   const finishDone = () => {
     commitStaged()
     close()
+    onAfterPick?.()
   }
 
   const isLocalElectron = typeof window !== 'undefined' && Boolean(window.dsBotApp)
@@ -634,14 +653,17 @@ export function FolderMenu({
 
   return h(Fragment, null,
     h('button', {
-      ref: button, type: 'button', className: 'bt-model-trigger bt-folder-trigger', 'data-wide': wide || undefined,
+      ref: button, type: 'button', className: 'bt-model-trigger bt-folder-trigger',
+      'data-wide': wide || undefined,
+      'data-pill': pill || undefined,
       'aria-haspopup': 'menu', 'aria-expanded': isOpen,
       'aria-label': team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: triggerName }),
       title: triggerTitle, onClick: toggle, disabled,
     },
+    pill ? h('span', { className: 'bt-folder-lead', 'aria-hidden': true }, h(FolderIcon)) : null,
     h('span', { className: 'bt-model-copy' },
       h('span', { className: 'bt-model-name' }, triggerName),
-      triggerSub ? h('span', { className: 'bt-model-provider' }, triggerSub) : null),
+      !pill && triggerSub ? h('span', { className: 'bt-model-provider' }, triggerSub) : null),
     h(Caret)),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': team ? t('Team workspace') : t('Working folder'), style: shownPlace, 'data-leaving': leaving || undefined },
       shownView,
@@ -658,11 +680,15 @@ export function WorkingFolders({
   multiple = true,
   compact = false,
   wide = false,
+  pill = false,
+  align = 'right',
   actions,
   run,
   onChange,
+  onAfterPick,
   disabled = false,
   portalRef,
+  openRef,
 }) {
   const serverSel = normalizeSelection(workDir, extraDirs)
   const serverKey = selectionKey(serverSel)
@@ -739,10 +765,14 @@ export function WorkingFolders({
         group,
         multiple: true,
         wide,
+        pill,
+        align,
         actions,
         run,
         disabled,
         portalRef,
+        openRef,
+        onAfterPick,
         onCommit: commit,
       }
     : {
@@ -750,10 +780,14 @@ export function WorkingFolders({
         group,
         multiple: false,
         wide,
+        pill,
+        align,
         actions,
         run,
         disabled,
         portalRef,
+        openRef,
+        onAfterPick,
         onPick: path => onChangeRef.current({ workDir: path }),
       }
 

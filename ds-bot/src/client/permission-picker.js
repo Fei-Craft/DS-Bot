@@ -50,8 +50,8 @@ export function orderedPermissionOptions(options = []) {
 // The presets DeepSeek Harness offers, as an anchored menu picker matching Model and
 // Working folder. A pick shows at once and holds until the saved value catches up, or
 // falls back when `onPick` resolves false. `repick` lets the shown preset be picked again.
-export function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false, disabled = false }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240)
+export function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false, compact = false, align = 'right', disabled = false, openRef, onAfterPick }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240, align)
   const [pending, setPending] = useState(null)
   // One save runs at a time. A pick made while one is in flight waits as `latest`
   // (newer ones overwrite it), so a request that settles cannot clear or reorder a
@@ -62,6 +62,15 @@ export function PermissionPicker({ catalog, saved, onPick, repick = false, wide 
     if (pending === saved && (flying === undefined || flying === pending)) setPending(null)
   }, [pending, saved])
   useEffect(() => { if (disabled && isOpen) close() }, [disabled, isOpen])
+  useEffect(() => {
+    if (!openRef) return undefined
+    openRef.current = () => {
+      if (disabled) return
+      button.current?.focus?.()
+      if (!isOpen) open()
+    }
+    return () => { openRef.current = undefined }
+  }, [openRef, disabled, isOpen, open, button])
   const send = (value) => {
     flight.current.value = value
     void Promise.resolve(onPick(value)).then(done => done !== false, () => false).then((ok) => {
@@ -78,7 +87,8 @@ export function PermissionPicker({ catalog, saved, onPick, repick = false, wide 
   const pick = (value) => {
     if (disabled) return
     close()
-    button.current?.focus?.({ preventScroll: true })
+    if (typeof onAfterPick === 'function') onAfterPick()
+    else button.current?.focus?.({ preventScroll: true })
     if (value === current && !repick) return
     setPending(value)
     if (flight.current.value !== undefined) { flight.current.latest = value; return }
@@ -118,10 +128,12 @@ export function PermissionPicker({ catalog, saved, onPick, repick = false, wide 
       type: 'button',
       className: 'bt-model-trigger bt-perm-trigger',
       'data-wide': wide || undefined,
+      'data-compact': compact || undefined,
       'data-danger': currentDanger || undefined,
       'aria-haspopup': 'menu',
       'aria-expanded': isOpen,
       'aria-label': t('Permissions: {permission}', { permission: currentLabel }),
+      title: t('Permissions: {permission}', { permission: currentLabel }),
       disabled,
       onClick: toggle,
       onKeyDown: (event) => {

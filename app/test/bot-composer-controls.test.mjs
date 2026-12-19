@@ -1,0 +1,619 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+
+const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
+const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
+
+const stubs = {
+  'cells.js': `
+    export const Bubbles = ({ texts }) => ({ type: 'bubbles', props: { texts, children: texts } })
+    export const ThinkingRow = ({ text }) => ({ type: 'thinking', props: { text, children: [text] } })
+    export const AgentActivityRow = ({ items }) => ({ type: 'agent-activity', props: { items, children: items ?? [] } })
+    export const EarlierParts = () => null
+    export const PartLine = () => null
+    export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
+    export const unseenSince = () => false
+    export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })
+    export const Shimmer = () => null
+    export const Elapsed = () => null
+    export const workPhrase = () => ''
+    export const ToolCell = () => null
+    export const isBotTool = () => false
+  `,
+  'widget-cell.js': 'export const WidgetCell = () => null\nexport const ViewTail = () => null\nexport const AnsweredReply = () => null\n',
+  'api.js': 'export const call = (...args) => globalThis.__testCall?.(...args)\n',
+  'primitives.js': `
+    export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
+    export const MarkdownText = ({ text }) => ({ type: 'markdown', props: { text, children: [text] } })
+    export const JsonBlock = ({ value }) => ({ type: 'json-block', props: { value, children: [] } })
+    export const writeClipboard = async () => true
+    export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
+    export const fileSizeText = bytes => (Number.isFinite(bytes) ? bytes + ' B' : '')
+  `,
+  'popover.js': `
+    import { useRef, useState } from 'react'
+    export const Collapse = ({ open, children }) => (open ? children : null)
+    export const useInlineMenu = () => {
+      const [isOpen, setOpen] = useState(false)
+      return { isOpen, root: useRef(null), button: useRef(null), menu: useRef(null), open: () => setOpen(true), close: () => setOpen(false) }
+    }
+    export const useAnchoredMenu = (width = 240, align = 'right', onDismiss) => {
+      const [isOpen, setOpen] = useState(false)
+      return {
+        isOpen,
+        shownPlace: isOpen ? { left: 12, bottom: 52, minWidth: width, align } : null,
+        leaving: false,
+        button: useRef(null),
+        menu: useRef(null),
+        open: () => setOpen(true),
+        close: (reason) => {
+          setOpen(false)
+          if (reason && typeof onDismiss === 'function') onDismiss(reason)
+        },
+      }
+    }
+  `,
+}
+
+const entryCode = `
+  export { Composer, ComposerArea } from './ui/src/composer-area.js'
+  export { BotControls } from './ui/src/bot-controls.js'
+  export { buildSlashCommands, buildComposerMenuItems } from './ui/src/composer-menus.js'
+`
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: entryCode,
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    loader: 'js',
+  },
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+  write: false,
+  logLevel: 'silent',
+  external: ['react', 'react-dom'],
+  plugins: [{
+    name: 'bot-controls-stubs',
+    setup(bundler) {
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
+      bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
+        const name = args.path.split('/').pop()
+        return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'bot-controls-stub' }
+      })
+      bundler.onResolve({ filter: /^\.\/(cells|widget-cell|api)\.js$/ }, (args) => {
+        if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+        return { path: args.path.slice(2), namespace: 'bot-controls-stub' }
+      })
+      bundler.onResolve({ filter: /^\.\/ui\/popover\.js$/ }, (args) => {
+        if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+        return { path: 'popover.js', namespace: 'bot-controls-stub' }
+      })
+      bundler.onLoad({ filter: /.*/, namespace: 'bot-controls-stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+    },
+  }],
+})
+
+let current
+const slot = (make) => {
+  const bucket = current.fiber
+  const index = bucket.index++
+  return bucket.slots[index] ??= make()
+}
+const effect = (make, deps) => {
+  const cell = slot(() => ({}))
+  if (!cell.deps || deps === undefined || deps.some((value, index) => value !== cell.deps[index])) {
+    current.effects.push(() => { cell.stop?.(); cell.stop = make(); cell.deps = deps })
+  }
+}
+const field = {
+  style: {}, scrollHeight: 0, selectionStart: 0, selectionEnd: 0, focused: false, focusCount: 0,
+  focus() { this.focused = true; this.focusCount += 1 },
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
+  closest: () => null, contains: () => false,
+  addEventListener() {}, removeEventListener() {},
+}
+class TestComponent {
+  constructor(props) { this.props = props; this.state = {} }
+  setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } }
+}
+const MEMO_TYPE = Symbol.for('react.memo')
+const react = {
+  Component: TestComponent,
+  Fragment: 'fragment',
+  memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
+  useState: (initial) => {
+    const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
+    return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+  },
+  useReducer: (reduce, initial, init) => {
+    const cell = slot(() => ({ value: init ? init(initial) : initial }))
+    return [cell.value, action => { cell.value = reduce(cell.value, action) }]
+  },
+  useRef: (initial) => slot(() => ({ current: initial })),
+  useId: () => slot(() => `id-${Math.random().toString(36).slice(2, 8)}`),
+  useMemo: (make, deps) => {
+    const cell = slot(() => ({}))
+    if (!cell.deps || deps === undefined || deps.some((value, index) => value !== cell.deps[index])) {
+      cell.value = make()
+      cell.deps = deps
+    }
+    return cell.value
+  },
+  useCallback: (fn, deps) => react.useMemo(() => fn, deps),
+  useEffect: effect,
+  useLayoutEffect: effect,
+  useSyncExternalStore: (_sub, get) => get(),
+  createContext: (def) => ({ _currentValue: def, Provider: ({ children }) => children }),
+  useContext: (ctx) => ctx._currentValue,
+}
+const reactDom = { createPortal: (node) => node }
+
+const sandbox = {
+  console, setTimeout, clearTimeout, queueMicrotask, Promise, URL, URLSearchParams, Map, Set, Symbol,
+  Math, Date, JSON, Object, Array, String, Number, Boolean, RegExp, Error, TypeError, RangeError,
+  Uint8Array, AbortController,
+  requestAnimationFrame: fn => { fn(); return 0 },
+  cancelAnimationFrame() {},
+  navigator: { platform: 'MacIntel', userAgent: 'Mozilla/5.0' },
+  window: {
+    addEventListener() {},
+    removeEventListener() {},
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  },
+  document: {
+    body: { nodeType: 1 },
+    documentElement: { nodeType: 1 },
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  },
+  localStorage: {
+    _data: new Map(),
+    getItem(k) { return this._data.has(k) ? this._data.get(k) : null },
+    setItem(k, v) { this._data.set(k, String(v)) },
+    removeItem(k) { this._data.delete(k) },
+  },
+  require: id => (id === 'react' ? react : id === 'react-dom' ? reactDom : (() => { throw new Error(`unexpected require: ${id}`) })()),
+  module: { exports: {} },
+  exports: {},
+}
+sandbox.globalThis = sandbox
+runInNewContext(outputFiles[0].text, sandbox)
+const mod = sandbox.module.exports
+
+function mount(Component, initialProps) {
+  const fibers = new Map()
+  let props = initialProps
+  const runTree = (node, path) => {
+    if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map((child, idx) => runTree(child, `${path}[${idx}]`))
+    if (typeof node.type === 'object' && node.type?.$$typeof === MEMO_TYPE) {
+      return runTree({ type: node.type.type, props: node.props }, path)
+    }
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'anon'}:${node.props?.key ?? ''}`
+      let fiber = fibers.get(key)
+      if (!fiber) {
+        fiber = { slots: [], index: 0 }
+        fibers.set(key, fiber)
+      }
+      fiber.index = 0
+      const prev = current
+      current = { fiber, effects: [] }
+      let rendered
+      try {
+        if (node.type.prototype instanceof TestComponent) {
+          const inst = fiber.instance ?? (fiber.instance = new node.type(node.props))
+          inst.props = node.props
+          rendered = inst.render()
+        } else {
+          rendered = node.type(node.props)
+        }
+      } finally {
+        const effects = current.effects
+        current = prev
+        for (const fn of effects) fn()
+      }
+      return runTree(rendered, key)
+    }
+    if (node.type === 'textarea' && node.props?.ref && typeof node.props.ref === 'object') {
+      node.props.ref.current = field
+    }
+    const children = node.props?.children !== undefined ? runTree(node.props.children, `${path}/${String(node.type)}`) : undefined
+    return { ...node, props: { ...node.props, children } }
+  }
+  const render = (nextProps) => {
+    if (nextProps !== undefined) props = nextProps
+    return runTree({ type: Component, props }, 'root')
+  }
+  return { render }
+}
+
+const walk = (node, visit) => {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) { for (const child of node) walk(child, visit); return }
+  visit(node)
+  if (node.props?.children !== undefined) walk(node.props.children, visit)
+}
+const findAll = (tree, pred) => {
+  const out = []
+  walk(tree, node => { if (pred(node)) out.push(node) })
+  return out
+}
+const findOne = (tree, pred) => findAll(tree, pred)[0]
+const textOf = (node) => {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return textOf(node.props?.children)
+}
+
+function makeRoster(overrides = {}) {
+  const bot = {
+    id: 'bot-research',
+    name: 'Research Bot',
+    model: 'deepseek/deepseek-v3.2',
+    effort: 'medium',
+    permission: 'workspace-write',
+    workDir: '/repo/ds-bot',
+    extraDirs: [],
+    waiting: false,
+    ...(overrides.bot ?? {}),
+  }
+  const room = {
+    id: 'room-1',
+    name: 'Design Room',
+    members: ['bot-research'],
+    ...(overrides.room ?? {}),
+  }
+  return {
+    ready: true,
+    readOnly: Boolean(overrides.readOnly),
+    bots: [bot],
+    byId: { [bot.id]: bot },
+    rooms: [room],
+    roomsById: { [room.id]: room },
+    agentOf: {},
+    models: [
+      {
+        ref: 'deepseek/deepseek-v3.2',
+        id: 'deepseek-v3.2',
+        name: 'DeepSeek V3.2',
+        provider: 'deepseek',
+        providerName: 'DeepSeek',
+        reasoning: {
+          defaultEffort: 'medium',
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'medium', name: 'Medium' },
+            { id: 'high', name: 'High' },
+          ],
+        },
+      },
+      {
+        ref: 'anthropic/claude-sonnet-4',
+        id: 'claude-sonnet-4',
+        name: 'Claude Sonnet 4',
+        provider: 'anthropic',
+        providerName: 'Anthropic',
+      },
+    ],
+    permissions: {
+      defaultPreset: 'workspace-write',
+      options: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace' },
+        { value: 'danger-full-access', name: 'Full access' },
+      ],
+    },
+    prefs: {},
+  }
+}
+
+function makeActions(updates = []) {
+  return {
+    updateBot: async (id, patch) => { updates.push({ id, patch: JSON.parse(JSON.stringify(patch)) }); return true },
+    folders: async () => ({
+      team: '/repo/team-workspace',
+      picker: 'browse',
+      folders: [
+        { path: '/repo/ds-bot', title: 'ds-bot' },
+        { path: '/repo/other-app', title: 'other-app' },
+      ],
+    }),
+    canReferenceChat: () => true,
+    referenceChat: () => {},
+    showDetails: () => {},
+    openShortcuts: () => {},
+    refreshModels: async () => {},
+    speech: () => ({ asr: false, tts: false }),
+    reportError: () => {},
+  }
+}
+
+test('Bot DM composer renders compact Model, Permission, and Working folder pills and saves via actions.updateBot with focus return', async () => {
+  const updates = []
+  let roster = makeRoster()
+  const actions = makeActions(updates)
+  const useRoster = sel => sel(roster)
+  const useUi = sel => sel({})
+  const useWork = sel => sel({})
+  const useSessions = sel => sel({})
+
+  const mounted = mount(mod.Composer, {
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi,
+    useRoster,
+    useWork,
+    useSessions,
+  })
+  let tree = mounted.render()
+
+  const composerEl = findOne(tree, n => n.props?.className === 'dsb-composer')
+  assert.ok(composerEl, 'renders .dsb-composer')
+  assert.equal(composerEl.props['data-bot-footer'], true, 'marks Bot DM composer with data-bot-footer')
+  assert.ok(findOne(tree, n => String(n.props?.className ?? '').includes('dsb-bot-footer')), 'renders .dsb-bot-footer')
+  assert.ok(findOne(tree, n => n.props?.className === 'bt-plus'), 'keeps ComposerPlus in the footer')
+
+  const modelBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger-compact'))
+  const permBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-perm-trigger'))
+  const folderBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger'))
+  assert.ok(modelBtn && permBtn && folderBtn, 'renders Model, Permission, and Working folder pills')
+  assert.match(textOf(modelBtn), /DeepSeek V3\.2/)
+  assert.match(textOf(modelBtn), /Medium/)
+  assert.match(textOf(permBtn), /Workspace/)
+  assert.match(textOf(folderBtn), /ds-bot/)
+
+  // 1. Click Model pill -> select Claude Sonnet 4 -> persists via actions.updateBot & returns focus
+  field.focusCount = 0
+  modelBtn.props.onClick()
+  tree = mounted.render()
+  const modelMenu = findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-model-menu'))
+  assert.ok(modelMenu, 'opens anchored model popover')
+  const anthropicGroup = findOne(tree, n => n.props?.className?.includes('bt-model-group-toggle') && textOf(n).includes('Anthropic'))
+  if (anthropicGroup) {
+    anthropicGroup.props.onClick()
+    tree = mounted.render()
+  }
+  const sonnetItem = findOne(tree, n => n.props?.role === 'menuitemradio' && textOf(n).includes('Claude Sonnet 4'))
+  assert.ok(sonnetItem, 'shows Claude Sonnet 4 in model menu')
+  sonnetItem.props.onClick()
+  tree = mounted.render()
+  assert.deepEqual(updates.at(-1), { id: 'bot-research', patch: { model: 'anthropic/claude-sonnet-4' } })
+  assert.ok(field.focusCount > 0, 'returns focus to composer textarea after model pick')
+
+  // 2. Click Permission pill -> select Read only -> persists via actions.updateBot & returns focus
+  field.focusCount = 0
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-perm-trigger')).props.onClick()
+  tree = mounted.render()
+  const readOnlyOpt = findOne(tree, n => n.props?.role === 'menuitemradio' && n.props?.['data-value'] === 'read-only')
+  assert.ok(readOnlyOpt, 'opens permission popover with Read only option')
+  readOnlyOpt.props.onClick()
+  tree = mounted.render()
+  assert.deepEqual(updates.at(-1), { id: 'bot-research', patch: { permission: 'read-only' } })
+  assert.ok(field.focusCount > 0, 'returns focus to composer textarea after permission pick')
+
+  // 3. Click Working folder pill -> select other-app -> persists via actions.updateBot & returns focus
+  field.focusCount = 0
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger')).props.onClick()
+  await Promise.resolve()
+  tree = mounted.render()
+  const otherFolderOpt = findOne(tree, n => n.props?.role === 'menuitemradio' && textOf(n).includes('other-app'))
+  assert.ok(otherFolderOpt, 'opens working folder popover with other-app')
+  otherFolderOpt.props.onClick()
+  await Promise.resolve()
+  tree = mounted.render()
+  assert.deepEqual(updates.at(-1), { id: 'bot-research', patch: { workDir: '/repo/other-app', extraDirs: [] } })
+  assert.ok(field.focusCount > 0, 'returns focus to composer textarea after folder pick')
+
+  // 4. Roster updates from DetailsDrawer reflect immediately in the footer pills
+  roster = makeRoster({
+    bot: { model: 'anthropic/claude-sonnet-4', permission: 'read-only', workDir: '/repo/other-app' },
+  })
+  tree = mounted.render()
+  assert.match(textOf(findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger-compact'))), /Claude Sonnet 4/)
+  assert.match(textOf(findOne(tree, n => String(n.props?.className ?? '').includes('bt-perm-trigger'))), /Read only/)
+  assert.match(textOf(findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger'))), /other-app/)
+})
+
+test('waitingForModel highlights Model pill, allows picking a model while locked, and clears waiting state', () => {
+  const updates = []
+  let roster = makeRoster({ bot: { model: undefined, waiting: true } })
+  const actions = makeActions(updates)
+  const mounted = mount(mod.Composer, {
+    sessionId: 'bot-research',
+    placeholder: 'Pick a model and Research Bot can start.',
+    disabled: true,
+    waitingForModel: true,
+    readOnly: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  let tree = mounted.render()
+
+  const modelBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger-compact'))
+  const permBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-perm-trigger'))
+  const folderBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger'))
+  assert.equal(modelBtn.props.disabled, false, 'Model pill stays interactive when waitingForModel is true')
+  assert.equal(modelBtn.props['data-attention'], '', 'Model pill carries accent attention attribute')
+  assert.match(textOf(modelBtn), /Pick a model/)
+  assert.equal(permBtn.props.disabled, true, 'Permission pill remains disabled while composer is locked')
+  assert.equal(folderBtn.props.disabled, true, 'Folder pill remains disabled while composer is locked')
+
+  // Pick a model directly from the footer
+  modelBtn.props.onClick()
+  tree = mounted.render()
+  const dsOpt = findOne(tree, n => n.props?.role === 'menuitemradio' && textOf(n).includes('DeepSeek V3.2'))
+  assert.ok(dsOpt, 'model popover opens from highlighted Model pill')
+  dsOpt.props.onClick()
+  assert.deepEqual(updates, [{ id: 'bot-research', patch: { model: 'deepseek/deepseek-v3.2' } }])
+
+  // Once roster updates, waiting state clears and attention disappears
+  roster = makeRoster({ bot: { model: 'deepseek/deepseek-v3.2', waiting: false } })
+  tree = mounted.render({
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    waitingForModel: false,
+    readOnly: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  const updatedModelBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger-compact'))
+  assert.equal(updatedModelBtn.props['data-attention'], undefined)
+  assert.match(textOf(updatedModelBtn), /DeepSeek V3\.2/)
+})
+
+test('read-only Bot DM displays active values as disabled indicators without opening popovers', () => {
+  const roster = makeRoster({ readOnly: true })
+  const actions = makeActions()
+  const mounted = mount(mod.Composer, {
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+    disabled: true,
+    readOnly: true,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  let tree = mounted.render()
+
+  const modelBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger-compact'))
+  const permBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-perm-trigger'))
+  const folderBtn = findOne(tree, n => String(n.props?.className ?? '').includes('bt-folder-trigger'))
+  assert.equal(modelBtn.props.disabled, true)
+  assert.equal(permBtn.props.disabled, true)
+  assert.equal(folderBtn.props.disabled, true)
+  assert.match(textOf(modelBtn), /DeepSeek V3\.2/)
+  assert.match(textOf(permBtn), /Workspace/)
+  assert.match(textOf(folderBtn), /ds-bot/)
+
+  modelBtn.props.onClick()
+  permBtn.props.onClick()
+  folderBtn.props.onClick()
+  tree = mounted.render()
+  assert.equal(findOne(tree, n => n.props?.role === 'menu'), undefined, 'no popover opens in read-only mode')
+})
+
+test('Bot DM slash commands /model, /permission, and /folder open inline popovers and clear the draft; Group chats stay uncluttered', async () => {
+  const roster = makeRoster()
+  const actions = makeActions()
+
+  // Bot DM slash menu includes /model, /permission, /folder
+  const opened = []
+  const dmItems = mod.buildComposerMenuItems({
+    mode: 'command',
+    query: '',
+    roster,
+    sessions: {},
+    sessionId: 'bot-research',
+    actions,
+    onOpenModel: () => opened.push('model'),
+    onOpenPermission: () => opened.push('permission'),
+    onOpenFolder: () => opened.push('folder'),
+  })
+  assert.ok(dmItems.some(item => item.code === '/model'), 'Bot DM slash menu registers /model')
+  assert.ok(dmItems.some(item => item.code === '/permission'), 'Bot DM slash menu registers /permission')
+  assert.ok(dmItems.some(item => item.code === '/folder'), 'Bot DM slash menu registers /folder')
+
+  // Group chat slash menu omits /model, /permission, /folder and keeps /details
+  const roomItems = mod.buildComposerMenuItems({
+    mode: 'command',
+    query: '',
+    roster,
+    sessions: {},
+    sessionId: 'room-1',
+    actions,
+    onOpenModel: () => opened.push('model'),
+    onOpenPermission: () => opened.push('permission'),
+    onOpenFolder: () => opened.push('folder'),
+  })
+  assert.equal(roomItems.some(item => item.code === '/model'), false, 'Group slash menu omits /model')
+  assert.equal(roomItems.some(item => item.code === '/permission'), false, 'Group slash menu omits /permission')
+  assert.equal(roomItems.some(item => item.code === '/folder'), false, 'Group slash menu omits /folder')
+  assert.ok(roomItems.some(item => item.code === '/details'), 'Group slash menu keeps /details')
+
+  // Group chat composer renders without .dsb-bot-footer or [data-bot-controls]
+  const roomMounted = mount(mod.Composer, {
+    sessionId: 'room-1',
+    placeholder: 'Message Design Room',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  const roomTree = roomMounted.render()
+  assert.equal(findOne(roomTree, n => String(n.props?.className ?? '').includes('dsb-bot-footer')), undefined)
+  assert.equal(findOne(roomTree, n => n.props?.['data-bot-controls'] !== undefined), undefined)
+
+  // End-to-end typing `/model`, `/permission`, `/folder` in Bot DM composer opens the matching popover and clears draft
+  const dmMounted = mount(mod.Composer, {
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  })
+  let tree = dmMounted.render()
+
+  for (const [cmd, expectedMenuClass] of [
+    ['/model', 'bt-model-menu'],
+    ['/permission', 'bt-perm-menu'],
+    ['/folder', 'bt-folder-menu'],
+  ]) {
+    const textarea = findOne(tree, n => n.type === 'textarea')
+    textarea.props.onChange({ target: { value: cmd, selectionStart: cmd.length } })
+    tree = dmMounted.render()
+    const option = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes(cmd))
+    assert.ok(option, `slash menu shows ${cmd}`)
+    option.props.onClick()
+    await Promise.resolve()
+    tree = dmMounted.render()
+    assert.equal(findOne(tree, n => n.type === 'textarea').props.value, '', `selecting ${cmd} clears the draft`)
+    const pop = findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes(expectedMenuClass))
+    assert.ok(pop, `selecting ${cmd} opens ${expectedMenuClass}`)
+    // Close via trigger toggle before next command
+    const openTrigger = findOne(tree, n => n.props?.['aria-expanded'] === true && typeof n.props?.onClick === 'function')
+    openTrigger?.props.onClick()
+    tree = dmMounted.render()
+  }
+})

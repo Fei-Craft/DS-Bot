@@ -3395,6 +3395,8 @@ export const ZH = {
   "Folders cannot be attached as files": "不能直接将文件夹作为附件发送",
   "Drop to reference file": "松手以引用文件",
   "Switch model": "切换模型",
+  "Pick a model": "选择模型",
+  "Change working folder": "更改工作文件夹",
   "Choose model and thinking level": "选择模型与思考深度",
   "Attach files to this message": "为这条消息添加附件",
   "Share feedback about this session…": "写下你对这次会话的反馈…",

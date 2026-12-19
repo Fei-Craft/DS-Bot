@@ -3808,6 +3808,8 @@ export const FR = {
   "Folders cannot be attached as files": "Les dossiers ne peuvent pas être joints comme fichiers",
   "Drop to reference file": "Déposez pour référencer le fichier",
   "Switch model": "Changer de modèle",
+  "Pick a model": "Choisir un modèle",
+  "Change working folder": "Changer le dossier de travail",
   "Choose model and thinking level": "Choisir le modèle et le niveau de réflexion",
   "Attach files to this message": "Joindre des fichiers à ce message",
   "Share feedback about this session…": "Partagez vos retours sur cette session…",
