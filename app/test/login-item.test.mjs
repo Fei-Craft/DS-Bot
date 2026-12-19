@@ -175,27 +175,57 @@ test('Linux writes and removes XDG autostart dsbot.desktop with APPIMAGE, quotin
     assert.match(content, /^Icon=dsbot$/mu)
     assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
 
-    // External Hidden=true in .desktop file reports disabled on live get().
+    // External Hidden=true in .desktop file reports disabled on live get() and is respected by reconcile().
     writeFileSync(desktopPath, `${content}Hidden=true\n`)
     assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.match(readFileSync(desktopPath, 'utf8'), /^Hidden=true$/mu)
 
-    // Startup reconcile re-writes the .desktop entry with the current path.
-    assert.deepEqual(manager.reconcile(), { enabled: true, supported: true, reason: null })
+    // External X-GNOME-Autostart-enabled=false is also respected by reconcile().
+    writeFileSync(desktopPath, content.replace('X-GNOME-Autostart-enabled=true', 'X-GNOME-Autostart-enabled=false'))
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.match(readFileSync(desktopPath, 'utf8'), /^X-GNOME-Autostart-enabled=false$/mu)
+
+    // Explicit set(true) re-enables and overwrites an externally disabled entry.
+    assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
     assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
+
+    // Startup reconcile updates an enabled .desktop entry when the executable path changes (e.g. AppImage upgrade).
+    const upgraded = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_dsbot_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/home/user/My Apps/DS Bot v2.AppImage' },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(upgraded.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.match(readFileSync(desktopPath, 'utf8'), /^Exec="\/home\/user\/My Apps\/DS Bot v2\.AppImage"$/mu)
 
     // Disabling removes the .desktop file.
     assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
     assert.equal(existsSync(desktopPath), false)
 
-    // Missing XDG_CONFIG_HOME falls back to ~/.config/autostart/dsbot.desktop.
+    // Missing or relative XDG_CONFIG_HOME falls back to ~/.config/autostart/dsbot.desktop.
     const fallbackHome = join(dir, 'fallback-home')
     assert.equal(
       linuxAutostartFile({ env: {}, homeDir: fallbackHome }),
       join(fallbackHome, '.config', 'autostart', LINUX_DESKTOP_FILE),
     )
+    assert.equal(
+      linuxAutostartFile({ env: { XDG_CONFIG_HOME: 'relative/config' }, homeDir: fallbackHome }),
+      join(fallbackHome, '.config', 'autostart', LINUX_DESKTOP_FILE),
+    )
+    assert.equal(
+      linuxAutostartFile({ env: { XDG_CONFIG_HOME: './xdg' }, homeDir: fallbackHome }),
+      join(fallbackHome, '.config', 'autostart', LINUX_DESKTOP_FILE),
+    )
 
-    // formatDesktopExec leaves simple paths unquoted and escapes quotes/backslashes/spaces.
+    // formatDesktopExec leaves simple paths unquoted and escapes %, quotes, backslashes, and spaces.
     assert.equal(formatDesktopExec('/usr/bin/dsbot'), '/usr/bin/dsbot')
+    assert.equal(formatDesktopExec('/opt/100%/dsbot'), '/opt/100%%/dsbot')
+    assert.equal(formatDesktopExec('/opt/DS Bot 100%/dsbot'), '"/opt/DS Bot 100%%/dsbot"')
     assert.equal(formatDesktopExec('/opt/DS Bot/dsbot'), '"/opt/DS Bot/dsbot"')
     assert.match(buildLinuxDesktopEntry('/usr/bin/dsbot'), /^Exec=\/usr\/bin\/dsbot$/mu)
   } finally {

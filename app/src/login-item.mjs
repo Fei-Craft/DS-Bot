@@ -4,7 +4,7 @@
 // and skips OS writes in unpackaged development runs.
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 
 export const LOGIN_ITEM_PREFS_FILE = 'login-item-prefs.json'
 export const LINUX_DESKTOP_FILE = 'dsbot.desktop'
@@ -58,7 +58,8 @@ export function resolveExecutablePath({ platform = process.platform, execPath = 
 
 /** Quote and escape an executable path for a Linux XDG .desktop Exec= line. */
 export function formatDesktopExec(execPath) {
-  const value = String(execPath ?? '')
+  // Per FreeDesktop Desktop Entry spec, literal '%' in Exec= must be escaped as '%%'.
+  const value = String(execPath ?? '').replace(/%/gu, '%%')
   if (!DESKTOP_EXEC_NEEDS_QUOTE.test(value)) return value
   const escaped = value.replace(/([\\"$`])/gu, '\\$1')
   return `"${escaped}"`
@@ -83,17 +84,29 @@ export function buildLinuxDesktopEntry(execPath) {
 /** Resolve the Linux XDG autostart .desktop file path. */
 export function linuxAutostartFile({ env = process.env, homeDir = homedir() } = {}) {
   const xdgConfigHome = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : ''
-  const configDir = xdgConfigHome !== '' ? xdgConfigHome : join(homeDir, '.config')
+  // Per XDG Base Directory spec, relative XDG_CONFIG_HOME values must be ignored.
+  const configDir = xdgConfigHome !== '' && isAbsolute(xdgConfigHome) ? xdgConfigHome : join(homeDir, '.config')
   return join(configDir, 'autostart', LINUX_DESKTOP_FILE)
+}
+
+function hasLinuxDesktopDisableFlag(content) {
+  return /^\s*Hidden\s*=\s*true\s*$/imu.test(content)
+    || /^\s*X-GNOME-Autostart-enabled\s*=\s*false\s*$/imu.test(content)
 }
 
 function isLinuxDesktopEntryEnabled(file) {
   if (!existsSync(file)) return false
   try {
-    const content = readFileSync(file, 'utf8')
-    if (/^\s*Hidden\s*=\s*true\s*$/imu.test(content)) return false
-    if (/^\s*X-GNOME-Autostart-enabled\s*=\s*false\s*$/imu.test(content)) return false
-    return true
+    return !hasLinuxDesktopDisableFlag(readFileSync(file, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+function isLinuxDesktopEntryDisabled(file) {
+  if (!existsSync(file)) return false
+  try {
+    return hasLinuxDesktopDisableFlag(readFileSync(file, 'utf8'))
   } catch {
     return false
   }
@@ -176,6 +189,10 @@ export function createLoginItemManager({
     if (blocked !== null) return blocked
     const saved = readLoginItemPrefs(resolvePrefsFile())
     if (saved.openAtLogin) {
+      // Respect explicit external disable markers in the Linux .desktop entry.
+      if (platform === 'linux' && isLinuxDesktopEntryDisabled(linuxAutostartFile({ env, homeDir }))) {
+        return { enabled: false, supported: true, reason: null }
+      }
       applyOs(true)
       return { enabled: true, supported: true, reason: null }
     }

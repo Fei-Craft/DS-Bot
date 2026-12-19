@@ -302,3 +302,36 @@ test('Launch at login disables switch with unpackaged hint when supported is fal
     else globalThis.dsBotApp = prevApp
   }
 }))
+
+test('Launch at login finishes loading when loginItem.get() resolves to a non-object value', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => null,
+      set: async (next) => ({ enabled: next, supported: true, reason: null }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = render()
+
+    const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const toggleSwitch = collectNodes(launchRow, n => n.props?.role === 'switch')[0]
+    assert.equal(toggleSwitch.props.disabled, false)
+    assert.equal(toggleSwitch.props['aria-checked'], false)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))

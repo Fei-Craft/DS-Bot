@@ -198,10 +198,12 @@ function LaunchAtLoginRow({ readOnly = false }) {
     if (!loginItemApi) return
     let active = true
     void Promise.resolve(loginItemApi.get()).then((info) => {
-      if (!active || epochRef.current !== 0 || !info || typeof info !== 'object') return
-      setEnabled(info.enabled === true)
-      setSupported(info.supported !== false)
-      setReason(typeof info.reason === 'string' ? info.reason : null)
+      if (!active || epochRef.current !== 0) return
+      if (info && typeof info === 'object') {
+        setEnabled(info.enabled === true)
+        setSupported(info.supported !== false)
+        setReason(typeof info.reason === 'string' ? info.reason : null)
+      }
       setLoaded(true)
     }, () => {
       if (!active || epochRef.current !== 0) return
