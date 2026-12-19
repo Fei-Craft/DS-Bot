@@ -1,7 +1,7 @@
 // Byte-budgeted LRU image cache with bounded concurrent fetching and binary RPC support.
 // Uses Blob URLs (with automatic URL.revokeObjectURL on eviction) on Web to keep base64
 // strings out of JS heap & DOM, and bounded concurrency (max 3) to protect Relay & Host.
-import type { BinaryCall } from './context.tsx'
+import type { BinaryCall } from './chat-types.ts'
 import type { Photo } from './save-image-core.ts'
 import { bytesToBase64 } from './upload.ts'
 

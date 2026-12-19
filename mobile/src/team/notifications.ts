@@ -2,7 +2,7 @@
 // Kept React-Native-free so unit tests run directly under Node 24.
 
 import { t } from '../ui/i18n.ts'
-import type { ChatTarget } from '../screens/TeamList.tsx'
+import type { ChatTarget } from './chat-types.ts'
 
 export type BackgroundDeliveryMode = 'off' | 'periodic' | 'instant'
 

@@ -16,61 +16,12 @@ import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewI
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
+import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote } from './settled.ts'
+import type { ChatItem, ImageRef, SettledQuestionData } from '../../team/chat-types.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
-export interface ImageRef { attachmentId: string; mime?: string; name?: string }
-
-export type { SettledQuestionData }
-
-export interface ChatItem {
-  id?: string
-  kind: 'bot' | 'user' | 'event' | 'answer' | 'view' | 'divider' | 'steps' | 'closed' | 'post' | 'relay'
-  text?: string
-  time?: number
-  seq?: number
-  turn?: number
-  role?: string
-  // A group round's event (mobile.js replyItem): failed, missed, approval, done…
-  event?: string
-  code?: string
-  status?: number
-  name?: string
-  botId?: string
-  sessionId?: string
-  images?: number
-  // The IM platform a user message came in over (parts.js viaOf).
-  via?: string
-  requestId?: string
-  imageRefs?: ImageRef[]
-  fileRefs?: FileRef[]
-  files?: FileRef[]
-  file?: FileRef
-  whole?: { file?: FileRef; length?: number }
-  length?: number
-  title?: string
-  callId?: string
-  pending?: boolean
-  view?: unknown
-  views?: { id: string; title: string; view: unknown }[]
-  closed?: string
-  question?: SettledQuestionData
-  questions?: SettledQuestionData[]
-  handoff?: { reason?: string; note?: string; outcome?: string }
-  reply?: RelayReplyData
-  answers?: { id?: string; action?: string; values?: { selected?: string[]; inputs?: Record<string, unknown>; fields?: Record<string, string>; confirmed?: boolean }; selected?: string[]; custom?: string }[]
-  tools?: { name: string; label?: string | null; ok?: boolean }[]
-  ms?: number
-  live?: boolean
-  texts?: string[]
-  // Photos picked on this device, shown until the computer echoes them back.
-  // Picked files show as inert fileRefs chips until the echo carries their attachment ids.
-  localImages?: string[]
-  // A message the phone sent that the computer has not shown back yet.
-  local?: 'sending' | 'failed'
-  localId?: string
-}
+export type { ChatItem, ImageRef, SettledQuestionData }
 
 // One displayItems row (parts.js). Bubbles: radius 18, padding 7×12, Bot on the
 // theme's bubble color, the user on user/userInk. `prefs.width` caps the Bot

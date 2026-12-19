@@ -14,8 +14,9 @@ import { FishLogo, PinMarkIcon } from '../ui/icons.tsx'
 import { roomTitle, workPhrase, type WorkDetail } from '../ui/phrases.ts'
 import { teamListEmptyMessage } from '../nav/team-list-empty.ts'
 import { cleanPreview } from './chat/settled.ts'
+import type { ChatTarget } from '../team/chat-types.ts'
 
-export interface ChatTarget { kind: 'bot' | 'room' | 'agent'; id: string; focus?: string }
+export type { ChatTarget }
 
 // The drawer's team list, laid out like the desktop sidebar (sidebar.js): every Main
 // Bot as a tile on top, then the other Bots and groups as rows, pinned first, then
