@@ -14,7 +14,7 @@ const NO_WORK = { bots: {}, approvals: [] }
 
 const CACHED_PREF_KEYS = [
   'theme', 'accent', 'motion', 'layout', 'effects',
-  'width', 'flatWidth', 'thinking', 'defaultBotModel', 'defaultBotPreset', 'enterToSend', 'runningEnter',
+  'width', 'flatWidth', 'thinking', 'defaultBotModel', 'defaultBotPreset', 'defaultWorkStyle', 'enterToSend', 'runningEnter',
 ]
 
 export function readSavedPrefs(storage = globalThis.localStorage) {

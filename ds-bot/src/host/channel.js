@@ -27,6 +27,7 @@ import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
+import { normalizeWorkStyle } from '../shared/work-style.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { inboxRoutes } from './inbox.js'
 
@@ -936,6 +937,12 @@ export function install(rt) {
         else state.prefs.defaultBotPreset = defaultBotPreset
       }
     }
+    if (body.defaultWorkStyle !== undefined) {
+      const style = normalizeWorkStyle(body.defaultWorkStyle)
+      if (style === undefined) throw invalid('Work style must be confirm or action')
+      if (style === null || style === 'confirm') delete state.prefs.defaultWorkStyle
+      else state.prefs.defaultWorkStyle = style
+    }
     if (body.thinking !== undefined) {
       // A value this version does not know is ignored, not refused: the toggle
       // may grow more states later.
@@ -1284,7 +1291,7 @@ export function install(rt) {
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, workStyle: body.workStyle, section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
         case 'update-bot':

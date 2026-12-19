@@ -1,6 +1,7 @@
 // Prompt: one section whose text depends only on the rendering Session's own Bot
 // record, so the prefix stays byte-stable across turns and roster changes.
 import { join } from 'node:path'
+import { effectiveWorkStyle } from '../shared/work-style.js'
 import { manualDirectory } from './manual-skills.js'
 
 const TEAM_RULES = [
@@ -51,6 +52,20 @@ const MAIN_RULES = [
   '- While delegated work that returns to you, or a group request that reports back, is running, end your turn instead of polling list_bots or read_group_chat in a loop; its result returns automatically (a single status check when a Bot appears stalled is fine).',
 ].join('\n')
 
+const WORK_STYLE_RULES = Object.freeze({
+  confirm: [
+    '## Work style: Align first',
+    '- Read-only investigation is always welcome: inspect files, logs, status, or history before answering.',
+    '- When the user is exploring ideas or has not settled on an approach, answer with findings and a recommended plan instead of modifying files, writing deliverables, or delegating work.',
+    '- Once the user confirms the direction or assigns a concrete task, carry it through to a verified deliverable without pausing to ask whether to keep going. Confirm before irreversible or external writes (pushing code, posting externally, sending messages, or deleting data).',
+  ].join('\n'),
+  action: [
+    '## Work style: Act first',
+    '- Bias toward delivering verifiable local results: when the goal is clear enough and changes stay locally reversible (reading, drafting, editing workspace files, running checks, or delegating), execute directly and present the finished result for review instead of stopping at a plan.',
+    '- Pause to ask only for genuine mutually exclusive product choices or irreversible/external actions (pushing code, posting externally, sending messages, deleting data, or spending money).',
+  ].join('\n'),
+})
+
 export function install(rt) {
   const { ctx } = rt
 
@@ -70,10 +85,13 @@ export function install(rt) {
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const style = effectiveWorkStyle(bot, rt.state?.prefs)
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        '',
+        WORK_STYLE_RULES[style],
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

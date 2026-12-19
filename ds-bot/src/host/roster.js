@@ -9,6 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { effectiveWorkStyle, normalizeWorkStyle, workStyleLabel } from '../shared/work-style.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -636,7 +637,11 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, workStyle, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+    const workStylePick = workStyle === undefined ? undefined : normalizeWorkStyle(workStyle)
+    if (workStyle !== undefined && workStylePick === undefined) {
+      throw new Error('Choose workStyle "confirm", "action", or null for default')
+    }
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
@@ -700,6 +705,7 @@ export function install(rt) {
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
+        ...(workStylePick ? { workStyle: workStylePick } : {}),
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
         instructions: String(instructions).trim(),
         createdAt: Date.now(),
@@ -887,6 +893,7 @@ export function install(rt) {
       agentPreset: bot.agentPreset ?? null,
       workDir,
       extraDirs,
+      workStyle: bot.workStyle,
       sectionId: bot.sectionId,
       copyOf: bot.id,
     })
@@ -919,6 +926,10 @@ export function install(rt) {
       : patch.codeMode === null || patch.codeMode === '' ? null
       : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
       : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
+    const workStylePick = patch.workStyle === undefined ? undefined : normalizeWorkStyle(patch.workStyle)
+    if (patch.workStyle !== undefined && workStylePick === undefined) {
+      throw new Error('Choose workStyle "confirm", "action", or null for default')
+    }
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1037,6 +1048,7 @@ export function install(rt) {
     }
     const roleBefore = bot.role
     const instructionsBefore = bot.instructions
+    const effectiveWorkStyleBefore = effectiveWorkStyle(bot, state.prefs)
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
@@ -1109,6 +1121,10 @@ export function install(rt) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
     }
+    if (workStylePick !== undefined) {
+      if (workStylePick === null) delete bot.workStyle
+      else bot.workStyle = workStylePick
+    }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
@@ -1119,6 +1135,8 @@ export function install(rt) {
     const notes = []
     if (bot.role !== roleBefore) notes.push(`Your role is now "${bot.role || '(none)'}"`)
     if (bot.instructions !== instructionsBefore) notes.push(`Your instructions now read:\n${bot.instructions || '(none)'}`)
+    const effectiveWorkStyleAfter = effectiveWorkStyle(bot, state.prefs)
+    if (effectiveWorkStyleAfter !== effectiveWorkStyleBefore) notes.push(`Your work style is now "${workStyleLabel(effectiveWorkStyleAfter)}".`)
     // A held greeting already reads the new profile when the model is picked.
     // A Bot editing itself in its own chat sees the change in the tool result.
     // An edit from a group Session still leaves a note in the own chat.

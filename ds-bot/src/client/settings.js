@@ -23,6 +23,7 @@ import { noteClientError } from './diagnostics.js'
 import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
+import { WORK_STYLE_CHOICES, defaultWorkStyleOf } from '../shared/work-style.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
@@ -193,6 +194,14 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
           wide: true, disabled: readOnly,
         }),
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
+      h(SetRow, { label: t('Work style'), settingId: 'default-work-style' },
+        h(Choice, {
+          label: t('Work style'),
+          value: defaultWorkStyleOf(prefs),
+          options: WORK_STYLE_CHOICES,
+          disabled: readOnly,
+          pick: defaultWorkStyle => run(actions.setPrefs({ defaultWorkStyle })),
+        })),
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
