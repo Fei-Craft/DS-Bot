@@ -40,6 +40,7 @@ Instructions for AI coding agents. Full workflow: [CONTRIBUTING.md](CONTRIBUTING
 npm ci && npm ci --prefix ../link && npm run harness
 npm run build                                 # builds all 5 committed artifacts
 npm test                                      # unit tests + bundle checks (npm run test:windows for --test-concurrency=2)
+npm run test:windows:shard -- --shard 1/6 --retries 1 --timeout 240000  # reproduce a Windows CI shard (--concurrency 2 default, --retries 0 locally, --list to inspect)
 node scripts/build-client.mjs --check && node scripts/build-link.mjs --check
 npm run lint                                  # oxlint
 npm run test:browser                          # Chromium tests (once: npx playwright-core install --only-shell chromium)
