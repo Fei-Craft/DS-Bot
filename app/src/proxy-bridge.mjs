@@ -30,6 +30,7 @@ const PROXY_LOCAL_DNS_TIMEOUT_MS = 1_000
 const DEFAULT_HEADERS_TIMEOUT_MS = 0
 const EXPECT_CONTINUE_TIMEOUT_MS = 500
 const MAX_UPSTREAM_HEADER_BYTES = 16 * 1024
+const MAX_CONNECT_EARLY_DATA_BYTES = 64 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
 
 function isMetadataHost(hostname) {
@@ -1907,57 +1908,110 @@ export async function createProxyBridge({
   const server = http.createServer((req, res) => handleHttpRequest(req, res, { expectContinue: false }))
   server.on('checkContinue', (req, res) => handleHttpRequest(req, res, { expectContinue: true }))
 
+  const endConnectWithError = (socket, responseText) => {
+    if (socket.destroyed) return
+    // Ensure a paused socket never stalls on unread trailing bytes, then destroy after
+    // flushing the error response so half-open CONNECT sockets (allowHalfOpen: true) close cleanly.
+    socket.resume()
+    if (!socket.writable || socket.writableEnded) {
+      socket.destroy()
+      return
+    }
+    socket.end(responseText, () => {
+      if (!socket.destroyed) socket.destroy()
+    })
+  }
+
   server.on('connect', (req, clientSocket, head) => {
     trackSocket(clientSocket)
     clientSocket.on('error', () => { clientSocket.destroy() })
     if (closed) {
-      clientSocket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
     if (!isAuthorized(req)) {
-      clientSocket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="DS Bot"\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="DS Bot"\r\nConnection: close\r\n\r\n')
       return
     }
     const authority = parseConnectAuthority(req.url)
     if (!authority) {
-      clientSocket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
       return
     }
     const rawConnectMatch = String(req.url ?? '').trim().match(/^(\[[^\]]+\]|[^:]+):\d+$/)
     const rawConnectHost = rawConnectMatch ? rawConnectMatch[1].replace(/^\[|\]$/g, '') : authority.host
     if (isMetadataHost(authority.host)) {
-      clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
     if (isLoopbackHost(authority.host) && (authority.port === bridgePort || !allowLoopbackTargets)) {
-      clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
-    const { cancelToken, release: releaseCancelScope } = createRequestCancelScope()
-    const onClientAbort = () => {
-      cancelToken.cancel()
-      if (!clientSocket.destroyed) clientSocket.destroy()
+    if (head && head.length > MAX_CONNECT_EARLY_DATA_BYTES) {
+      endConnectWithError(clientSocket, 'HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n')
+      return
     }
-    clientSocket.once('end', onClientAbort)
-    clientSocket.once('close', onClientAbort)
-    clientSocket.once('error', onClientAbort)
-    const detachClientAbort = () => {
+
+    const earlyChunks = []
+    let earlyBytes = head?.length ?? 0
+    let earlyOverflow = false
+    let earlyListenerAttached = false
+    const { cancelToken, release: releaseCancelScope } = createRequestCancelScope()
+    const clearEarlyChunks = () => {
+      earlyChunks.length = 0
+      earlyBytes = 0
+    }
+    const detachEarlyHandlers = ({ pause = false } = {}) => {
+      if (earlyListenerAttached) {
+        earlyListenerAttached = false
+        if (pause && !clientSocket.destroyed) clientSocket.pause()
+        clientSocket.off('data', onEarlyData)
+      }
       clientSocket.off('end', onClientAbort)
       clientSocket.off('close', onClientAbort)
       clientSocket.off('error', onClientAbort)
       releaseCancelScope()
     }
-    if (clientSocket.destroyed || clientSocket.readableEnded || closed) {
+    const onClientAbort = () => {
       cancelToken.cancel()
-      detachClientAbort()
+      detachEarlyHandlers()
+      clearEarlyChunks()
+      if (!clientSocket.destroyed) clientSocket.destroy()
+    }
+    const onEarlyData = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      earlyBytes += buf.length
+      if (earlyBytes > MAX_CONNECT_EARLY_DATA_BYTES) {
+        earlyOverflow = true
+        cancelToken.cancel()
+        detachEarlyHandlers()
+        clearEarlyChunks()
+        endConnectWithError(clientSocket, 'HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n')
+        return
+      }
+      earlyChunks.push(buf)
+    }
+    clientSocket.once('end', onClientAbort)
+    clientSocket.once('close', onClientAbort)
+    clientSocket.once('error', onClientAbort)
+    // Consume and bound-buffer any early tunnel bytes written before 200 Connection Established
+    // so a client FIN after early data immediately triggers 'end' and cancels in-flight proxy dials.
+    earlyListenerAttached = true
+    clientSocket.on('data', onEarlyData)
+    if (earlyOverflow || clientSocket.destroyed || clientSocket.readableEnded || closed) {
+      cancelToken.cancel()
+      detachEarlyHandlers()
+      clearEarlyChunks()
       return
     }
     void (async () => {
       let upstream
+      let pendingInitialChunks = null
       try {
         const targetUrl = `https://${formatHost(authority.host)}:${String(authority.port)}`
         const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:')
-        if (closed || clientSocket.destroyed || cancelToken.isCanceled()) return
+        if (earlyOverflow || closed || clientSocket.destroyed || clientSocket.readableEnded || cancelToken.isCanceled()) return
         const blockLoopback = !allowLoopbackTargets || authority.port === bridgePort
         try {
           ;({ socket: upstream } = await dialWithFallback(
@@ -1976,18 +2030,27 @@ export async function createProxyBridge({
           throw error
         }
         trackSocket(upstream)
-        if (closed || clientSocket.destroyed || cancelToken.isCanceled()) {
+        if (earlyOverflow || closed || clientSocket.destroyed || clientSocket.readableEnded || cancelToken.isCanceled()) {
           detachPreHandoffGuard(upstream)
           upstream.destroy()
           return
         }
+        // Pause before removing the temporary 'data' listener so subsequent client bytes wait
+        // in the socket buffer until head + buffered early chunks finish flushing to upstream.
+        detachEarlyHandlers({ pause: true })
+        pendingInitialChunks = []
+        if (head && head.length > 0) pendingInitialChunks.push(head)
+        for (const chunk of earlyChunks) pendingInitialChunks.push(chunk)
+        clearEarlyChunks()
       } finally {
-        detachClientAbort()
+        detachEarlyHandlers()
+        clearEarlyChunks()
       }
-      if (!upstream) return
+      if (!upstream || !pendingInitialChunks) return
       try {
         assertPreHandoffHealthy(upstream)
       } catch (error) {
+        pendingInitialChunks.length = 0
         detachPreHandoffGuard(upstream)
         upstream.destroy()
         throw error
@@ -2003,22 +2066,39 @@ export async function createProxyBridge({
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       // Any bytes the upstream target sent while the handshake was being read (paused mode)
       // never left the socket's internal buffer, so piping flushes them ahead of live data.
-      if (head && head.length > 0) upstream.write(head)
-      clientSocket.pipe(upstream)
       upstream.pipe(clientSocket)
-    })().catch((error) => {
-      detachClientAbort()
-      if (isCanceledError(error) || closed || clientSocket.destroyed) return
-      if (isSecurityBlockedError(error)) {
-        if (!clientSocket.destroyed) {
-          clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      const flushEarlyAndPipe = () => {
+        while (pendingInitialChunks.length > 0) {
+          if (closed || clientSocket.destroyed || upstream.destroyed) {
+            pendingInitialChunks.length = 0
+            return
+          }
+          const chunk = pendingInitialChunks.shift()
+          if (!upstream.write(chunk)) {
+            upstream.once('drain', flushEarlyAndPipe)
+            return
+          }
         }
+        if (closed || clientSocket.destroyed || upstream.destroyed) return
+        clientSocket.pipe(upstream)
+      }
+      const abortPendingFlush = () => {
+        pendingInitialChunks.length = 0
+        upstream.off('drain', flushEarlyAndPipe)
+      }
+      upstream.once('close', abortPendingFlush)
+      clientSocket.once('close', abortPendingFlush)
+      flushEarlyAndPipe()
+    })().catch((error) => {
+      detachEarlyHandlers()
+      clearEarlyChunks()
+      if (earlyOverflow || isCanceledError(error) || closed || clientSocket.destroyed) return
+      if (isSecurityBlockedError(error)) {
+        endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
         return
       }
       warnBadGateway('CONNECT', authority.host, authority.port, error)
-      if (!clientSocket.destroyed) {
-        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
-      }
+      endConnectWithError(clientSocket, 'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
     })
   })
 

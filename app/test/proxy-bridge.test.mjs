@@ -3622,3 +3622,282 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
     await Promise.all([httpProxy1.close(), httpProxy2.close(), socks5Proxy.close(), closeServer(origin)])
   }
 })
+
+test('proxy bridge handles CONNECT early data cancellation, 64 KiB cap, trailing-data error close, and lossless ordering', async () => {
+  // Raw TCP origin that collects exact tunnel payload bytes until client EOF and echoes length.
+  let originReceived = Buffer.alloc(0)
+  let originDoneResolve
+  const waitOriginDone = () => new Promise(resolve => { originDoneResolve = resolve })
+  const originSockets = new Set()
+  const tcpOrigin = net.createServer((sock) => {
+    originSockets.add(sock)
+    sock.on('error', () => {})
+    sock.once('close', () => originSockets.delete(sock))
+    const chunks = []
+    sock.on('data', (c) => chunks.push(c))
+    sock.once('end', () => {
+      originReceived = Buffer.concat(chunks)
+      sock.end(`LEN:${String(originReceived.length)}`)
+      originDoneResolve?.(originReceived)
+    })
+  })
+  const originPort = await listen(tcpOrigin)
+
+  // Controllable upstream HTTP CONNECT proxy.
+  let proxyMode = 'hold-502' // 'hold-502' | 'immediate-502' | 'hold-ok'
+  let proxyAttempts = 0
+  const proxySockets = new Set()
+  let heldProxyConnect = null
+  let firstConnectArrived
+  let firstProxySocketEnded
+  const waitForConnect = () => new Promise(resolve => { firstConnectArrived = resolve })
+  const waitForProxyPeerEnd = () => new Promise(resolve => { firstProxySocketEnded = resolve })
+  const upstreamProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  upstreamProxy.on('connection', (sock) => {
+    proxySockets.add(sock)
+    sock.on('error', () => {})
+    sock.once('close', () => proxySockets.delete(sock))
+  })
+  upstreamProxy.on('connect', (req, clientSocket, head) => {
+    proxyAttempts += 1
+    if (proxyMode === 'immediate-502') {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
+    if (!heldProxyConnect) {
+      heldProxyConnect = { req, clientSocket, head }
+      clientSocket.resume()
+      const onEnd = () => { firstProxySocketEnded?.() }
+      clientSocket.once('end', onEnd)
+      clientSocket.once('close', onEnd)
+      firstConnectArrived?.(heldProxyConnect)
+      return
+    }
+    clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+  })
+  const proxyPort = await listen(upstreamProxy)
+
+  const releaseHeldProxy = () => {
+    const held = heldProxyConnect
+    heldProxyConnect = null
+    if (!held) return
+    const { req, clientSocket, head } = held
+    if (clientSocket.destroyed || !clientSocket.writable) return
+    if (proxyMode === 'hold-502') {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
+    // hold-ok: connect to the pinned target authority and establish tunnel.
+    const colon = req.url.lastIndexOf(':')
+    const host = req.url.slice(0, colon)
+    const port = Number(req.url.slice(colon + 1))
+    const up = net.connect({ host, port }, () => {
+      if (clientSocket.destroyed) { up.destroy(); return }
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      clientSocket.pipe(up)
+      up.pipe(clientSocket)
+    })
+    proxySockets.add(up)
+    up.once('close', () => proxySockets.delete(up))
+    up.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => up.destroy())
+  }
+
+  const dnsLookup = async (host) => {
+    if (host === 'early-abort-dual.example') {
+      return [
+        { address: '2001:db8::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    if (host === 'early-overflow.example') {
+      // Short yield so multi-packet >64 KiB early data arrives before proxy dial starts.
+      await new Promise(r => setTimeout(r, 30))
+      return [{ address: '127.0.0.1', family: 4 }]
+    }
+    if (host === 'early-fail.example' || host === 'early-ok.example') {
+      return [{ address: '127.0.0.1', family: 4 }]
+    }
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'custom', url: `http://127.0.0.1:${String(proxyPort)}`, bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup,
+    timeoutMs: 4000,
+  })
+  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+  const connectRaw = () => new Promise((resolve, reject) => {
+    const sock = net.connect({ host: '127.0.0.1', port: bridge.port }, () => resolve(sock))
+    sock.once('error', reject)
+  })
+
+  try {
+    // 1. Negative: client sends CONNECT, writes early tunnel bytes during first upstream handshake,
+    //    then calls end() (FIN). Bridge must consume early bytes so 'end' fires immediately,
+    //    canceling the in-flight proxy dial and preventing retry to the second DNS address.
+    proxyMode = 'hold-502'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    const c1Arrived = waitForConnect()
+    const c1PeerEnd = waitForProxyPeerEnd()
+    const sock1 = await connectRaw()
+    sock1.on('error', () => {})
+    sock1.write(
+      `CONNECT early-abort-dual.example:${String(originPort)} HTTP/1.1\r\n`
+      + `Host: early-abort-dual.example:${String(originPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`,
+    )
+    await c1Arrived
+    assert.equal(proxyAttempts, 1)
+    // Write early tunnel payload and half-close before proxy replies.
+    sock1.write('EARLY-BEFORE-END')
+    sock1.end()
+    const peerEndedEarly = await Promise.race([
+      c1PeerEnd.then(() => true),
+      new Promise(r => setTimeout(() => r(false), 150)),
+    ])
+    releaseHeldProxy()
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(proxyAttempts, 1, 'early data + end() during CONNECT handshake must cancel retry to second DNS address')
+    assert.equal(peerEndedEarly, true, 'bridge must tear down upstream proxy socket immediately after early data + FIN')
+    sock1.destroy()
+
+    // 2. Negative: >64 KiB early data before 200 returns 413 Payload Too Large with 0 proxy attempts.
+    proxyMode = 'hold-502'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    const sock2 = await connectRaw()
+    sock2.on('error', () => {})
+    const resp2 = new Promise((resolve) => {
+      const chunks = []
+      sock2.on('data', (c) => chunks.push(c))
+      sock2.once('close', () => resolve(Buffer.concat(chunks).toString('latin1')))
+    })
+    const oversized = Buffer.alloc(64 * 1024 + 128, 0x78)
+    sock2.write(Buffer.concat([
+      Buffer.from(
+        `CONNECT early-overflow.example:${String(originPort)} HTTP/1.1\r\n`
+        + `Host: early-overflow.example:${String(originPort)}\r\n`
+        + `Proxy-Authorization: ${auth}\r\n\r\n`,
+      ),
+      oversized,
+    ]))
+    const rawResp2 = await Promise.race([
+      resp2,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('413 response timed out')), 1500)),
+    ])
+    assert.match(rawResp2, /^HTTP\/1\.1 413 Payload Too Large\r\n/u)
+    assert.equal(proxyAttempts, 0, 'oversized >64 KiB early CONNECT data must return 413 with 0 proxy dials')
+
+    // 3. Negative (FD leak guard): failed CONNECT with unread trailing client bytes must still
+    //    close the server-side socket promptly even when the client never calls end().
+    proxyMode = 'immediate-502'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    const sock3 = await connectRaw()
+    sock3.on('error', () => {})
+    const sock3ClosedP = new Promise((resolve) => {
+      sock3.once('close', () => resolve(true))
+    })
+    const resp3 = new Promise((resolve) => {
+      const chunks = []
+      sock3.on('data', (c) => chunks.push(c))
+      sock3.once('end', () => resolve(Buffer.concat(chunks).toString('latin1')))
+      sock3.once('close', () => resolve(Buffer.concat(chunks).toString('latin1')))
+    })
+    sock3.write(
+      `CONNECT early-fail.example:${String(originPort)} HTTP/1.1\r\n`
+      + `Host: early-fail.example:${String(originPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`
+      + 'TRAILING-CLIENT-BYTES-WITHOUT-FIN',
+    )
+    const rawResp3 = await Promise.race([
+      resp3,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('502 trailing-data close timed out')), 1500)),
+    ])
+    assert.match(rawResp3, /^HTTP\/1\.1 502 Bad Gateway\r\n/u)
+    assert.equal(proxyAttempts, 1)
+    // Probe the peer without calling sock3.end(): if the bridge destroyed its server-side FD
+    // (instead of leaving it half-open after pause()+end()), the kernel immediately RSTs this write.
+    if (!sock3.destroyed && sock3.writable) sock3.write('FD-CLOSED-PROBE')
+    const serverFdClosed = await Promise.race([
+      sock3ClosedP,
+      new Promise(r => setTimeout(() => r(false), 300)),
+    ])
+    assert.equal(serverFdClosed, true, 'bridge must destroy failed CONNECT socket FD rather than leaving it half-open')
+    sock3.destroy()
+
+    // 4. Positive: early tunnel bytes sent in head + additional chunks while upstream handshake is
+    //    in-flight (client stays open) must arrive at origin in exact lossless order followed by
+    //    post-200 tunnel bytes.
+    proxyMode = 'hold-ok'
+    proxyAttempts = 0
+    heldProxyConnect = null
+    originReceived = Buffer.alloc(0)
+    const originDoneP = waitOriginDone()
+    const c4Arrived = waitForConnect()
+    const sock4 = await connectRaw()
+    sock4.on('error', () => {})
+    const headPart = 'HEAD-PART|'
+    const earlyPart1 = 'EARLY-1|'
+    const earlyPart2 = 'E'.repeat(16 * 1024) + '|EARLY-2|'
+    const post200Part = 'AFTER-200-END'
+    sock4.write(
+      `CONNECT early-ok.example:${String(originPort)} HTTP/1.1\r\n`
+      + `Host: early-ok.example:${String(originPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`
+      + headPart,
+    )
+    await c4Arrived
+    sock4.write(earlyPart1)
+    sock4.write(earlyPart2)
+    await new Promise(r => setTimeout(r, 30))
+
+    let respBuf = Buffer.alloc(0)
+    let established = false
+    const tunnelReplyP = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Tunnel reply timed out')), 2000)
+      const tailChunks = []
+      sock4.on('data', (chunk) => {
+        if (!established) {
+          respBuf = Buffer.concat([respBuf, chunk])
+          const sep = respBuf.indexOf('\r\n\r\n')
+          if (sep >= 0) {
+            const header = respBuf.subarray(0, sep).toString('latin1')
+            assert.match(header, /^HTTP\/1\.1 200 Connection Established/u)
+            established = true
+            const extra = respBuf.subarray(sep + 4)
+            if (extra.length) tailChunks.push(extra)
+            sock4.write(post200Part)
+            sock4.end()
+          }
+        } else {
+          tailChunks.push(chunk)
+        }
+      })
+      sock4.once('end', () => {
+        clearTimeout(timer)
+        resolve(Buffer.concat(tailChunks).toString('utf8'))
+      })
+    })
+
+    releaseHeldProxy()
+    const [originBytes, tunnelEcho] = await Promise.all([originDoneP, tunnelReplyP])
+    const expectedPayload = `${headPart}${earlyPart1}${earlyPart2}${post200Part}`
+    assert.equal(originBytes.toString('utf8'), expectedPayload, 'origin must receive head + early chunks + post-200 bytes in exact order')
+    assert.equal(tunnelEcho, `LEN:${String(Buffer.byteLength(expectedPayload))}`)
+    assert.equal(proxyAttempts, 1)
+    sock4.destroy()
+  } finally {
+    await bridge.close()
+    for (const s of proxySockets) s.destroy()
+    for (const s of originSockets) s.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(tcpOrigin)])
+  }
+})
