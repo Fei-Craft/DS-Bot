@@ -435,30 +435,21 @@ export function install(rt) {
 
   // Only each Bot's current part is read up front. An earlier part's file is
   // read when that part's history is asked for (parts.js's earlier page).
-  const originalLoad = rt.load?.bind(rt)
-  if (typeof originalLoad === 'function') {
-    let ready
-    rt.load = () => (ready ??= (async () => {
-      await originalLoad()
-      for (const botId of Object.keys(state.bots)) await readPart(botId, rt.chatOf(botId))
-    })())
-  }
+  let ready
+  rt.hooks?.on('storeLoad', () => (ready ??= (async () => {
+    for (const botId of Object.keys(state.bots)) await readPart(botId, rt.chatOf(botId))
+  })()))
 
-  const originalRefresh = rt.refresh?.bind(rt)
-  if (typeof originalRefresh === 'function') {
-    rt.refresh = async () => {
-      const wasWriting = writes()
-      await originalRefresh()
-      // Taking over a team the other host closed makes this one the writer:
-      // re-read the loaded parts so a leftover 'answering' is recorded now.
-      if (wasWriting || !writes()) return
-      for (const [botId, byBot] of cards) {
-        const parts = Array.from(byBot.keys())
-        byBot.clear()
-        for (const partId of parts) await readPart(botId, partId)
-      }
+  rt.hooks?.on('storeRefresh', async ({ wasReadOnly, isReadOnly } = {}) => {
+    // Taking over a team the other host closed makes this one the writer:
+    // re-read the loaded parts so a leftover 'answering' is recorded now.
+    if (!wasReadOnly || isReadOnly || !writes()) return
+    for (const [botId, byBot] of cards) {
+      const parts = Array.from(byBot.keys())
+      byBot.clear()
+      for (const partId of parts) await readPart(botId, partId)
     }
-  }
+  })
 
   // The team view carries each Bot's current part only; earlier parts come with
   // their history pages.

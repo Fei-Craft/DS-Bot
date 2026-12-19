@@ -8,6 +8,13 @@ export function isInternalError(error) {
 }
 
 export function errorCode(error) {
-  if (typeof error?.code === 'string' && error.code.startsWith('bot/')) return error.code
+  if (typeof error?.code === 'string' && (error.code.startsWith('bot/') || error.code === 'room/not-found')) return error.code
   return isInternalError(error) ? 'bot/internal' : 'bot/refused'
+}
+
+export function failError(message, code = 'bot/refused', details) {
+  const err = new Error(message)
+  err.code = code
+  if (details !== undefined) err.details = details
+  return err
 }

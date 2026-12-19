@@ -387,19 +387,14 @@ export function install(rt) {
   }
 
   // A deleted Bot leaves no browser state behind: close its session and drop the profile dir.
-  if (typeof rt.deleteBot === 'function') {
-    const originalDelete = rt.deleteBot.bind(rt)
-    rt.deleteBot = async (id) => {
-      const result = await originalDelete(id)
-      const activeHandle = rt.plugins?.getActiveMount?.('slot:browser')?.handle
-      if (typeof activeHandle?.drop === 'function') {
-        await activeHandle.drop(id).catch(() => {})
-      } else if (typeof activeMounted?.drop === 'function') {
-        await activeMounted.drop(id).catch(() => {})
-      } else {
-        await rm(join(profileRoot, String(id)), { recursive: true, force: true }).catch(() => {})
-      }
-      return result
+  rt.hooks?.on('botDeleted', async (id) => {
+    const activeHandle = rt.plugins?.getActiveMount?.('slot:browser')?.handle
+    if (typeof activeHandle?.drop === 'function') {
+      await activeHandle.drop(id).catch(() => {})
+    } else if (typeof activeMounted?.drop === 'function') {
+      await activeMounted.drop(id).catch(() => {})
+    } else {
+      await rm(join(profileRoot, String(id)), { recursive: true, force: true }).catch(() => {})
     }
-  }
+  })
 }

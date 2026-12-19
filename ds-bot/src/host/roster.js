@@ -2223,6 +2223,7 @@ export function install(rt) {
     } finally {
       deleting.delete(id)
     }
+    await rt.hooks?.emitAsync('botDeleted', id)
   }
 
   // A deletion whose save fails stays in memory, and the next save writes it, so its
@@ -2255,6 +2256,19 @@ export function install(rt) {
       .finally(() => { bootstrapping = null })
     await bootstrapping
   }
+
+  rt.hooks?.on('storeAdopt', (adoptCtx) => {
+    // Unnamed groups from before names followed their members may still list old names.
+    const stale = Object.values(state.rooms).filter(room => !room.named && room.name !== autoRoomName(room.members))
+    for (const room of stale) {
+      room.name = autoRoomName(room.members)
+      adoptCtx.stale.push(room)
+    }
+  })
+  rt.hooks?.on('storeRoomsRetitle', (stale) => {
+    for (const room of stale) void retitleRoom(room)
+  })
+  rt.hooks?.on('isRoomDeleting', roomId => deletingRooms.has(roomId))
 
   Object.assign(rt, {
     agentPresetCatalog,

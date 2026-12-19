@@ -10789,6 +10789,24 @@ export function install(rt) {
     held.delete(sessionId)
   }
   rt.forgetHeldSteps = forgetHeldSteps
+  rt.hooks?.on('storeAdopt', (adoptCtx) => {
+    if (!adoptCtx?.writer) return
+    for (const room of Object.values(rt.state.rooms)) {
+      if (!Array.isArray(room.log)) continue
+      const log = room.log.map(line => (typeof line.text === 'string' && line.length === undefined && typeof line.seq === 'number' ? keepGroupLine(room.id, line, line.text) : line))
+      if (log.some((line, index) => line !== room.log[index])) {
+        room.log = log
+        adoptCtx.migrated = true
+      }
+    }
+  })
+  rt.hooks?.on('memberLeaving', ({ room, botId, sessionId }) => {
+    rt.clearGroupPresented?.(room.id, botId)
+    if (sessionId !== undefined) rt.abortRoomWaiters?.(sessionId, { left: true })
+  })
+  rt.hooks?.on('sessionRetired', ({ sessionId, onlyCancelApprovals }) => {
+    if (!onlyCancelApprovals) forgetHeldSteps(sessionId)
+  })
   ctx.effect(() => () => {
     for (const entry of held.values()) clearTimeout(entry.timer)
     held.clear()

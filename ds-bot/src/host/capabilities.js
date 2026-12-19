@@ -768,7 +768,8 @@ export function install(rt) {
     }
     return item
   })
-  const capabilityDelete = async (name, { botId, ui } = {}) => serializeMutation(async () => {
+  const capabilityDelete = async (name, { botId, ui } = {}) => {
+    const result = await serializeMutation(async () => {
     await rt.load()
     writeCheck()
     if (builtinOnly(String(name ?? ''))) throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
@@ -817,6 +818,9 @@ export function install(rt) {
     }
     return true
   })
+    await rt.hooks?.emitAsync('capabilityDeleted', name)
+    return result
+  }
   // Called with the Bot being deleted, after it left the team. The shared list belongs to
   // the user, so only a local MCP this Bot added, nobody approved and no other Bot or pack
   // uses goes: no one is left to ask for it, and approving it would start a server for no one.
@@ -2308,20 +2312,20 @@ export function install(rt) {
     ]),
     Object.values(state.rooms ?? {}).map(room => [room.id, room.sessions]),
   ])
-  const secretsChanged = rt.secretsChanged
-  rt.secretsChanged = () => {
+  rt.hooks?.on('secretsChanged', () => {
     secretsRev += 1
-    secretsChanged?.()
     if (syncLoadingSecrets === 0) {
       secretRevision += 1
       void scheduleReconcile()
     }
-  }
-  rt.capabilitiesStateSaved = () => {
+  })
+  const capabilitiesStateSaved = () => {
     const fingerprint = capabilityFingerprint()
     if (fingerprint === lastReconcileFingerprint) return
     void scheduleReconcile()
   }
+  rt.capabilitiesStateSaved = capabilitiesStateSaved
+  rt.onSaved?.(capabilitiesStateSaved)
   const renderCatalog = sessionId => {
     const bot = botOfSession(sessionId)
     if (!bot) return ''

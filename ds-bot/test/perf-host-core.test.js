@@ -170,7 +170,7 @@ test('store.js coalesces queued saves, rejects coalesced required:true on READ_O
 
   // Conditional notifyStoreSync on refresh: unchanged poll must NOT trigger sync listeners.
   let syncCalls = 0
-  rt.onStoreSync = () => { syncCalls += 1 }
+  rt.hooks.on('storeSync', () => { syncCalls += 1 })
   await rt.refresh()
   await rt.refresh()
   assert.equal(syncCalls, 0, 'unchanged refresh should not invoke onStoreSync')

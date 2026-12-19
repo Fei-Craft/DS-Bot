@@ -4533,5 +4533,5 @@ function oversizedConsentMessage(hashError) {
   rt.isBridgedPluginPromptSection = isBridgedPluginPromptSection
   rt.isPluginToolBlockedForBot = isPluginToolBlockedForBot
   rt.reconcilePlugins = reconcileAll
-  rt.onPluginsStoreSync = onPluginsStoreSync
+  rt.hooks?.on('storeSync', () => { void onPluginsStoreSync() })
 }

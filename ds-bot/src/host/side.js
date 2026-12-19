@@ -150,29 +150,20 @@ export function install(rt) {
     }
   }
 
-  const originalLoad = rt.load?.bind(rt)
-  if (typeof originalLoad === 'function') {
-    let ready
-    rt.load = () => (ready ??= (async () => {
-      await originalLoad()
-      for (const botId of Object.keys(state.bots)) await readBot(botId)
-    })())
-  }
+  let ready
+  rt.hooks?.on('storeLoad', () => (ready ??= (async () => {
+    for (const botId of Object.keys(state.bots)) await readBot(botId)
+  })()))
 
-  const originalRefresh = rt.refresh?.bind(rt)
-  if (typeof originalRefresh === 'function') {
-    rt.refresh = async () => {
-      const wasWriting = writes()
-      await originalRefresh()
-      // Taking over a team the other host closed makes this one the writer:
-      // re-read the loaded Bots so a leftover 'answering' is recorded now.
-      if (wasWriting || !writes()) return
-      for (const botId of [...chats.keys()]) {
-        chats.delete(botId)
-        await readBot(botId)
-      }
+  rt.hooks?.on('storeRefresh', async ({ wasReadOnly, isReadOnly } = {}) => {
+    // Taking over a team the other host closed makes this one the writer:
+    // re-read the loaded Bots so a leftover 'answering' is recorded now.
+    if (!wasReadOnly || isReadOnly || !writes()) return
+    for (const botId of [...chats.keys()]) {
+      chats.delete(botId)
+      await readBot(botId)
     }
-  }
+  })
 
   // The team view carries every Bot's chats, sorted by creation.
   const sideView = () => {

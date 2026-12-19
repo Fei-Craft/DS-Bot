@@ -891,6 +891,8 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
+  rt.hooks?.on('storeMigrateLegacyExchanges', () => migrateLegacyExchanges())
+
   Object.assign(rt, {
     deliver,
     dropBotLedgers,

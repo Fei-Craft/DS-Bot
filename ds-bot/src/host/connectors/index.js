@@ -1700,7 +1700,7 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    secretsChanged: () => { void sync() },
     connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
   })
+  rt.hooks?.on('secretsChanged', () => { void sync() })
 }

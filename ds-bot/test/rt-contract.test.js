@@ -57,6 +57,34 @@ test('resolved legacy rt.* overwrites ratchet down the baseline', () => {
   )
 })
 
+test('HostRuntime member count stays within the committed maxMembers ceiling and ratchets down', () => {
+  assert.equal(Number.isInteger(baseline.maxMembers), true, 'test/rt-contract-baseline.json must define integer maxMembers')
+  assert.deepEqual(
+    report.memberCountExceeded,
+    [],
+    `HostRuntime member count exceeded ceiling:\n${report.memberCountExceeded.join('\n')}`,
+  )
+  assert.deepEqual(
+    report.memberCountLowered,
+    [],
+    `HostRuntime member count dropped below ceiling:\n${report.memberCountLowered.join('\n')}`,
+  )
+})
+
+test('foundational modules do not introduce upward rt.* calls to later-installed modules', () => {
+  assert.ok(Array.isArray(baseline.noUpwardCallsFrom) && baseline.noUpwardCallsFrom.includes('src/host/store.js'))
+  assert.deepEqual(
+    report.newUpwardCalls,
+    [],
+    `Found upward rt.* calls from foundational module(s):\n${report.newUpwardCalls.join('\n')}`,
+  )
+  assert.deepEqual(
+    report.resolvedUpwardCalls,
+    [],
+    `Legacy upward rt.* calls were resolved:\n${report.resolvedUpwardCalls.join('\n')}`,
+  )
+})
+
 test('committed src/host/rt-types.d.ts matches generated HostRuntime ownership map', () => {
   assert.equal(
     isRtTypesFresh(scan, baseline),
@@ -212,6 +240,69 @@ test('rt-contract evaluator detects dangling reads, new overwrites, stale hooks,
   assert.equal(Object.getPrototypeOf(tightened.externalHooks), null)
   assert.deepEqual({ ...tightened.overwrites }, {})
   assert.deepEqual({ ...tightened.externalHooks }, { validExt: 'test hook' })
+})
+
+test('rt-contract evaluator enforces maxMembers ceiling and install-order upward-call guard', () => {
+  const scan = {
+    provides: {
+      earlyFn: ['src/host/early.js'],
+      storeFn: ['src/host/store.js'],
+      lateFn: ['src/host/late.js'],
+      otherLateFn: ['src/host/late.js'],
+    },
+    consumes: {
+      earlyFn: ['src/host/store.js'],
+      lateFn: ['src/host/store.js'],
+      otherLateFn: ['src/host/late.js'],
+    },
+    overwrites: {},
+    unprovided: {},
+    moduleOrder: {
+      'index.js': -1,
+      'src/host/early.js': 0,
+      'src/host/store.js': 1,
+      'src/host/late.js': 2,
+    },
+    dynamicAccesses: [],
+  }
+
+  // Exceeding maxMembers and adding an unapproved upward call both fail.
+  const failed = evaluateRtContract(scan, {
+    maxMembers: 3,
+    overwrites: {},
+    noUpwardCallsFrom: ['src/host/store.js'],
+    allowedUpwardCalls: { 'src/host/store.js': ['resolvedLateFn'] },
+    externalHooks: {},
+  })
+  assert.equal(failed.memberCountExceeded.length, 1)
+  assert.match(failed.memberCountExceeded[0], /grew to 4 \(max allowed: 3\)/)
+  assert.equal(failed.newUpwardCalls.length, 1)
+  assert.match(failed.newUpwardCalls[0], /src\/host\/store\.js calls upward rt\.lateFn/)
+  assert.equal(failed.resolvedUpwardCalls.length, 1)
+  assert.match(failed.resolvedUpwardCalls[0], /resolvedLateFn/)
+
+  // Downward member count ratchets on loweredBaseline, and allowed upward calls tighten.
+  const lowered = evaluateRtContract(scan, {
+    maxMembers: 10,
+    overwrites: {},
+    noUpwardCallsFrom: ['src/host/store.js'],
+    allowedUpwardCalls: { 'src/host/store.js': ['lateFn', 'resolvedLateFn'] },
+    externalHooks: {},
+  })
+  assert.equal(lowered.memberCountExceeded.length, 0)
+  assert.equal(lowered.memberCountLowered.length, 1)
+  assert.equal(lowered.newUpwardCalls.length, 0)
+  assert.equal(lowered.resolvedUpwardCalls.length, 1)
+
+  const next = loweredBaseline({
+    maxMembers: 10,
+    overwrites: {},
+    noUpwardCallsFrom: ['src/host/store.js'],
+    allowedUpwardCalls: { 'src/host/store.js': ['lateFn', 'resolvedLateFn'] },
+    externalHooks: {},
+  }, scan)
+  assert.equal(next.maxMembers, 4)
+  assert.deepEqual({ ...next.allowedUpwardCalls }, { 'src/host/store.js': ['lateFn'] })
 })
 
 test('privacy.install exports rt.isPrivacyScopedWork for groups visibility filtering', () => {

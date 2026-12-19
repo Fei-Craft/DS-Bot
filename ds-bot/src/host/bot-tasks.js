@@ -2195,4 +2195,5 @@ export function install(rt) {
     retireSettledTasksAfterIdle: () => {},
     onTaskEvent: () => () => {},
   })
+  rt.hooks?.on('storeDisposing', () => stopRetiringTasks())
 }

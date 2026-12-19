@@ -1102,18 +1102,7 @@ export function install(rt) {
     return byBot
   }
 
-  const capabilityDelete = rt.capabilityDelete
-  rt.capabilityDelete = async (...args) => {
-    const result = await capabilityDelete(...args)
-    await removeLearned(args[0])
-    return result
-  }
-  const capabilityEndpoint = rt.capabilityEndpoint
-  rt.capabilityEndpoint = async (endpoint, body, ...args) => {
-    const result = await capabilityEndpoint(endpoint, body, ...args)
-    if (endpoint === 'capability-delete') await removeLearned(body?.name)
-    return result
-  }
+  rt.hooks?.on('capabilityDeleted', name => removeLearned(name))
 
   Object.assign(rt, { learningView, learningSettledView, learningEnabled: enabled, learningAvailable: () => available, learningChanged, learningEndpoint, learningRun: run, learningDue: due })
 }

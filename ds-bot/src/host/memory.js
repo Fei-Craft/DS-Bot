@@ -4019,6 +4019,9 @@ export function install(rt) {
     return [...ownFirst.taken, ...ownExtra.taken, ...teamFirst.taken]
   }
 
+  rt.hooks?.on('sessionRetired', ({ sessionId, onlyCancelApprovals }) => {
+    if (!onlyCancelApprovals) renewMemory(sessionId)
+  })
   Object.assign(rt, {
     memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
