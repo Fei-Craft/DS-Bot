@@ -768,8 +768,8 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
 
       // Verify stacked narrow input keeps focus ring and accent border instead of being overridden.
       const focusState = await page.evaluate(() => {
-        document.documentElement.style.setProperty('--bt-accent', 'rgb(77, 107, 254)')
-        document.documentElement.style.setProperty('--bt-line-2', 'rgba(20, 20, 20, 0.15)')
+        document.body.style.setProperty('--bt-accent', 'rgb(77, 107, 254)')
+        document.body.style.setProperty('--bt-line-2', 'rgba(20, 20, 20, 0.15)')
         const input = document.querySelector('#narrow #row-label input')
         const idleBorder = getComputedStyle(input).borderTopColor
         input.focus()
