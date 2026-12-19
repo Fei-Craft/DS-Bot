@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))

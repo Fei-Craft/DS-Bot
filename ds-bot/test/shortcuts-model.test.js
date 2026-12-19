@@ -10,12 +10,10 @@ import {
   effectiveBinding,
   eventToBinding,
   findConflict,
-  formatBindingAria,
   formatBindingCaps,
   isMouseBinding,
   isReservedZoomKeyEvent,
   loadShortcutOverrides,
-  matchMouseShortcutEvent,
   matchShortcutEvent,
   mouseEventToBinding,
   pluginShortcutDefaults,
@@ -68,8 +66,8 @@ test('matchShortcutEvent recognizes core v0.4.0 commands on macOS and Windows/Li
   assert.equal(matchShortcutEvent({ metaKey: true, code: 'Period' }, { mac: true, overrides: {} }), 'stop-turn')
   assert.equal(matchShortcutEvent({ metaKey: true, code: 'BracketLeft' }, { mac: true, overrides: {} }), 'prev-chat')
   assert.equal(matchShortcutEvent({ metaKey: true, code: 'BracketRight' }, { mac: true, overrides: {} }), 'next-chat')
-  assert.equal(matchMouseShortcutEvent({ button: 3 }, { mac: true, overrides: {} }), 'history-back')
-  assert.equal(matchMouseShortcutEvent({ button: 4 }, { mac: false, overrides: {} }), 'history-forward')
+  assert.equal(resolveMouseShortcutEvent({ button: 3 }, { mac: true, overrides: {} }).id, 'history-back')
+  assert.equal(resolveMouseShortcutEvent({ button: 4 }, { mac: false, overrides: {} }).id, 'history-forward')
 
   for (let n = 1; n <= 9; n += 1) {
     assert.equal(matchShortcutEvent({ metaKey: true, code: `Digit${n}` }, { mac: true, overrides: {} }), `switch-bot-${n}`)
@@ -233,7 +231,6 @@ test('createShortcutStore persists per platform, checks conflicts on set and res
   const custom = eventToBinding({ metaKey: true, code: 'KeyJ' }, true)
   assert.deepEqual(macStore.setBinding('browser', custom), { ok: true })
   assert.deepEqual(formatBindingCaps(macStore.bindingOf('browser'), true), ['⌘', 'J'])
-  assert.equal(formatBindingAria(macStore.bindingOf('browser'), true), 'Meta+J')
   assert.equal(findConflict('inbox', custom, macStore.getSnapshot(), true)?.id, 'browser')
 
   const macReloaded = createShortcutStore({ storage, mac: true })
@@ -475,10 +472,9 @@ test('mouse side-button shortcuts integrate with validation, resolution, persist
   assert.equal(mouseEventToBinding({ button: 0 }, true), null)
   assert.equal(mouseEventToBinding({ button: 3, target: { closest: sel => (sel === 'webview' ? {} : null) } }, true), null)
   assert.deepEqual(formatBindingCaps({ code: MOUSE_BACK_CODE, mod: true, ctrl: false, alt: false, shift: false }, true), ['⌘', 'Mouse Back'])
-  assert.equal(formatBindingAria({ code: MOUSE_FORWARD_CODE, mod: false, ctrl: false, alt: false, shift: false }, true), undefined)
 
   // Resolution honors Inbox allowInModal, blocks Settings while reporting bound:true, and respects unbinds/rebinds.
-  assert.equal(matchMouseShortcutEvent({ button: 3 }, { mac: true, modal: 'inbox', overrides: {} }), 'history-back')
+  assert.equal(resolveMouseShortcutEvent({ button: 3 }, { mac: true, modal: 'inbox', overrides: {} }).id, 'history-back')
   const blockedInSettings = resolveMouseShortcutEvent({ button: 3 }, { mac: true, modal: 'settings', overrides: {} })
   assert.equal(blockedInSettings.bound, true)
   assert.equal(blockedInSettings.matchedId, 'history-back')
@@ -504,7 +500,7 @@ test('mouse side-button shortcuts integrate with validation, resolution, persist
   // Any other shortcut can bind to MouseBack (bare or modified) and persists across reload.
   const shiftBack = { code: MOUSE_BACK_CODE, mod: false, ctrl: false, alt: false, shift: true }
   assert.deepEqual(store.setBinding('browser', shiftBack), { ok: true })
-  assert.equal(matchMouseShortcutEvent({ button: 3, shiftKey: true }, { mac: true, overrides: store.getSnapshot() }), 'browser')
+  assert.equal(resolveMouseShortcutEvent({ button: 3, shiftKey: true }, { mac: true, overrides: store.getSnapshot() }).id, 'browser')
 
   const reloaded = createShortcutStore({ storage, mac: true })
   assert.deepEqual(reloaded.bindingOf('history-back'), altLeft)

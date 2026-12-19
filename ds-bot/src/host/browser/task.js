@@ -61,5 +61,3 @@ export const toolDefs = [
     },
   },
 ]
-
-export const tools = toolDefs

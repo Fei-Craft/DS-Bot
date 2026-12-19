@@ -40,11 +40,6 @@ export function pickActivity({ tools, localNote, localAt = 0, streaming = false,
   return chatTool ? { ...chatTool, source: 'tool' } : undefined
 }
 
-// Retired: per-Bot background task sessions no longer exist (#2808).
-export function backgroundActivity() {
-  return null
-}
-
 // Only a host-confirmed mid-turn steer (`steeredAt`, set once the Bot actually
 // reads the interjection) restarts a running turn's phrase and clock. Optimistic
 // or unread `pendingSubmissions` (queued or waiting unread in inbox['next-step'])

@@ -24,16 +24,12 @@ export const taskOfSession = (bot, sessionId) => (bot === undefined || sessionId
   ? undefined
   : (bot.tasks ?? []).find(task => task?.sessionId === sessionId))
 
-export const isTaskSession = (bot, sessionId) => taskOfSession(bot, sessionId) !== undefined
-
 export function threadOf(bot, sessionId) {
   if (bot === undefined || sessionId === undefined) return undefined
   if (currentSession(bot) === sessionId) return { thread: 'current', segments: bot.segments ?? [] }
   const taskAt = (bot.tasks ?? []).findIndex(task => task?.sessionId === sessionId)
   return taskAt === -1 ? undefined : { thread: 'task', index: taskAt, taskId: bot.tasks[taskAt].id, segments: bot.tasks[taskAt].segments ?? [] }
 }
-
-export const threadSegments = (bot, sessionId) => threadOf(bot, sessionId)?.segments ?? []
 
 // A thread's current session: the part that a handoff or a kept input belongs to.
 export function threadCurrent(bot, sessionId) {
@@ -63,30 +59,6 @@ export function threadCurrentOfPart(bot, sessionId) {
   if (thread.thread === 'current') return currentSession(bot)
   const task = bot.tasks[thread.index]
   return isActiveTask(task) ? task.sessionId : undefined
-}
-
-// Returns the live session for a structured address object (`{ roomId }`, `{ taskId }`, `{ foreground }`).
-export function addressedSession(rt, toId, address) {
-  const bot = rt.botOf(toId)
-  if (!bot || !address || typeof address !== 'object') return undefined
-  if (address.retired === true) return undefined
-  if (address.roomId) {
-    const room = rt.roomOf(address.roomId)
-    return room?.members.includes(toId) ? room.sessions?.[toId] : undefined
-  }
-  if (address.taskId) {
-    return bot.tasks?.find(task => task.id === address.taskId && isActiveTask(task))?.sessionId
-  }
-  return address.foreground ? (rt.chatOf?.(toId) ?? currentSession(bot)) : undefined
-}
-
-export function sessionRoomId(state, botId, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '' || typeof botId !== 'string' || botId === '') return undefined
-  for (const room of Object.values(state?.rooms ?? {})) {
-    if (room?.sessions?.[botId] === sessionId) return room.id
-    if ((room?.segments?.[botId] ?? []).some(segment => segment?.sessionId === sessionId)) return room.id
-  }
-  return undefined
 }
 
 export function isMissingSessionError(error) {

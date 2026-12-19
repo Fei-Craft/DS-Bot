@@ -79,38 +79,6 @@ export function cancelJumpToMountedMessage(root) {
   jumps.get(root)?.()
 }
 
-/**
- * Poll briefly for a message row after navigation. One root has at most one in-flight
- * jump: a newer jump cancels the older one, and the returned cancel function stops every
- * later DOM query immediately.
- * @returns {() => void} cancel the jump
- */
-export function jumpToMountedMessage(root, target, currentSession, isCurrent) {
-  if (root !== null && typeof root === 'object') cancelJumpToMountedMessage(root)
-  const started = Date.now()
-  let timer = 0
-  let cancelled = false
-  const cancel = () => {
-    if (cancelled) return
-    cancelled = true
-    clearTimeout(timer)
-    if (root !== null && typeof root === 'object' && jumps.get(root) === cancel) jumps.delete(root)
-  }
-  const finish = () => {
-    if (root !== null && typeof root === 'object' && jumps.get(root) === cancel) jumps.delete(root)
-  }
-  const find = () => {
-    if (cancelled) return
-    if (!isCurrent() || Date.now() - started >= 2000) { finish(); return }
-    const row = currentSession() === target.sessionId ? findMessageRow(root, target) : undefined
-    if (row) { highlightMessage(row); finish(); return }
-    if (!cancelled) timer = setTimeout(find, 50)
-  }
-  if (root !== null && typeof root === 'object') jumps.set(root, cancel)
-  timer = setTimeout(find, 0)
-  return cancel
-}
-
 const PAGE_GAP_MS = 150
 let earlierContinuationSeq = 0
 
@@ -261,6 +229,7 @@ export function jumpToMessageThroughHistory(root, target, currentSession, isCurr
         return
       }
     }
+    if (cancelled || finished) return
     const now = Date.now()
     if (now - started < settleMs) { timer = setTimeout(tick, 50); return }
     // No paging on this surface: the plain poll window applies, then the failure is told.

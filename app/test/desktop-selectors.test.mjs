@@ -40,7 +40,7 @@ async function loadClientModules(exportsSource) {
 const { SPRING_SLIDE, SHELL_CSS, teamActions, createSource } = await loadClientModules([
   "export { SPRING_SLIDE } from '../ds-bot/src/client/motion.js'",
   "export { SHELL_CSS } from '../ds-bot/src/client/styles.js'",
-  "export { teamActions } from '../ds-bot/src/client/team-actions.js'",
+  "export { teamActions } from '../ds-bot/src/client/team-core/actions.js'",
   "export { createSource } from '../ds-bot/src/client/sources.js'",
 ].join('\n'))
 

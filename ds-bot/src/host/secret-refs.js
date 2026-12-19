@@ -11,7 +11,6 @@ import { decryptSecretRecord, encryptSecretRecord, isEncryptedSecretsFile } from
 
 export const SECRET_REF_PREFIX = 'secret-ref:'
 export const SECRET_REF_PATTERN = /^secret-ref:([0-9a-f]{32})$/
-export const SECRET_REF_GLOBAL = /secret-ref:([0-9a-f]{32})/g
 export const DEFAULT_TTL_MS = 86_400_000
 export const SWEEP_INTERVAL_MS = 3_600_000
 const PARTIAL_MAX_AGE_MS = 5 * 60_000
@@ -20,10 +19,6 @@ const MAX_RESTORE_BYTES = 64 * 1024
 const SF_FILE_RE = /^sf-(?:([a-z0-9_]{1,32})-)?([0-9a-f]{32})\.secret$/
 const CONSUMING_REF_RE = /\.json\.consuming-[A-Za-z0-9-]+$/
 const LINK_UNSUPPORTED = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP'])
-
-export function isSecretRef(value) {
-  return typeof value === 'string' && SECRET_REF_PATTERN.test(value)
-}
 
 export function matchSecretRefs(text) {
   return [...String(text ?? '').matchAll(/secret-ref:([0-9a-f]{32})/g)]

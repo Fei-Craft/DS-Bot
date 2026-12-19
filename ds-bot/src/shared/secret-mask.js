@@ -73,10 +73,6 @@ function maskSpan(raw, kind) {
   return maskPrefixedToken(raw)
 }
 
-export function secretSpanKey(span) {
-  return `${span.start}:${span.raw}`
-}
-
 /**
  * Finds all credential-like spans in `text`, returning sorted, non-overlapping spans:
  * `{ start, end, kind, raw, masked, key }`.

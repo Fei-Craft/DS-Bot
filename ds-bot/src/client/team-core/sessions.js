@@ -9,7 +9,7 @@ export const EMPTY_PENDING = Object.freeze([])
 const EMPTY_TURN_FACTS = Object.freeze({ turns: undefined, openTurn: undefined })
 const MAX_CONFIRMED_USERS = 512
 
-export function createBus() {
+function createBus() {
   const listeners = new Set()
   return {
     on(listener) {

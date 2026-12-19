@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 import { openHost, team } from './inbox-team.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 

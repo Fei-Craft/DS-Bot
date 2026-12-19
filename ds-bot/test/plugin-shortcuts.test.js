@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { buildPluginShortcutCommands, registerPluginShortcuts } from '../src/client/plugin-shortcuts.js'
 import { pluginShortcutDefaults, shortcutsForHost } from '../src/client/shortcuts-model.js'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 const clientStore = {
   createSnapshotStore: (initial) => {

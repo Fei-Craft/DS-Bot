@@ -315,11 +315,6 @@ export function chatFocusKeyOf(item: Pick<PendingItem, 'kind' | 'ref' | 'session
   }
 }
 
-// The pre-PR-4 name, kept for any caller of the old key format.
-export function dockFocusKeyOf(item: Pick<PendingItem, 'kind' | 'ref' | 'sessionId'> & { surface?: string }): string | undefined {
-  return chatFocusKeyOf(item)
-}
-
 export function chatTargetOf(row: Omit<PendingItem, 'at'> & { at?: number }): { kind: 'bot' | 'room'; id: string; focus?: string } | null {
   if (row.inboxOnly === true) return null
   const base = row.roomId ? { kind: 'room' as const, id: row.roomId } : row.botId ? { kind: 'bot' as const, id: row.botId } : null

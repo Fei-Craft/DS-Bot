@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { watchBotCompletions } from '../src/client/bot-completions.js'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 

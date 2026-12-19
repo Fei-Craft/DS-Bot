@@ -22,4 +22,7 @@ if (!bin) {
 }
 const result = spawnSync(process.execPath, [bin, '-c', '.oxlintrc.json', ...process.argv.slice(2), 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'src', 'dev', 'scripts', 'test'], { cwd: plugin, stdio: 'inherit' })
 if (result.error) console.error(`lint: ${result.error.message}`)
-process.exit(result.status ?? 1)
+if ((result.status ?? 1) !== 0) process.exit(result.status ?? 1)
+const deadExports = spawnSync(process.execPath, [join(plugin, 'scripts', 'check-dead-exports.mjs')], { cwd: plugin, stdio: 'inherit' })
+if (deadExports.error) console.error(`lint: ${deadExports.error.message}`)
+process.exit(deadExports.status ?? 1)
