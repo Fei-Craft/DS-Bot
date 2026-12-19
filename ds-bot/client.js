@@ -78374,7 +78374,11 @@ function ReplyGuide({ box, active }) {
   (0, import_react60.useEffect)(() => {
     const node = box.current;
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
+    let active2 = true;
+    let outlineFrame = 0;
     const syncOutline = () => {
+      outlineFrame = 0;
+      if (!active2) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
       const nextOutline = outlineOf(headings);
@@ -78382,9 +78386,19 @@ function ReplyGuide({ box, active }) {
       const nextCurrent = sectionAt(headings.map((heading) => heading.getBoundingClientRect().top), top + PILL + SLACK);
       setView((prev) => prev && (prev.current !== nextCurrent || !sameOutline(prev.outline, nextOutline)) ? { current: nextCurrent, outline: nextOutline } : prev);
     };
-    const observer2 = new MutationObserver(syncOutline);
-    observer2.observe(node, { childList: true, subtree: true, characterData: true });
-    return () => observer2.disconnect();
+    const scheduleOutline = () => {
+      if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline);
+    };
+    const observer2 = new MutationObserver(scheduleOutline);
+    observer2.observe(node, { childList: true, subtree: true });
+    return () => {
+      active2 = false;
+      if (outlineFrame) {
+        cancelAnimationFrame(outlineFrame);
+        outlineFrame = 0;
+      }
+      observer2.disconnect();
+    };
   }, [long, scroller, activePill]);
   (0, import_react60.useEffect)(() => {
     if (view === null) setMenu(false);
@@ -78417,10 +78431,14 @@ function ReplyGuide({ box, active }) {
   const [shown, leaving] = useLinger(view, 120);
   (0, import_react60.useLayoutEffect)(() => {
     if (shown) applyPlace(pill.current, placeRef.current);
-  });
+  }, [shown, leaving]);
   if (!shown || !scroller) return null;
-  const liveHeadings = box.current ? headingsIn(box.current) : headingsRef.current;
-  const outline2 = box.current ? outlineOf(liveHeadings) : shown.outline ?? [];
+  let outline2 = shown.outline ?? [];
+  if (box.current && headingsRef.current.some((heading) => !heading.isConnected)) {
+    const liveHeadings = headingsIn(box.current);
+    headingsRef.current = liveHeadings;
+    outline2 = outlineOf(liveHeadings);
+  }
   const toStart = () => {
     setMenu(false);
     if (box.current) glide(scroller, box.current.getBoundingClientRect().top - readingBand(scroller).top + GAP);
@@ -112463,6 +112481,40 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       }
       return document.querySelector("[data-bt-center]") ?? null;
     };
+    const ANCHOR_ATTRS = ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"];
+    const STRUCTURAL_SELECTOR = "[data-bt-center],[data-bt-flow],[data-bt-scroll],[data-bt-column],.bt-earlier";
+    const root = document.body ?? document.documentElement;
+    let observedTarget = null;
+    let observedParent = null;
+    const bindObserver = (scope) => {
+      if (!observer2) return;
+      const nextTarget = scope?.isConnected && host.isConnected && scope.contains(host) ? scope : root;
+      const nextParent = nextTarget === scope ? scope.parentNode : null;
+      if (nextTarget === observedTarget && nextParent === observedParent) return;
+      observer2.disconnect();
+      observedTarget = nextTarget;
+      observedParent = nextParent;
+      if (nextTarget) {
+        observer2.observe(nextTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ANCHOR_ATTRS });
+      }
+      if (nextParent && nextParent !== nextTarget) {
+        observer2.observe(nextParent, { childList: true });
+      }
+    };
+    const isStructuralNode = (node, head) => {
+      if (!node || node.nodeType !== 1) return false;
+      if (node === host || host.contains(node)) return false;
+      if (head && (node === head || node.contains(head))) return true;
+      if (node.matches?.(STRUCTURAL_SELECTOR)) return true;
+      return Boolean(node.querySelector?.(STRUCTURAL_SELECTOR));
+    };
+    const hasStructuralList = (nodes, head) => {
+      if (!nodes || nodes.length === 0) return false;
+      for (let index = 0; index < nodes.length; index += 1) {
+        if (isStructuralNode(nodes[index], head)) return true;
+      }
+      return false;
+    };
     const sync2 = () => {
       scheduled = false;
       frame3 = 0;
@@ -112471,6 +112523,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       const target = scope ? findCleanHistoryAnchor(scope, host) : null;
       if (!target) {
         if (host.isConnected) host.remove();
+        bindObserver(scope);
         setPortal(null);
         report(false);
         return;
@@ -112479,6 +112532,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
         parent.insertBefore(host, before);
       }
+      bindObserver(scope);
       const scroller = scope.querySelector("[data-bt-scroll]") ?? parent;
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
@@ -112489,17 +112543,31 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
       if (scheduled) frame3 = id;
     };
-    const root = document.body ?? document.documentElement;
     const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
       if (records.every((record) => host.contains(record.target))) return;
+      const head = headRef?.current ?? null;
       const scope = host.isConnected ? scopeOf() : null;
       if (scope && scope.contains(host)) {
-        const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
-        if (!touchesScope) return;
+        const relevant = records.some((record) => {
+          if (host.contains(record.target)) return false;
+          if (record.type === "attributes") return true;
+          if (record.target === observedParent) {
+            if (!observedTarget?.isConnected || scope !== observedTarget) return true;
+            for (let index = 0; index < record.removedNodes.length; index += 1) {
+              if (record.removedNodes[index] === observedTarget) return true;
+            }
+            return false;
+          }
+          if (record.target !== scope && !scope.contains(record.target) && !record.target?.contains?.(scope)) {
+            return false;
+          }
+          if (record.target === host.parentElement) return true;
+          return hasStructuralList(record.addedNodes, head) || hasStructuralList(record.removedNodes, head);
+        });
+        if (!relevant) return;
       }
       schedule();
     }) : null;
-    observer2?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"] });
     sync2();
     return () => {
       active = false;
@@ -112894,6 +112962,10 @@ function useTranscriptView(headRef) {
   (0, import_react118.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let cachedInset = 0;
+    let insetDirty = true;
+    let hadDivider = false;
+    let lastUnpinned = null;
     const unpinned = pinWatch();
     const inComposer = (record) => {
       const target = record.target;
@@ -112902,9 +112974,17 @@ function useTranscriptView(headRef) {
     };
     const observer2 = new MutationObserver((records) => {
       if (records.length > 0 && records.every(inComposer)) return;
+      const pinChanged = records.some((record) => record.type === "attributes");
+      if (!pinChanged && watched?.isConnected && lastUnpinned === false && !hadDivider && watched.getAttribute?.("data-bt-following-tail") === "true" && newDividerIn(watched) === null) {
+        return;
+      }
       schedule();
     });
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
+    const onResize2 = () => {
+      insetDirty = true;
+      schedule();
+    };
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onResize2) : null;
     const measure = () => {
       frame3 = 0;
       const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
@@ -112912,6 +112992,9 @@ function useTranscriptView(headRef) {
         observer2.disconnect();
         ro?.disconnect();
         watched = scroller;
+        insetDirty = true;
+        hadDivider = false;
+        lastUnpinned = null;
         if (scroller) {
           observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
           ro?.observe(scroller);
@@ -112925,18 +113008,24 @@ function useTranscriptView(headRef) {
       const headNode = headRef?.current?.isConnected ? headRef.current : null;
       const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50;
       const sep = newDividerIn(scroller);
+      hadDivider = sep !== null;
       let divider = null;
       if (sep) {
         const at3 = sep.getBoundingClientRect();
         divider = at3.bottom <= headerBottom ? "above" : at3.top >= box.bottom ? "below" : "in-view";
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
+      if (insetDirty) {
+        cachedInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
+        insetDirty = false;
+      }
+      const nextUnpinned = unpinned(scroller);
+      lastUnpinned = nextUnpinned;
       const next = {
-        unpinned: unpinned(scroller),
+        unpinned: nextUnpinned,
         divider,
         center: Math.round(box.left + box.width / 2),
         top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8)
+        bottom: Math.round(viewBottom() - box.bottom + cachedInset + 8)
       };
       setView((prev) => prev && Object.keys(next).every((key) => prev[key] === next[key]) ? prev : next);
     };
@@ -112948,8 +113037,8 @@ function useTranscriptView(headRef) {
       schedule();
     };
     document.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("resize", schedule);
+    window.addEventListener("resize", onResize2);
+    window.visualViewport?.addEventListener("resize", onResize2);
     window.visualViewport?.addEventListener("scroll", schedule);
     schedule();
     return () => {
@@ -112957,8 +113046,8 @@ function useTranscriptView(headRef) {
       observer2.disconnect();
       ro?.disconnect();
       document.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", onResize2);
+      window.visualViewport?.removeEventListener("resize", onResize2);
       window.visualViewport?.removeEventListener("scroll", schedule);
     };
   }, []);
