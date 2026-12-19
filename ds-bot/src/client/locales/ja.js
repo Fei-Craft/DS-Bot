@@ -3808,6 +3808,8 @@ export const JA = {
   "Folders cannot be attached as files": "フォルダーは添付できません",
   "Drop to reference file": "ドロップしてファイルを参照",
   "Switch model": "モデルを切り替え",
+  "Pick a model": "モデルを選択",
+  "Change working folder": "作業フォルダーを変更",
   "Choose model and thinking level": "モデルと思考レベルを選択",
   "Attach files to this message": "このメッセージにファイルを添付",
   "Share feedback about this session…": "このセッションのフィードバックを入力…",

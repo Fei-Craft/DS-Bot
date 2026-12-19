@@ -3841,6 +3841,8 @@ export const ES = {
   "Folders cannot be attached as files": "No se pueden adjuntar carpetas como archivos",
   "Drop to reference file": "Suelta para referenciar el archivo",
   "Switch model": "Cambiar modelo",
+  "Pick a model": "Elegir un modelo",
+  "Change working folder": "Cambiar carpeta de trabajo",
   "Choose model and thinking level": "Elegir modelo y nivel de razonamiento",
   "Attach files to this message": "Adjuntar archivos a este mensaje",
   "Share feedback about this session…": "Comparte comentarios sobre esta sesión…",

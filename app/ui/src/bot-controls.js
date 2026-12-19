@@ -1,0 +1,77 @@
+// Bot DM inline session controls inside the composer footer:
+//   - Model & thinking level picker (reusing `ModelMenu`)
+//   - Permission preset picker (reusing `PermissionPicker`)
+//   - Working folder picker (reusing `WorkingFolders`)
+// Every change persists through `actions.updateBot(bot.id, patch)` so the footer
+// stays synchronized with `DetailsDrawer` via the shared roster store.
+import { createElement as h, useCallback } from 'react'
+import { WorkingFolders } from '../../../ds-bot/src/client/folder-menu.js'
+import { t } from '../../../ds-bot/src/client/i18n.js'
+import { ModelMenu } from '../../../ds-bot/src/client/model-menu.js'
+import { PermissionPicker } from '../../../ds-bot/src/client/permission-picker.js'
+
+export function BotControls({
+  bot,
+  roster,
+  actions,
+  disabled = false,
+  modelDisabled = disabled,
+  waitingForModel = false,
+  openModelRef,
+  openPermissionRef,
+  openFolderRef,
+  onSelectDone,
+}) {
+  const run = useCallback(task => Promise.resolve(task).then(
+    () => true,
+    (failure) => {
+      actions?.reportError?.(failure, 'bot-controls')
+      return false
+    },
+  ), [actions])
+
+  if (!bot) return null
+
+  const permissions = roster?.permissions
+  const hasPermissions = Boolean(permissions?.options?.length)
+
+  return h('div', { className: 'dsb-bot-controls', 'data-bot-controls': '' },
+    h(ModelMenu, {
+      bot,
+      roster,
+      actions,
+      run,
+      compact: true,
+      align: 'left',
+      disabled: modelDisabled,
+      attention: waitingForModel && !modelDisabled,
+      unsetLabel: waitingForModel ? t('Pick a model') : undefined,
+      openRef: openModelRef,
+      onAfterPick: onSelectDone,
+    }),
+    hasPermissions ? h(PermissionPicker, {
+      catalog: permissions,
+      saved: bot.permission ?? permissions.defaultPreset,
+      repick: bot.permission === undefined,
+      compact: true,
+      align: 'left',
+      disabled,
+      openRef: openPermissionRef,
+      onAfterPick: onSelectDone,
+      onPick: permission => run(actions.updateBot(bot.id, { permission })),
+    }) : null,
+    h(WorkingFolders, {
+      workDir: bot.workDir,
+      extraDirs: bot.extraDirs ?? [],
+      multiple: bot.private !== true,
+      compact: true,
+      pill: true,
+      align: 'left',
+      actions,
+      run,
+      disabled,
+      openRef: openFolderRef,
+      onAfterPick: onSelectDone,
+      onChange: patch => run(actions.updateBot(bot.id, patch)),
+    }))
+}

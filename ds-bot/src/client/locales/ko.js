@@ -3841,6 +3841,8 @@ export const KO = {
   "Folders cannot be attached as files": "폴더는 파일로 첨부할 수 없습니다",
   "Drop to reference file": "파일을 참조하려면 놓으세요",
   "Switch model": "모델 전환",
+  "Pick a model": "모델 선택",
+  "Change working folder": "작업 폴더 변경",
   "Choose model and thinking level": "모델 및 추론 수준 선택",
   "Attach files to this message": "이 메시지에 파일 첨부",
   "Share feedback about this session…": "이 세션에 대한 피드백을 남겨 주세요…",

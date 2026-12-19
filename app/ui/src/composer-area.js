@@ -32,6 +32,7 @@ import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { parseNewPartLine } from '../../../ds-bot/src/client/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
+import { BotControls } from './bot-controls.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
@@ -650,6 +651,8 @@ export const Composer = memo(function Composer({
   sessionId,
   placeholder,
   disabled,
+  waitingForModel = false,
+  readOnly = false,
   running,
   onSend,
   onStop,
@@ -678,9 +681,15 @@ export const Composer = memo(function Composer({
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
   const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
   const isRoomChat = Boolean(roster.roomsById?.[sessionId])
-  const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
+  const bot = !isRoomChat ? roster.byId?.[sessionId] ?? null : null
+  const isBotDm = Boolean(bot)
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
   const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
+  const showBotFooter = isBotDm && !isSubagent && !isAgentChat
+  const isWaitingForModel = Boolean(waitingForModel || (bot?.waiting === true && !bot?.model))
+  const isReadOnly = Boolean(readOnly || roster?.readOnly)
+  const botControlsDisabled = isReadOnly || disabled
+  const botModelDisabled = isReadOnly || (disabled && !isWaitingForModel)
   const chatInfo = chatOfSession(roster, sessionId)
   const chatId = chatInfo?.id ?? null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
@@ -724,6 +733,7 @@ export const Composer = memo(function Composer({
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
+  const openFolderRef = useRef(undefined)
   const seqRef = useRef(0)
   const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
@@ -1908,27 +1918,44 @@ export const Composer = memo(function Composer({
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
 
+  const focusComposerField = useCallback(() => {
+    const focus = () => { field.current?.focus?.({ preventScroll: true }) }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
+    else focus()
+  }, [])
+
   const openModelPicker = useCallback(() => {
-    if (disabled) return
+    if (isAgentChat ? disabled : botModelDisabled) return
     if (typeof openModelRef.current === 'function') {
       openModelRef.current()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
+    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact, [data-bot-controls] .bt-model-trigger-compact')
     triggerBtn?.focus?.()
     triggerBtn?.click?.()
-  }, [disabled])
+  }, [isAgentChat, disabled, botModelDisabled])
 
   const openPermissionPicker = useCallback(() => {
-    if (disabled) return
+    if (isAgentChat ? disabled : botControlsDisabled) return
     if (typeof openPermissionRef.current === 'function') {
       openPermissionRef.current()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
+    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn, [data-bot-controls] .bt-perm-trigger')
     triggerBtn?.focus?.()
     triggerBtn?.click?.()
-  }, [disabled])
+  }, [isAgentChat, disabled, botControlsDisabled])
+
+  const openFolderPicker = useCallback(() => {
+    if (botControlsDisabled) return
+    if (typeof openFolderRef.current === 'function') {
+      openFolderRef.current()
+      return
+    }
+    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-bot-controls] .bt-folder-trigger')
+    triggerBtn?.focus?.()
+    triggerBtn?.click?.()
+  }, [botControlsDisabled])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -2003,6 +2030,7 @@ export const Composer = memo(function Composer({
     planActive,
   }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
 
+  const canOpenBotControls = showBotFooter && !botControlsDisabled
   const composerMenus = useComposerMenusModule(Boolean(trigger))
   const menuItems = useMemo(() => (trigger && composerMenus
     ? composerMenus.buildComposerMenuItems({
@@ -2015,12 +2043,13 @@ export const Composer = memo(function Composer({
       actions,
       classicCatalog,
       onRunCommand: line => { void runClassicCommand(line) },
-      onOpenModel: isAgentChat ? openModelPicker : null,
+      onOpenModel: isAgentChat || canOpenBotControls ? openModelPicker : null,
       onAttachFile: isAgentChat ? openFilePicker : null,
-      onOpenPermission: isAgentChat ? openPermissionPicker : null,
+      onOpenPermission: isAgentChat || canOpenBotControls ? openPermissionPicker : null,
+      onOpenFolder: canOpenBotControls ? openFolderPicker : null,
       onOpenFeedback: isAgentChat ? openSessionFeedback : null,
     })
-    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
+    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, canOpenBotControls, openModelPicker, openFilePicker, openPermissionPicker, openFolderPicker, openSessionFeedback])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   const menuOpenRef = useRef(false)
   menuOpenRef.current = menuItems.length > 0
@@ -2233,7 +2262,14 @@ export const Composer = memo(function Composer({
       const bare = rawValue.toLowerCase()
       const menusMod = await loadComposerMenus().catch(() => null)
       const matched = menusMod
-        ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
+        ? menusMod.buildSlashCommands({
+          roster: rosterRef.current,
+          sessionId: originSessionId,
+          actions,
+          onOpenModel: canOpenBotControls ? openModelPicker : null,
+          onOpenPermission: canOpenBotControls ? openPermissionPicker : null,
+          onOpenFolder: canOpenBotControls ? openFolderPicker : null,
+        })
           .find(cmd => cmd.kind !== 'insert'
             && typeof cmd.run === 'function'
             && (cmd.name.toLowerCase() === bare
@@ -3161,6 +3197,7 @@ export const Composer = memo(function Composer({
     h('div', {
       className: 'dsb-composer',
       'data-bt-composer': '',
+      'data-bot-footer': showBotFooter || undefined,
       'data-multiline': (text.includes('\n') || quotes.length > 0 || attachments.length > 0) || undefined,
       'data-running': (running && typeof onStop === 'function') || undefined,
       onMouseDown: (event) => {
@@ -3221,11 +3258,31 @@ export const Composer = memo(function Composer({
               onUpdated: setClassicControls,
             })),
           trailingControls))
-      : h(Fragment, null,
-        h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
-        inputField,
-        trailingControls)))
+      : showBotFooter
+        ? h(Fragment, null,
+          inputField,
+          h('div', { className: 'dsb-classic-footer dsb-bot-footer' },
+            h('div', { className: 'dsb-classic-footer-left dsb-bot-footer-left' },
+              h('div', { className: 'dsb-composer-tools' },
+                h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+              h(BotControls, {
+                bot,
+                roster,
+                actions,
+                disabled: botControlsDisabled,
+                modelDisabled: botModelDisabled,
+                waitingForModel: isWaitingForModel,
+                openModelRef,
+                openPermissionRef,
+                openFolderRef,
+                onSelectDone: focusComposerField,
+              })),
+            trailingControls))
+        : h(Fragment, null,
+          h('div', { className: 'dsb-composer-tools' },
+            h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          inputField,
+          trailingControls)))
 })
 
 // Bottom area (Member status line, Queue Dock, and Composer). All business cards live
@@ -3332,6 +3389,8 @@ export const ComposerArea = memo(function ComposerArea({
       : h(Composer, {
         sessionId: composerSessionId,
         disabled: locked,
+        waitingForModel,
+        readOnly,
         running,
         placeholder,
         onSend,
