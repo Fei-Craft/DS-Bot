@@ -49,7 +49,6 @@
     "cloudAuthFetch": "test/host fetch override in cloud-auth.js",
     "convertOfficeToPdf": "desktop/test PDF converter hook in workspace-panel.js",
     "coordinationTransientRetryBackoffMs": "test backoff override in dsh-adapter.js",
-    "deliveryCapabilityTimeoutMs": "test timing override in delivery.js",
     "deliverySlowLogMs": "test timing override in delivery.js",
     "dispatchActivationCancelTimeoutMs": "test timing override in dsh-adapter.js and delivery.js",
     "dispatchActivationTimeoutMs": "test timing override in dsh-adapter.js, delivery.js, and resume.js",

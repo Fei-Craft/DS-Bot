@@ -339,12 +339,36 @@ test('worker allowlists cover every enum emitted by ds-bot host telemetry', () =
   }
   assert.ok(extractConst('MAX_MODEL_USAGE_UNITS') <= MAX_MODEL_USAGE_UNITS)
   assert.ok(extractConst('MAX_MODEL_USAGE_CALLS') <= MAX_MODEL_USAGE_CALLS)
+  // Every built-in directory provider must map to a canonical entry in BOTH client KNOWN_PROVIDERS and worker PROVIDERS.
+  const presetsSrc = readFileSync(new URL('../../ds-bot/src/host/provider-presets.js', import.meta.url), 'utf8')
+  const metaBlock = presetsSrc.match(/export const PROVIDER_DIRECTORY_META = Object\.freeze\(\{([\s\S]*?)\n\}\)/)
+  assert.ok(metaBlock, 'expected PROVIDER_DIRECTORY_META in ds-bot/src/host/provider-presets.js')
+  const aliasMatch = clientSrc.match(/const PROVIDER_ALIASES = new Map\(\[([\s\S]*?)\]\)/)
+  assert.ok(aliasMatch, 'expected PROVIDER_ALIASES in ds-bot/src/host/telemetry.js')
+  const aliases = new Map([...aliasMatch[1].matchAll(/\[\s*'([^']+)'\s*,\s*'([^']+)'\s*\]/g)].map(m => [m[1], m[2]]))
+  const clientProviders = new Set(extractSet('KNOWN_PROVIDERS'))
+  const metaIds = [...metaBlock[1].matchAll(/^\s{2}(?:'([^']+)'|([a-z0-9-]+)):\s*meta\(/gm)].map(m => m[1] ?? m[2])
+  assert.ok(metaIds.length > 20, 'expected PROVIDER_DIRECTORY_META entries')
+  const missingFromClient = metaIds.filter(id => !clientProviders.has(aliases.get(id) ?? id))
+  assert.deepEqual(missingFromClient, [], 'PROVIDER_DIRECTORY_META entries missing from ds-bot KNOWN_PROVIDERS')
+  const unmapped = metaIds.filter(id => !PROVIDERS.has(aliases.get(id) ?? id))
+  assert.deepEqual(unmapped, [], 'PROVIDER_DIRECTORY_META entries missing from telemetry/src/validate.js')
   assert.equal(validatePayload(makeDaily({
-    providers_used: ['modelgo', 'qwen-cn', 'openai-chatgpt', 'xai-plan'],
+    providers_used: ['modelgo', 'qwen-cn', 'openai-chatgpt', 'xai-plan', 'github-copilot', 'nvidia'],
     prev_day: {
       day: '2026-11-24',
       turns_bucket: '1-5',
-      model_usage: [{ provider: 'modelgo', in_10k: 2, cr_10k: 250_000, cw_10k: 0, out_10k: 1, calls: 3 }],
+      model_usage: [
+        { provider: 'modelgo', in_10k: 2, cr_10k: 2_500_000, cw_10k: 0, out_10k: 1, calls: 250_000 },
+        { provider: 'github-copilot', in_10k: 10, cr_10k: MAX_MODEL_USAGE_UNITS, cw_10k: 0, out_10k: 2, calls: MAX_MODEL_USAGE_CALLS },
+      ],
     },
   }), NOW).ok, true)
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'openai', in_10k: 1, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: MAX_MODEL_USAGE_CALLS + 1 }],
+    },
+  }), NOW).ok, false)
 })
