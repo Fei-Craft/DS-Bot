@@ -8,7 +8,7 @@ import { modelLine } from './bot-models-page.js'
 import { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 export { settingsOwnsKeyboard }
-import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
+import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, StatusIndicator, Switch } from './ui/controls.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
@@ -1243,10 +1243,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     : null
 
   const groupStatus = (groupId) => {
-    if (groupId === 'models' && (needsModel || keyMissing)) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Needs your attention') })
-    if (groupId === 'connect' && phoneConnected) return h('span', { className: 'bt-settings-dot', 'data-tone': 'ok', role: 'img', 'aria-label': t('Phone online') })
+    if (groupId === 'models' && (needsModel || keyMissing)) return h(StatusIndicator, { state: 'alert', size: 'md', label: t('Needs your attention'), className: 'bt-settings-dot' })
+    if (groupId === 'connect' && phoneConnected) return h(StatusIndicator, { state: 'ok', size: 'md', label: t('Phone online'), className: 'bt-settings-dot' })
     if (groupId === 'team' && (roster.bots?.length ?? 0) > 0) return h('span', { className: 'bt-settings-count' }, roster.bots.length)
-    if (groupId === 'plugins' && roster.plugins?.pendingRestart) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Restart required') })
+    if (groupId === 'plugins' && roster.plugins?.pendingRestart) return h(StatusIndicator, { state: 'alert', size: 'md', label: t('Restart required'), className: 'bt-settings-dot' })
     if (groupId === 'about' && update.available) return h('span', { className: 'bt-settings-chip' }, t('Update'))
     return null
   }

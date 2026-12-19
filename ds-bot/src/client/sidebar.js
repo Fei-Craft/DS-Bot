@@ -22,6 +22,7 @@ import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { StatusIndicator } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
@@ -193,7 +194,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
       'data-bot-id': id, title: [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n'), onClick: () => actions.openSession(id), onContextMenu,
     },
     h(BotAvatar, { bot, size: 60, state, main: true }),
-    alert && !active && state !== 'alert' ? h('span', { className: 'bt-dot bt-dot-wait', 'aria-hidden': true }) : null,
+    alert && !active && state !== 'alert' ? h(StatusIndicator, { state: 'alert', size: 'sm', decorative: true, className: 'bt-dot bt-dot-wait' }) : null,
     h('span', { className: 'bt-tile-name' }, bot.name),
     bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
   }
@@ -221,9 +222,9 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
           : deferredWaitLine ? previewLine('bt-row-preview bt-row-preview-wait', deferredWaitLine, askTime)
             : waitsFor ? previewLine('bt-row-preview', waitsFor, waitsTime)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-  wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  wide && alert && !active ? h(StatusIndicator, { state: 'alert', size: 'sm', decorative: true, className: 'bt-unread bt-unread-wait' })
+    : wide && unread && !active ? h(StatusIndicator, { state: 'unread', size: 'sm', decorative: true, className: 'bt-unread' })
+      : !wide && !active && (alert || unread) ? h(StatusIndicator, { state: alert ? 'alert' : 'unread', size: 'sm', decorative: true, className: alert ? 'bt-dot bt-dot-wait' : 'bt-dot' }) : null)
 }, sameBotRow, 'BotRow')
 
 const sameRoomRow = (a, b) => a.room === b.room
@@ -284,9 +285,9 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
     approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
       : workingLine ? h('span', { className: 'bt-row-preview' }, workingLine)
         : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-  wide && approval && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (approval || unread) ? h('span', { className: `bt-dot${approval ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  wide && approval && !active ? h(StatusIndicator, { state: 'alert', size: 'sm', decorative: true, className: 'bt-unread bt-unread-wait' })
+    : wide && unread && !active ? h(StatusIndicator, { state: 'unread', size: 'sm', decorative: true, className: 'bt-unread' })
+      : !wide && !active && (approval || unread) ? h(StatusIndicator, { state: approval ? 'alert' : 'unread', size: 'sm', decorative: true, className: approval ? 'bt-dot bt-dot-wait' : 'bt-dot' }) : null)
 }, sameRoomRow, 'RoomRow')
 
 const agentSessionTitle = session => (session.title === '' ? t('New session') : session.title)
@@ -392,8 +393,8 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
     wide ? h('span', { className: 'bt-row-body' },
       h('span', { className: 'bt-row-name' }, 'DSH Agent'),
       preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-    wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && unread && !active ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
+    wide && unread && !active ? h(StatusIndicator, { state: 'unread', size: 'sm', decorative: true, className: 'bt-unread' })
+      : !wide && unread && !active ? h(StatusIndicator, { state: 'unread', size: 'sm', decorative: true, className: 'bt-dot' }) : null),
     // The rail has no Session list. Left in, its text is wider than the rail, so this wrapper
     // filled the rail and the 56px row sat at its left edge instead of the centre.
     wide ? h('div', { className: 'bt-agent-sub', 'data-open': open || undefined },
@@ -555,15 +556,23 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     const onClick = (event) => { if (event?.detail > 0) event.currentTarget.blur?.(); toggle() }
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map(bot => bot.id) }
+      const statusLabel = statusKind === 'alert'
+        ? t('Needs your attention')
+        : statusKind === 'working'
+          ? t('Working')
+          : statusKind === 'unread'
+            ? t('Unread activity')
+            : ''
+      const folderLabel = [section.name, statusLabel].filter(Boolean).join(', ')
       return h('div', tray,
         h('button', {
-          type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, 'aria-expanded': false, title: `${section.name} (${visibleEntries.length})`,
+          type: 'button', className: 'bt-rail-folder', 'aria-label': folderLabel, 'aria-expanded': false, title: `${section.name} (${visibleEntries.length})`,
           'aria-current': activeEntry ? 'page' : undefined,
           onClick,
           onContextMenu,
         },
         botsInSec.length > 0 ? h(RoomAvatar, { room: folderRoom, roster, size: 38 }) : h(FolderIcon),
-        statusKind ? h('span', { className: `bt-dot${statusKind === 'alert' ? ' bt-dot-wait' : ''}`, style: statusKind === 'working' ? { background: 'var(--bt-green)' } : undefined, 'aria-hidden': true }) : null))
+        statusKind ? h(StatusIndicator, { state: statusKind, size: 'sm', decorative: true, className: statusKind === 'alert' ? 'bt-dot bt-dot-wait' : 'bt-dot' }) : null))
     }
     return h('div', { ...tray, 'data-open': true },
       h('button', {

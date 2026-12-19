@@ -6,6 +6,7 @@ import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 
 import { createPortal } from 'react-dom'
 import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, FileIcon } from '../icons.js'
 import { t } from '../i18n.js'
+import { StatusIndicator } from './controls.js'
 
 // Unified collapsible row for tool calls, status events, change summaries, and plan records.
 // Freezes `.dsb-tool*` DOM and data attributes so all tool views share one row primitive.
@@ -33,9 +34,17 @@ export function DeepViewRow({
   children = null,
 }) {
   const running = phase === 'preparing' || phase === 'start'
+  const statusState = running ? 'working' : isError ? 'error' : 'ok'
   const interactive = hasBody || typeof onToggle === 'function'
   const headContent = [
-    h('span', { key: 'dot', className: 'dsb-tool-dot', 'aria-hidden': true }),
+    h(StatusIndicator, {
+      key: 'dot',
+      state: statusState,
+      size: 'sm',
+      className: 'dsb-tool-dot',
+      decorative: running || isError,
+      label: running || isError ? undefined : t('Completed'),
+    }),
     icon ? h('span', { key: 'ico', className: 'dsb-tool-icon', 'aria-hidden': true }, typeof icon === 'function' ? h(icon) : icon) : null,
     h('span', { key: 'name', className: 'dsb-tool-name' }, label),
     summary ? h('span', { key: 'sum', className: 'dsb-tool-summary', title: summaryTitle ?? (typeof summary === 'string' ? summary : undefined) }, summary) : null,

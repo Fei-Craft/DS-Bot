@@ -494,10 +494,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}
 .dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .dsb-tool-head:disabled{cursor:default}
-.dsb-tool-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
-.dsb-tool[data-phase=preparing] .dsb-tool-dot,.dsb-tool[data-phase=start] .dsb-tool-dot{background:var(--bt-accent);animation:dsb-tool-pulse 1.3s ease-in-out infinite}
-.dsb-tool[data-error] .dsb-tool-dot{background:var(--bt-danger);animation:none}
-@keyframes dsb-tool-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.dsb-tool-dot{flex:none}
 .dsb-tool-icon{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2)}
 .dsb-tool-icon svg{width:14px;height:14px}
 .dsb-tool-name{flex:none;font-weight:500;color:var(--bt-ink);white-space:nowrap}
@@ -528,7 +525,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-pill[data-tone=danger]{background:var(--bt-danger-soft);color:var(--bt-danger)}
 .bt-fail-row{max-width:100%}
 .bt-fail-row .dsb-tool-head{flex-wrap:wrap;align-items:flex-start;padding:8px 10px}
-.bt-fail-row .dsb-tool-dot{margin-top:6px}
+.bt-fail-row .dsb-tool-dot{margin-top:4px}
 .bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
 .bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
