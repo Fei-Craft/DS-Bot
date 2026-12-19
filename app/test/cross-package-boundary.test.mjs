@@ -96,7 +96,6 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/mouse-navigation.js',
   'ds-bot/src/client/new-chat.js',
   'ds-bot/src/client/new-part-model.js',
-  'ds-bot/src/client/new-part-syntax.js',
   'ds-bot/src/client/notification-watcher.js',
   'ds-bot/src/client/notifications.js',
   'ds-bot/src/client/opening-model.js',
@@ -174,6 +173,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/shared/engine-bundles.js',
   'ds-bot/src/shared/file-chunks.js',
   'ds-bot/src/shared/mentions.js',
+  'ds-bot/src/shared/new-part-syntax.js',
   'ds-bot/src/shared/secret-mask.js',
   'ds-bot/src/shared/theme-css.js',
 ]
