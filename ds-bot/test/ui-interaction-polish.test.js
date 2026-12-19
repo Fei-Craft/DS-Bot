@@ -340,10 +340,10 @@ test('HoverTip sibling sweeps across gaps show at most 1 tooltip, skip warm boun
   assert.equal(textOf(tips[0]), 'More')
   assert.equal(tips[0].props['data-warm'], '')
 
-  // Leave >65ms so sibling 3 enters its 100ms leaving fade, then enter sibling 1 within 300ms warm window:
+  // Leave >200ms (BRIDGE_LEAVE_MS) so sibling 3 enters its 100ms leaving fade, then enter sibling 1 within 300ms warm window:
   // sibling 3's leaving ghost must be cancelled immediately so still strictly 1 tooltip.
   wraps()[2].props.onMouseLeave()
-  await wait(80)
+  await wait(220)
   tree = render(Toolbar, {})
   tips = findAll(tree, n => n.props?.role === 'tooltip')
   assert.equal(tips.length, 1)
@@ -355,6 +355,59 @@ test('HoverTip sibling sweeps across gaps show at most 1 tooltip, skip warm boun
   assert.equal(tips.length, 1, 'entering a sibling during a peer leave fade must cancel the leaving ghost immediately')
   assert.equal(textOf(tips[0]), 'Add reaction')
   assert.equal(tips[0].props['data-warm'], '')
+})
+
+test('HoverTip stays open when pointer bridges onto tooltip within BRIDGE_LEAVE_MS and closes on leave or Escape', async () => {
+  const { mod, h, render, dispatchKey } = loadBundle()
+
+  function Single() {
+    return h(mod.HoverTip, { label: 'Copy message', openDelay: 15 },
+      h('button', { type: 'button' }, 'C'))
+  }
+
+  let tree = render(Single, {})
+  const wrap = () => findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))[0]
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 224, top: 200, bottom: 224, width: 24, height: 24 }) }
+
+  // Open tooltip via trigger hover.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  let tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip, 'tooltip renders after openDelay')
+
+  // Leave trigger and enter tooltip within BRIDGE_LEAVE_MS (200ms): tooltip stays open even after >200ms.
+  wrap().props.onMouseLeave()
+  await wait(80)
+  tip.props.onMouseEnter()
+  await wait(220)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip, 'tooltip must remain visible while hovered')
+  assert.equal(tip.props['data-leaving'], undefined)
+
+  // Leaving the tooltip closes it after BRIDGE_LEAVE_MS + TIP_EXIT_MS.
+  tip.props.onMouseLeave()
+  await wait(220)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'leaving tooltip starts exit fade after BRIDGE_LEAVE_MS')
+  await wait(120)
+  tree = render(Single, {})
+  assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'tooltip unmounts after exit fade')
+
+  // Escape still dismisses immediately while pointer is resting on the tooltip.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  wrap().props.onMouseLeave()
+  tip.props.onMouseEnter()
+  const esc = dispatchKey('Escape')
+  assert.equal(esc.defaultPrevented, true)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'Escape starts immediate dismissal while tooltip is hovered')
 })
 
 test('measureTipPlace flips below near top viewport edge and clamps wide tooltips using rendered width', () => {
@@ -579,6 +632,8 @@ test('SHELL_CSS and icons enforce PopoverMenu specificity, unmasked anchor divid
   assert.doesNotMatch(mod.SHELL_CSS, /:where\(\.bt-menu:has\(>\.bt-menu-scroll\)\)/)
   assert.match(mod.SHELL_CSS, /\.bt-menu-scroll\{/)
   assert.match(mod.SHELL_CSS, /\.bt-hover-tip\{[^}]*z-index:var\(--bt-z-palette\)/)
+  assert.match(mod.SHELL_CSS, /\.bt-hover-tip\{[^}]*pointer-events:auto/)
+  assert.match(mod.SHELL_CSS, /\.bt-hover-tip\[data-leaving\]\{[^}]*pointer-events:none/)
   assert.match(mod.SHELL_CSS, /\.bt-mid-ellipsis\{/)
 
   // Anchor strip divider sits on outer wrap so inner horizontal mask never fades the hairline, and scroll padding clears the 22px fade band.

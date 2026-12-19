@@ -46182,10 +46182,10 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-menu:has(>.bt-menu-scroll){padding:0;overflow:hidden}
 .bt-menu-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:6px;display:flex;flex-direction:column;gap:2px;box-sizing:border-box}
 .bt-tip-wrap{display:inline-flex;align-items:center}
-.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
+.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:auto;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
 .bt-hover-tip[data-side=bottom]{transform-origin:top center;animation-name:bt-tip-in-down,bt-veil-in}
 .bt-hover-tip[data-warm]{animation:none}
-.bt-hover-tip[data-leaving]{animation:bt-tip-out .09s ease-out forwards}
+.bt-hover-tip[data-leaving]{pointer-events:none;animation:bt-tip-out .09s ease-out forwards}
 @keyframes bt-tip-in{from{opacity:0;translate:0 3px;scale:.95}}
 @keyframes bt-tip-in-down{from{opacity:0;translate:0 -3px;scale:.95}}
 @keyframes bt-tip-out{to{opacity:0;scale:.96}}
@@ -47551,7 +47551,8 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
-@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving],.dsb-tool[data-phase=preparing] .dsb-tool-dot,.dsb-tool[data-phase=start] .dsb-tool-dot{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
+body[data-bt-effects=off] .dsb-tool[data-phase=preparing] .dsb-tool-dot,body[data-bt-effects=off] .dsb-tool[data-phase=start] .dsb-tool-dot{animation:none}
 `;
 
 // src/client/enter-key.js
@@ -50431,7 +50432,7 @@ function HoverTip({
   const hover = useHoverIntent({
     group,
     openDelay,
-    closeDelay: group ? HOVER_TIMING.GROUP_GAP_MS : 0,
+    closeDelay: HOVER_TIMING.BRIDGE_LEAVE_MS,
     disabled: !active,
     onOpen: (_reason, meta) => {
       setSuppressed(false);
@@ -50477,6 +50478,8 @@ function HoverTip({
     "data-side": shownPlace.side,
     "data-warm": warmOpen ? "" : void 0,
     "data-leaving": leaving ? "" : void 0,
+    onMouseEnter: () => hover.cancelClose(),
+    onMouseLeave: () => hover.scheduleClose(),
     style: {
       left: shownPlace.left,
       ...shownPlace.top !== void 0 ? { top: shownPlace.top } : { bottom: shownPlace.bottom }
@@ -110874,6 +110877,7 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-faded{opacity:.5}
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
+@media (prefers-reduced-motion:reduce){.bt-spin{animation:none}}
 `;
 
 // src/client/frame-watch.js
@@ -118107,6 +118111,7 @@ function useMicLevel(enabled, targetRef) {
     let audio = null;
     let frame3 = 0;
     let stopped = false;
+    let running = false;
     let lastLevel = "";
     const write = (value) => {
       const next = String(value);
@@ -118114,44 +118119,69 @@ function useMicLevel(enabled, targetRef) {
       lastLevel = next;
       targetRef.current?.style.setProperty("--bt-level", next);
     };
-    navigator.mediaDevices.getUserMedia({ audio: true }).then((media) => {
-      if (stopped) {
-        media.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      stream = media;
-      try {
-        audio = new AudioContext();
-        const analyser = audio.createAnalyser();
-        analyser.fftSize = 256;
-        audio.createMediaStreamSource(media).connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        let smooth = 0;
-        const tick = () => {
-          analyser.getByteTimeDomainData(data);
-          let sum = 0;
-          for (const value of data) sum += ((value - 128) / 128) ** 2;
-          smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2;
-          write(Math.round(smooth * 100) / 100);
-          frame3 = requestAnimationFrame(tick);
-        };
-        tick();
-      } catch {
-        stream.getTracks().forEach((track) => track.stop());
-        stream = null;
-        void audio?.close().catch(() => {
-        });
-        audio = null;
-      }
-    }).catch(() => {
-    });
-    return () => {
-      stopped = true;
+    const stopMeter = () => {
+      running = false;
       cancelAnimationFrame(frame3);
+      frame3 = 0;
       stream?.getTracks().forEach((track) => track.stop());
+      stream = null;
       void audio?.close().catch(() => {
       });
+      audio = null;
       write(0);
+    };
+    const startMeter = () => {
+      if (stopped || running || reducedMotion()) {
+        write(0);
+        return;
+      }
+      running = true;
+      navigator.mediaDevices.getUserMedia({ audio: true }).then((media) => {
+        if (stopped || !running || reducedMotion()) {
+          media.getTracks().forEach((track) => track.stop());
+          if (running) stopMeter();
+          return;
+        }
+        stream = media;
+        try {
+          audio = new AudioContext();
+          const analyser = audio.createAnalyser();
+          analyser.fftSize = 256;
+          audio.createMediaStreamSource(media).connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          let smooth = 0;
+          const tick = () => {
+            if (stopped || !running || reducedMotion()) {
+              stopMeter();
+              return;
+            }
+            analyser.getByteTimeDomainData(data);
+            let sum = 0;
+            for (const value of data) sum += ((value - 128) / 128) ** 2;
+            smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2;
+            write(Math.round(smooth * 100) / 100);
+            frame3 = requestAnimationFrame(tick);
+          };
+          tick();
+        } catch {
+          stopMeter();
+        }
+      }).catch(() => {
+        running = false;
+      });
+    };
+    const query = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+    const onMotionChange = () => {
+      if (reducedMotion()) stopMeter();
+      else startMeter();
+    };
+    query?.addEventListener?.("change", onMotionChange);
+    if (reducedMotion()) write(0);
+    else startMeter();
+    return () => {
+      stopped = true;
+      query?.removeEventListener?.("change", onMotionChange);
+      stopMeter();
     };
   }, [enabled]);
 }
@@ -118296,7 +118326,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         const now3 = performance.now();
         const level = capture.level();
         smooth = smooth * 0.8 + level * 0.2;
-        writeLevel(Math.round(smooth * 100) / 100);
+        writeLevel(reducedMotion() ? 0 : Math.round(smooth * 100) / 100);
         const state = detect(level, now3);
         if (state === "done" || state === "speech" && now3 - began >= limit) {
           const current2 = capture;

@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 // voice.js imports react; the client tests bundle it and stub react, as the
 // other client tests do.
 const bundle = await build({
-  stdin: { contents: "export { watchReply, transcribeUtterance } from './src/client/voice.js'", resolveDir: dirname(dirname(fileURLToPath(import.meta.url))) },
+  stdin: { contents: "export { watchReply, transcribeUtterance, useMicLevel } from './src/client/voice.js'", resolveDir: dirname(dirname(fileURLToPath(import.meta.url))) },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -132,4 +132,113 @@ test('watchReply waits for the reply, speaks it once, then stops', () => {
   assert.deepEqual(consumed, ['first'])
   assert.equal(calls.length, 1)
   off()
+})
+
+function mountMicLevel({ osReduced = false, effects = 'full' } = {}) {
+  let reduced = osReduced
+  const mediaListeners = new Set()
+  const rafQueue = []
+  let rafId = 0
+  let cancelled = []
+  let getUserMediaCalls = 0
+  let trackStopped = 0
+  let audioClosed = 0
+  const levelWrites = []
+  const mql = {
+    get matches() { return reduced },
+    addEventListener(type, fn) { if (type === 'change') mediaListeners.add(fn) },
+    removeEventListener(type, fn) { if (type === 'change') mediaListeners.delete(fn) },
+  }
+  const document = { body: { dataset: { btEffects: effects } }, documentElement: { dataset: {} } }
+  const window = { matchMedia: query => (query === '(prefers-reduced-motion: reduce)' ? mql : { matches: false }) }
+  let cleanup = null
+  const localModule = { exports: {} }
+  const localPlatform = {
+    ...platform,
+    react: {
+      ...platform.react,
+      useEffect: (fn) => { cleanup = fn() },
+    },
+  }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localModule,
+    exports: localModule.exports,
+    AbortController, AbortSignal, btoa, atob,
+    window,
+    document,
+    navigator: {
+      mediaDevices: {
+        getUserMedia: async () => {
+          getUserMediaCalls += 1
+          return { getTracks: () => [{ stop: () => { trackStopped += 1 } }] }
+        },
+      },
+    },
+    AudioContext: class {
+      createAnalyser() {
+        return {
+          fftSize: 0,
+          frequencyBinCount: 4,
+          getByteTimeDomainData(buf) { buf.fill(200) },
+        }
+      }
+      createMediaStreamSource() { return { connect() {} } }
+      close() { audioClosed += 1; return Promise.resolve() }
+    },
+    requestAnimationFrame: (cb) => { rafId += 1; rafQueue.push({ id: rafId, cb }); return rafId },
+    cancelAnimationFrame: (id) => { if (id) cancelled.push(id) },
+    require: name => localPlatform[name] ?? {},
+  })
+  const targetRef = { current: { style: { setProperty: (prop, val) => { if (prop === '--bt-level') levelWrites.push(val) } } } }
+  localModule.exports.useMicLevel(true, targetRef)
+  return {
+    get stats() { return { getUserMediaCalls, trackStopped, audioClosed, rafCount: rafQueue.length, cancelled, levelWrites } },
+    setOsReduced(next) {
+      reduced = next
+      for (const fn of [...mediaListeners]) fn({ matches: next })
+    },
+    setEffects(next) { document.body.dataset.btEffects = next },
+    stepFrame() { const item = rafQueue.shift(); item?.cb() },
+    unmount() { cleanup?.() },
+  }
+}
+
+test('useMicLevel skips getUserMedia and requestAnimationFrame when OS prefers-reduced-motion is active', async () => {
+  const m = mountMicLevel({ osReduced: true })
+  await Promise.resolve()
+  assert.equal(m.stats.getUserMediaCalls, 0)
+  assert.equal(m.stats.rafCount, 0)
+  assert.deepEqual(m.stats.levelWrites, ['0'])
+  m.unmount()
+})
+
+test('useMicLevel skips getUserMedia and requestAnimationFrame when data-bt-effects=off is active', async () => {
+  const m = mountMicLevel({ effects: 'off' })
+  await Promise.resolve()
+  assert.equal(m.stats.getUserMediaCalls, 0)
+  assert.equal(m.stats.rafCount, 0)
+  assert.deepEqual(m.stats.levelWrites, ['0'])
+  m.unmount()
+})
+
+test('useMicLevel reacts to runtime prefers-reduced-motion media query changes', async () => {
+  const m = mountMicLevel({ osReduced: false })
+  await Promise.resolve()
+  assert.equal(m.stats.getUserMediaCalls, 1)
+  assert.equal(m.stats.rafCount, 1)
+  assert.notEqual(m.stats.levelWrites.at(-1), '0')
+
+  // Toggling OS reduced motion ON stops rAF, releases mic/audio, and resets --bt-level to 0.
+  m.setOsReduced(true)
+  assert.equal(m.stats.trackStopped, 1)
+  assert.equal(m.stats.audioClosed, 1)
+  assert.equal(m.stats.cancelled.length, 1)
+  assert.equal(m.stats.levelWrites.at(-1), '0')
+
+  // Toggling OS reduced motion OFF resumes the meter.
+  m.setOsReduced(false)
+  await Promise.resolve()
+  assert.equal(m.stats.getUserMediaCalls, 2)
+  assert.notEqual(m.stats.levelWrites.at(-1), '0')
+  m.unmount()
 })

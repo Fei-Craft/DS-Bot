@@ -5,6 +5,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
+import { reducedMotion } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { hostText, t } from './i18n.js'
 import { openCapture, preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave, turnDetector } from './speech.js'
@@ -67,13 +68,14 @@ export function watchReply(read, watch, consume) {
   return () => { consumed = true; off() }
 }
 
-function useMicLevel(enabled, targetRef) {
+export function useMicLevel(enabled, targetRef) {
   useEffect(() => {
     if (!enabled || !navigator.mediaDevices?.getUserMedia) return undefined
     let stream = null
     let audio = null
     let frame = 0
     let stopped = false
+    let running = false
     let lastLevel = ''
     const write = (value) => {
       const next = String(value)
@@ -81,38 +83,60 @@ function useMicLevel(enabled, targetRef) {
       lastLevel = next
       targetRef.current?.style.setProperty('--bt-level', next)
     }
-    navigator.mediaDevices.getUserMedia({ audio: true }).then((media) => {
-      if (stopped) { media.getTracks().forEach(track => track.stop()); return }
-      stream = media
-      try {
-        audio = new AudioContext()
-        const analyser = audio.createAnalyser()
-        analyser.fftSize = 256
-        audio.createMediaStreamSource(media).connect(analyser)
-        const data = new Uint8Array(analyser.frequencyBinCount)
-        let smooth = 0
-        const tick = () => {
-          analyser.getByteTimeDomainData(data)
-          let sum = 0
-          for (const value of data) sum += ((value - 128) / 128) ** 2
-          smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2
-          write(Math.round(smooth * 100) / 100)
-          frame = requestAnimationFrame(tick)
+    const stopMeter = () => {
+      running = false
+      cancelAnimationFrame(frame)
+      frame = 0
+      stream?.getTracks().forEach(track => track.stop())
+      stream = null
+      void audio?.close().catch(() => {})
+      audio = null
+      write(0)
+    }
+    const startMeter = () => {
+      if (stopped || running || reducedMotion()) { write(0); return }
+      running = true
+      navigator.mediaDevices.getUserMedia({ audio: true }).then((media) => {
+        if (stopped || !running || reducedMotion()) {
+          media.getTracks().forEach(track => track.stop())
+          if (running) stopMeter()
+          return
         }
-        tick()
-      } catch {
-        stream.getTracks().forEach(track => track.stop())
-        stream = null
-        void audio?.close().catch(() => {})
-        audio = null
-      }
-    }).catch(() => {})
+        stream = media
+        try {
+          audio = new AudioContext()
+          const analyser = audio.createAnalyser()
+          analyser.fftSize = 256
+          audio.createMediaStreamSource(media).connect(analyser)
+          const data = new Uint8Array(analyser.frequencyBinCount)
+          let smooth = 0
+          const tick = () => {
+            if (stopped || !running || reducedMotion()) { stopMeter(); return }
+            analyser.getByteTimeDomainData(data)
+            let sum = 0
+            for (const value of data) sum += ((value - 128) / 128) ** 2
+            smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2
+            write(Math.round(smooth * 100) / 100)
+            frame = requestAnimationFrame(tick)
+          }
+          tick()
+        } catch {
+          stopMeter()
+        }
+      }).catch(() => { running = false })
+    }
+    const query = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null
+    const onMotionChange = () => {
+      if (reducedMotion()) stopMeter()
+      else startMeter()
+    }
+    query?.addEventListener?.('change', onMotionChange)
+    if (reducedMotion()) write(0)
+    else startMeter()
     return () => {
       stopped = true
-      cancelAnimationFrame(frame)
-      stream?.getTracks().forEach(track => track.stop())
-      void audio?.close().catch(() => {})
-      write(0)
+      query?.removeEventListener?.('change', onMotionChange)
+      stopMeter()
     }
   }, [enabled])
 }
@@ -257,7 +281,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
         const now = performance.now()
         const level = capture.level()
         smooth = smooth * 0.8 + level * 0.2
-        writeLevel(Math.round(smooth * 100) / 100)
+        writeLevel(reducedMotion() ? 0 : Math.round(smooth * 100) / 100)
         const state = detect(level, now)
         if (state === 'done' || (state === 'speech' && now - began >= limit)) {
           const current = capture
