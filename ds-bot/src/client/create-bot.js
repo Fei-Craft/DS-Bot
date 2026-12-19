@@ -11,7 +11,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
-import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
+import { CliList, ReadingModels, RunModeSwitch, hasLocalModels, useLocalAgents } from './agent-cards.js'
 import { agentAvatar, modelsFor, routeOf } from './agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -47,7 +47,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const dialogRef = useRef(null)
   const portalRef = inline ? undefined : dialogRef
   const localAgents = useLocalAgents(mode === 'local')
-  const [reading, readModels] = useAgentModels(actions)
+  const [reading, readModels, readingRoutes] = useAgentModels(actions)
   const [role, setRole] = useState('')
   const [instructions, setInstructions] = useState('')
   const [workDir, setWorkDir] = useState('')
@@ -101,6 +101,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       : !agentPreset && (defaultInfo.fallback || defaultInfo.error)
         ? defaultInfo.description
         : null
+  const chosenRoute = local && chosen !== '' ? routeOf(chosen) : ''
+  const readingChosen = chosenRoute !== ''
+    ? readingRoutes?.[chosenRoute] !== undefined
+    : reading
+  const cachedChosen = hasLocalModels(roster.models, chosenRoute)
   const worn = local && chosen !== '' && !ownLook ? agentAvatar(routeOf(chosen))?.image : undefined
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look
   const card = h('div', { className: 'bt-create-card' },
@@ -158,7 +163,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h('span', { className: 'bt-field-label' }, t('Local agent')),
         h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
       !local || chosen !== '' ? h('div', { className: 'bt-field' },
-        h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
+        h('span', { className: 'bt-field-label' }, t('Model'), local && readingChosen && !cachedChosen ? h(ReadingModels) : null),
         h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')

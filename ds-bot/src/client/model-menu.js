@@ -8,7 +8,7 @@ import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, Segmented, spring, 
 import { t } from './i18n.js'
 import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
-import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
+import { AgentLogo, CliRefreshButton, EngineSwitchConfirm, LocalAgentMenuList, hasLocalModels, isStaticLocalAgent, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
 import { Slider } from './ui/slider.js'
 import { DeepView } from './ui/deep-view.js'
@@ -56,6 +56,18 @@ export function modelOf(bot, roster) {
 // The thinking levels of one model, `{efforts, defaultEffort?}` or undefined when it
 // has none. The catalog carries them for models Bots use; any other ref asks the host.
 export const effortCache = new Map()
+const effortRouteVersions = new Map()
+let effortGlobalVersion = 0
+const effortStampOf = ref => `${effortGlobalVersion}:${effortRouteVersions.get(routeOf(ref)) ?? 0}`
+function invalidateRouteEfforts(route) {
+  if (!route) return
+  effortRouteVersions.set(route, (effortRouteVersions.get(route) ?? 0) + 1)
+  for (const ref of effortCache.keys()) if (routeOf(ref) === route) effortCache.delete(ref)
+}
+function clearEffortCache() {
+  effortCache.clear()
+  effortGlobalVersion += 1
+}
 function useEfforts(served, ref, actions, version = 0) {
   const [fetched, setFetched] = useState(undefined)
   useEffect(() => {
@@ -64,13 +76,15 @@ function useEfforts(served, ref, actions, version = 0) {
       return undefined
     }
     let live = true
+    const stamp = effortStampOf(ref)
     if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
     else void Promise.resolve(actions.efforts(ref)).then((value) => {
+      if (effortStampOf(ref) !== stamp) return
       const reasoning = value?.efforts ? value : null
       lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
       if (live) setFetched(reasoning)
     }).catch(() => {
-      if (live) setFetched(null)
+      if (live && effortStampOf(ref) === stamp) setFetched(null)
     })
     return () => { live = false }
   }, [ref, served?.reasoning !== undefined, actions, version])
@@ -289,25 +303,72 @@ export function ModelRows({ roster, current, onPick, query = '', filtering = fal
 export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, height: 12, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M5.5 8l4.5 4.5L14.5 8' }))
 
 // A local agent's list comes from its CLI, which only its own menu asks: the menu opens
-// at once and fills in when the CLI has answered.
+// at once and fills in when the CLI has answered. Each route keeps its own in-flight
+// state, and a late answer cannot clear a newer request for the same route.
 export function useAgentModels(actions) {
-  const [readingRoute, setReadingRoute] = useState('')
-  const reading = readingRoute !== ''
-  const read = (route) => {
-    if (!route || actions?.agentModels === undefined) return
-    setReadingRoute(route)
-    void Promise.resolve(actions.agentModels(route)).finally(() => {
-      setReadingRoute(current => (current === route ? '' : current))
+  const [readingRoutes, setReadingRoutes] = useState({})
+  const [readErrors, setReadErrors] = useState({})
+  const [revisions, setRevisions] = useState({})
+  const tokensRef = useRef({})
+  const read = (route, options = {}) => {
+    if (!route || actions?.agentModels === undefined) return Promise.resolve(undefined)
+    const refresh = options?.refresh === true
+    const token = (tokensRef.current[route] ?? 0) + 1
+    tokensRef.current[route] = token
+    invalidateRouteEfforts(route)
+    setReadingRoutes(previous => ({ ...previous, [route]: token }))
+    setReadErrors((previous) => {
+      if (!(route in previous)) return previous
+      const next = { ...previous }
+      delete next[route]
+      return next
     })
+    let request
+    try {
+      request = actions.agentModels(route, refresh ? { refresh: true } : {})
+    } catch (error) {
+      request = Promise.reject(error)
+    }
+    return Promise.resolve(request).then(
+      (value) => {
+        if (tokensRef.current[route] !== token) return value
+        if (refresh) {
+          // Models moved on while the request was out: drop effort data gathered during
+          // the probe and let a mounted menu ask again with the new generation.
+          invalidateRouteEfforts(route)
+          setRevisions(previous => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }))
+        }
+        setReadingRoutes((previous) => {
+          if (previous[route] !== token) return previous
+          const next = { ...previous }
+          delete next[route]
+          return next
+        })
+        return value
+      },
+      (error) => {
+        if (tokensRef.current[route] !== token) return undefined
+        setReadingRoutes((previous) => {
+          if (previous[route] !== token) return previous
+          const next = { ...previous }
+          delete next[route]
+          return next
+        })
+        if (refresh) setReadErrors(previous => ({ ...previous, [route]: error?.message || t('Could not refresh models.') }))
+        return undefined
+      },
+    )
   }
-  return [reading, read, readingRoute]
+  const reading = Object.keys(readingRoutes).length > 0
+  const clearErrors = () => setReadErrors(previous => (Object.keys(previous).length === 0 ? previous : {}))
+  return [reading, read, readingRoutes, readErrors, revisions, clearErrors]
 }
 
 export { engineSwitchPatch }
 
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
 function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
-  const [reading, readModels, readingRoute] = useAgentModels(actions)
+  const [reading, readModels, readingRoutes, readErrors, revisions, clearReadErrors] = useAgentModels(actions)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const shown = modelOf({ ...bot, model: current }, roster)
@@ -318,7 +379,9 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
-  const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, opening)
+  const currentRoute = local ? routeOf(current) : ''
+  const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
+  const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, effortVersion)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort
@@ -330,7 +393,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const manageLocal = actions?.openSettings ? () => actions.openSettings('local-agents') : undefined
   return {
     bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery,
-    reading, readingRoute, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
+    reading, readingRoutes, readErrors, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
     manage: allowEngineSwitch
       ? (activeTab === 'local' ? manageLocal : manageModels(actions))
       : (local ? undefined : manageModels(actions)),
@@ -342,17 +405,18 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       if (next === 'local') {
         if (currentEngine) readModels(currentEngine)
       } else {
-        effortCache.clear()
+        clearEffortCache()
         void actions?.refreshModels?.()
       }
     },
     // DSH settings can change the list at any time, so opening asks again.
     opened: () => {
       const startTab = local ? 'local' : 'model'
+      clearReadErrors()
       if (allowEngineSwitch) setTab(startTab)
       if (local) readModels(routeOf(current))
       else {
-        effortCache.clear()
+        clearEffortCache()
         void actions?.refreshModels?.()
       }
       setQuery('')
@@ -419,13 +483,18 @@ const modelEngineTabs = (picker) => {
 // the input the step starts from before the first row and lands on the first (or, going
 // up, the last) menuitemradio, matching how the trigger behaves. Escape is left to
 // bubble so the menu's window handler closes it from the input too.
-const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
+const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine, local, current, shown, readingRoutes, readModels, actions }, menu) => {
   const inLocal = allowEngineSwitch && tab === 'local'
   const show = inLocal
     ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
     : models.length > 0
-  return show ? h('div', { className: 'bt-model-search', role: 'presentation' },
-    h('input', {
+  // A single-CLI picker has one route to refresh; the unified picker puts one button
+  // on each CLI group instead.
+  const singleRoute = !allowEngineSwitch && local ? (routeOf(current) || currentEngine || '') : ''
+  const canRefresh = singleRoute !== '' && !isStaticLocalAgent(singleRoute) && actions?.agentModels !== undefined
+  if (!show && !canRefresh) return null
+  return h('div', { className: 'bt-model-search', role: 'presentation' },
+    show ? h('input', {
       type: 'search', className: 'bt-input bt-model-search-input',
       placeholder: inLocal ? t('Search local agents…') : t('Search models…'),
       'aria-label': inLocal ? t('Search local agents') : t('Search models'),
@@ -434,11 +503,17 @@ const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAge
       onKeyDown: event => {
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) stepMenuFocus(menu.current, event, event.currentTarget)
       },
-    })) : null
+    }) : null,
+    canRefresh ? h(CliRefreshButton, {
+      route: singleRoute,
+      name: shown?.provider || singleRoute,
+      busy: readingRoutes?.[singleRoute] !== undefined,
+      onRefresh: route => readModels(route, { refresh: true }),
+    }) : null)
 }
 
 const modelScroll = (picker, pick, unsetLabel, close) => {
-  const { roster, models, current, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
+  const { roster, models, current, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
   if (allowEngineSwitch && tab === 'local') {
     return h('div', { className: 'bt-model-scroll' },
       h(LocalAgentMenuList, {
@@ -448,20 +523,27 @@ const modelScroll = (picker, pick, unsetLabel, close) => {
         currentEngine,
         query,
         opening,
-        readingRoute,
+        readingRoutes,
+        readErrors,
         onExpand: route => readModels(route),
+        onRefresh: actions?.agentModels !== undefined ? route => readModels(route, { refresh: true }) : undefined,
         onPick: pick,
         actions,
         onClose: close,
       }))
   }
+  const singleRoute = !allowEngineSwitch && local ? (routeOf(current) || currentEngine || '') : ''
+  const reading = singleRoute !== '' && readingRoutes?.[singleRoute] !== undefined
+  const cached = hasLocalModels(roster.models, singleRoute)
+  const error = singleRoute !== '' ? readErrors?.[singleRoute] : undefined
   return h('div', { className: 'bt-model-scroll' },
     unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
       h('span', { className: 'bt-menu-label' }, unsetLabel),
       h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
     models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
       : local && !allowEngineSwitch ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
-    reading && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
+    reading && !cached && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null,
+    error ? h('div', { className: 'bt-cli-refresh-error', role: 'alert' }, error) : null)
 }
 
 const manageButton = (manage, close, isLocalTab = false) => h('button', { type: 'button', role: 'menuitem', onClick: () => { close(); manage() } },
@@ -843,7 +925,7 @@ export const MODEL_CSS = `
 .bt-model-tabs{flex:none;padding:6px 6px 0}
 .bt-model-tabs .bt-seg{width:100%}
 .bt-model-tabs .bt-seg button{height:28px;font-size:12px;padding:0 8px}
-.bt-model-search{flex:none;display:flex;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
+.bt-model-search{flex:none;display:flex;align-items:center;gap:4px;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
 .bt-model-search-input{flex:1 1 auto;width:100%;box-sizing:border-box;height:28px;padding:4px 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:18px;outline:0}
 .bt-model-search-input:focus-visible{box-shadow:inset 0 0 0 1px var(--bt-accent)}
 .bt-model-search-input::placeholder{color:var(--bt-ink-3)}
