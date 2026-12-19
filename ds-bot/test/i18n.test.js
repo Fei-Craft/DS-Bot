@@ -546,83 +546,189 @@ test('unloading DS Bot removes only its own dictionaries', async (t) => {
   removeOwner()
 })
 
-test('built plugin client.js registers all 7 non-English locales synchronously without async regression', async () => {
+test('built plugin client.js loads non-English locales on demand via /api/bot/locales/ without eager bundling', async () => {
   const { runInNewContext } = await import('node:vm')
   const code = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  let entry = null
+  const localeAssets = Object.fromEntries(
+    ['zh', 'zh-tw', 'ja', 'ko', 'es', 'fr', 'de'].map(key => [
+      key,
+      readFileSync(new URL(`../assets/locales/${key}.js`, import.meta.url), 'utf8'),
+    ]),
+  )
   const stub = () => new Proxy(function () {}, {
     get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => '' : stub()),
     apply: () => stub(),
     construct: () => stub(),
   })
-  const sandbox = {
-    window: { __ModuleLoader__: { load: mod => { entry = mod } } },
-    document: { title: '', documentElement: { lang: 'en', dataset: {}, style: { setProperty() {}, removeProperty() {} } }, head: { appendChild() {}, append() {}, querySelector: () => null }, body: { dataset: {}, style: { setProperty() {}, removeProperty() {} } }, createElement: () => ({ dataset: {}, style: {}, remove() {} }), addEventListener() {}, removeEventListener() {} },
-    navigator: { language: 'en', platform: 'MacIntel' },
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    URL,
-    Blob,
-    Event,
-    CustomEvent: class {},
-    MutationObserver: class { observe() {} disconnect() {} },
-    Promise,
-  }
-  sandbox.globalThis = sandbox
-  runInNewContext(code, sandbox)
-  assert.ok(entry && typeof entry.factory === 'function', 'client.js should register module factory')
-  const plugin = entry.factory(() => stub())
-  assert.equal(typeof plugin.apply, 'function')
 
-  // Verify the built plugin registers all 7 non-English dictionaries synchronously on installLocale.
-  const mock = fakeLocale('en')
-  const registered = new Map()
-  const origRegister = mock.register
-  mock.register = (ns, loc, dict) => {
-    if (ns === 'ds-bot' && typeof loc === 'string') registered.set(loc, dict)
-    return origRegister(ns, loc, dict)
-  }
-  const cleanups = []
-  const ctx = {
-    locale: mock,
-    get: name => (name === 'locale' ? mock : undefined),
-    effect: fn => { const off = fn(); if (typeof off === 'function') cleanups.push(off) },
-    inject: (_deps, fn) => {
-      if (Array.isArray(_deps) && _deps.includes('locale')) {
-        const sub = { locale: mock, effect: f => { const off = f(); if (typeof off === 'function') cleanups.push(off) } }
-        fn(sub)
-      }
-      return { dispose() {} }
-    },
-    on: () => () => {},
-    slots: { register: () => () => {}, getVersion: () => 0, entries: () => [], subscribe: () => () => {} },
-    sessions: { getSnapshot: () => ({ byId: {}, ids: [] }), subscribe: () => () => {} },
-    uiWorkspace: stub(),
-    uiConversation: stub(),
-    uiSession: stub(),
-    theme: stub(),
-    layout: stub(),
-  }
-  try {
-    plugin.apply(ctx)
-  } catch {
-    // Only locale initialization at the top of apply() is exercised here.
-  }
-  try {
-    for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
-      assert.ok(registered.has(loc), `plugin client.js must synchronously register ${loc}`)
-      mock.setActive(loc)
-      const translated = mock.bind('ds-bot')('Settings')
-      assert.notEqual(translated, 'Settings', `plugin client.js must synchronously translate Settings in ${loc}`)
+  const bootPlugin = (initialLang, { failFirst = new Set(), failAlways = new Set() } = {}) => {
+    let entry = null
+    const requestedUrls = []
+    const failedOnce = new Set()
+    const sandbox = {
+      window: { __ModuleLoader__: { load: mod => { entry = mod } }, addEventListener() {}, removeEventListener() {} },
+      document: {
+        baseURI: 'http://127.0.0.1:4123/',
+        title: '',
+        documentElement: { lang: 'en', dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+        head: {
+          appendChild(node) {
+            if (node?.tagName === 'SCRIPT' && typeof node.src === 'string') {
+              requestedUrls.push(node.src)
+              const parsed = new URL(node.src, 'http://127.0.0.1:4123/')
+              const match = parsed.pathname.match(/^\/api\/bot\/locales\/([a-z-]+)\.js$/)
+              const chunkKey = match?.[1]
+              queueMicrotask(() => {
+                if (!chunkKey || !localeAssets[chunkKey] || failAlways.has(chunkKey)) {
+                  node.onerror?.()
+                  return
+                }
+                if (failFirst.has(chunkKey) && !failedOnce.has(chunkKey)) {
+                  failedOnce.add(chunkKey)
+                  node.onerror?.()
+                  return
+                }
+                runInNewContext(localeAssets[chunkKey], sandbox)
+                node.onload?.()
+              })
+            }
+          },
+          append() {},
+          querySelector: () => null,
+        },
+        body: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+        createElement: tag => ({ tagName: String(tag).toUpperCase(), dataset: {}, style: {}, remove() {} }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      navigator: { language: initialLang, platform: 'MacIntel' },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      console: { ...console, error() {}, warn() {} },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      URL,
+      Blob,
+      Event,
+      CustomEvent: class {},
+      MutationObserver: class { observe() {} disconnect() {} },
+      Promise,
     }
-    mock.setActive('en')
-    assert.equal(mock.bind('ds-bot')('Settings'), 'Settings')
+    sandbox.globalThis = sandbox
+    runInNewContext(code, sandbox)
+    assert.ok(entry && typeof entry.factory === 'function', 'client.js should register module factory')
+    const plugin = entry.factory(() => stub())
+    assert.equal(typeof plugin.apply, 'function')
+
+    const mock = fakeLocale(initialLang)
+    const registered = new Map()
+    const origRegister = mock.register
+    mock.register = (ns, loc, dict) => {
+      if (ns === 'ds-bot' && typeof loc === 'string') registered.set(loc, dict)
+      return origRegister(ns, loc, dict)
+    }
+    const cleanups = []
+    const ctx = {
+      locale: mock,
+      get: name => (name === 'locale' ? mock : undefined),
+      effect: fn => { const off = fn(); if (typeof off === 'function') cleanups.push(off) },
+      inject: (_deps, fn) => {
+        if (Array.isArray(_deps) && _deps.includes('locale')) {
+          const sub = { locale: mock, effect: f => { const off = f(); if (typeof off === 'function') cleanups.push(off) } }
+          fn(sub)
+        }
+        return { dispose() {} }
+      },
+      on: () => () => {},
+      slots: { register: () => () => {}, getVersion: () => 0, entries: () => [], subscribe: () => () => {} },
+      sessions: { getSnapshot: () => ({ byId: {}, ids: [] }), subscribe: () => () => {} },
+      uiWorkspace: stub(),
+      uiConversation: stub(),
+      uiSession: stub(),
+      theme: stub(),
+      layout: stub(),
+    }
+    try {
+      plugin.apply(ctx)
+    } catch {
+      // Only locale initialization at the top of apply() is exercised here.
+    }
+    const dispose = () => {
+      for (const off of cleanups.reverse()) { try { off() } catch { /* ignore */ } }
+    }
+    return { mock, registered, requestedUrls, dispose }
+  }
+
+  const waitUntil = async (predicate, timeoutMs = 1500) => {
+    const start = Date.now()
+    while (!predicate()) {
+      if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for async locale load')
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  // 1. English startup triggers zero requests to /api/bot/locales/* and registers no non-English dicts.
+  const enRun = bootPlugin('en')
+  try {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.deepEqual(enRun.requestedUrls, [], 'English session must not fetch any locale assets')
+    assert.equal(enRun.registered.size, 0, 'English session must not eagerly register non-English locales')
+    assert.equal(enRun.mock.bind('ds-bot')('Settings'), 'Settings')
+
+    // 2. Switching to `ja` fetches only ja.js and translates UI copy.
+    enRun.mock.setActive('ja')
+    await waitUntil(() => enRun.registered.has('ja'))
+    assert.deepEqual(enRun.requestedUrls, ['http://127.0.0.1:4123/api/bot/locales/ja.js'])
+    assert.equal(enRun.registered.has('zh'), false)
+    assert.notEqual(enRun.mock.bind('ds-bot')('Settings'), 'Settings')
+
+    // 3. Switching to `zh` fetches only zh.js and translates UI copy.
+    enRun.mock.setActive('zh')
+    await waitUntil(() => enRun.registered.has('zh'))
+    assert.deepEqual(enRun.requestedUrls, [
+      'http://127.0.0.1:4123/api/bot/locales/ja.js',
+      'http://127.0.0.1:4123/api/bot/locales/zh.js',
+    ])
+    assert.equal(enRun.mock.bind('ds-bot')('Settings'), '设置')
   } finally {
-    for (const off of cleanups.reverse()) { try { off() } catch { /* ignore */ } }
+    enRun.dispose()
+  }
+
+  // 4. Cold start in `zh-TW` fetches only zh.js and zh-tw.js and runs Traditional conversion on demand.
+  const twRun = bootPlugin('zh-TW')
+  try {
+    await waitUntil(() => twRun.registered.has('zh-TW'))
+    assert.deepEqual(twRun.requestedUrls.slice().sort(), [
+      'http://127.0.0.1:4123/api/bot/locales/zh-tw.js',
+      'http://127.0.0.1:4123/api/bot/locales/zh.js',
+    ])
+    assert.equal(twRun.mock.bind('ds-bot')('Settings'), '設定')
+  } finally {
+    twRun.dispose()
+  }
+
+  // 5. Transient script failure retries with ?retry=1 and recovers; permanent failure falls back to English.
+  const retryRun = bootPlugin('de', { failFirst: new Set(['de']) })
+  try {
+    await waitUntil(() => retryRun.registered.has('de'))
+    assert.deepEqual(retryRun.requestedUrls, [
+      'http://127.0.0.1:4123/api/bot/locales/de.js',
+      'http://127.0.0.1:4123/api/bot/locales/de.js?retry=1',
+    ])
+    assert.notEqual(retryRun.mock.bind('ds-bot')('Settings'), 'Settings')
+  } finally {
+    retryRun.dispose()
+  }
+
+  const fallbackRun = bootPlugin('fr', { failAlways: new Set(['fr']) })
+  try {
+    await waitUntil(() => fallbackRun.requestedUrls.length >= 3)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(fallbackRun.registered.has('fr'), false)
+    assert.equal(fallbackRun.mock.bind('ds-bot')('Settings'), 'Settings')
+  } finally {
+    fallbackRun.dispose()
   }
 })
 

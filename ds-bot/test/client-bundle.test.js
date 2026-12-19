@@ -2,10 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { bundleClient, bundleDeepViewRich, bundleOffice, bundleReleaseNotes } from '../scripts/build-client.mjs'
+import { bundleClient, bundleDeepViewRich, bundleLocales, bundleOffice, bundleReleaseNotes } from '../scripts/build-client.mjs'
+import { LOCALE_CHUNK_KEYS, LOCALE_GLOBAL_KEY, localeAssetFile } from '../src/shared/locale-assets.js'
 
 const committed = () => readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const committedDeepViewRich = () => readFileSync(new URL('../assets/deep-view-rich.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const committedLocale = (chunkKey) => readFileSync(new URL(`../assets/locales/${localeAssetFile(chunkKey)}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const committedOffice = () => readFileSync(new URL('../office.js', import.meta.url), 'utf8')
 const committedReleaseNotes = () => readFileSync(new URL('../src/shared/release-notes-generated.js', import.meta.url), 'utf8')
 
@@ -93,3 +95,53 @@ test('client.js registers a factory that exports apply and inject', () => {
   // work-details mode it once held at `verbose`.
   assert.deepEqual(Array.from(exports.inject), ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout'])
 })
+
+test('assets/locales/*.js are fresh and register expected exports on globalThis.__dsBotLocales__', async () => {
+  const built = await bundleLocales()
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(pkg.files.includes('assets/'), 'package.json files must include assets/ for split locale bundles')
+
+  const expectedExports = {
+    zh: ['ZH', 'HOST_ERRORS', 'LOCAL_AGENT_HOST_ERRORS'],
+    'zh-tw': ['toTraditional', 'convertDict', 'convertHostErrors'],
+    ja: ['JA', 'HOST_ERRORS_JA', 'DSH_JA'],
+    ko: ['KO', 'HOST_ERRORS_KO', 'DSH_KO'],
+    es: ['ES', 'HOST_ERRORS_ES', 'DSH_ES'],
+    fr: ['FR', 'HOST_ERRORS_FR', 'DSH_FR'],
+    de: ['DE', 'HOST_ERRORS_DE', 'DSH_DE'],
+  }
+
+  for (const chunkKey of LOCALE_CHUNK_KEYS) {
+    const source = committedLocale(chunkKey)
+    assert.equal(built[chunkKey], source, `assets/locales/${localeAssetFile(chunkKey)} is stale: run \`npm run build\` and commit it`)
+    const sandbox = { globalThis: null }
+    sandbox.globalThis = sandbox
+    runInNewContext(source, sandbox)
+    const mod = sandbox[LOCALE_GLOBAL_KEY]?.[chunkKey]
+    assert.ok(mod && typeof mod === 'object', `${chunkKey} must register exports on globalThis.${LOCALE_GLOBAL_KEY}`)
+    for (const exportName of expectedExports[chunkKey]) {
+      assert.ok(exportName in mod, `${chunkKey} locale asset must export ${exportName}`)
+    }
+  }
+})
+
+test('client.js is minified and excludes non-English locale dictionaries', () => {
+  const source = committed()
+  // Unminified esbuild output emits `// src/client/...` section banners and exceeds 5 MB.
+  assert.doesNotMatch(source, /^\/\/ src\/client\//m, 'client.js must be minified (no esbuild source section comments)')
+  assert.ok(Buffer.byteLength(source, 'utf8') < 4_500_000, `client.js regressed in size (${Buffer.byteLength(source, 'utf8')} bytes); verify minification and locale splitting`)
+
+  // Distinctive non-English translations that exist only in locale dictionaries (zh, ja, ko, es, fr, de).
+  const forbiddenLocaleMarkers = [
+    ['zh', '团队至少要有一个主 Bot'],
+    ['ja', 'チームには少なくとも 1 体のメイン Bot が必要です'],
+    ['ko', '팀에는 최소 1명의 메인 Bot이 필요합니다'],
+    ['es', 'El equipo necesita al menos un Bot principal'],
+    ['fr', 'L’équipe a besoin d’au moins un Bot principal'],
+    ['de', 'Das Team braucht mindestens einen Haupt-Bot'],
+  ]
+  for (const [loc, marker] of forbiddenLocaleMarkers) {
+    assert.equal(source.includes(marker), false, `client.js must not eagerly bundle ${loc} locale dictionary`)
+  }
+})
+
