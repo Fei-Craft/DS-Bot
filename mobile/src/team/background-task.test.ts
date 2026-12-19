@@ -100,7 +100,7 @@ before(async () => {
         }
       }
       if (url === 'mock:bg:../ui/i18n.ts') {
-        return { format: 'module', shortCircuit: true, source: `export const setLang = () => {}; export const ensureLang = async () => 'en'; export const normalizeMobileLangPref = (v) => v || 'system'; export const getLang = () => 'en'; export const resolvedLang = () => 'en'; export const t = (s) => s` }
+        return { format: 'module', shortCircuit: true, source: `export const setLang = () => {}; export const ensureLang = async () => 'en'; export const normalizeMobileLangPref = (v) => v || 'system'; export const getLang = () => 'en'; export const resolvedLang = () => 'en'; export const withResolvedLocale = (_locale, fn) => fn(); export const t = (s) => s` }
       }
       if (url === 'mock:bg:./notice-cursor-store.ts') {
         return {

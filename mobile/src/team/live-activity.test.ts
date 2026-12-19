@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { TeamState } from '../connection.ts'
-import { setLang, t } from '../ui/i18n.ts'
+import { ensureLang, getLang, onLangChange, setLang, SUPPORTED_LOCALES, t, type LocaleId } from '../ui/i18n.ts'
 import {
   buildLiveActivityPreviewPayload,
   describeLiveActivityStatus,
@@ -1019,4 +1019,61 @@ test('leadName deduplication requires a word boundary for ASCII Bot names', () =
   })
   assert.equal(deduped.payload.leadName, undefined)
   assert.equal(deduped.payload.leadText, 'Al wants to deploy?')
+})
+
+test('Live Activity localizes chips and staleLabel across all 8 locales without firing lang listeners', async ctx => {
+  const prev = getLang()
+  setLang('en')
+  ctx.after(() => setLang(prev))
+
+  for (const locale of SUPPORTED_LOCALES as readonly LocaleId[]) {
+    await ensureLang(locale)
+  }
+
+  let listenerCalls = 0
+  const off = onLangChange(() => { listenerCalls += 1 })
+  ctx.after(off)
+
+  const runningTeam = baseTeam({
+    work: { bots: { b1: { tool: 'run_command', said: 'Running tests' } }, turns: { s1: 1_700_000_000_000 } },
+  })
+  const waitingTeam = baseTeam({
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_008_000, botId: 'b2', tool: 'bash', text: 'deploy' }],
+    },
+  })
+
+  for (const locale of SUPPORTED_LOCALES as readonly LocaleId[]) {
+    const running = reduceLiveActivity(runningTeam, {
+      hostId: 'h1',
+      prefs: DEFAULT_PREFS,
+      locale,
+      isForeground: false,
+      nowMs: 1_700_000_010_000,
+    })
+    const waiting = reduceLiveActivity(waitingTeam, {
+      hostId: 'h1',
+      prefs: DEFAULT_PREFS,
+      locale,
+      isForeground: false,
+      nowMs: 1_700_000_010_000,
+    })
+    const preview = buildLiveActivityPreviewPayload(locale, 1_700_000_010_000)
+
+    for (const chip of [running.payload.focusChip, waiting.payload.focusChip, preview.focusChip]) {
+      assert.ok((chip?.length ?? 0) >= 2 && (chip?.length ?? 0) <= 6, `${locale} focusChip out of 2-6 char range: ${chip}`)
+    }
+    if (locale !== 'en') {
+      assert.notEqual(running.payload.chip, 'Working', `${locale} running chip fell back to English`)
+      assert.notEqual(waiting.payload.chip, 'Needs you', `${locale} waiting chip fell back to English`)
+      assert.notEqual(running.payload.staleLabel, 'Paused in background', `${locale} staleLabel fell back to English`)
+      assert.notEqual(preview.chip, 'Preview', `${locale} preview chip fell back to English`)
+      assert.notEqual(preview.staleLabel, 'Paused in background', `${locale} preview staleLabel fell back to English`)
+    }
+  }
+
+  assert.equal(listenerCalls, 0, 'reduceLiveActivity / buildLiveActivityPreviewPayload must not fire onLangChange listeners')
+  assert.equal(getLang(), 'en', 'global langOverride must remain unchanged')
 })

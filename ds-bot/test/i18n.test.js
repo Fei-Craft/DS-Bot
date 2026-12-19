@@ -699,6 +699,10 @@ test('localAgentHostText never prints a doubled period before the Traditional Ch
     assert.equal(simplified, 'Antigravity 无法切换模型 gemini-4-neon：Model not supported。请在 Bot 设置中更换模型')
     const innerPunct = localAgentHostText('Codex did not switch to the model m: 失败. 请重试')
     assert.equal(innerPunct, 'Codex 无法切换模型 m：失败. 请重试。请在 Bot 设置中更换模型')
+    const verbatim = localAgentHostText('Codex did not switch to the model m: see ../foo, range a..b, wait...')
+    assert.equal(verbatim, 'Codex 无法切换模型 m：see ../foo, range a..b, wait。请在 Bot 设置中更换模型')
+    const verbatimMiddle = localAgentHostText('Codex did not switch to the model m: wait... see ../foo (a..b).')
+    assert.equal(verbatimMiddle, 'Codex 无法切换模型 m：wait... see ../foo (a..b)。请在 Bot 设置中更换模型')
   } finally {
     off()
   }
@@ -813,9 +817,13 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks and prese
     if (found.length) leaks.push(`LOCAL_AGENT_HOST_ERRORS_TW[${i}]: ${found.join('')}`)
   }
   const mobileZhTwSrc = readFileSync(new URL('../../mobile/src/ui/locales/zh-tw.ts', import.meta.url), 'utf8')
-  for (const m of mobileZhTwSrc.matchAll(/:\s*'((?:\\.|[^'\\])*)'/g)) {
-    const found = findSimplifiedLeaks(m[1])
-    if (found.length) leaks.push(`MOBILE_ZH_TW: ${found.join('')} in ${m[1]}`)
+  let mobileCheckedCount = 0
+  for (const m of mobileZhTwSrc.matchAll(/:\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")/g)) {
+    const val = m[1] ?? m[2]
+    mobileCheckedCount += 1
+    const found = findSimplifiedLeaks(val)
+    if (found.length) leaks.push(`MOBILE_ZH_TW: ${found.join('')} in ${val}`)
   }
+  assert.ok(mobileCheckedCount >= 335, `expected at least 335 MOBILE_ZH_TW entries checked, got ${mobileCheckedCount}`)
   assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)
 })

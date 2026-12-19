@@ -6,6 +6,8 @@
 // Uses OpenCC `cn -> twp` (s2twp) plus curated DS Bot Taiwan terminology overrides
 // so runtime code never depends on a hand-maintained Simplified->Traditional char table
 // for DS Bot's own dictionary or host error tables.
+// Note: `mobile/src/ui/locales/zh-tw.ts` is generated from `MOBILE_ZH` using the same
+// `convertZhToTw` pipeline and verified for zero Simplified leaks in `ds-bot/test/i18n.test.js`.
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

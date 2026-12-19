@@ -149,6 +149,11 @@ test('hostText and localAgentHostText localize across all 8 locales on mobile', 
     const seam = localAgentHostText(sampleSeam)
     assert.notEqual(seam, sampleSeam, `${locale} localAgentHostText seam did not translate`)
     assert.doesNotMatch(seam, /\.\.|。。/, `${locale} doubled period: ${seam}`)
+
+    // Verbatim stderr/provider punctuation (..., ../foo, a..b) must stay intact.
+    const verbatim = localAgentHostText('Antigravity did not switch to the model m: wait... see ../foo (a..b).')
+    assert.ok(verbatim.includes('wait... see ../foo (a..b)'), `${locale} mutated verbatim punctuation: ${verbatim}`)
+    assert.doesNotMatch(verbatim, /\(a\.\.b\)[.。]{2}/, `${locale} doubled seam period: ${verbatim}`)
   }
 })
 

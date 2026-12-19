@@ -603,11 +603,27 @@ export function resolveTargetLocale(pref: LangPref = langOverride, systemLocale?
 
 let langOverride: LangPref = 'system'
 let displayLocale: LocaleId | null = null
+let scopedLocale: LocaleId | null = null
 
 export function resolvedLang(): LocaleId {
+  if (scopedLocale !== null) {
+    return isLangLoaded(scopedLocale) ? scopedLocale : (displayLocale ?? 'en')
+  }
   const target = resolveTargetLocale(langOverride)
   if (isLangLoaded(target)) return target
   return displayLocale ?? 'en'
+}
+
+// Pure, synchronous locale override for reducers (e.g. Live Activity) without
+// mutating global langOverride, notifying listeners, or triggering async loads.
+export function withResolvedLocale<T>(locale: LocaleId, fn: () => T): T {
+  const prev = scopedLocale
+  scopedLocale = locale
+  try {
+    return fn()
+  } finally {
+    scopedLocale = prev
+  }
 }
 
 export const isZh = (): boolean => {
@@ -688,15 +704,19 @@ export function t(key: string, params?: Record<string, string | number>): string
   return locale === 'zh' || locale === 'zh-TW' ? autospaced(text) : text
 }
 
-// A detail that already ends with a period must not print a doubled one once the
-// localized guidance follows it (mirrors i18n.js applyLocalAgentTemplate on the desktop).
-const applyLocalAgentTemplate = (trimmed: string, pattern: RegExp, template: string, locale: LocaleId): string => {
-  const out = trimmed.replace(pattern, template)
-  const collapsed = out.replace(/\.{2,}/g, '.')
-  if (locale === 'zh' || locale === 'zh-TW' || locale === 'ja') {
-    return collapsed.replace(/[.。]+\s*(?=[请請]|DS Bot|Claude|Codex|OpenCode|Gemini|Cursor)/g, '。').replace(/。。+/g, '。')
-  }
-  return collapsed
+// Normalizes only the seam where a localized template appends a sentence period
+// (`.` before whitespace/end, or `。`) right after a captured detail that already
+// ends in `.` or `。`, leaving punctuation inside verbatim stderr/provider text untouched
+// (mirrors i18n.js applyLocalAgentTemplate on the desktop).
+const applyLocalAgentTemplate = (trimmed: string, pattern: RegExp, template: string): string => {
+  return trimmed.replace(pattern, (...args) => {
+    const captures = args.slice(1, -2) as (string | undefined)[]
+    return template.replace(/\$(\d+)(\.(?=\s|$)|。)?/g, (_match, idx: string, seam: string | undefined) => {
+      const value = captures[Number(idx) - 1] ?? ''
+      if (!seam) return value
+      return `${value.replace(/[.。]+$/, '')}${seam}`
+    })
+  })
 }
 
 // General host error messages reuse the desktop HOST_ERRORS rules across all 8 locales.
@@ -721,7 +741,7 @@ export function localAgentHostText(message: string): string {
   if (pack === undefined) return message
   const trimmed = message.trim()
   for (const [pattern, template] of pack.localAgentHostErrors) {
-    if (pattern.test(trimmed)) return applyLocalAgentTemplate(trimmed, pattern, template, locale)
+    if (pattern.test(trimmed)) return applyLocalAgentTemplate(trimmed, pattern, template)
   }
   return message
 }

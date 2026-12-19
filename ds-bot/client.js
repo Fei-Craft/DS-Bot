@@ -32371,7 +32371,7 @@ function hostText(message) {
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
     const captures = args.slice(1, -2);
-    return template.replace(/\$(\d+)([.。](?=\s|\S))?/g, (_match, idx, seam) => {
+    return template.replace(/\$(\d+)(\.(?=\s|$)|。)?/g, (_match, idx, seam) => {
       const value = captures[Number(idx) - 1] ?? "";
       if (!seam) return value;
       return `${value.replace(/[.。]+$/, "")}${seam}`;

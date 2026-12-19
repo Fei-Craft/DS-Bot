@@ -7,7 +7,7 @@ import { GRADIENTS, INKS, inkName, isHex } from '../../../ds-bot/src/shared/inks
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { pendingItemsOf, type PendingItem } from '../nav/pending.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
-import { getLang, setLang, t, type LocaleId } from '../ui/i18n.ts'
+import { t, withResolvedLocale, type LocaleId } from '../ui/i18n.ts'
 import { roomTitle, workPhrase, workStage, type WorkDetail, type WorkStage } from '../ui/phrases.ts'
 import { buildOpenChatUrl, type NotifyPrefs } from './notifications.ts'
 
@@ -143,14 +143,7 @@ export function emptyLiveActivitySnapshot(): LiveActivitySnapshot {
 }
 
 function withLocale<T>(locale: LocaleId, fn: () => T): T {
-  const prev = getLang()
-  if (prev === locale) return fn()
-  setLang(locale)
-  try {
-    return fn()
-  } finally {
-    setLang(prev)
-  }
+  return withResolvedLocale(locale, fn)
 }
 
 function cleanLine(raw: string | undefined, maxLen = 120): string {
@@ -164,43 +157,50 @@ function validEpochMs(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : undefined
 }
 
+const CHIPS_BY_LOCALE: Record<LocaleId, Record<LiveActivityKind, string>> = {
+  en: { running: 'Working', waiting: 'Needs you', done: 'Done', failed: 'Failed' },
+  zh: { running: '工作中', waiting: '待处理', done: '已完成', failed: '已失败' },
+  'zh-TW': { running: '工作中', waiting: '待處理', done: '已完成', failed: '已失敗' },
+  ja: { running: '作業中', waiting: '要対応', done: '完了', failed: '失敗' },
+  ko: { running: '작업 중', waiting: '확인 필요', done: '완료', failed: '실패' },
+  es: { running: 'En curso', waiting: 'Te necesita', done: 'Listo', failed: 'Error' },
+  fr: { running: 'En cours', waiting: 'Action', done: 'Terminé', failed: 'Échec' },
+  de: { running: 'Aktiv', waiting: 'Aktion', done: 'Fertig', failed: 'Fehler' },
+}
+
 function chipFor(kind: LiveActivityKind, locale: LocaleId): string {
-  if (locale === 'zh') {
-    switch (kind) {
-      case 'running': return '工作中'
-      case 'waiting': return '待处理'
-      case 'done': return '已完成'
-      case 'failed': return '已失败'
-    }
-  }
-  switch (kind) {
-    case 'running': return 'Working'
-    case 'waiting': return 'Needs you'
-    case 'done': return 'Done'
-    case 'failed': return 'Failed'
-  }
+  return (CHIPS_BY_LOCALE[locale] ?? CHIPS_BY_LOCALE.en)[kind]
 }
 
 // Xiaomi HyperOS bigIslandArea displays ultra-short 2-6 character chips.
-function focusChipFor(kind: LiveActivityKind, locale: LocaleId): string {
-  if (locale === 'zh') {
-    switch (kind) {
-      case 'running': return '工作'
-      case 'waiting': return '待办'
-      case 'done': return '完成'
-      case 'failed': return '失败'
-    }
-  }
-  switch (kind) {
-    case 'running': return 'Work'
-    case 'waiting': return 'Ask'
-    case 'done': return 'Done'
-    case 'failed': return 'Fail'
-  }
+const FOCUS_CHIPS_BY_LOCALE: Record<LocaleId, Record<LiveActivityKind, string>> = {
+  en: { running: 'Work', waiting: 'Ask', done: 'Done', failed: 'Fail' },
+  zh: { running: '工作', waiting: '待办', done: '完成', failed: '失败' },
+  'zh-TW': { running: '工作', waiting: '待辦', done: '完成', failed: '失敗' },
+  ja: { running: '作業', waiting: '要対応', done: '完了', failed: '失敗' },
+  ko: { running: '작업', waiting: '확인', done: '완료', failed: '실패' },
+  es: { running: 'Activo', waiting: 'Aviso', done: 'Listo', failed: 'Error' },
+  fr: { running: 'Actif', waiting: 'Action', done: 'Fait', failed: 'Échec' },
+  de: { running: 'Aktiv', waiting: 'Aktion', done: 'Fertig', failed: 'Fehler' },
 }
 
-function staleLabelFor(locale: LocaleId): string {
-  return locale === 'zh' ? '后台已暂停' : 'Paused in background'
+function focusChipFor(kind: LiveActivityKind, locale: LocaleId): string {
+  return (FOCUS_CHIPS_BY_LOCALE[locale] ?? FOCUS_CHIPS_BY_LOCALE.en)[kind]
+}
+
+const PREVIEW_CHIPS_BY_LOCALE: Record<LocaleId, { chip: string; focusChip: string }> = {
+  en: { chip: 'Preview', focusChip: 'Demo' },
+  zh: { chip: '预览中', focusChip: '预览' },
+  'zh-TW': { chip: '預覽中', focusChip: '預覽' },
+  ja: { chip: 'プレビュー', focusChip: '試用' },
+  ko: { chip: '미리보기', focusChip: '미리' },
+  es: { chip: 'Vista previa', focusChip: 'Demo' },
+  fr: { chip: 'Aperçu', focusChip: 'Aperçu' },
+  de: { chip: 'Vorschau', focusChip: 'Demo' },
+}
+
+function staleLabelFor(): string {
+  return t('Paused in background')
 }
 
 // The widget maps a bot's character id to a glyph. Normalize legacy aliases (hex → bloom)
@@ -692,7 +692,7 @@ function buildSettlePayload(
     deepLink: settle.deepLink,
     eventId: settle.eventId,
     locale: opts.locale,
-    staleLabel: staleLabelFor(opts.locale),
+    staleLabel: staleLabelFor(),
     isForeground: opts.isForeground,
     stage: settle.kind,
     stageLabel: stageLabelFor(settle.kind),
@@ -790,7 +790,7 @@ export function reduceLiveActivity(
         deepLink,
         eventId: `waiting:${primary.key}:${totalWaiting}`,
         locale,
-        staleLabel: staleLabelFor(locale),
+        staleLabel: staleLabelFor(),
         isForeground: opts.isForeground,
         stage: 'waiting',
         stageLabel: genericWaitingText(primary.kind),
@@ -845,7 +845,7 @@ export function reduceLiveActivity(
         deepLink: primary.deepLink,
         eventId: `running:${primary.tracked.key}:${primary.tracked.sinceMs ?? 0}:${activeEntries.length}`,
         locale,
-        staleLabel: staleLabelFor(locale),
+        staleLabel: staleLabelFor(),
         isForeground: opts.isForeground,
         stage: primary.stage,
         stageLabel: stageLabelFor(primary.stage),
@@ -976,8 +976,8 @@ export function buildLiveActivityPreviewPayload(
     title: 'DS Bot',
     text: t('Previewing Live Activity on this device'),
     publicText: t('Live Activity preview'),
-    chip: locale === 'zh' ? '预览中' : 'Preview',
-    focusChip: locale === 'zh' ? '预览' : 'Demo',
+    chip: (PREVIEW_CHIPS_BY_LOCALE[locale] ?? PREVIEW_CHIPS_BY_LOCALE.en).chip,
+    focusChip: (PREVIEW_CHIPS_BY_LOCALE[locale] ?? PREVIEW_CHIPS_BY_LOCALE.en).focusChip,
     badgeCount: 0,
     sinceMs: nowMs,
     accentHex: LIVE_ACCENTS.running,
@@ -986,7 +986,7 @@ export function buildLiveActivityPreviewPayload(
     deepLink: buildOpenChatUrl({ kind: 'needs' }),
     eventId: `preview:${nowMs}`,
     locale,
-    staleLabel: staleLabelFor(locale),
+    staleLabel: staleLabelFor(),
     isForeground: true,
     forceRefresh: true,
     stage: 'working',

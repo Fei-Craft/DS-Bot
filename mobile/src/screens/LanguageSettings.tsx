@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { writePrefs } from '../store.ts'
 import {
@@ -20,24 +20,40 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
   const { p } = useTheme()
   const [selected, setSelected] = useState<LangPref>(() => getLang())
   const [loadingId, setLoadingId] = useState<LangPref | null>(null)
+  const [failedId, setFailedId] = useState<LangPref | null>(null)
+  const pickSeqRef = useRef(0)
 
   useEffect(() => onLangChange(() => {
     setSelected(getLang())
     setLoadingId(null)
+    setFailedId(null)
   }), [])
 
   const pick = (next: LangPref) => {
-    setSelected(next)
+    const seq = ++pickSeqRef.current
+    setFailedId(null)
     const target = resolveTargetLocale(next)
     const needsLoad = !isLangLoaded(target)
-    if (needsLoad) setLoadingId(next)
-    setLang(next)
-    void writePrefs({ lang: next })
-    if (needsLoad) {
-      void ensureLang(next).finally(() => {
-        setLoadingId(current => (current === next ? null : current))
-      })
+    if (!needsLoad) {
+      setLoadingId(null)
+      setSelected(next)
+      setLang(next)
+      void writePrefs({ lang: next })
+      return
     }
+    setLoadingId(next)
+    void ensureLang(next).then(() => {
+      if (pickSeqRef.current !== seq) return
+      setLoadingId(null)
+      setSelected(next)
+      setLang(next)
+      void writePrefs({ lang: next })
+    }, () => {
+      if (pickSeqRef.current !== seq) return
+      setLoadingId(null)
+      setSelected(getLang())
+      setFailedId(next)
+    })
   }
 
   return (
@@ -99,6 +115,18 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
             )
           })}
         </View>
+        {failedId !== null ? (
+          <View style={styles.errorRow}>
+            <Text style={[typeScale.caption, { color: p.danger, flex: 1 }]}>
+              {t('Something went wrong')}
+            </Text>
+            <Pressable onPress={() => pick(failedId)} accessibilityRole="button">
+              <Text style={[typeScale.caption, { color: p.accent, fontWeight: '600' }]}>
+                {t('Try again')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         <Text style={[typeScale.caption, styles.caption, { color: p.ink3 }]}>
           {t('Matches all 8 languages supported on DS Bot desktop, including localized error messages.')}
         </Text>
@@ -129,5 +157,12 @@ const styles = StyleSheet.create({
   localeRow: { minHeight: 52 },
   labelWrap: { flex: 1, minWidth: 0 },
   trailing: { width: 22, alignItems: 'flex-end', justifyContent: 'center', flexShrink: 0 },
+  errorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 12,
+    paddingHorizontal: 18,
+  },
   caption: { marginTop: 12, paddingHorizontal: 18, lineHeight: 17 },
 })

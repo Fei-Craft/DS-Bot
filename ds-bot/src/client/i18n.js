@@ -357,13 +357,13 @@ export function hostText(message) {
   return message
 }
 
-// Normalizes only the seam where a localized template appends guidance right after
-// a captured detail that already ends in "." or "。", leaving punctuation inside
-// verbatim stderr or provider text untouched.
+// Normalizes only the seam where a localized template appends a sentence period
+// (`.` before whitespace/end, or `。`) right after a captured detail that already
+// ends in `.` or `。`, leaving punctuation inside verbatim stderr/provider text untouched.
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
     const captures = args.slice(1, -2)
-    return template.replace(/\$(\d+)([.。](?=\s|\S))?/g, (_match, idx, seam) => {
+    return template.replace(/\$(\d+)(\.(?=\s|$)|。)?/g, (_match, idx, seam) => {
       const value = captures[Number(idx) - 1] ?? ''
       if (!seam) return value
       return `${value.replace(/[.。]+$/, '')}${seam}`
