@@ -22,6 +22,7 @@ import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
 import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
+import { mcpCallsRoutes } from './mcp-calls.js'
 import { sideAppRoutes } from './side-app.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
@@ -791,6 +792,7 @@ export function install(rt) {
   }
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('mcp-calls', mcpCallsRoutes(rt))
   registerChannelRoutes('usage', {
     'usage-session': {
       handler: async ({ body }) => {
