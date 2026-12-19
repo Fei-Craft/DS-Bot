@@ -73,22 +73,44 @@ const JsonFileIcon = () => h('svg', {
   strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
 }, h('path', { d: 'M7.5 4.5c-1.5 0-2 .8-2 2v1.8c0 1-.5 1.7-1.5 1.7 1 0 1.5.7 1.5 1.7v1.8c0 1.2.5 2 2 2' }), h('path', { d: 'M12.5 4.5c1.5 0 2 .8 2 2v1.8c0 1 .5 1.7 1.5 1.7-1 0-1.5.7-1.5 1.7v1.8c0 1.2-.5 2-2 2' }))
 
-const CODE_ICON_EXTS = new Set(['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'sh', 'zsh', 'bash', 'css', 'scss', 'less', 'html', 'htm', 'xml', 'sql', 'vue', 'svelte', 'graphql', 'gql', 'lua', 'zig', 'dart'])
+const ArchiveFileIcon = () => h('svg', {
+  width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
+  strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+}, h('rect', { x: 3.5, y: 4, width: 13, height: 12, rx: 1.8 }), h('path', { d: 'M3.5 8h13M10 8v8M8.5 11h3' }))
+
+const MediaFileIcon = () => h('svg', {
+  width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
+  strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+}, h('rect', { x: 3.5, y: 4.5, width: 13, height: 11, rx: 1.8 }), h('path', { d: 'M8.5 8l4 2-4 2V8z' }))
+
+const DatabaseFileIcon = () => h('svg', {
+  width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
+  strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+}, h('ellipse', { cx: 10, cy: 5.5, rx: 5.5, ry: 2 }), h('path', { d: 'M4.5 5.5v9c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2v-9' }), h('path', { d: 'M4.5 10c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2' }))
+
+const CODE_ICON_EXTS = new Set(['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'py', 'pyi', 'rb', 'go', 'rs', 'java', 'kt', 'kts', 'swift', 'c', 'h', 'cpp', 'cc', 'cxx', 'hpp', 'm', 'mm', 'cs', 'php', 'sh', 'zsh', 'bash', 'fish', 'ps1', 'css', 'scss', 'less', 'html', 'htm', 'xml', 'xhtml', 'sql', 'vue', 'svelte', 'astro', 'graphql', 'gql', 'lua', 'zig', 'dart', 'r', 'pl', 'scala', 'ex', 'exs', 'erl', 'hs', 'clj', 'groovy', 'gradle', 'nix', 'proto', 'tex', 'diff', 'patch', 'tf', 'hcl', 'ipynb'])
 const MD_ICON_EXTS = new Set(['md', 'mdx', 'markdown'])
-const IMG_ICON_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'])
+const IMG_ICON_EXTS = new Set(['png', 'apng', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'svg', 'bmp', 'ico', 'cur', 'avif'])
 const SHEET_ICON_EXTS = new Set(['csv', 'tsv', 'xlsx', 'xls', 'xlsm', 'ods'])
-const JSON_ICON_EXTS = new Set(['json', 'jsonc', 'json5', 'jsonl', 'yaml', 'yml', 'toml'])
+const JSON_ICON_EXTS = new Set(['json', 'jsonc', 'json5', 'jsonl', 'ndjson', 'geojson', 'yaml', 'yml', 'toml'])
+const DOC_ICON_EXTS = new Set(['pdf', 'docx', 'doc', 'odt', 'rtf', 'epub', 'pptx', 'ppt', 'odp', 'eml'])
+const ARCHIVE_ICON_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'jar', 'war', 'whl', 'vsix', 'apk', 'ipa', 'nupkg', 'xpi', 'crx'])
+const MEDIA_ICON_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', '3gp', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'weba', 'mka', 'aif', 'aiff', 'caf'])
+const DB_ICON_EXTS = new Set(['sqlite', 'sqlite3', 'db'])
 
 export function fileIconCategory(name, kind = 'file') {
   if (kind === 'dir') return 'folder'
   const lower = String(name ?? '').toLowerCase()
-  if (lower === 'dockerfile' || lower === 'makefile') return 'code'
+  if (lower === 'dockerfile' || lower.startsWith('dockerfile.') || lower === 'makefile' || lower === 'containerfile' || lower === 'justfile') return 'code'
   const dot = lower.lastIndexOf('.')
   const ext = dot > 0 && dot < lower.length - 1 ? lower.slice(dot + 1) : ''
-  if (ext === 'pdf') return 'pdf'
+  if (DOC_ICON_EXTS.has(ext)) return 'pdf'
   if (MD_ICON_EXTS.has(ext)) return 'markdown'
   if (IMG_ICON_EXTS.has(ext)) return 'image'
   if (SHEET_ICON_EXTS.has(ext)) return 'spreadsheet'
+  if (DB_ICON_EXTS.has(ext)) return 'database'
+  if (ARCHIVE_ICON_EXTS.has(ext)) return 'archive'
+  if (MEDIA_ICON_EXTS.has(ext)) return 'media'
   if (JSON_ICON_EXTS.has(ext)) return 'json'
   if (CODE_ICON_EXTS.has(ext)) return 'code'
   return 'file'
@@ -101,6 +123,9 @@ function FileTypeGlyph({ name, kind = 'file' }) {
     case 'image': return h(ImageFileIcon)
     case 'pdf': return h(PdfFileIcon)
     case 'spreadsheet': return h(SpreadsheetFileIcon)
+    case 'database': return h(DatabaseFileIcon)
+    case 'archive': return h(ArchiveFileIcon)
+    case 'media': return h(MediaFileIcon)
     case 'json': return h(JsonFileIcon)
     case 'code': return h(CodeFileIcon)
     default: return h(FileIcon)
@@ -2022,6 +2047,18 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     })
   }, [sessionId, actions, runPreviewOpenAction])
 
+  const readArchiveEntry = useCallback((entry, state, archiveEntryPath) => {
+    const effectiveSessionId = entry.sessionId ?? sessionId
+    const entryRoot = state?.data?.root || entry.root || undefined
+    return call('workspace-read', {
+      sessionId: effectiveSessionId,
+      path: state?.data?.path || entry.path,
+      archiveEntry: archiveEntryPath,
+      ...(entry.botId ? { botId: entry.botId } : {}),
+      ...(entryRoot ? { root: entryRoot, expectedRoot: entryRoot } : {}),
+    })
+  }, [sessionId])
+
   const loadMorePreviewEntry = useCallback((entry) => {
     const prev = fileStatesRef.current[entry.id]
     if (!prev?.data || prev.loadingMore || (!prev.data.hasMore && !prev.data.truncated)) return
@@ -2039,6 +2076,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       path: prev.data.path || entry.path,
       offset: nextOffset,
       byteLimit: PREVIEW_CHUNK_BYTES,
+      ...(prev.data.encoding ? { encoding: prev.data.encoding } : {}),
       ...(entry.botId ? { botId: entry.botId } : {}),
       ...(entryRoot ? { root: entryRoot, expectedRoot: entryRoot } : {}),
     })
@@ -2526,6 +2564,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         onRetry: entry.virtual || isFenceError ? null : () => loadPreviewEntry(entry, { silent: false, retry: true }),
         onOpenFile: openWorkspaceFile,
         onRevealFolder: revealWorkspaceFolder,
+        onReadArchiveEntry: entry.virtual || isFenceError ? null : (archiveEntryPath => readArchiveEntry(entry, state, archiveEntryPath)),
         sideApp: sideAppSpec,
         onOpenInSideApp: sideAppSpec ? () => openFileInSideApp(sideAppSpec.id, previewPath, previewRoot, entrySessionId) : null,
         onOpenInDefaultApp: entry.virtual || isFenceError || isOutsideFile ? null : () => runPreviewOpenAction(entry, state, 'open'),

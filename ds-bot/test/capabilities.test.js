@@ -2112,7 +2112,14 @@ test('list_capabilities races hung skill discovery against timeout and outer Abo
   const rejections = []
   const onRejection = reason => rejections.push(reason)
   process.on('unhandledRejection', onRejection)
-  t.after(() => process.off('unhandledRejection', onRejection))
+  // raceSessionSkillQuery unrefs its timeout timer in production; keep a ref'd
+  // guard timer during this test so Node 22 does not drain the event loop while
+  // awaiting the hung skill catalog Promise.
+  const keepAlive = setTimeout(() => {}, 10_000)
+  t.after(() => {
+    clearTimeout(keepAlive)
+    process.off('unhandledRejection', onRejection)
+  })
 
   const state = team()
   state.rooms = {

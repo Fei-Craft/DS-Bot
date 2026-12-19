@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { demoUsage } from './demo-usage.ts'
 import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
+import { engineOfRef, isEngineSwitch } from './model-picker.ts'
 import { demoFolderListing, demoUpdateBot, demoUpdateRoom } from './demo-folders.ts'
 import { demoSideAsk, demoSideCancel, demoSideClose, demoSideNew } from './demo-side.ts'
 import { ensureUnlock } from './gate'
@@ -48,7 +49,8 @@ const DEMO_IMG_2 = 'iVBORw0KGgoAAAANSUhEUgAAAPAAAADwCAYAAAA+VemSAAAACXBIWXMAAAsT
 
 const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Promise<unknown> => {
     const body = payload as Record<string, unknown>
-    await ensureUnlock(endpoint)
+    const DEMO_NATIVE_READ = endpoint === 'local-agents' || endpoint === 'local-agent-models' || endpoint === 'local-agent-refresh'
+    if (!DEMO_NATIVE_READ) await ensureUnlock(endpoint)
     const state = stateRef.current
     const bots = state.bots ?? []
     const sessionOf = (id: string) => bots.find(bot => bot.id === id)?.sessionId ?? id
@@ -333,7 +335,20 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'update-bot': {
         const bot = state.bots.find(b => b.id === String(body.id ?? ''))
         if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
-        demoUpdateBot(bot, body as Record<string, unknown>, presetsOf(state))
+        const { changeEngine, ...patch } = body as Record<string, unknown>
+        const nextModel = typeof patch.model === 'string' ? patch.model : undefined
+        if (nextModel !== undefined && isEngineSwitch(bot, nextModel) && changeEngine !== true) {
+          throw Object.assign(new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`), { code: 'bot/invalid' })
+        }
+        demoUpdateBot(bot, patch, presetsOf(state))
+        if (nextModel !== undefined) {
+          delete bot.blocked
+          if (changeEngine === true) {
+            const nextEngine = engineOfRef(nextModel)
+            if (nextEngine !== undefined) bot.engine = nextEngine
+            else delete bot.engine
+          }
+        }
         state.revision += 1; touch()
         return { ok: true }
       }
@@ -386,7 +401,32 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         return { ok: true }
       }
       case 'models': return state.models ?? []
-      case 'efforts': return { efforts: [{ id: 'low', name: 'Quick' }, { id: 'medium', name: 'Balanced' }, { id: 'high', name: 'Careful' }], defaultEffort: 'medium' }
+      case 'local-agents':
+      case 'local-agent-refresh':
+        return {
+          detected: [
+            { route: 'local-antigravity', name: 'Antigravity', signedIn: true },
+            { route: 'local-codex-cli', name: 'Codex', signedIn: true },
+            { route: 'local-claude-code', name: 'Claude Code', signedIn: false },
+          ],
+          profiles: [],
+          custom: [],
+        }
+      case 'local-agent-models': {
+        const route = String(body.route ?? '')
+        return (state.models ?? []).filter(m => m.ref.startsWith(`${route}/`))
+      }
+      case 'new-part': {
+        const bot = state.bots.find(b => b.id === String(body.botId ?? ''))
+        if (bot !== undefined) delete bot.blocked
+        state.revision += 1; touch()
+        return { ok: true }
+      }
+      case 'efforts': {
+        const ref = String(body.ref ?? '')
+        const found = (state.models ?? []).find(m => m.ref === ref)
+        return found?.reasoning ?? { efforts: [{ id: 'low', name: 'Quick' }, { id: 'medium', name: 'Balanced' }, { id: 'high', name: 'Careful' }], defaultEffort: 'medium' }
+      }
       case 'memory-view': return { summary: { text: 'Chief keeps the launch plan moving.', at: Date.now() - 600e3 }, sizes: { own: 420, team: 180 }, limits: { main: 4000 }, entries: [
         { scope: 'own', topic: 'Release', text: 'Tag lands Friday once screenshots are in', added: '2 天前', by: 'Coder', source: 'chat' },
         { scope: 'own', topic: null, text: 'Prefers concise status lines', added: '上周', by: null, source: 'memory panel' },
