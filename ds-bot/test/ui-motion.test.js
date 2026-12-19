@@ -21,7 +21,7 @@ const { outputFiles } = await build({
       "export { QUICK_EDGES, SPRING_SHAPE, SPRING_SLIDE, effectsTier, fitSegmented, noteScrollTop, reducedEffects, reducedMotion, useAutoHideScrollbar, useGlide, useMorph, useViewport } from './src/client/motion.js'",
       "export { CONVERSATION_CSS, SHELL_CSS, botOwnCss } from './src/client/styles.js'",
       "export { DSH_SHELL_CSS } from './src/client/styles-dsh.js'",
-      "export { SettingsDialog } from './src/client/settings.js'",
+      "export { SettingsPages as SettingsDialog } from './src/client/settings.js'",
       "export { BotMark } from './src/client/mark.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -237,7 +237,7 @@ test('SettingsDialog renders Interface motion choices in Appearance and updates 
   const { exports: client, react } = loadClient({ document: dom.window.document, window: dom.window })
 
   const calls = []
-  const tree = expand(react.createElement(client.SettingsDialog, {
+  const tree = expand(react.createElement(client.SettingsDialog, { frameRef: { current: null },
     page: 'appearance',
     roster: { byId: {}, roomsById: {}, prefs: { effects: 'reduced' } },
     actions: {
