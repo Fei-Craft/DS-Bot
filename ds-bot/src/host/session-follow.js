@@ -418,14 +418,29 @@ export function install(rt) {
     const iterator = stream[Symbol.asyncIterator]()
     try {
       const openingPhase = await new Promise((resolve, reject) => {
+        let settled = false
+        const settle = (fn, value) => {
+          if (settled) return
+          settled = true
+          clearOpeningTimer()
+          followStop.signal.removeEventListener('abort', onOpeningAbort)
+          fn(value)
+        }
+        const onOpeningAbort = () => {
+          settle(reject, followStop.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        }
+        if (followStop.signal.aborted) {
+          onOpeningAbort()
+          return
+        }
+        followStop.signal.addEventListener('abort', onOpeningAbort, { once: true })
         openingTimer = setTimeout(() => {
           openingTimer = null
           openingTimedOut = true
           const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
           followStop.abort(err)
-          reject(err)
+          settle(reject, err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
@@ -435,8 +450,8 @@ export function install(rt) {
             : []
           return { done: false, gap, opening }
         })().then(
-          (res) => { clearOpeningTimer(); resolve(res) },
-          (err) => { clearOpeningTimer(); reject(err) },
+          res => settle(resolve, res),
+          err => settle(reject, err),
         )
       })
       if (openingPhase.done) return
