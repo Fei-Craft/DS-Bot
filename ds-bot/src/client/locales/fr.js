@@ -882,6 +882,8 @@ export const FR = {
   "Everyone": "Tout le monde",
   "Every member answers in turn, admin first.": "Chaque membre répond à tour de rôle, l’admin en premier.",
   "Members · {count}": "Membres · {count}",
+  "Change every member's model": "Changer le modèle de tous les membres",
+  "This group: {result}": "Ce groupe : {result}",
   "Delegations": "Délégations",
   "Queued": "En file",
   "Needs check": "À vérifier",

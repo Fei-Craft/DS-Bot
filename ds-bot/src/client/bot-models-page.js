@@ -4,7 +4,7 @@ import { AgentBadge } from './agent-badge.js'
 import { CheckIcon } from './icons.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { isLocalRoute, routeOf } from './agent-routes.js'
-import { SKIP_LOCAL_AGENT, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
+import { modelRefOf, resultLine, runModelChange, summaryLine } from './bot-model-batch.js'
 import { t } from './i18n.js'
 
 // Settings → Bot models: every Bot with its model, and one pick that moves the selected
@@ -24,21 +24,7 @@ export const modelName = (entry, catalog) => {
   return twin ? `${name} · ${entry.providerName ?? entry.ref.split('/')[0]}` : name
 }
 
-export const resultLine = (entry) => {
-  if (entry.status === 'updated') return t('Changed')
-  if (entry.status === 'unchanged') return t('Already on this model')
-  if (entry.status === 'skipped') return entry.reason === SKIP_LOCAL_AGENT ? t('Skipped: runs on a local agent') : t('Skipped: not available now')
-  return t('Could not change: {error}', { error: entry.message })
-}
-
-export const summaryLine = (results) => {
-  const counts = summarizeModelChange(results)
-  const parts = [t('Changed {count} of {total} Bots.', { count: counts.updated, total: counts.total })]
-  if (counts.unchanged > 0) parts.push(t('Already on this model: {count}', { count: counts.unchanged }))
-  if (counts.skipped > 0) parts.push(t('Skipped: {count}', { count: counts.skipped }))
-  if (counts.failed > 0) parts.push(t('Failed: {count}', { count: counts.failed }))
-  return parts.join(' · ')
-}
+export { resultLine, summaryLine }
 
 // `preset`: a model search offered to switch to; the page asks before it moves any Bot.
 export function BotModelsPage({ roster, actions, run, Section, preset = null }) {

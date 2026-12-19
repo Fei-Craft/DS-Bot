@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE } from '../src/client/bot-model-batch.js'
+import { planGroupModelChange, runGroupModelChange } from '../src/client/group-model-batch.js'
+
+// #1300: one place to move every member of a group chat, and the group's own Session,
+// to the same model. A Bot's run mode is its own property, so a member on a local agent
+// keeps it and is reported instead of being moved onto a DS Bot model.
+
+const MODELS = [
+  { ref: 'official/flash', name: 'Flash' },
+  { ref: 'official/pro', name: 'Pro' },
+]
+const bot = (id, model, extra = {}) => ({ id, name: id[0].toUpperCase() + id.slice(1), model, ...extra })
+const room = { id: 'r1', name: 'Pair' }
+
+function run(overrides = {}) {
+  const calls = []
+  const result = runGroupModelChange({
+    members: [], room, ref: 'official/flash', models: MODELS,
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    setRoomModel: async (roomId, ref, effort) => { calls.push(['room', roomId, ref, effort]) },
+    ...overrides,
+  })
+  return { calls, result }
+}
+
+test('the group and every member move to the picked model, the group first and one write at a time', async () => {
+  const { calls, result } = run({ members: [bot('chief', 'official/pro'), bot('writer', undefined)] })
+  const results = await result
+  assert.deepEqual(calls, [
+    ['room', 'r1', 'official/flash', undefined],
+    ['bot', 'chief', { model: 'official/flash' }],
+    ['bot', 'writer', { model: 'official/flash' }],
+  ])
+  assert.deepEqual(results.map(entry => [entry.id, entry.status, entry.group ?? false]), [
+    ['r1', 'updated', true], ['chief', 'updated', false], ['writer', 'updated', false],
+  ])
+})
+
+test('a pick the host refuses for the group changes nothing at all', async () => {
+  const { calls, result } = run({
+    members: [bot('chief', 'official/pro')],
+    setRoomModel: async () => { throw new Error('Model official/flash is not available') },
+  })
+  assert.deepEqual(calls, [])
+  assert.deepEqual(await result, [
+    { id: 'r1', name: 'Pair', group: true, status: 'failed', message: 'Model official/flash is not available' },
+  ])
+})
+
+test('one failed member does not stop the rest and keeps its error', async () => {
+  const { result } = run({
+    members: [bot('a', 'official/pro'), bot('b', 'official/pro'), bot('c', 'official/pro')],
+    updateBot: async (id) => { if (id === 'b') throw new Error('The model is not available') },
+  })
+  assert.deepEqual((await result).map(entry => [entry.id, entry.status, entry.message]), [
+    ['r1', 'updated', undefined], ['a', 'updated', undefined],
+    ['b', 'failed', 'The model is not available'], ['c', 'updated', undefined],
+  ])
+})
+
+test('a member on a local agent is skipped and never sent a DS Bot model', async () => {
+  const { calls, result } = run({ members: [bot('claude', 'local-claude-code/default'), bot('chief', 'official/pro')] })
+  const results = await result
+  assert.deepEqual(calls.map(call => call[1]), ['r1', 'chief'])
+  assert.deepEqual(results.map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'updated', undefined], ['claude', 'skipped', SKIP_LOCAL_AGENT], ['chief', 'updated', undefined],
+  ])
+})
+
+test('a model no longer served is skipped for the group and every member, and touches none', async () => {
+  const { calls, result } = run({ members: [bot('chief', 'official/pro'), bot('writer', undefined)], ref: 'official/gone' })
+  assert.deepEqual(calls, [])
+  assert.deepEqual((await result).map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'skipped', SKIP_UNAVAILABLE], ['chief', 'skipped', SKIP_UNAVAILABLE], ['writer', 'skipped', SKIP_UNAVAILABLE],
+  ])
+})
+
+test('a group and a member already on the pick are left alone when no level comes with it', async () => {
+  const { calls, result } = run({
+    members: [bot('chief', 'official/flash', { effort: 'low' }), bot('writer', 'official/pro')],
+    room: { ...room, model: 'official/flash', effort: 'high' },
+  })
+  assert.deepEqual(calls, [['bot', 'writer', { model: 'official/flash' }]])
+  assert.deepEqual((await result).map(entry => [entry.id, entry.status]), [
+    ['r1', 'unchanged'], ['chief', 'unchanged'], ['writer', 'updated'],
+  ])
+})
+
+test('a level reaches the group and every member on the picked model, including one already on it', async () => {
+  const { calls, result } = run({
+    members: [bot('chief', 'official/flash'), bot('writer', 'official/flash', { effort: 'low' }), bot('claude', 'local-claude-code/default')],
+    room: { ...room, model: 'official/flash' },
+    effort: 'high',
+  })
+  const results = await result
+  assert.deepEqual(calls, [
+    ['room', 'r1', 'official/flash', 'high'],
+    ['bot', 'chief', { model: 'official/flash', effort: 'high' }],
+    ['bot', 'writer', { model: 'official/flash', effort: 'high' }],
+  ])
+  assert.deepEqual(results.map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'updated', undefined], ['chief', 'updated', undefined], ['writer', 'updated', undefined], ['claude', 'skipped', SKIP_LOCAL_AGENT],
+  ])
+})
+
+test('clearing the level is a write too, and a member that only ran on the pick still needs its own pick', () => {
+  assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash', { effort: 'low' })], 'official/flash', MODELS, null).map(entry => entry.action), ['change'])
+  assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash')], 'official/flash', MODELS, null).map(entry => entry.action), ['keep'])
+  assert.deepEqual(planGroupModelChange([{ id: 'x', name: 'X', appliedModel: 'official/flash' }], 'official/flash', MODELS).map(entry => entry.action), ['change'])
+})

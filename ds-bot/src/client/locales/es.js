@@ -895,6 +895,8 @@ export const ES = {
   Everyone: 'Todos',
   'Every member answers in turn, admin first.': 'Cada miembro responde por turno, empezando por el administrador.',
   'Members · {count}': 'Miembros · {count}',
+  "Change every member's model": 'Cambiar el modelo de todos los miembros',
+  'This group: {result}': 'Este grupo: {result}',
   Delegations: 'Delegaciones',
   Queued: 'En cola',
   'Needs check': 'Requiere revisión',

@@ -367,22 +367,30 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   }
 }
 
-const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel }) => {
+// `label` names the picker itself: what its trigger says while it shows no model, its
+// accessible name and the menu's. Unlike `unsetLabel` it offers no row that clears a pick.
+const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel, label, leading }) => {
   const { shown, models, withEfforts, effortLabel, inherited, local, current } = picker
-  const emptyLabel = unsetLabel ?? t('Choose a model')
-  const accessibleName = unsetLabel !== undefined ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t('Model: {model}', { model: shown?.name ?? t('none') })
+  const emptyLabel = label ?? unsetLabel ?? t('Choose a model')
+  const accessibleName = label !== undefined ? `${label}: ${shown?.name ?? t('none')}`
+    : unsetLabel !== undefined ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t('Model: {model}', { model: shown?.name ?? t('none') })
   if (compact) {
     const sub = withEfforts && effortLabel !== undefined ? effortLabel : null
+    const shownTitle = shown ? (sub ? `${shown.name} · ${sub}` : shown.name) : ''
+    const title = label !== undefined
+      ? (shownTitle ? `${label} · ${shownTitle}` : label)
+      : (shownTitle || emptyLabel)
     return h('button', {
       ref: button, type: 'button', className: 'bt-model-trigger bt-model-trigger-compact',
       disabled,
       'aria-haspopup': 'menu', 'aria-expanded': isOpen,
       'aria-label': accessibleName,
-      title: shown ? (sub ? `${shown.name} · ${sub}` : shown.name) : emptyLabel,
+      title,
       'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined,
       'data-empty': !shown || undefined,
       onClick,
     },
+    leading ?? (local ? h(AgentLogo, { route: routeOf(current), name: shown?.provider ?? '', size: 14, className: 'bt-model-cli-logo' }) : null),
     h('span', { className: 'bt-model-name' }, shown?.name ?? emptyLabel),
     sub ? h('span', { className: 'bt-model-compact-effort' }, sub) : null,
     h(Caret))
@@ -481,7 +489,7 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, label, leading, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
   const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen })
   const { manage, hasEfforts } = picker
@@ -526,8 +534,8 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
   }
   const isLocalTab = allowEngineSwitch && picker.tab === 'local'
   return h(Fragment, null,
-    modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle, unsetLabel }),
-    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
+    modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle, unsetLabel, label, leading }),
+    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': label ?? modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
       modelEngineTabs(picker),
       modelSearch(picker, menu),
       modelScroll(picker, pick, unsetLabel, close),
@@ -811,9 +819,14 @@ function SignInHost({ entry, actions, leaving = false, standardProps = {} }) {
 
 export const MODEL_CSS = `
 .bt-model-trigger{display:inline-flex;align-items:center;gap:8px;box-sizing:border-box;max-width:100%;min-width:0;height:auto;min-height:32px;padding:4px 8px 4px 10px;border:0;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
-.bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
+.bt-model-trigger:hover:not(:disabled),.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
+.bt-model-trigger:disabled{opacity:.5;cursor:default}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-model-trigger[data-missing] .bt-model-provider{color:var(--bt-danger)}
+.bt-model-trigger-compact{min-height:28px;padding:3px 8px;gap:6px}
+.bt-model-trigger-compact[data-empty] .bt-model-name{color:var(--bt-ink-3);font-weight:400}
+.bt-model-trigger-compact[data-missing] .bt-model-name{color:var(--bt-danger)}
+.bt-model-compact-effort{flex:none;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);font-size:13px;font-weight:450;outline:none}
 :is(.bt-drawer-model,.bt-field) .bt-model-trigger[data-wide]{width:100%;max-width:100%}
 .bt-model-trigger[data-wide]:hover,.bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-active)}

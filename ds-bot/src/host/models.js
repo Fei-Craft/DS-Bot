@@ -1691,8 +1691,13 @@ export function install(rt) {
   // (MODEL_DOES_NOT_SUPPORT_IMAGES) when that selection declares text-only input. Keep
   // the group Session on an image-capable route when one is available so members with
   // vision (or OCR) can still receive pictures even when the team default is text-only.
+  // A model the user picked for the group wins while the catalog still serves it.
   async function roomModel(sessionId, room = rt.roomOf?.(sessionId)) {
-    const entries = await catalog()
+    const { entries, failed } = await listedCatalog()
+    // A local agent route is never a group's own pick (setRoomModel refuses one), so a ref
+    // stored before that check is ignored instead of locking the picker onto a CLI.
+    const picked = typeof room?.model === 'string' && room.model !== '' && !isLocal(room.model) ? room.model : undefined
+    if (picked !== undefined && (entries.some(entry => entry.ref === picked) || (failed.has(splitRef(picked)?.provider) && !refused.has(picked)))) return picked
     const fallback = pickBotDefault(entries)
     const byRef = new Map(entries.map(entry => [entry.ref, entry]))
     if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
@@ -1734,10 +1739,12 @@ export function install(rt) {
     try {
       const ref = await roomModel(sessionId, room)
       if (ref === undefined) return
-      const route = splitRef(ref)
+      const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
+      // The level the user picked for the group, while the model it runs on serves it.
+      const effort = await desiredEffort({ effort: room?.effort }, ref, modelScope)
+      const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
       const applied = sessionSelections.get(sessionId)
       if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
-      const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
       await selectSessionModel(sessionId, route, { force: forced, modelScope })
       if (llm() === undefined || readOnly()) return
       roomRetry.delete(sessionId)
@@ -1759,6 +1766,36 @@ export function install(rt) {
     for (const sessionId of roomRetry.keys()) if (!current.has(sessionId)) roomRetry.delete(sessionId)
     for (const sessionId of missingRoomSessions) if (!current.has(sessionId)) missingRoomSessions.delete(sessionId)
     for (const room of rooms) await selectRoomSession(rt.sessionOfRoom(room), room)
+  }
+
+  // The model of a group's own Session, which no Bot owns: the pick is saved on the group
+  // so every later sync applies it again. Model and level are resolved before anything is
+  // written, so a refused pick leaves the group as it was.
+  async function setRoomModel(roomId, ref, effort) {
+    const wanted = String(ref ?? '').trim()
+    if (wanted === '') throw Object.assign(new Error('Choose a model'), { code: 'bot/invalid' })
+    // A local agent route is not a pick for a group: the picker has no way back from one.
+    if (isLocal(wanted)) throw Object.assign(new Error('Choose a model API for a group chat'), { code: 'bot/invalid' })
+    // Resolving a model can outlive the group, so it is read again before every use: a group
+    // deleted meanwhile, or one that moved on to a fresh part, is never written to.
+    const live = () => {
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined) throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
+      return room
+    }
+    const modelRef = await resolveModel(wanted, { cwd: live().workDir })
+    let room = live()
+    const modelScope = await sessionModelScope(rt.sessionOfRoom(room), { cwd: room.workDir }, modelRef)
+    const level = effort === undefined ? undefined
+      : effort === null || effort === '' ? null
+      : await resolveEffort(modelRef, effort, modelScope)
+    room = live()
+    room.model = modelRef
+    if (level === null) delete room.effort
+    else if (level !== undefined) room.effort = level
+    await rt.save()
+    await selectRoomSession(rt.sessionOfRoom(room), room, { force: true })
+    return { ref: modelRef, effort: room.effort ?? null }
   }
 
   // A provider may register after the plugin starts; a greeting waits for its Bot's
@@ -2040,6 +2077,6 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
+    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, setRoomModel, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }
