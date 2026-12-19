@@ -71520,12 +71520,28 @@ function FolderMenu({
   const [draftSel, setDraftSel] = (0, import_react47.useState)(committedSel);
   const [sessionFolders, setSessionFolders] = (0, import_react47.useState)([]);
   const rememberedRef = (0, import_react47.useRef)([]);
+  const mountedRef = (0, import_react47.useRef)(true);
+  const openEpochRef = (0, import_react47.useRef)(0);
+  const browseSeqRef = (0, import_react47.useRef)(0);
   const activeRef = (0, import_react47.useRef)(false);
   const initialRef = (0, import_react47.useRef)(committedSel);
   const draftRef = (0, import_react47.useRef)(committedSel);
   const multiRef = (0, import_react47.useRef)(multiMode);
   const onCommitRef = (0, import_react47.useRef)(onCommit);
   onCommitRef.current = onCommit;
+  (0, import_react47.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openEpochRef.current += 1;
+      browseSeqRef.current += 1;
+    };
+  }, []);
+  const closeSession = () => {
+    activeRef.current = false;
+    openEpochRef.current += 1;
+    browseSeqRef.current += 1;
+  };
   const rememberEntries = (entries3) => {
     const next = mergeFolderEntries(rememberedRef.current, entries3);
     rememberedRef.current = next.length > MAX_REMEMBERED ? next.slice(next.length - MAX_REMEMBERED) : next;
@@ -71553,7 +71569,7 @@ function FolderMenu({
   }, [actions]);
   const commitStaged = () => {
     if (!activeRef.current) return;
-    activeRef.current = false;
+    closeSession();
     if (!allowMultiple) return;
     const finalSel = multiRef.current ? draftRef.current : { workDir: draftRef.current.workDir, extraDirs: [] };
     draftRef.current = finalSel;
@@ -71565,7 +71581,7 @@ function FolderMenu({
   };
   const cancelStaged = () => {
     if (!activeRef.current) return;
-    activeRef.current = false;
+    closeSession();
     draftRef.current = initialRef.current;
     setDraftSel(initialRef.current);
   };
@@ -71596,23 +71612,32 @@ function FolderMenu({
   };
   const openMenu = () => {
     const startMulti = allowMultiple && committedSel.extraDirs.length > 0;
+    const openEpoch = ++openEpochRef.current;
+    browseSeqRef.current += 1;
     initialRef.current = committedSel;
     draftRef.current = committedSel;
     multiRef.current = startMulti;
     activeRef.current = true;
     setView("list");
     setProblem("");
+    setCreatingBusy(false);
+    setCreatingFolder(false);
+    setNewFolderName("");
     setDraftSel(committedSel);
     setMultiMode(startMulti);
     setSessionFolders(snapshotFolders(info, committedSel));
     if (typeof actions?.folders === "function") {
       void Promise.resolve(actions.folders()).then((next) => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch) return;
         if (!next) return;
         rememberEntries(next.folders ?? []);
         setInfo(next);
         const skip = !group && !team && next.team ? next.team : "";
         setSessionFolders((prev) => mergeFolderEntries(prev, next.folders ?? [], skip));
-      }).catch(() => setInfo((last) => last ?? { team: null, picker: null, folders: [] }));
+      }).catch(() => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch) return;
+        setInfo((last) => last ?? { team: null, picker: null, folders: [] });
+      });
     }
     open();
   };
@@ -71625,7 +71650,7 @@ function FolderMenu({
     openMenu();
   };
   const commitSingle = (path2) => {
-    activeRef.current = false;
+    closeSession();
     const next = applyFolderOp(initialRef.current, { type: "pickSingle", path: path2, teamPath });
     draftRef.current = next;
     setDraftSel(next);
@@ -71682,27 +71707,39 @@ function FolderMenu({
   const isLocalElectron = typeof window !== "undefined" && Boolean(window.dsBotApp);
   const browse = (path2, hiddenOverride) => {
     const nextHidden = hiddenOverride !== void 0 ? hiddenOverride : showHidden;
+    const openEpoch = openEpochRef.current;
+    const seq = ++browseSeqRef.current;
     setProblem("");
+    setCreatingBusy(false);
     setCreatingFolder(false);
     setNewFolderName("");
     void Promise.resolve(actions.folderList(path2, nextHidden ? { includeHidden: true } : void 0)).then((next) => {
+      if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
       setListing(next);
       setView("browse");
-    }).catch((failure) => setProblem(failure?.message ?? String(failure)));
+    }).catch((failure) => {
+      if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
+      setProblem(failure?.message ?? String(failure));
+    });
   };
   const createFolder = () => {
     const name = newFolderName.trim();
     if (!name || !listing?.path || creatingBusy || typeof actions?.folderMkdir !== "function") return;
+    const openEpoch = openEpochRef.current;
+    const seq = ++browseSeqRef.current;
+    const basePath = listing.path;
     setProblem("");
     setCreatingBusy(true);
-    void Promise.resolve(actions.folderMkdir(listing.path, name)).then(
+    void Promise.resolve(actions.folderMkdir(basePath, name)).then(
       (res) => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
         setCreatingBusy(false);
         setCreatingFolder(false);
         setNewFolderName("");
-        browse(res?.path || listing.path);
+        browse(res?.path || basePath);
       },
       (failure) => {
+        if (!mountedRef.current || !activeRef.current || openEpochRef.current !== openEpoch || browseSeqRef.current !== seq) return;
         setCreatingBusy(false);
         setProblem(failure?.message ?? String(failure));
       }
@@ -71717,7 +71754,7 @@ function FolderMenu({
     const initial = initialRef.current;
     const tp = teamPath;
     const isMulti = multiRef.current;
-    activeRef.current = false;
+    closeSession();
     close();
     const invoke = typeof run2 === "function" ? run2 : (task) => Promise.resolve(task).catch(() => {
     });
@@ -71850,6 +71887,7 @@ function FolderMenu({
     info?.picker === "native" && isLocalElectron ? (0, import_react47.createElement)("button", { type: "button", role: "menuitem", disabled: atLimit, onClick: pickNative }, (0, import_react47.createElement)(FolderIcon), (0, import_react47.createElement)("span", { className: "bt-menu-label" }, t("Choose a folder…"))) : null,
     info?.picker === "browse" || !isLocalElectron && typeof actions?.folderList === "function" || info?.picker !== "native" && typeof actions?.folderList === "function" ? (0, import_react47.createElement)("button", { type: "button", role: "menuitem", onClick: () => browse(menuSel.workDir || (teamPath || void 0)) }, (0, import_react47.createElement)(FolderIcon), (0, import_react47.createElement)("span", { className: "bt-menu-label" }, t("Browse folders…"))) : null,
     (0, import_react47.createElement)("button", { type: "button", role: "menuitem", disabled: atLimit, onClick: () => {
+      browseSeqRef.current += 1;
       setProblem("");
       setTypedDraft(multi ? "" : menuSel.workDir || "");
       setView("type");
@@ -71913,8 +71951,11 @@ function FolderMenu({
       "div",
       { className: "bt-folder-browse-head" },
       (0, import_react47.createElement)("button", { type: "button", className: "bt-folder-back", onClick: () => {
+        browseSeqRef.current += 1;
         setProblem("");
+        setCreatingBusy(false);
         setCreatingFolder(false);
+        setNewFolderName("");
         setView("list");
       } }, (0, import_react47.createElement)(ChevronLeftIcon), (0, import_react47.createElement)("span", { className: "bt-menu-label" }, t("Back"))),
       (0, import_react47.createElement)(
@@ -73795,21 +73836,38 @@ function History({ owner, actions, undo, now: now3 }) {
   const [more, setMore] = (0, import_react51.useState)(null);
   const [paging, setPaging] = (0, import_react51.useState)(false);
   const [loadError, setLoadError] = (0, import_react51.useState)("");
+  const latest = (0, import_react51.useRef)(0);
+  const alive = (0, import_react51.useRef)(true);
   const load = (0, import_react51.useCallback)(async (before) => {
+    const ticket = ++latest.current;
     try {
       setLoadError("");
       const page = await actions.memoryHistory(owner.id, before);
+      if (!alive.current || ticket !== latest.current) return ticket;
       setRows((prev) => before === void 0 ? page.rows : [...prev ?? [], ...page.rows]);
       setMore(page.more);
     } catch (failure) {
+      if (!alive.current || ticket !== latest.current) return ticket;
       setLoadError(failure?.message ?? String(failure));
       setRows((prev) => prev ?? []);
     }
+    return ticket;
   }, [owner.id]);
   (0, import_react51.useEffect)(() => {
+    alive.current = true;
+    setRows(null);
+    setMore(null);
+    setPaging(false);
     void load();
+    return () => {
+      alive.current = false;
+      latest.current += 1;
+    };
   }, [owner.id]);
   const reload = async () => {
+    if (!alive.current) return;
+    latest.current += 1;
+    setPaging(false);
     setRows(null);
     setMore(null);
     await load();
@@ -73817,10 +73875,11 @@ function History({ owner, actions, undo, now: now3 }) {
   const undoRow = async (row) => await undo(row) ? reload() : false;
   const moreClick = async () => {
     setPaging(true);
+    let ticket;
     try {
-      await load(more);
+      ticket = await load(more);
     } finally {
-      setPaging(false);
+      if (alive.current && ticket === latest.current) setPaging(false);
     }
   };
   if (rows2 === null) return (0, import_react51.createElement)(Skeleton);
@@ -100657,6 +100716,7 @@ function ModelsEditor({
   const list = (0, import_react98.useRef)(null);
   const box = (0, import_react98.useRef)(null);
   const mounted2 = (0, import_react98.useRef)(true);
+  const askEpoch = (0, import_react98.useRef)(0);
   (0, import_react98.useEffect)(() => {
     mounted2.current = true;
     return () => {
@@ -100664,6 +100724,8 @@ function ModelsEditor({
     };
   }, []);
   (0, import_react98.useEffect)(() => {
+    askEpoch.current += 1;
+    setAsking(false);
     setAskError("");
     setAskSource(null);
     setPicker(null);
@@ -100749,12 +100811,14 @@ function ModelsEditor({
       onNeedEndpoint?.();
       return;
     }
+    const epoch = ++askEpoch.current;
+    const current2 = () => mounted2.current && askEpoch.current === epoch;
     setAsking(true);
     setAskError("");
     setAskSource(source);
     const runDiscover = source === "catalog" && typeof discoverCatalog === "function" ? discoverCatalog : discover;
     void Promise.resolve(runDiscover()).then((candidates) => {
-      if (!mounted2.current) return;
+      if (!current2()) return;
       const seen = /* @__PURE__ */ new Set();
       const found = (Array.isArray(candidates) ? candidates : []).filter((model) => {
         if (typeof model?.id !== "string" || model.id === "" || seen.has(model.id)) return false;
@@ -100768,9 +100832,9 @@ function ModelsEditor({
       setAskSource(null);
       setPicker(found);
     }).catch((error) => {
-      if (mounted2.current) setAskError(error?.message ?? String(error));
+      if (current2()) setAskError(error?.message ?? String(error));
     }).finally(() => {
-      if (mounted2.current) setAsking(false);
+      if (current2()) setAsking(false);
     });
   };
   const keepUnlisted = view.mode !== "catalog";
