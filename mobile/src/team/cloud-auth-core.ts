@@ -268,10 +268,14 @@ export function createCloudAuthClient(deps: {
   const authInfoCache = new Map<string, { at: number; ok: boolean; info: RelayAuthInfo }>()
   const trustedRelaysCache = new Map<string, { at: number; relays: string[] }>()
   let cachedAccess: { issuer: string; token: string; expiresAt: number } | null = null
-  let refreshInFlight: Promise<string | undefined> | null = null
+  // The refresh on the wire and the session it belongs to; a newer session never joins
+  // it, because its answer is discarded once sessionGen moves on.
+  let refreshInFlight: { gen: number; promise: Promise<string | undefined> } | null = null
   // Bumped whenever the session is replaced (signed in or out): a refresh already on
   // the wire carries the old session, and its answer must not overwrite the new one.
   let sessionGen = 0
+  // Secure storage deletion is best effort. Only a committed sign-in reopens the session.
+  let sessionCleared = false
   // Bumped whenever an auth flow starts, cancels, or session clears so an in-flight
   // code exchange from a cancelled attempt never persists after the user moved on.
   let authGen = 0
@@ -467,7 +471,7 @@ export function createCloudAuthClient(deps: {
     }
   }
 
-  const loadCloudSession = async (): Promise<StoredCloudSession | null> => {
+  const readStoredSession = async (): Promise<StoredCloudSession | null> => {
     try {
       const raw = await deps.store.getItemAsync(SESSION_KEY)
       if (!raw) return null
@@ -485,14 +489,34 @@ export function createCloudAuthClient(deps: {
     }
   }
 
-  const clearCloudSession = async (): Promise<void> => {
+  const loadCloudSession = async (): Promise<StoredCloudSession | null> => {
+    if (sessionCleared) return null
+    const session = await withSessionLock(readStoredSession)
+    return sessionCleared ? null : session
+  }
+
+  const invalidateSession = () => {
     sessionGen += 1
+    sessionCleared = true
     cachedAccess = null
     recentSuccess = null
-    await withSessionLock(async () => {
+  }
+
+  const removeSession = async (forLogout: boolean) => {
+    authGen += 1
+    invalidateSession()
+    // Snapshot and delete in the same turn of the lock, before any later sign-in.
+    const session = await withSessionLock(async () => {
+      const existing = forLogout ? await readStoredSession() : null
       await deps.store.deleteItemAsync(SESSION_KEY).catch(() => {})
+      return existing
     })
     notifySession()
+    return session
+  }
+
+  const clearCloudSession = async (): Promise<void> => {
+    await removeSession(false)
   }
 
   const savePending = async (flow: PendingAuthFlow, isWeb: boolean): Promise<void> => {
@@ -745,14 +769,17 @@ export function createCloudAuthClient(deps: {
             return 'cancelled'
           }
           sessionGen += 1
+          sessionCleared = false
           cachedAccess = {
             issuer: pending.issuer,
             token: json.access_token!,
             expiresAt: now() + ttlSec * 1000,
           }
           await clearPending(options.isWeb)
-          lastAuthError = null
-          recentSuccess = { key: dedupKey, result: success, at: now() }
+          if (authGen === myGen) {
+            lastAuthError = null
+            recentSuccess = { key: dedupKey, result: success, at: now() }
+          }
           return 'committed'
         })
       } catch {
@@ -792,17 +819,20 @@ export function createCloudAuthClient(deps: {
     const fetchFn = options.fetchFn ?? defaultFetch
     // Taken before the session is read, so a sign-out during the read still counts.
     const gen = sessionGen
+    const joining = refreshInFlight
     const session = await loadCloudSession()
-    if (!session) return undefined
+    if (!session || gen !== sessionGen) return undefined
     const expectedIssuer = options.issuer?.replace(/\/+$/, '')
     if (expectedIssuer && session.issuer !== expectedIssuer) return undefined
 
     if (!options.forceRefresh && cachedAccess && cachedAccess.issuer === session.issuer && now() + TOKEN_REFRESH_MARGIN_MS < cachedAccess.expiresAt) {
       return cachedAccess.token
     }
-    if (refreshInFlight !== null) return refreshInFlight
+    // The session read may have waited for an in-flight rotation's final write.
+    if (joining?.gen === gen) return joining.promise
+    if (refreshInFlight?.gen === gen) return refreshInFlight.promise
 
-    refreshInFlight = (async () => {
+    const promise: Promise<string | undefined> = (async () => {
       const res = await fetchJsonWithTimeout<{
         access_token?: string
         refresh_token?: string
@@ -819,9 +849,7 @@ export function createCloudAuthClient(deps: {
         if (res.status === 400 || res.status === 401) {
           const cleared = await withSessionLock(async () => {
             if (gen !== sessionGen) return false
-            sessionGen += 1
-            cachedAccess = null
-            recentSuccess = null
+            invalidateSession()
             await deps.store.deleteItemAsync(SESSION_KEY).catch(() => {})
             return true
           })
@@ -853,17 +881,14 @@ export function createCloudAuthClient(deps: {
       return json.access_token
     })()
       .catch(() => undefined)
-      .finally(() => { refreshInFlight = null })
-
-    return refreshInFlight
+      .finally(() => { if (refreshInFlight?.promise === promise) refreshInFlight = null })
+    refreshInFlight = { gen, promise }
+    return promise
   }
 
   const signOutCloudAuth = async (fetchFn: typeof fetch = defaultFetch): Promise<void> => {
-    authGen += 1
-    sessionGen += 1
     lastAuthError = null
-    const session = await loadCloudSession()
-    await clearCloudSession()
+    const session = await removeSession(true)
     if (session) {
       await fetchJsonWithTimeout(fetchFn, `${session.issuer}/v1/logout`, {
         method: 'POST',
