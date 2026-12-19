@@ -2588,3 +2588,108 @@ test('R5-P2-3: saveWatch on a rate_limit-paused watch preserves paused state and
   assert.equal(pausedAgain.status, 'paused')
   assert.equal(pausedAgain.pauseReason, 'rate_limit')
 })
+
+// =============================================================================
+// R6-P2-1: Persist 1-hour `hourHits` sliding window in `events/rate-hits.json`
+// across cold restarts and lock takeovers (and protect via storage-manifest/privacy)
+// =============================================================================
+test('R6-P2-1: Persisted hourHits survive cold restart and lock takeover, prune stale (>1h) entries, and clear on resume', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r6-rate-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r6-rate-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const rateHitsPath = join(sharedHome, 'events', 'rate-hits.json')
+
+  // Process 1: create watch with maxPerHour: 3, deliver 2 events (`maxPerHour - 1`).
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  // Verify `events/rate-hits.json` is protected from Bots by privacy.js via storage-manifest.js.
+  const execListeners = h1.ctx.listeners.get('tools/execute') ?? []
+  await assert.rejects(async () => {
+    let idx = 0
+    const next = async () => {
+      if (idx >= execListeners.length) return 'should-not-run'
+      const fn = execListeners[idx++]
+      return await fn({
+        name: 'read',
+        arguments: { file_path: rateHitsPath },
+        agent: { id: 'b1' },
+      }, next)
+    }
+    return await next()
+  }, /private|data|hidden|refuse|cannot|protected|outside/i, 'events/rate-hits.json must be fenced from Bots by privacy.js')
+
+  const watch = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Restart-safe rate limit watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-restart' }, fastPath: { coalesceMs: 0, maxPerHour: 3 } },
+    },
+  })).value.watch
+
+  const tBase = Date.now()
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 1 before restart',
+    dedupeKey: 'r6-rate-1',
+  }, { nowMs: tBase })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 2 before restart',
+    dedupeKey: 'r6-rate-2',
+  }, { nowMs: tBase + 1000 })
+
+  assert.equal(h1.rt.events.router.getWatch(watch.id).status, 'active')
+  assert.equal(existsSync(rateHitsPath), true, 'events/rate-hits.json must be persisted on quota charge')
+  const diskBefore = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
+  assert.equal(diskBefore.hits[watch.id].length, 2, '2 hits must be persisted before restart')
+
+  // Inject one stale entry (> 1 hour old) alongside the 2 live entries to verify load-time pruning.
+  diskBefore.hits[watch.id].unshift({ ts: tBase - 3_700_000, seq: 999 })
+  writeFileSync(rateHitsPath, JSON.stringify(diskBefore, null, 2))
+
+  await h1.dispose()
+
+  // Process 2: cold restart on the same home!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+
+  // Hit 3 (reaches 3/3 limit -> allowed; stale 999 entry was pruned so this does NOT prematurely pause!)
+  await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 3 after restart',
+    dedupeKey: 'r6-rate-3',
+  }, { nowMs: tBase + 2000 })
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, '3rd hit within maxPerHour=3 must deliver')
+  assert.equal(h2.rt.events.router.getWatch(watch.id).status, 'active')
+
+  // Hit 4 (exceeds 3/hour sliding window across restart -> MUST trigger rate_limit pause + DLQ!)
+  await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 4 after restart (must pause)',
+    dedupeKey: 'r6-rate-4',
+  }, { nowMs: tBase + 3000 })
+  const pausedAfterRestart = h2.rt.events.router.getWatch(watch.id)
+  assert.equal(pausedAfterRestart.status, 'paused', 'rate_limit pause must trip across cold restart')
+  assert.equal(pausedAfterRestart.pauseReason, 'rate_limit')
+  assert.equal(pausedAfterRestart.enabled, false)
+  assert.ok(h2.rt.events.router.listDeadLetters().some(d => d.summary === 'Hit 4 after restart (must pause)'))
+
+  // Explicit resumeWatch clears persisted hits on disk for this watch.
+  await h2.call('events-watch-resume', { id: watch.id })
+  const diskAfterResume = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
+  assert.equal(diskAfterResume.hits[watch.id], undefined, 'resumeWatch must clear persisted rate hits for the watch')
+})

@@ -7647,8 +7647,8 @@ export function install(rt) {
         const body = safeText(stripRelayHeader(textOf(event.data.content)))
         if (body !== '') stamp(event, { kind: 'task-brief', name: source.senderName ?? null, text: body, time: event.time })
       } else if (
-        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true)
-        || source?.kind === 'event'
+        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true && source.silent !== true)
+        || (source?.kind === 'event' && source.deferred !== true && source.silent !== true)
       ) {
         const text = safeText(textOf(event.data.content))
         const projectEventSource = (raw) => {
@@ -7705,7 +7705,6 @@ export function install(rt) {
           ...(typeof source.roomId === 'string' && source.roomId !== '' ? { roomId: source.roomId } : {}),
           ...(typeof source.mandate === 'string' && source.mandate !== '' ? { mandate: safeText(source.mandate) } : {}),
           ...(source.speculative === true ? { speculative: true } : {}),
-          ...(source.silent === true ? { silent: true } : {}),
           ...(projectedSource !== undefined ? { source: projectedSource } : {}),
           ...(projectedEvent !== undefined ? { event: projectedEvent } : {}),
           ...(projectedEnvelope !== undefined ? { envelope: projectedEnvelope } : {}),

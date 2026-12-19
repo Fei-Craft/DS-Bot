@@ -36,9 +36,9 @@ All Watch modules live under `ds-bot/src/host/events/`:
 1. **First-run baseline**: pollers (`github`, `http`, `folder`, `mail`) and internal trackers (`session`, `room`, `work`) seed initial state without flooding historical events.
 2. **Self-trigger suppression**: an event-originated turn cannot re-trigger a `session` Watch back onto the same originating Bot.
 3. **Coalescing**: repeated hits on the same `(watchId, entityKey)` inside `coalesceSec` are folded.
-4. **Pause-on-limit (never silent drop)**: exceeding `maxPerHour` transitions the Watch to `status: 'paused'`, `pauseReason: 'rate_limit'`, records overflow in `dead-letters.json`, and allows explicit `events-watch-resume` and `events-dlq-replay`.
+4. **Pause-on-limit (never silent drop)**: exceeding `maxPerHour` transitions the Watch to `status: 'paused'`, `pauseReason: 'rate_limit'`, records overflow in `dead-letters.json`, and allows explicit `events-watch-resume` and `events-dlq-replay`. Active 1-hour sliding windows are persisted atomically in `events/rate-hits.json` so cold restarts and host lock takeovers cannot bypass `maxPerHour`.
 5. **Privacy & host-lock isolation**:
-   - Event storage paths (`events`, `events/watches.json`, `events/probe-state.json`, `events/dead-letters.json`, `events/context-queue.json`, `events/pending-deliveries.json`, `events/subscriptions.json`) are registered in `ds-bot/src/host/storage-manifest.js` and protected by `privacy.js`.
+   - Event storage paths (`events`, `events/watches.json`, `events/probe-state.json`, `events/dead-letters.json`, `events/context-queue.json`, `events/pending-deliveries.json`, `events/rate-hits.json`, `events/subscriptions.json`) are registered in `ds-bot/src/host/storage-manifest.js` and protected by `privacy.js`.
    - `guardTeam` blocks `watch` targeting a private Bot as a second defense layer alongside `tools.js`.
    - `folder` Watches reject `rt.home`, `rt.dshHome`, their ancestors, private Bot folders, out-of-workspace paths for Bots, and symlinks escaping the watched root on both save and every poll.
    - Read-only hosts (`rt.readOnly() !== undefined`) serve read queries only and never start pollers, internal listeners, or Watchdog timers.
@@ -50,8 +50,8 @@ All Watch modules live under `ds-bot/src/host/events/`:
    - `agent/pre-step` stages a durable per-session claim (`claims[sessionId] = { claimId, state: 'staged', idempotencyKey }`) in `context-queue.json` without deleting the item or mutating `consumedBy`, transitions to `handed_off` after `next()` succeeds, and finalizes removal/`consumedBy` on `session/event` `user/message` commit.
    - On cold restart, `reconcileContextClaims` checks each session log via `queryDeliveryStatus` / event inspection: committed claims finalize without duplication; uncommitted claims release without loss.
    - Rejected/aborted room member pre-steps roll back ONLY that session's claim or `consumedBy` marker while preserving sibling room members' confirmed consumption.
-8. **Historical transcript preservation**:
-   - `ds-bot/src/host/parts.js` `displayItems` projects both `{ kind: 'bot', role: 'event' }` and `{ kind: 'event' }` user messages with full event metadata/envelope fields and group-vault-redacted text so watch events survive part rollovers and `earlierPage` pagination.
+8. **Historical & mobile transcript preservation**:
+   - `ds-bot/src/host/parts.js` (`displayItems` / `earlierPage`) and `ds-bot/src/host/mobile.js` (`roomItems`) project non-deferred, non-silent `{ kind: 'bot', role: 'event' }` and `{ kind: 'event' }` user messages with full event metadata/envelope fields while hiding `silent: true` / `deferred: true` context injections and honoring locked group vault redaction.
 
 ## Frozen Client Channel Contract
 

@@ -242,6 +242,7 @@ export function createEventRouter(rt, eventLedger, {
   const contextQueuePath = join(dir, 'context-queue.json')
   const notifyAlertsPath = join(dir, 'notify-alerts.json')
   const pendingPath = join(dir, 'pending-deliveries.json')
+  const rateHitsPath = join(dir, 'rate-hits.json')
 
   function rememberBoundedKey(set, key) {
     if (typeof key !== 'string' || key === '') return
@@ -312,6 +313,30 @@ export function createEventRouter(rt, eventLedger, {
   let quotaSeq = 0
   let quietTimer = null
   let disposed = false
+
+  function loadRateHits(nowMs = Date.now()) {
+    const raw = readJson(rateHitsPath, null)
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw.hits && typeof raw.hits === 'object' && !Array.isArray(raw.hits) ? raw.hits : raw)
+      : {}
+    hourHits.clear()
+    let maxSeq = quotaSeq
+    for (const [watchId, entries] of Object.entries(source)) {
+      if (!watchId || watchId === 'version' || !Array.isArray(entries)) continue
+      const cleaned = []
+      for (const entry of entries) {
+        const ts = Number(entry?.ts)
+        if (!Number.isFinite(ts) || nowMs - ts >= 3_600_000) continue
+        const rawSeq = Number(entry?.seq)
+        const seq = Number.isInteger(rawSeq) && rawSeq > 0 ? rawSeq : ++maxSeq
+        if (seq > maxSeq) maxSeq = seq
+        cleaned.push({ ts, seq })
+      }
+      if (cleaned.length > 0) hourHits.set(watchId, cleaned)
+    }
+    if (maxSeq > quotaSeq) quotaSeq = maxSeq
+  }
+  loadRateHits()
 
   function syncClaimedOneShotFromWatches() {
     claimedOneShot.clear()
@@ -391,6 +416,21 @@ export function createEventRouter(rt, eventLedger, {
     }, token)
   }
   const savePendingDeliveries = (token) => { writeFenced(pendingPath, pendingDeliveries, token) }
+  const saveRateHits = (token, nowMs = Date.now()) => {
+    const hits = {}
+    for (const [watchId, entries] of Array.from(hourHits.entries())) {
+      const pruned = Array.isArray(entries)
+        ? entries.filter(e => e && Number.isFinite(e.ts) && nowMs - e.ts < 3_600_000)
+        : []
+      if (pruned.length > 0) {
+        hourHits.set(watchId, pruned)
+        hits[watchId] = pruned
+      } else {
+        hourHits.delete(watchId)
+      }
+    }
+    writeFenced(rateHitsPath, { version: 1, hits }, token)
+  }
 
   const reloadIfReadOnly = () => {
     if (!writes()) {
@@ -404,6 +444,7 @@ export function createEventRouter(rt, eventLedger, {
       notifyAlerts = na.items
       notifyReceivedKeys = na.receivedKeys
       pendingDeliveries = loadPendingDeliveries()
+      loadRateHits()
     }
   }
 
@@ -483,6 +524,7 @@ export function createEventRouter(rt, eventLedger, {
     notifyAlerts = na.items
     notifyReceivedKeys = na.receivedKeys
     pendingDeliveries = loadPendingDeliveries()
+    loadRateHits()
     eventLedger.resetCaches?.()
     if (!disposed && token) {
       rebuildPendingIndexes(token)
@@ -877,7 +919,7 @@ export function createEventRouter(rt, eventLedger, {
 
     if (record.enabled) {
       claimedOneShot.delete(record.id)
-      if (existing && !existing.enabled) hourHits.delete(record.id)
+      if (existing && !existing.enabled && hourHits.delete(record.id)) saveRateHits(token)
     } else {
       claimedOneShot.delete(record.id)
       clearPendingForWatch(record.id, { token })
@@ -908,7 +950,7 @@ export function createEventRouter(rt, eventLedger, {
       watch.status = 'active'
       watch.pauseReason = null
       watch.lastError = null
-      if (!wasEnabled) hourHits.delete(watch.id)
+      if (!wasEnabled && hourHits.delete(watch.id)) saveRateHits(token)
     } else {
       watch.status = 'disabled'
       watch.pauseReason = null
@@ -937,7 +979,7 @@ export function createEventRouter(rt, eventLedger, {
     watch.lastError = null
     watch.version = (watch.version ?? 1) + 1
     watch.updatedAt = Date.now()
-    hourHits.delete(watch.id)
+    if (hourHits.delete(watch.id)) saveRateHits(token)
     claimedOneShot.delete(watch.id)
     saveWatches(token)
     onWatchResume?.(watch)
@@ -1089,7 +1131,7 @@ export function createEventRouter(rt, eventLedger, {
       throw forbidden('You can only remove watches that you created')
     }
     watches.splice(idx, 1)
-    hourHits.delete(id)
+    if (hourHits.delete(id)) saveRateHits(token)
     claimedOneShot.delete(id)
     clearPendingForWatch(id, { token })
     saveWatches(token)
@@ -1164,8 +1206,12 @@ export function createEventRouter(rt, eventLedger, {
     return true
   }
 
-  function resetRateLimit(watchId) {
-    hourHits.delete(watchId)
+  function resetRateLimit(watchId, { token: explicitToken } = {}) {
+    if (!hourHits.delete(watchId)) return
+    const token = tryCaptureToken(explicitToken)
+    if (token !== undefined && (!leaseFence || token) && isTokenValid(token)) {
+      saveRateHits(token)
+    }
   }
 
   function listDeadLetters({ limit = 50 } = {}) {
@@ -1857,13 +1903,16 @@ export function createEventRouter(rt, eventLedger, {
     return { outcome: 'delivered', sessionId, deduplicated: false }
   }
 
-  function rollbackQuotaSlot(watchId, slot) {
+  function rollbackQuotaSlot(watchId, slot, { token, nowMs = Date.now() } = {}) {
     if (!slot) return
     const list = hourHits.get(watchId)
     if (!list) return
     const next = list.filter(item => item.seq !== slot.seq)
     if (next.length > 0) hourHits.set(watchId, next)
     else hourHits.delete(watchId)
+    if (token !== undefined && isTokenValid(token)) {
+      try { saveRateHits(token, nowMs) } catch { /* lease lost during rollback */ }
+    }
   }
 
   async function deliverNow(event, watch, {
@@ -2087,6 +2136,16 @@ export function createEventRouter(rt, eventLedger, {
       quotaSlot = { ts: nowMs, seq: ++quotaSeq }
       hits.push(quotaSlot)
       hourHits.set(liveWatch.id, hits)
+      try {
+        saveRateHits(activeToken, nowMs)
+      } catch (rateErr) {
+        if (rateErr?.code === 'ELOCKLOST' || rateErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+          rollbackQuotaSlot(liveWatch.id, quotaSlot)
+          return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+        }
+        rollbackQuotaSlot(liveWatch.id, quotaSlot)
+        throw rateErr
+      }
 
       // 5. Atomic synchronous durable one-shot claim BEFORE async delivery:
       // persist `status: 'claimed'` + `claimedDeliveryKey: dKey` (without marking completed
@@ -2102,7 +2161,7 @@ export function createEventRouter(rt, eventLedger, {
           }
         } catch (claimErr) {
           if (claimErr?.code === 'ELOCKLOST' || claimErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
-            rollbackQuotaSlot(liveWatch.id, quotaSlot)
+            rollbackQuotaSlot(liveWatch.id, quotaSlot, { token: activeToken, nowMs })
             return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
           }
           throw claimErr
@@ -2111,7 +2170,7 @@ export function createEventRouter(rt, eventLedger, {
 
       // 6. Final pre-dispatch lease verification
       if (!isTokenValid(activeToken)) {
-        rollbackQuotaSlot(liveWatch.id, quotaSlot)
+        rollbackQuotaSlot(liveWatch.id, quotaSlot, { token: activeToken, nowMs })
         return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
       }
 
@@ -2157,7 +2216,7 @@ export function createEventRouter(rt, eventLedger, {
         }
       } catch (error) {
         if (error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
-          rollbackQuotaSlot(liveWatch.id, quotaSlot)
+          rollbackQuotaSlot(liveWatch.id, quotaSlot, { token: activeToken, nowMs })
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
         const reason = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
@@ -3347,7 +3406,7 @@ export function createEventRouter(rt, eventLedger, {
           mandate: { scope: '', createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user' },
         },
       }
-      hourHits.delete(replayWatch.id)
+      if (hourHits.delete(replayWatch.id)) saveRateHits(activeToken)
       const res = await deliverNow(event, replayWatch, {
         privateBotId: entry.privateBotId ?? undefined,
         isVirtual: true,
