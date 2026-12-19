@@ -1882,6 +1882,7 @@ var init_zh = __esm({
       "New browser tab": "新建浏览器页",
       Terminal: "终端",
       Files: "文件树",
+      "Start page": "开始页",
       "Close side chat": "关闭侧边对话",
       "Delete side chat": "删除侧边对话",
       "Ask without interrupting": "不打断当前工作，顺便问一句",
@@ -6029,6 +6030,7 @@ var init_ja = __esm({
       "New browser tab": "新しいブラウザタブ",
       "Terminal": "ターミナル",
       "Files": "ファイル",
+      "Start page": "スタートページ",
       "Close side chat": "サイドチャットを閉じる",
       "Delete side chat": "サイドチャットを削除",
       "Ask without interrupting": "現在の作業を止めずに質問する",
@@ -10714,6 +10716,7 @@ var init_ko = __esm({
       "New browser tab": "새 브라우저 탭",
       Terminal: "터미널",
       Files: "파일 트리",
+      "Start page": "시작 페이지",
       "Close side chat": "사이드 채팅 닫기",
       "Delete side chat": "사이드 채팅 삭제",
       "Ask without interrupting": "현재 작업을 방해하지 않고 질문하기",
@@ -15407,6 +15410,7 @@ var init_es = __esm({
       "New browser tab": "Nueva pestaña del navegador",
       Terminal: "Terminal",
       Files: "Archivos",
+      "Start page": "Página de inicio",
       "Close side chat": "Cerrar chat lateral",
       "Delete side chat": "Eliminar chat lateral",
       "Ask without interrupting": "Preguntar sin interrumpir",
@@ -20063,6 +20067,7 @@ var init_fr = __esm({
       "New browser tab": "Nouvel onglet de navigateur",
       "Terminal": "Terminal",
       "Files": "Fichiers",
+      "Start page": "Page de démarrage",
       "Close side chat": "Fermer la discussion parallèle",
       "Delete side chat": "Supprimer la discussion parallèle",
       "Ask without interrupting": "Poser une question sans interrompre",
@@ -24748,6 +24753,7 @@ var init_de = __esm({
       "New browser tab": "Neuer Browser-Tab",
       Terminal: "Terminal",
       Files: "Dateien",
+      "Start page": "Startseite",
       "Close side chat": "Nebenchat schließen",
       "Delete side chat": "Nebenchat löschen",
       "Ask without interrupting": "Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen",
@@ -41990,6 +41996,8 @@ function assembleTeamActions({
     openFiles: () => host.openFiles?.(actions),
     canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
     newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: (sessionId) => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {
     }),
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
@@ -114308,7 +114316,7 @@ function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles }) {
   if (keys.length > 0 && tail.length > 0) keys.push("sep");
   return [...keys, ...tail];
 }
-function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) {
+function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles, canStart }) {
   const keys = [];
   if (bot === true && canBrowse === true) keys.push("browser");
   if (bot === true) keys.push("side");
@@ -114316,6 +114324,7 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) 
   if (bot === true || room2 === true) {
     if (canTerminal === true) tail.push("terminal");
     if (canFiles === true) tail.push("files");
+    if (canStart === true) tail.push("start");
   }
   if (keys.length > 0 && tail.length > 0) keys.push("sep");
   return [...keys, ...tail];
@@ -119070,6 +119079,7 @@ var icon2 = (paths, strokeWidth = 1.5) => function BrowserIcon() {
 };
 var GlobeIcon2 = icon2(["M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M3 10h14", "M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z"]);
 var PlusTabIcon = icon2(["M10 4.5v11M4.5 10h11"], 1.75);
+var PanelStartIcon = icon2(["M3.5 4.5h13v11h-13z", "M3.5 7.5h13", "M7 11h2m2 0h2"]);
 function Favicon({ src, className }) {
   const [failed, setFailed] = (0, import_react134.useState)(null);
   if (!src || failed === src) return (0, import_react134.createElement)("span", { className: `${className} bt-ptab-globe` }, (0, import_react134.createElement)(GlobeIcon2));
@@ -119169,6 +119179,8 @@ function menuItemFor(key, actions, subject) {
       return { key, icon: TerminalIcon, label: t("Terminal"), onPick: report(() => actions.newTerminal()) };
     case "files":
       return { key, icon: FolderIcon, label: t("Files"), onPick: report(() => actions.openFiles()) };
+    case "start":
+      return { key, icon: PanelStartIcon, label: t("Start page"), onPick: report(() => actions.openRightStart()) };
     default:
       return { sep: true };
   }
@@ -119691,7 +119703,8 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     room: room2 !== void 0,
     canBrowse: bot !== void 0 && roster.browser === true && actions.openBrowser !== void 0,
     canTerminal: actions.canOpenTerminal?.() === true,
-    canFiles: actions.canOpenFiles?.() === true
+    canFiles: actions.canOpenFiles?.() === true,
+    canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, sessionId));
   const pluginMore = bot !== void 0 || room2 !== void 0 ? sideAppMenuItems(sessionId, actions, (id) => onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id), extraMenuItems) : [];
   const more = pluginMore.length > 0 ? baseMore.length > 0 ? [...baseMore, { sep: true }, ...pluginMore] : pluginMore : baseMore;
@@ -126768,6 +126781,15 @@ ${rules.join("\n")}` : rules.join("\n");
         a.closePanel();
         try {
           callServiceMethod(ctx, "sidebarRight", "openTab", "files");
+        } catch (error) {
+          a.reportError(error, "right-sidebar");
+        }
+      },
+      canOpenRightStart: () => typeof readServiceMember(ctx, "sidebarRight", "openTab") === "function" && ctx.get("sidebarRightTabs")?.get("guide") !== void 0,
+      openRightStart: (a) => {
+        a.closePanel();
+        try {
+          callServiceMethod(ctx, "sidebarRight", "openTab", "guide");
         } catch (error) {
           a.reportError(error, "right-sidebar");
         }

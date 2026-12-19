@@ -1758,6 +1758,7 @@ export const ES = {
   'New browser tab': 'Nueva pestaña del navegador',
   Terminal: 'Terminal',
   Files: 'Archivos',
+  'Start page': 'Página de inicio',
   'Close side chat': 'Cerrar chat lateral',
   'Delete side chat': 'Eliminar chat lateral',
   'Ask without interrupting': 'Preguntar sin interrumpir',

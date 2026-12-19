@@ -1758,6 +1758,7 @@ export const DE = {
   'New browser tab': 'Neuer Browser-Tab',
   Terminal: 'Terminal',
   Files: 'Dateien',
+  'Start page': 'Startseite',
   'Close side chat': 'Nebenchat schließen',
   'Delete side chat': 'Nebenchat löschen',
   'Ask without interrupting': 'Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen',
