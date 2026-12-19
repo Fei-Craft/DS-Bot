@@ -14,9 +14,9 @@ const hsl = (hex) => {
 }
 
 test('a light canvas derives a light mode with dark text at the contrast target', () => {
-  const mode = deriveThemeMode('#fcfcfc', '#4d6bfe')
+  const mode = deriveThemeMode('#fcfcfc', '#4663f7')
   assert.equal(mode.bg, '#fcfcfc')
-  assert.equal(mode.accent, '#4d6bfe')
+  assert.equal(mode.accent, '#4663f7')
   assert.ok(contrast(mode.text, mode.bg) >= 7, `text on canvas ${contrast(mode.text, mode.bg).toFixed(2)}:1`)
   for (const surface of ['sidebar', 'bubble', 'card']) {
     assert.ok(contrast(mode.text, mode[surface]) >= 4.5, `text on ${surface} ${contrast(mode.text, mode[surface]).toFixed(2)}:1`)
@@ -26,8 +26,8 @@ test('a light canvas derives a light mode with dark text at the contrast target'
   assert.ok(hsl(mode.bubble) < hsl(mode.sidebar), 'bubble darker than sidebar')
   assert.ok(hsl(mode.card) >= hsl(mode.bg), 'card not darker than canvas')
   // Your bubble is the accent, its ink the accent's ink.
-  assert.equal(mode.user, '#4d6bfe')
-  assert.ok(contrast(mode.userText, mode.user) >= 4.2, `userText on user ${contrast(mode.userText, mode.user).toFixed(2)}:1`)
+  assert.equal(mode.user, '#4663f7')
+  assert.ok(contrast(mode.userText, mode.user) >= 4.5, `userText on user ${contrast(mode.userText, mode.user).toFixed(2)}:1`)
 })
 
 test('a dark canvas derives a dark mode with light text', () => {
@@ -85,10 +85,10 @@ test('the appearance argument forces the mode instead of the canvas lightness', 
 
 test('a bright accent gets dark ink on your bubble, a deep one white ink', () => {
   assert.equal(deriveThemeMode('#fcfcfc', '#ffe600').userText, '#141414')
-  assert.equal(deriveThemeMode('#fcfcfc', '#4d6bfe').userText, '#ffffff')
+  assert.equal(deriveThemeMode('#fcfcfc', '#4663f7').userText, '#ffffff')
   // Either way the ink reads on the bubble.
-  for (const accent of ['#ffe600', '#4d6bfe', '#f4f4f4', '#0d0d0d']) {
+  for (const accent of ['#ffe600', '#4663f7', '#f4f4f4', '#0d0d0d']) {
     const mode = deriveThemeMode('#fcfcfc', accent)
-    assert.ok(contrast(mode.userText, mode.user) >= 4.2, accent)
+    assert.ok(contrast(mode.userText, mode.user) >= 4.5, accent)
   }
 })
