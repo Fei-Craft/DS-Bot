@@ -10,9 +10,11 @@ const APP_CSS = join(REPO, 'app', 'ui', 'src')
 
 const squeeze = value => value.replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s*,\s*/g, ',').trim()
 
-// Comments are not styles. A trailing comment follows a space, which a URL's `://` lacks.
-const stripComments = text => text.split(/\r?\n/)
-  .map(line => (/^\s*(\/\/|\/\*|\*\/|\*\s|\*$)/.test(line) ? '' : line.replace(/\s\/\/\s.*$/, '')))
+// Comments are not styles. Strip /* ... */ (preserving newlines) and trailing ` // ...` comments (URLs lack the leading space).
+const stripComments = text => text
+  .replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ''))
+  .split(/\r?\n/)
+  .map(line => (/^\s*\/\//.test(line) ? '' : line.replace(/\s\/\/\s.*$/, '')))
   .join('\n')
 
 // Splits a comma-separated CSS selector list without splitting inside parentheses.
@@ -38,7 +40,7 @@ function splitSelectors(selectorList) {
 // Extracts top-level and nested CSS declaration blocks (skipping @-rules' own headers).
 function parseCssRules(text) {
   const rules = []
-  const outlineResetRe = /(?:^|[;{\s])outline\s*:\s*(?:none|0(?:\s|!important|;|$))/i
+  const outlineResetRe = /(?:^|[;{\s])outline\s*:\s*(?:none|0(?:\.0+)?(?:[a-z%]+)?)(?:\s|!important|;|$)/i
   const focusRe = /:(?:focus-visible|focus-within|focus)\b/
   // Match leaf declaration blocks `{ ... }` without nested braces.
   const blockRe = /([^{};`]+?)\{([^{}]*)\}/g
@@ -57,6 +59,27 @@ function parseCssRules(text) {
   return rules
 }
 
+const INVISIBLE_KEYWORDS = new Set(['none', 'transparent', 'initial', 'inherit', 'unset', 'revert', 'revert-layer'])
+const ZERO_LENGTH_RE = /^0(?:\.0+)?(?:[a-z%]+)?$/
+
+// Splits a CSS value on whitespace outside parentheses so e.g. `color-mix(..., transparent)` stays a single token.
+function topLevelTokens(val) {
+  let depth = 0
+  let cur = ''
+  const tokens = []
+  for (const ch of val) {
+    if (ch === '(') { depth += 1; cur += ch }
+    else if (ch === ')') { if (depth > 0) depth -= 1; cur += ch }
+    else if (/\s/.test(ch) && depth === 0) {
+      if (cur) { tokens.push(cur); cur = '' }
+    } else {
+      cur += ch
+    }
+  }
+  if (cur) tokens.push(cur)
+  return tokens
+}
+
 // True when the declaration block provides a visible focus indicator (not just removing outline).
 function hasVisibleFocusStyle(body) {
   const decls = body.split(';').map(d => d.trim()).filter(Boolean)
@@ -64,12 +87,22 @@ function hasVisibleFocusStyle(body) {
     const colon = decl.indexOf(':')
     if (colon < 0) continue
     const prop = decl.slice(0, colon).trim().toLowerCase()
-    const val = decl.slice(colon + 1).trim().toLowerCase()
-    if (prop === 'outline' && !/^(?:none|0)(?:\s*!important)?$/.test(val)) return true
-    if (prop === 'outline-color' && val !== 'transparent') return true
-    if (prop === 'box-shadow' && !/^none(?:\s*!important)?$/.test(val)) return true
-    if ((prop === 'border' || prop === 'border-color') && !/^(?:none|0|transparent)(?:\s*!important)?$/.test(val)) return true
-    if ((prop === 'background' || prop === 'background-color') && !/^(?:none|transparent)(?:\s*!important)?$/.test(val)) return true
+    const cleanVal = decl.slice(colon + 1).trim().toLowerCase().replace(/\s*!important\s*$/, '').trim()
+    if (!cleanVal || INVISIBLE_KEYWORDS.has(cleanVal)) continue
+    const tokens = topLevelTokens(cleanVal)
+    if (prop === 'outline') {
+      if (!tokens.some(t => t === 'none' || t === 'hidden' || t === 'transparent' || ZERO_LENGTH_RE.test(t))) return true
+    } else if (prop === 'outline-color') {
+      return true
+    } else if (prop === 'box-shadow') {
+      if (!tokens.includes('transparent')) return true
+    } else if (prop === 'border') {
+      if (!tokens.some(t => t === 'none' || t === 'hidden' || t === 'transparent' || ZERO_LENGTH_RE.test(t))) return true
+    } else if (prop === 'border-color') {
+      if (!tokens.every(t => t === 'transparent')) return true
+    } else if (prop === 'background' || prop === 'background-color') {
+      return true
+    }
   }
   return false
 }
@@ -100,10 +133,10 @@ function findUnreplacedFocusOutlines(text) {
   const focusRules = rules.filter(r => r.hasFocusPseudo && hasVisibleFocusStyle(r.body))
   const out = []
 
-  const hasReplacementFor = (sel, ruleLine) => {
+  const hasReplacementFor = (sel) => {
     const clean = unwrapPseudo(sel)
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-    // Build candidate wrapper selectors (ancestors or `-input`/`-in` stem).
+    // Build candidate wrapper selectors (ancestors or `-input`/`-in` stem and known wrapper suffixes).
     const ancestors = []
     const parts = base.split(/\s+/)
     if (parts.length > 1) {
@@ -117,9 +150,8 @@ function findUnreplacedFocusOutlines(text) {
     const lastClass = (base.match(/\.[\w-]+/g) ?? []).pop() ?? ''
     if (lastClass) {
       const stem = lastClass.replace(/-(?:input|in)$/, '')
-      if (stem !== lastClass) ancestors.push(stem)
+      if (stem !== lastClass) ancestors.push(stem, `${stem}-ask`, `${stem}-field`)
     }
-    const compPrefix = lastClass.match(/^(\.(?:bt|dsb)-[a-z0-9]+-)/)?.[1] ?? ''
 
     for (const fr of focusRules) {
       for (const fs of fr.selectors) {
@@ -136,10 +168,6 @@ function findUnreplacedFocusOutlines(text) {
               return true
             }
           }
-          // 3. Immediately adjacent same-component wrapper (e.g., .bt-mem-ask:focus-within above .bt-mem-input).
-          if (compPrefix && Math.abs(fr.line - ruleLine) <= 5 && fClean.includes(compPrefix)) {
-            return true
-          }
         }
       }
     }
@@ -152,7 +180,7 @@ function findUnreplacedFocusOutlines(text) {
       if (!isInteractiveSelector(sel)) continue
       // If this rule itself is a :focus/:focus-visible rule with a visible replacement, it's fine.
       if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.body)) continue
-      if (!hasReplacementFor(sel, rule.line)) {
+      if (!hasReplacementFor(sel)) {
         out.push(squeeze(sel))
       }
     }
@@ -189,8 +217,17 @@ test('interactive selectors keep a visible focus indicator', () => {
 test('focus outline guard catches unreplaced resets and allows visible replacements', () => {
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}'), ['.bt-foo input'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:0}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:0px}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('input.bt-bar:focus{outline:none}'), ['input.bt-bar:focus'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:0px solid var(--bt-accent)}'), ['.bt-foo-input', '.bt-foo-input:focus-visible'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{border:1px solid transparent}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{background:inherit}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-other:focus-within{outline:2px solid var(--bt-accent)}\n.bt-foo-input{outline:none}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines(stripComments('.bt-foo-input{outline:none /* reset */}')), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines(stripComments('.bt-foo-input{/* outline:none */}')), [])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}.bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'), [])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}'), [])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-field:focus-within{border-color:color-mix(in srgb,var(--bt-ink) 30%,transparent)}\n.bt-foo-input{outline:none}'), [])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-dialog{outline:none}'), [])
 })
