@@ -122,7 +122,8 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
 export const BOT_MODELS_CSS = `
 .bt-bm-bar{flex-wrap:wrap}
 .bt-bm-actions{flex-wrap:wrap;justify-content:flex-end}
-.bt-bm-row{cursor:pointer;gap:10px}
+.bt-bm-row.bt-set-row{cursor:pointer;flex-direction:row;align-items:center;gap:10px}
+.bt-bm-row.bt-set-row>.bt-set-copy{flex:1;width:auto;min-width:0}
 .bt-bm-row[data-local]{cursor:default}
 .bt-bm-row[data-selected]{background:var(--bt-active)}
 .bt-bm-check{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center}

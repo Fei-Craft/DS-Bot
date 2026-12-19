@@ -9,14 +9,8 @@ import { PermissionPicker } from './permission-picker.js'
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ApprovalSettings } from './approval-settings.js'
-
-export const ROOM_MODES = [
-  ['admin', 'Admin leads', 'The admin answers plain messages.'],
-  ['everyone', 'Everyone', 'Every member answers in turn, admin first.'],
-]
-
-// Without an admin the host answers as everyone, whatever the stored mode says.
-export const shownMode = (room, roster) => (roster.byId[room.admin] ? room.mode : 'everyone')
+import { ROOM_MODES, shownMode } from './room-modes.js'
+export { ROOM_MODES, shownMode }
 
 export function roomSubtitle(room, roster) {
   const admin = roster.byId[room.admin]
