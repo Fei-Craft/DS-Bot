@@ -2185,16 +2185,31 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   await rt.load()
   assert.equal(rt.isFullAccessSession(agent), true)
 
+  // Drive the foreground deadline with Node's test clock. The budget is wall-clock
+  // from run start, and the dispatch chain before an approval request legitimately
+  // counts as active time. On a loaded CI runner that pre-approval latency (and the
+  // completion after resume) can consume nearly the whole fixed window, so a real
+  // timer can expire even after a correctly applied pause handled the rest — racing
+  // the runner instead of testing the pause contract (#4194). Freeze Date and
+  // setTimeout here and advance them only at the points under test.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+  const exceedForegroundWindow = async () => {
+    await nextTurn()
+    t.mock.timers.tick(cmTiming.foregroundWaitMs * 2)
+    await nextTurn()
+  }
+
   // Register two tools callable from Code Mode:
-  // 1) `slow_no_approval`: sleeps 180ms without approval (must trip the 80ms foreground timeout).
+  // 1) `slow_no_approval`: exceeds the foreground budget without approval (must background).
   // 2) `plugin_manager`: triggers a real `directLocal` approval under Full access.
   const disposeSlow = ctx.tools.register(defineTool({
     name: 'slow_no_approval',
-    description: 'Sleeps without approval to verify foreground timer works',
+    description: 'Exceeds the foreground budget without approval',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(cmTiming.slowToolMs)
+      await exceedForegroundWindow()
       return 'slow-finished'
     },
   }))
@@ -2263,27 +2278,40 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   })
   const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
-  // 1. Control: without any approval pause, a slow call exceeds foregroundWaitMs and backgrounds.
+  // 1. Control: without any approval pause, the same clock advance exceeds
+  //    foregroundWaitMs and backgrounds the script.
   const controlText = textOf(await runCode('return await tools.slow_no_approval({})', 'cm-control-1'))
-  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit 80ms foreground timeout')
-  await delay(cmTiming.settleMs)
+  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'unpaused foreground timer must expire')
+  for (let i = 0; i < 100 && manager.hasRunning(session.id); i += 1) await nextTurn()
+  assert.equal(manager.hasRunning(session.id), false, 'the control background run must settle before the next phase')
 
-  // 2. A directLocal approval held open well past foregroundWaitMs MUST pause
+  // 2. A directLocal approval held open past foregroundWaitMs MUST pause
   //    Code Mode's foreground timer and complete INLINE once answered, without entering DSH waterfall.
   dshWaterfallHits = 0
-  let openedCard = null
+  const opened = Promise.withResolvers()
   const offApproval = rt.onApproval((kind, entry) => {
-    if (kind !== 'open' || openedCard !== null) return
-    openedCard = entry
-    setTimeout(() => {
-      rt.answerApproval(entry.id, 'allow')
-    }, cmTiming.approvalHoldMs)
+    if (kind === 'open') opened.resolve(entry)
   })
-  const directRes = await runCode('return await tools.direct_local_gate({ action: "install" })', 'cm-direct-1')
-  offApproval()
+  t.after(offApproval)
 
-  const directText = textOf(directRes)
+  const pendingDirect = runCode('return await tools.direct_local_gate({ action: "install" })', 'cm-direct-1')
+  const openedCard = await Promise.race([opened.promise, pendingDirect.then(() => null)])
   assert.ok(openedCard, 'directLocal approval card must open')
+
+  // The approval card is open, so the foreground timer is paused now. Advance the
+  // clock past the whole budget while the wait stays open: nothing may background.
+  // A run that is merely "lucky" because the runner was fast is not a pass.
+  await nextTurn()
+  t.mock.timers.tick(cmTiming.foregroundWaitMs * 2)
+  await nextTurn()
+  let backgrounded = false
+  void pendingDirect.then(() => { backgrounded = true })
+  await nextTurn()
+  assert.equal(backgrounded, false, 'directLocal wait must pause the foreground timer instead of backgrounding')
+
+  rt.answerApproval(openedCard.id, 'allow')
+  const directRes = await pendingDirect
+  const directText = textOf(directRes)
   assert.equal(dshWaterfallHits, 0, 'directLocal approval must not re-enter DSH approval/request waterfall')
   assert.doesNotMatch(directText, /\[Script running/, 'directLocal wait must pause foreground timer instead of backgrounding')
   assert.match(directText, /plugin-outcome:allowed-once/, 'script must complete inline after directLocal approval')
