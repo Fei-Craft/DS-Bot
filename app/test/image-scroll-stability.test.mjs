@@ -89,9 +89,9 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'image-scroll-stubs',
     setup(bundler) {
-      bundler.onResolve({ filter: /^react$/ }, () => ({ path: reactEntry }))
-      bundler.onResolve({ filter: /^react-dom$/ }, () => ({ path: reactDomEntry }))
-      bundler.onResolve({ filter: /^react-dom\/client$/ }, () => ({ path: reactDomClientEntry }))
+      bundler.onResolve({ filter: /^react$/ }, () => ({ path: pathToFileURL(reactEntry).href, external: true }))
+      bundler.onResolve({ filter: /^react-dom$/ }, () => ({ path: pathToFileURL(reactDomEntry).href, external: true }))
+      bundler.onResolve({ filter: /^react-dom\/client$/ }, () => ({ path: pathToFileURL(reactDomClientEntry).href, external: true }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
