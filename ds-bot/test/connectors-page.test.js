@@ -925,3 +925,103 @@ test('signing-in catalog tiles contain BrowserPanel without overflowing and keep
   await flush()
   assert.deepEqual(calls.at(-1), ['cancel', 'figma'])
 })
+
+test('public#1217: allowlisted Figma connector stays out of Recommended and opens local-server guidance instead of a dead-end client form', async () => {
+  const calls = []
+  const figma = {
+    id: 'figma',
+    name: 'Figma',
+    category: 'design',
+    about: 'Design files, components, and comments',
+    state: 'off',
+    auth: {
+      kind: 'oauth',
+      allowlist: {
+        localUrl: 'http://127.0.0.1:3845/mcp',
+        docsUrl: 'https://developers.figma.com/docs/figma-mcp-server/local-server-installation/',
+      },
+    },
+  }
+  const context7 = {
+    id: 'context7',
+    name: 'Context7',
+    category: 'docs',
+    about: 'Library documentation and code examples',
+    state: 'off',
+    auth: { kind: 'none' },
+  }
+  slots.length = 0
+  opened.length = 0
+  renderPage({
+    roster: { connectors: { connectors: [figma, context7], mail: { accounts: [] } } },
+    actions: {
+      connectorConnect: (id) => { calls.push(['connect', id]); return Promise.resolve({ connectors: [] }) },
+      connectorAdd: (payload) => { calls.push(['add', payload]); return Promise.resolve({ connectors: [] }) },
+    },
+  })
+
+  // Figma is not in Recommended; Context7 takes the 6th Recommended slot.
+  const sections = collect(n => n.type === 'section' && n.props?.className === 'bt-app-section')
+  const recommended = sections.find(s => flatten(s).includes('Recommended'))
+  assert.ok(recommended)
+  assert.ok(!flatten(recommended).includes('Figma'), 'Figma is removed from Recommended while remote MCP is allowlist-only')
+  assert.ok(flatten(recommended).includes('Context7'))
+
+  // Design tile shows Remote MCP unavailable + Open (no OAuth connect attempt).
+  const design = sections.find(s => flatten(s).includes('Design'))
+  assert.ok(design)
+  assert.ok(flatten(design).includes('Remote MCP unavailable'))
+  const openBtn = collect(n => n.type === 'button' && flatten(n).join('') === 'Open')[0]
+  assert.ok(openBtn, 'allowlisted tile shows Open instead of Connect')
+  openBtn.props.onClick()
+  assert.deepEqual(calls, [], 'opening an allowlisted connector never triggers OAuth DCR')
+
+  // Detail view shows local-server guidance and never shows Connect or Client ID inputs.
+  const detailText = flatten(concrete).join(' ')
+  assert.match(detailText, /Figma remote MCP only allows approved clients\./)
+  assert.match(detailText, /http:\/\/127\.0\.0\.1:3845\/mcp/)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Connect').length, 0)
+  assert.equal(collect(n => n.type === 'input' && n.props?.placeholder === 'Client ID').length, 0)
+
+  click('Official help')
+  assert.deepEqual(opened, ['https://developers.figma.com/docs/figma-mcp-server/local-server-installation/'])
+
+  // Clicking Add local server opens the Custom server form prefilled with Figma Local + loopback URL.
+  click('Add local server')
+  const nameInput = collect(n => n.type === 'input' && n.props?.placeholder === 'Name')[0]
+  const urlInput = collect(n => n.type === 'input' && n.props?.placeholder === 'https://…')[0]
+  assert.equal(nameInput?.props?.value, 'Figma Local')
+  assert.equal(urlInput?.props?.value, 'http://127.0.0.1:3845/mcp')
+
+  click('Add')
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], 'add')
+  assert.equal(calls[0][1].name, 'Figma Local')
+  assert.equal(calls[0][1].url, 'http://127.0.0.1:3845/mcp')
+  assert.equal(calls[0][1].oauth, undefined)
+
+  // Legacy stored Figma row in needs-sign-in hides Sign in again, keeps Disconnect, and shows local-server guidance.
+  const expiredCalls = []
+  slots.length = 0
+  renderPage({
+    roster: { connectors: { connectors: [{ ...figma, state: 'needs-sign-in' }], mail: { accounts: [] } } },
+    actions: {
+      connectorConnect: (id) => { expiredCalls.push(['connect', id]); return Promise.resolve({ connectors: [] }) },
+      connectorDisconnect: (id) => { expiredCalls.push(['disconnect', id]); return Promise.resolve({ connectors: [] }) },
+    },
+  })
+  const expiredTileText = flatten(concrete).join(' ')
+  assert.match(expiredTileText, /Remote MCP unavailable/)
+  assert.doesNotMatch(expiredTileText, /Sign in again/)
+  click('Open')
+  const expiredDetailText = flatten(concrete).join(' ')
+  assert.match(expiredDetailText, /Figma remote MCP only allows approved clients\./)
+  assert.match(expiredDetailText, /Add local server/)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in again').length, 0)
+  click('Disconnect')
+  await flush()
+  assert.equal(expiredCalls.length, 1)
+  assert.equal(expiredCalls[0][0], 'disconnect')
+  assert.equal(expiredCalls[0][1], 'figma')
+})
