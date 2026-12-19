@@ -240,9 +240,15 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     })
     const items = [...seenItems.values()]
 
+    const locale = getAppLocale()
     return {
       ownWindow: true,
       pluginSubTarget: true,
+      language: locale?.getLocale ? {
+        value: locale.getLocale().preference,
+        options: LANGUAGE_OPTIONS.map(([id, nativeLabel]) => [id, nativeLabel ?? t('System default')]),
+        save: id => locale.setLocale(id),
+      } : undefined,
       surfaceMode,
       sections,
       items,
