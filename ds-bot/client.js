@@ -114898,12 +114898,26 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
   `@deepseek-ai/cordis@${OFFLINE_REPAIR_CORDIS_VERSION}`,
   ...DSH_REPAIR_PACKAGES.map((name) => `${name}@${OFFLINE_REPAIR_DSH_VERSION}`)
 ]);
-var CORRUPT_MESSAGE_RE = /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
+var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
+  "gateway/internal",
+  "INTERNAL_ERROR",
+  "UNKNOWN",
+  "ERR_INTERNAL",
+  "SESSION_QUERY_CORRUPT_SESSION"
+]);
+function isExplicitCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
+  return error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt";
+}
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
-  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
-  if (error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt") return true;
+  if (isExplicitCorruptSessionError(error)) return true;
+  if (typeof error === "object" && error.code !== void 0 && error.code !== null && error.code !== "") {
+    if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false;
+  }
   const message = String(error?.message ?? error);
   return CORRUPT_MESSAGE_RE.test(message);
 }
@@ -115043,50 +115057,80 @@ function SessionRecoveryCard({
 }) {
   const [expanded, setExpanded] = (0, import_react121.useState)(false);
   const [starting, setStarting] = (0, import_react121.useState)(false);
-  const [copied, setCopied] = (0, import_react121.useState)("");
+  const [copied, setCopied] = (0, import_react121.useState)(null);
   const timerRef = (0, import_react121.useRef)(null);
+  const copySeqRef = (0, import_react121.useRef)(0);
+  const timerTokenRef = (0, import_react121.useRef)(0);
   const activeSessionRef = (0, import_react121.useRef)(record?.sessionId ?? null);
   const mountedRef = (0, import_react121.useRef)(true);
-  (0, import_react121.useEffect)(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    };
-  }, []);
-  (0, import_react121.useEffect)(() => {
-    activeSessionRef.current = record?.sessionId ?? null;
-    setExpanded(false);
-    setStarting(false);
-    setCopied("");
+  const clearCopiedTimer = () => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  }, [record?.sessionId]);
-  if (!record) return null;
-  const status = record.status || "unknown";
-  const repairable = record.repairable === true;
+    timerTokenRef.current += 1;
+  };
+  const status = record?.status || "unknown";
+  const repairable = record?.repairable === true;
   const canStartNewChat = typeof onStartNewChat === "function";
-  const shell = record.shell === "powershell" ? "powershell" : "posix";
+  const shell = record?.shell === "powershell" ? "powershell" : "posix";
   const shellLabel = shellDisplayName(shell);
-  const checkCommand = record.checkCommand || buildSessionRecoveryCommands(record.logPath, { platform: shell === "powershell" ? "win32" : "posix" }).checkCommand;
-  const repairCommand = record.repairCommand || record.recoveryCommand || checkCommand;
+  const checkCommand = record ? record.checkCommand || buildSessionRecoveryCommands(record.logPath, { platform: shell === "powershell" ? "win32" : "posix" }).checkCommand : "";
+  const repairCommand = record ? record.repairCommand || record.recoveryCommand || checkCommand : "";
   const primaryCommand = repairable ? repairCommand : checkCommand;
+  const logPath = record?.logPath ?? "";
+  (0, import_react121.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCopiedTimer();
+    };
+  }, []);
+  (0, import_react121.useEffect)(() => {
+    activeSessionRef.current = record?.sessionId ?? null;
+    copySeqRef.current += 1;
+    setExpanded(false);
+    setStarting(false);
+    setCopied(null);
+    clearCopiedTimer();
+  }, [record?.sessionId]);
+  (0, import_react121.useEffect)(() => {
+    copySeqRef.current += 1;
+    setCopied((prev) => {
+      if (!prev) return null;
+      if (prev.key === "path" && prev.text === logPath) return prev;
+      if (prev.key === "check" && prev.text === checkCommand) return prev;
+      if (prev.key === "primary" && prev.text === primaryCommand) return prev;
+      return null;
+    });
+  }, [primaryCommand, checkCommand, logPath]);
+  if (!record) return null;
   const docsUrl = typeof record.docsUrl === "string" && /^https:\/\//i.test(record.docsUrl) ? record.docsUrl : OFFLINE_REPAIR_DOCS_URL;
   const hasViolations = typeof record.violationSummary === "string" && record.violationSummary !== "" && record.violationSummary !== "none";
   const copy2 = (key, text) => {
     if (!text) return;
+    const targetSessionId = record.sessionId ?? null;
+    const seq = ++copySeqRef.current;
     void Promise.resolve(copyText(text)).then((ok) => {
-      if (ok === false || !mountedRef.current) return;
-      setCopied(key);
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq) return;
+      clearCopiedTimer();
+      if (ok === false) {
+        setCopied(null);
+        return;
+      }
+      setCopied({ key, text });
+      const timerToken = timerTokenRef.current;
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        if (mountedRef.current) setCopied("");
+        if (mountedRef.current && activeSessionRef.current === targetSessionId && timerTokenRef.current === timerToken) {
+          setCopied(null);
+        }
       }, 1500);
     });
   };
+  const pathCopied = copied?.key === "path" && copied.text === logPath;
+  const checkCopied = copied?.key === "check" && copied.text === checkCommand;
+  const primaryCopied = copied?.key === "primary" && copied.text === primaryCommand;
   const handleStartNewChat = () => {
     if (!canStartNewChat || starting) return;
     const targetSessionId = record.sessionId ?? null;
@@ -115170,10 +115214,10 @@ function SessionRecoveryCard({
           (0, import_react121.createElement)("button", {
             type: "button",
             className: "bt-mini dsb-tool-copy",
-            "aria-label": copied === "path" ? t("Copied") : t("Copy log path"),
-            title: copied === "path" ? t("Copied") : t("Copy log path"),
+            "aria-label": pathCopied ? t("Copied") : t("Copy log path"),
+            title: pathCopied ? t("Copied") : t("Copy log path"),
             onClick: () => copy2("path", record.logPath)
-          }, copied === "path" ? (0, import_react121.createElement)(CheckIcon) : (0, import_react121.createElement)(CopyIcon))
+          }, pathCopied ? (0, import_react121.createElement)(CheckIcon) : (0, import_react121.createElement)(CopyIcon))
         ) : null,
         hasViolations ? (0, import_react121.createElement)("p", { className: "bt-sr-meta" }, t("Detected: {summary}", { summary: record.violationSummary })) : !repairable && record.reason ? (0, import_react121.createElement)("p", { className: "bt-sr-meta" }, record.reason) : null,
         (0, import_react121.createElement)(
@@ -115192,12 +115236,12 @@ function SessionRecoveryCard({
               type: "button",
               className: "bt-q-btn bt-sr-btn",
               onClick: () => copy2("check", checkCommand)
-            }, copied === "check" ? t("Copied") : t("Copy check command")) : null,
+            }, checkCopied ? t("Copied") : t("Copy check command")) : null,
             (0, import_react121.createElement)("button", {
               type: "button",
               className: "bt-q-btn bt-sr-btn",
               onClick: () => copy2("primary", primaryCommand)
-            }, copied === "primary" ? t("Copied") : repairable ? t("Copy repair command") : t("Copy check command"))
+            }, primaryCopied ? t("Copied") : repairable ? t("Copy repair command") : t("Copy check command"))
           )
         )
       ) : null
@@ -115240,6 +115284,7 @@ function SessionRecoveryTail({ ctx }) {
   if (record === null) return null;
   const onStartNewChat = recoverableBotId && typeof ctx.actions?.recoverOpening === "function" ? () => ctx.actions.recoverOpening(recoverableBotId) : null;
   return (0, import_react121.createElement)(SessionRecoveryCard, {
+    key: record.sessionId ?? sessionId ?? "session-recovery",
     record,
     loading: rosterRecord === null && activeProbe?.status === "loading",
     onStartNewChat

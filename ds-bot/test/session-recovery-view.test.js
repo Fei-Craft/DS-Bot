@@ -668,3 +668,252 @@ test('recover-session replaces a corrupt Bot foreground session with a fresh cha
   assert.equal(rt.corruptSessionOf('s-corrupt-bot'), undefined, 'quarantine must clear once replaced by a fresh session')
   assert.deepEqual(readFileSync(logPath), bytesBefore, 'raw corrupt log file must remain untouched on disk')
 })
+
+test('recover-session refuses to replace a usable foreground session on unrelated errors mentioning corrupt text', async (t) => {
+  assert.equal(isCorruptSessionError(Object.assign(new Error('token cache is corrupt'), { code: 'EACCES' })), false)
+  assert.equal(isCorruptSessionError(Object.assign(new Error('plugin state is corrupt'), { code: 'bot/custom' })), false)
+  assert.equal(isCorruptSessionError({ code: 'gateway/internal', message: 'stored log is corrupt: SessionFormatError: bad frame' }), true)
+  assert.equal(isCorruptSessionError({ code: 'SESSION_QUERY_CORRUPT_SESSION', message: 'stored session "s1" is corrupt: SessionFormatError: bad frame' }), true)
+  assert.equal(isCorruptSessionError({ code: 'SESSION_QUERY_CORRUPT_SESSION' }), false)
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4148-recover-guard-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: {
+        id: 'm1',
+        sessionId: 's-healthy-bot',
+        sessionMissing: 's-healthy-bot',
+        name: 'Chief',
+        createdAt: 1,
+      },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const validLogPath = join(home, 's-healthy-bot.v4.jsonl.zstd')
+  const validHeader = { version: 4, id: 's-healthy-bot', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }
+  writeV4ZstdLog(validLogPath, validHeader, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+
+  let createdSeq = 0
+  let resolveMode = 'eacces'
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    events: async () => ({ cursor: 1, records: [], hasMore: false }),
+    resolveAgent: async (id) => {
+      if (resolveMode === 'eacces') {
+        return { error: Object.assign(new Error('cache is corrupt'), { code: 'EACCES' }) }
+      }
+      if (resolveMode === 'codeless-unrelated') {
+        return { error: new Error('plugin config is corrupt') }
+      }
+      if (resolveMode === 'startup-format-text') {
+        // Non-persistence startup error with no explicit corruption code/name whose text
+        // hits the SessionFormatError message fallback; session-pool decorates it into an
+        // `unverified` quarantine record even though the persisted log on disk is valid.
+        return { error: new Error('startup plugin threw SessionFormatError while booting') }
+      }
+      if (resolveMode === 'startup-missing-text') {
+        // Non-persistence startup error with no explicit code whose message matches the
+        // loose `session ... not found` regex even though the session log is readable.
+        return { error: new Error('Session startup failed: plugin not found') }
+      }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+  ctx.sessionPersistence = {
+    stat: async (id) => (id === 's-healthy-bot' ? { header: validHeader, location: { kind: 'jsonl', path: validLogPath } } : undefined),
+  }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+
+  // 1) Explicit unrelated code with "is corrupt" text must NOT replace the foreground session.
+  const eaccesRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(eaccesRes.ok, false)
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+
+  // 2) Codeless message-only "is corrupt" error without quarantine or log-inspection proof must NOT replace.
+  resolveMode = 'codeless-unrelated'
+  const codelessRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(codelessRes.ok, false)
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+
+  // 3) Valid log + non-persistence startup error whose text hits SessionFormatError fallback
+  //    must NOT treat the self-generated `unverified` quarantine record as independent proof.
+  resolveMode = 'startup-format-text'
+  const startupRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(startupRes.ok, false)
+  assert.equal(createdSeq, 0, 'startup error on a readable log must never replace the foreground session')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+  assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'passive events success must clear the false unverified quarantine')
+
+  // 3b) Valid log + codeless startup error matching loose `session ... not found` text
+  //     must NOT bypass protection via the missing-session branch.
+  resolveMode = 'startup-missing-text'
+  const startupMissingRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(startupMissingRes.ok, false)
+  assert.equal(createdSeq, 0, 'startup error matching loose missing regex must never replace a readable session')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+
+  // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
+  resolveMode = 'healthy'
+  const origSave = rt.save
+  rt.save = async () => { throw new Error('disk state is corrupt') }
+  try {
+    const saveErrRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(saveErrRes.ok, false)
+    assert.equal(createdSeq, 0, 'healthy-session save error must never trigger session replacement')
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+  } finally {
+    rt.save = origSave
+  }
+})
+
+test('SessionRecoveryCard ignores stale clipboard copy resolution after switching sessions', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  const prevHTMLElement = globalThis.HTMLElement
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+
+  const container = dom.window.document.getElementById('root')
+  const root = createRoot(container)
+  t.after(async () => {
+    await act(async () => { root.unmount() })
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+    globalThis.HTMLElement = prevHTMLElement
+    dom.window.close()
+  })
+
+  let resolveCopyA
+  const copyText = () => new Promise((resolve) => { resolveCopyA = resolve })
+  const recordA = {
+    sessionId: 's-copy-a',
+    status: 'repairable',
+    repairable: true,
+    violationCount: 1,
+    violationSummary: '1x tool-result-outside-turn',
+    shell: 'posix',
+    hasPath: true,
+    logPath: '/var/tmp/s-copy-a.v4.jsonl.zstd',
+    checkCommand: 'ds-bot repair-session --check /var/tmp/s-copy-a.v4.jsonl.zstd',
+    repairCommand: 'ds-bot repair-session --in-place /var/tmp/s-copy-a.v4.jsonl.zstd',
+    recoveryCommand: 'ds-bot repair-session /var/tmp/s-copy-a.v4.jsonl.zstd /var/tmp/s-copy-a.repaired',
+    docsUrl: OFFLINE_REPAIR_DOCS_URL,
+  }
+  const recordB = {
+    ...recordA,
+    sessionId: 's-copy-b',
+    logPath: '/var/tmp/s-copy-b.v4.jsonl.zstd',
+  }
+
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordA, copyText }))
+  })
+  await act(async () => {
+    container.querySelector('.bt-q-foot button').click()
+  })
+  const copyBtnA = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  await act(async () => { copyBtnA.click() })
+
+  // Switch to session B BEFORE session A's clipboard promise resolves.
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, copyText }))
+  })
+  await act(async () => {
+    container.querySelector('.bt-q-foot button').click()
+  })
+  await act(async () => {
+    resolveCopyA(true)
+    await Promise.resolve()
+  })
+  const copyBtnB = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  assert.equal(copyBtnB?.textContent?.trim(), 'Copy repair command', 'stale clipboard resolution from session A must not mark session B as Copied')
+
+  // Same-session upgrade (fallback check command -> repairable repair command) while clipboard promise is pending:
+  let resolveFallbackCopy
+  const copyFallback = () => new Promise((resolve) => { resolveFallbackCopy = resolve })
+  const fallbackSame = {
+    ...recordB,
+    status: 'unknown',
+    repairable: false,
+    hasPath: false,
+    logPath: undefined,
+    checkCommand: 'ds-bot repair-session --check <session.v4.jsonl.zstd>',
+    repairCommand: 'ds-bot repair-session --in-place <session.v4.jsonl.zstd>',
+  }
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: fallbackSame, loading: true, copyText: copyFallback }))
+  })
+  const fallbackPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  assert.equal(fallbackPrimaryBtn?.textContent?.trim(), 'Copy check command')
+  await act(async () => { fallbackPrimaryBtn.click() })
+
+  // Host returns the real repairable record for the SAME sessionId before clipboard resolves.
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, loading: false, copyText: copyFallback }))
+  })
+  await act(async () => {
+    resolveFallbackCopy(true)
+    await Promise.resolve()
+  })
+  const upgradedPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  assert.equal(upgradedPrimaryBtn?.textContent?.trim(), 'Copy repair command', 'stale fallback check copy must not mark upgraded repair button as Copied')
+
+  // Subsequent failed copy within the 1500ms window must clear Copied cleanly (never stuck forever).
+  let copyOutcome = true
+  const flakyCopy = async () => copyOutcome
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, loading: false, copyText: flakyCopy }))
+  })
+  const flakyPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  await act(async () => { flakyPrimaryBtn.click() })
+  assert.equal(flakyPrimaryBtn.textContent?.trim(), 'Copied')
+
+  copyOutcome = false
+  await act(async () => { flakyPrimaryBtn.click() })
+  assert.equal(flakyPrimaryBtn.textContent?.trim(), 'Copy repair command', 'failed second copy must clear stale Copied state')
+})
