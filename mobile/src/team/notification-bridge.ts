@@ -1,6 +1,6 @@
 import { AppState, Platform } from 'react-native'
 import { listComputers, readPrefs } from '../store.ts'
-import type { ChatTarget } from '../screens/TeamList.tsx'
+import type { ChatTarget } from './chat-types.ts'
 import { t } from '../ui/i18n.ts'
 import {
   buildOpenChatUrl,

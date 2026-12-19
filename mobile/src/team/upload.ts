@@ -2,7 +2,7 @@
 // Streams 256 KiB slices directly over binary RPC (zero base64 when negotiated),
 // falls back gracefully to base64 chunked upload or legacy single-shot stage endpoints,
 // holds the relay transfer lock while uploading, and aborts server temp files on cancel.
-import type { BinaryCall } from './context.tsx'
+import type { BinaryCall } from './chat-types.ts'
 import { acquireTransferHold } from './transfer-hold.ts'
 
 export const UPLOAD_CHUNK_BYTES = 256 * 1024
