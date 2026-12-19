@@ -3992,8 +3992,9 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
     for (let i = 0; i < rows.length; i += 1) rows[i].nextElementSibling = rows[i + 1] ?? null
     return { firstElementChild: rows[0] ?? null }
   }
-  const makeScroller = (scrollTop, top = 100, bottom = 900) => ({
+  const makeScroller = (scrollTop, top = 100, bottom = 900, scrollHeight = 12000) => ({
     scrollTop,
+    scrollHeight,
     getBoundingClientRect: () => ({ top, bottom, height: bottom - top }),
   })
 
@@ -4009,6 +4010,7 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   assert.equal(anchor?.el, visible)
   assert.equal(anchor?.viewportTop, 140)
   assert.equal(anchor?.docTop, 5140)
+  assert.equal(anchor?.scrollHeight, 12000)
 
   // 3. Pure layout growth above anchor (+280px) returns +280 so scrollTop compensates cleanly.
   visible._setTop(240 + 280)
@@ -4037,6 +4039,69 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   // 8. Disconnected anchor returns 0.
   visible.isConnected = false
   assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 9. Tall row starting above scrollerTop (e.g. multiple images in one bubble/deliverables row)
+  // descends into structural containers to hold the block at the viewport top edge so:
+  // (a) intra-row expansion ABOVE that block compensates scrollTop, and
+  // (b) expansion BELOW the reading point inside that block leaves drift at 0.
+  const makeInner = (id, top, height, tagName = 'DIV') => ({
+    id,
+    tagName,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    className: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const tallImgAbove = makeInner('img-0', -360, 40, 'P')
+  const tallReadingSpan = makeInner('p-reading', -20, 320, 'P')
+  const tallBelow = makeInner('p-next', 310, 420, 'P')
+  tallImgAbove.nextElementSibling = tallReadingSpan
+  tallReadingSpan.nextElementSibling = tallBelow
+  const tallWrap = makeInner('md-wrap', -400, 1200, 'DIV')
+  tallWrap.firstElementChild = tallImgAbove
+  const tallRow = makeRow('r-tall', -400, 1200)
+  tallRow.firstElementChild = tallWrap
+  const tallScroller = makeScroller(7500)
+  const tallAnchor = captureViewportAnchor(tallScroller, link([tallRow]))
+  // Anchors to the spanning reading paragraph at viewport top edge, NOT the later sibling below it.
+  assert.equal(tallAnchor?.el, tallReadingSpan)
+  assert.equal(tallAnchor?.rowEl, tallRow)
+  assert.equal(tallAnchor?.viewportTop, -120)
+  assert.equal(tallAnchor?.docTop, 7380)
+  // (b) Image expanding at the bottom of tallReadingSpan pushes only tallBelow (+300px);
+  // tallReadingSpan.top stays at -20 -> drift is 0 (reading text is not yanked off-screen).
+  tallBelow._setTop(310 + 300)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 0)
+  // (a) Intra-row expansion above tallReadingSpan (+422px) leaves tallRow.top unchanged (-400)
+  // while pushing tallReadingSpan down by +422px -> computeAnchorDrift returns +422.
+  tallReadingSpan._setTop(-20 + 422)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 422)
+  // If the inner element disconnects, computeAnchorDrift falls back cleanly to rowEl.
+  tallReadingSpan.isConnected = false
+  tallRow._setTop(-400 + 180)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 180)
+
+  // 10. Anchor also covers `.bt-earlier` (showTopEarlierParts) and live `.dsb-vrow` rows without data-bt-vrow.
+  const makeClassRow = (id, cls, top, height) => ({
+    id,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    classList: { contains: (name) => name === cls },
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const earlierBlock = makeClassRow('earlier', 'bt-earlier', 120, 400)
+  const earlierAnchor = captureViewportAnchor(makeScroller(50), link([earlierBlock]))
+  assert.equal(earlierAnchor?.el, earlierBlock)
+  const liveRow = makeClassRow('live-0', 'dsb-vrow', 140, 300)
+  const liveAnchor = captureViewportAnchor(makeScroller(9000), link([liveRow]))
+  assert.equal(liveAnchor?.el, liveRow)
 })
 
 test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {
