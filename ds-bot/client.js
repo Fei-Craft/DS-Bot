@@ -51318,6 +51318,14 @@ function modelsFor(models2, ref) {
   const list = models2 ?? [];
   return isLocalRoute(ref) ? list.filter((model) => routeOf(model.ref) === routeOf(ref)) : list.filter((model) => !isLocalRoute(model.ref));
 }
+function utf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary2 = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary2 += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary2);
+}
 function agentAvatar(engine) {
   const logo = logoOf(engine);
   if (logo?.kind === "image") return { image: logo.src };
@@ -51326,7 +51334,7 @@ function agentAvatar(engine) {
   const [glyph, ink] = badge;
   const mark2 = logo?.kind === "path" ? `<rect width="64" height="64" rx="16" fill="${INKS.black[1]}"/><g transform="translate(14 14) scale(1.5)"><path d="${logo.d}" fill="#${logo.hex}"/></g>` : `<rect width="64" height="64" rx="16" fill="${INKS[ink][0]}"/><text x="32" y="41" text-anchor="middle" font-size="26" font-weight="700" fill="${INKS.black[1]}" font-family="system-ui,sans-serif">${glyph}</text>`;
   const svg3 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${mark2}</svg>`;
-  return { image: `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg3)))}` };
+  return { image: `data:image/svg+xml;base64,${utf8ToBase64(svg3)}` };
 }
 
 // src/client/agent-badge.js
