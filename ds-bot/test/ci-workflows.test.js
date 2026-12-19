@@ -189,6 +189,62 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
 }
 
 describe('CI workflow separation and path classification', () => {
+  it('checks style debt against the merge base for standalone and mixed changes (#3702)', async () => {
+    const job = loadWorkflow('pr-merge-guard.yml').jobs['evaluate-merge-guard']
+    const script = job.steps.find(step => step.with?.script).with.script
+    // Run the workflow's own github-script body with local files and a fake GitHub API.
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+    const run = new AsyncFunction('github', 'context', 'core', 'require', 'process', script)
+    const requireFromRoot = name => name === 'node:path' ? { resolve: path => resolve(REPO_ROOT, path) } : harnessRequire(name)
+    const pr = {
+      number: 1, state: 'open', base: { ref: 'dev', sha: 'base' },
+      head: { sha: 'head', repo: { name: 'fork', owner: { login: 'contributor' } } },
+    }
+    const context = { repo: { owner: 'upstream', repo: 'project' }, payload: { pull_request: pr } }
+    const core = { info() {}, error() {}, setFailed() {} }
+    const style = 'ds-bot/test/style-debt.json'
+    const debt = count => ({ colors: { 'styles.js': { '#fff': count } } })
+    const check = async (files, head, failBase = false) => {
+      const reads = []
+      let status
+      const repos = {
+        compareCommitsWithBasehead: () => ({ data: { merge_base_commit: { sha: 'common' } } }),
+        getContent({ owner, repo, path, ref }) {
+          if (path !== style) return { data: { content: Buffer.from('{}').toString('base64') } }
+          reads.push([owner, repo, ref])
+          if (failBase && ref === 'common') throw new Error('read failed')
+          const json = ref === 'common' ? JSON.stringify(debt(2)) : head
+          return { data: { content: Buffer.from(json).toString('base64') } }
+        },
+        createCommitStatus(result) { status = result },
+      }
+      const github = {
+        rest: {
+          repos,
+          issues: { listMilestones: () => [] },
+          pulls: { get: () => ({ data: pr }), listFiles: () => files.map(filename => ({ filename })) },
+        },
+        paginate: method => method(),
+      }
+      await run(github, context, core, requireFromRoot, { env: {} })
+      const expected = files.includes(style) ? [['upstream', 'project', 'common'], ['contributor', 'fork', 'head']] : []
+      assert.deepEqual(reads, expected)
+      assert.equal(status.sha, 'head')
+      return status
+    }
+    assert.equal((await check(['README.md'])).state, 'success')
+    assert.equal((await check([style], JSON.stringify(debt(1)))).state, 'success')
+    assert.equal((await check([style, 'ds-bot/test/ui-architecture-debt.json'], JSON.stringify(debt(2)))).state, 'success')
+    for (const head of [JSON.stringify(debt(3)), '{']) {
+      const blocked = await check([style], head)
+      assert.equal(blocked.state, 'failure')
+      assert.match(blocked.description, /^style-debt-increase/)
+    }
+    const unreadable = await check([style], '{}', true)
+    assert.equal(unreadable.state, 'failure')
+    assert.match(unreadable.description, /^ui-guard-read-error/)
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')
