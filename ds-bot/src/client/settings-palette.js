@@ -96,6 +96,7 @@ export const SEARCH_ENTRIES = [
   { id: 'new-bot', label: 'New Bot', group: 'Team', section: 'Bots', page: 'bots', target: 'new', icon: 'bots', keywords: 'create add new bot 新建 Bot 创建机器人' },
   { id: 'groups', label: 'Group chats', group: 'Team', page: 'groups', icon: 'groups', isPage: true, keywords: 'room members admin group create 群聊 群组 成员 管理员' },
   { id: 'schedules', label: 'Scheduled tasks', group: 'Team', page: 'schedules', icon: 'schedules', isPage: true, keywords: 'cron timer automation schedule task 定时任务 计划任务 周期 自动执行' },
+  { id: 'events', label: 'Watches', group: 'Team', page: 'events', icon: 'events', isPage: true, keywords: 'watch watches event events timeline dead letter dlq trigger github webhook folder watchdog 监听 事件 时间线 死信 触发 监控' },
 
   // Connect
   { id: 'connectors', label: 'Connectors', group: 'Connect', page: 'connectors', icon: 'connectors', isPage: true, keywords: 'github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成' },

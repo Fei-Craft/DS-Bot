@@ -13,6 +13,7 @@ import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
+import { useChatWatches, WatchIslandPod } from './watch-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
@@ -429,6 +430,15 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkExpandable = memberWorkItems > 1
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
+  const chatWatches = useChatWatches(actions, {
+    sessionId,
+    botId: bot?.id ?? null,
+    roomId: room?.id ?? null,
+    revision: roster.revision ?? 0,
+    enabled: !away,
+  })
+  const showWatches = !away && chatWatches.visible
+  const watchesExpandable = !away && (chatWatches.active + chatWatches.paused + chatWatches.error) > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -439,8 +449,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
+    else if (activeExtraPod === 'watches' && (!showWatches || !watchesExpandable)) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable])
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showWatches, watchesExpandable, memberWorkExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -456,6 +467,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const learningOpen = activeExtraPod === 'learning' && showLearning
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
+  const watchesOpen = activeExtraPod === 'watches' && showWatches && watchesExpandable
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
@@ -469,6 +481,25 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onToggle: () => toggleExtraPod('computer'),
       }),
       open: computerOpen,
+    } : null,
+    showWatches ? {
+      id: 'watches',
+      node: h(WatchIslandPod, {
+        watches: chatWatches.items,
+        active: chatWatches.active,
+        paused: chatWatches.paused,
+        errorCount: chatWatches.error,
+        undo: chatWatches.undo,
+        roster,
+        targetKey: room ? `room:${room.id}` : bot ? `bot:${bot.id}` : '',
+        actions,
+        readOnly: Boolean(roster.readOnly),
+        open: watchesOpen,
+        onToggle: watchesExpandable ? () => toggleExtraPod('watches') : undefined,
+        onClose: () => setOpenExtraPod(null),
+      }),
+      open: watchesOpen,
+      count: chatWatches.items.length || (chatWatches.active + chatWatches.paused + chatWatches.error),
     } : null,
     showLearning ? {
       id: 'learning',
@@ -511,7 +542,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || watchesOpen || memberWorkOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.

@@ -194,6 +194,9 @@ export function adaptRoomItem(item) {
     }
   }
   if (item.kind === 'event') {
+    if (item.role === 'event' || item.event === 'watch-event') {
+      return { ...seg, ...item, role: 'event' }
+    }
     return {
       ...seg,
       id: item.id,
