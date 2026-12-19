@@ -73,9 +73,9 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     const msg = e.data?.message
     const call = calls.get(e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId)
     const name = call?.name ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
-    if (name === 'worker_report') continue
     const exit = msg?.details?.exitCode ?? e.data?.exitCode
     const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false || (Number.isInteger(exit) && exit !== 0))
+    if (name === 'worker_report' && (ok || candidate)) continue
     if (ok && call?.name === 'write') writes.push(call)
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }

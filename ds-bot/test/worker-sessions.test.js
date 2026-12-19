@@ -111,6 +111,18 @@ test('a group receipt can only be inspected and answered in the originating room
   }
 })
 
+test('a rejected report cannot turn a fallback answer into an apparent success', async () => {
+  const result = await workerReceipt([
+    { type: 'tool/call', data: { callId: 'report', name: 'worker_report' } },
+    { type: 'tool/result', data: { message: { toolCallId: 'report', isError: true } } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done' }] } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ], undefined, value => value, { answerOnly: true })
+  assert.equal(result.status, 'partial')
+  assert.equal(result.errors, 1)
+  assert.doesNotMatch(result.summary, /Done/)
+})
+
 test('CJK receipts preserve a blocking question inside the byte budget', () => {
   const large = '问题？'.repeat(800)
   const envelope = workerEnvelope({ id: 'ws_a', title: large, status: 'needs_input', report: {
