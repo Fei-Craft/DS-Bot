@@ -202,7 +202,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, needsSignIn, onUnauthorized, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -241,7 +241,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
           let upstream = await sendUpstream(id, target, 'POST', session.init.path, session.init.headers, session.init.body, initSignal)
           if (upstream.statusCode === 401) {
             let retried = false
-            try { retried = await awaitWithinSignal(onUnauthorized(id), initSignal) === true } catch { upstream.destroy(); return undefined }
+            try { retried = await awaitWithinSignal(onUnauthorized(id, target), initSignal) === true } catch { upstream.destroy(); return undefined }
             if (retried) {
               upstream.resume()
               upstream = await sendUpstream(id, credential(id) ?? target, 'POST', session.init.path, session.init.headers, session.init.body, initSignal)
@@ -347,7 +347,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     let rpc
     try { rpc = JSON.parse(body?.toString('utf8') ?? '') } catch { return false }
     if (rpc === null || typeof rpc !== 'object' || Array.isArray(rpc) || rpc.id === undefined) return false
-    upstream.resume()
+    upstream?.resume()
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       jsonrpc: '2.0', id: rpc.id,
@@ -448,6 +448,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       }
       return heads
     }
+    let effectiveTarget
     const send = async (target) => {
       // DELETE immediately marks the session closing, aborts any in-flight re-handshake,
       // and detaches local state so concurrent POSTs cannot start a new re-handshake
@@ -476,7 +477,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
           return undefined
         }
       }
-      const effectiveTarget = credential(id) ?? target
+      effectiveTarget = credential(id) ?? target
       const sentUpstreamId = matchesSession ? session.upstreamId : undefined
       const upstream = await sendUpstream(id, effectiveTarget, req.method, path, buildOutgoingHeaders(), body, abort.signal)
       if (req.method !== 'DELETE' && upstream.statusCode === 404 && matchesSession && !session.closing && session.upstreamId === sentUpstreamId) {
@@ -492,13 +493,14 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       return upstream
     }
     // One refresh + retry when the answer is still unsent. Returning undefined
-    // means the client went away or failed re-init already ended the response.
+    // means the client went away or the response was already handled.
     const sendWithRefresh = async (target) => {
+      if (req.method === 'POST' && needsSignIn?.(id) && signInAgain(id, body, undefined, res)) return undefined
       let upstream = await send(target)
       if (upstream === undefined || upstream.statusCode !== 401) return upstream
       let retried = false
       try {
-        retried = await onUnauthorized(id) === true
+        retried = await onUnauthorized(id, effectiveTarget) === true
       } catch (error) {
         upstream.destroy()
         throw error

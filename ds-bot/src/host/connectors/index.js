@@ -3,7 +3,7 @@
 // gateway (gateway.js), so every Bot gets mcp__<id>__* tools while credentials
 // stay DS Bot secrets that never reach the mcp-client config. OAuth sign-in is
 // in oauth.js, the service list in catalog.js, mail in mail/.
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
@@ -156,14 +156,20 @@ export function install(rt) {
         url = String(parsed)
       }
     }
-    return { url, headers }
+    return { url, headers, epoch: epochOf(id) }
   }
 
   const gateway = async () => {
     gateways.gw ??= createGateway({
       credential: upstreamOf,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
-      onUnauthorized: id => refreshConnector(id),
+      // A legacy server can reject server/discover but accept initialize.
+      // Suppress the fallback request only for a known expired credential.
+      needsSignIn: id => {
+        const expires = state.connectors?.[id]?.tokenExpiresAt
+        return Number.isFinite(expires) && expires <= Date.now() && missingRefresh(id) && rt.readOnly() === undefined
+      },
+      onUnauthorized: refreshConnector,
       sessionRecovery: id => {
         const mount = mounts.get(id)
         if (mount?.fiber === undefined || mount.connecting === true || statuses.has(id)) return undefined
@@ -881,8 +887,17 @@ export function install(rt) {
     }
   }
 
+  // A direct edit in Secrets can replace the token without advancing the
+  // connection epoch. Keep only a digest on the transient refresh status.
+  const tokenDigest = id => createHash('sha256').update(rt.secretValue(tokenSecretOf(id)) ?? '').digest('hex')
+  function missingRefresh(id) {
+    const status = statuses.get(id)
+    if (status?.missingRefreshEpoch !== epochOf(id)) return false
+    return status.digest === tokenDigest(id) && rt.secretValue(refreshSecretOf(id)) === undefined
+  }
+
   // One refresh per connector at a time; read-only windows never write.
-  function refreshConnector(id) {
+  function refreshConnector(id, sent) {
     if (refreshes.has(id)) return refreshes.get(id)
     const job = (async () => {
       const readOnly = rt.readOnly()
@@ -906,7 +921,16 @@ export function install(rt) {
       const epoch = epochOf(id)
       let path = saved?.client?.via ?? 'inferred'
       if (refresh === undefined || saved?.oauth === undefined) {
-        statuses.set(id, { state: 'needs-sign-in', owner: 'refresh' })
+        const status = { state: 'needs-sign-in', owner: 'refresh' }
+        // A late 401 for a previous sign-in cannot invalidate its replacement.
+        if (sent && sent.epoch !== epoch) return false
+        if (saved?.oauth !== undefined && entryFor(id)?.auth.kind === 'oauth') {
+          if (sent && sent.headers.Authorization !== credentialOf(id)?.Authorization) return false
+          if (missingRefresh(id)) return false
+          status.missingRefreshEpoch = epoch
+          status.digest = tokenDigest(id)
+        }
+        statuses.set(id, status)
         rt.warn('ds-bot: connector %s token refresh failed (client: %s; missing refresh token or OAuth metadata)', id, path)
         return false
       }

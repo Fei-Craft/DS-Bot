@@ -462,6 +462,119 @@ test('gateway retries once on a 401 after the credential hook refreshes', async 
 
 // --- engine -----------------------------------------------------------------
 
+test('#3819: a second OAuth probe gets sign-in guidance without another upstream 401', async (t) => {
+  let hits = 0
+  const upstream = createServer((req, res) => {
+    hits++
+    req.resume()
+    if (req.headers.authorization === 'Bearer renewed') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 4, result: {} }))
+    } else {
+      res.writeHead(401)
+      res.end()
+    }
+  })
+  const url = `http://127.0.0.1:${await listen(upstream)}/mcp`
+  t.after(() => upstream.close())
+  const home = teamHome({ connectors: { srv: {
+    custom: { name: 'Srv', url, oauth: true },
+    oauth: { authorizationServerUrl: 'https://as.test', resource: url },
+    client: { via: 'cimd' }, tokenExpiresAt: Date.now() - 1000,
+  } } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  const setToken = value => rt.secretEndpoint('secret-set', { name: 'CONNECTOR_SRV_TOKEN', value, scope: [] })
+  await setToken('expired')
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  const { gateways, statuses, refreshConnector } = rt.connectorsInternals
+  let warnings = 0
+  rt.warn = message => { if (message.includes('missing refresh token')) warnings++ }
+  const probe = async id => {
+    const response = await fetch(gateways.gw.urlFor('srv'), {
+      method: 'POST', headers: { ...gateways.gw.headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: id === 1 ? 'server/discover' : 'initialize', params: {} }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  for (const id of [1, 2]) {
+    const reply = await probe(id)
+    assert.equal(reply.id, id)
+    assert.equal(reply.error.code, -32001)
+    assert.match(reply.error.message, /needs sign-in again/)
+  }
+  assert.equal(statuses.get('srv')?.state, 'needs-sign-in')
+  assert.equal(hits, 1)
+  assert.equal(await refreshConnector('srv'), false)
+  assert.equal(warnings, 1)
+
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  assert.equal((await probe(3)).error.code, -32001)
+  assert.equal(hits, 2, 'explicit retry probes again')
+  assert.equal(warnings, 2)
+  await setToken('renewed')
+  assert.deepEqual((await probe(4)).result, {}, 'replacing the access credential unblocks requests')
+  assert.equal(hits, 3)
+
+  // A legacy server may reject just server/discover. Without evidence of
+  // expiry the client must still get to try initialize with the same token.
+  delete rt.state.connectors.srv.tokenExpiresAt
+  await setToken('unknown-expiry')
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  assert.equal((await probe(1)).error.code, -32001)
+  assert.equal((await probe(2)).error.code, -32001)
+  assert.equal(hits, 5)
+  assert.equal(warnings, 3)
+})
+
+test('#3819: the missing refresh warning is scoped to the current OAuth credentials', async (t) => {
+  const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test' }, client: { via: 'cimd' } } } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOTION_TOKEN', value: 'expired', scope: [] })
+  await rt.connectorEndpoint('connector-retry', { id: 'notion' })
+  const { refreshConnector, statuses } = rt.connectorsInternals
+  let warnings = 0
+  rt.warn = message => { if (message.includes('missing refresh token')) warnings++ }
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(warnings, 1)
+
+  // A late 401 from the old mount must not invalidate a fresh sign-in.
+  const sent = rt.connectorsInternals.upstreamOf('notion')
+  const real = globalThis.fetch
+  globalThis.fetch = async url => {
+    const href = String(url?.url ?? url)
+    if (href.includes('oauth-protected-resource')) return json({ resource: 'https://mcp.notion.com/mcp', authorization_servers: ['https://as.test'] })
+    if (href.includes('oauth-authorization-server')) return json({ ...AS, client_id_metadata_document_supported: true })
+    if (href === 'https://as.test/register') return json({ client_id: 'client' })
+    if (href === 'https://as.test/token') return json({ access_token: 'renewed', token_type: 'Bearer' })
+    return new Response('', { status: 401, headers: { 'WWW-Authenticate': 'Bearer resource_metadata="https://mcp.notion.com/.well-known/oauth-protected-resource"' } })
+  }
+  t.after(() => { globalThis.fetch = real })
+  await rt.connectorEndpoint('connector-connect', { id: 'notion' })
+  const pending = rt.connectorsInternals.pendings.get('notion')
+  await rt.connectorEndpoint('connector-sign-in-code', { id: 'notion', input: `${pending.redirectUri}?code=ok&state=${pending.expectedState}` })
+  assert.equal(rt.secretValue('CONNECTOR_NOTION_TOKEN'), 'renewed')
+  assert.equal(await refreshConnector('notion', sent), false)
+  assert.equal(statuses.has('notion'), false)
+  assert.equal(warnings, 1)
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(warnings, 2)
+  rt.state.connectors.notion.credentialsTainted = true
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(statuses.get('notion')?.error, oauth.lockError().message)
+})
+
 test('refresh is single-flight, rotates the refresh token, and invalid_grant means sign-in again', async (t) => {
   const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test', resource: 'https://mcp.test/mcp', scope: 's' }, client: { via: 'dcr', clientId: 'dcr-1' } } } })
   const ctx = fakeContext()
