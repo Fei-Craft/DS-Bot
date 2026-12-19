@@ -4,7 +4,7 @@
 // Every top-of-conversation notification, status pod, approval deck, background-task
 // deck, goal bar, pending-learning review, or connection alert mounts inside this single
 // morphing glass surface rather than inventing ad-hoc top banners or popups.
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, createElement as h, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, reducedMotion, spring, useMorph } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
@@ -22,7 +22,7 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', class
   return h(Fragment, null,
     h('span', {
       className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
-      'aria-hidden': shown ? undefined : true,
+      'aria-hidden': liveRole || !shown ? true : undefined,
       style: { '--bt-mem-w': `${width}px` },
     },
     h('span', { className: 'bt-pill-mem-in', ref: inner },
@@ -36,6 +36,71 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', class
         'aria-atomic': 'true',
       }, shown ? label : '')
       : null)
+}
+
+const IslandLiveContext = createContext(null)
+
+function useIslandLiveRegion() {
+  const entriesRef = useRef(new Map())
+  const [liveState, setLiveState] = useState({ polite: '', assertive: '' })
+  const channel = useMemo(() => ({
+    report(token, politeness, text) {
+      if (politeness !== 'polite' && politeness !== 'assertive') {
+        this.clear(token)
+        return
+      }
+      const prev = entriesRef.current.get(token)
+      if (prev && prev.politeness === politeness && prev.text === text) return
+      entriesRef.current.set(token, { politeness, text })
+      setLiveState((cur) => {
+        let next = cur
+        if (prev && prev.politeness !== politeness && next[prev.politeness] === prev.text) {
+          next = { ...next, [prev.politeness]: '' }
+        }
+        if (text) {
+          if (next[politeness] !== text) next = { ...next, [politeness]: text }
+        } else if (prev && next[politeness] === prev.text) {
+          next = { ...next, [politeness]: '' }
+        }
+        return next
+      })
+    },
+    clear(token) {
+      const prev = entriesRef.current.get(token)
+      if (!prev) return
+      entriesRef.current.delete(token)
+      setLiveState(cur => (cur[prev.politeness] === prev.text ? { ...cur, [prev.politeness]: '' } : cur))
+    },
+  }), [])
+  return { channel, polite: liveState.polite, assertive: liveState.assertive }
+}
+
+function IslandLiveNodes({ polite, assertive }) {
+  return h(Fragment, null,
+    h('span', {
+      className: 'bt-sr',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-atomic': 'true',
+      'data-bt-island-live': 'polite',
+    }, polite),
+    h('span', {
+      className: 'bt-sr',
+      role: 'alert',
+      'aria-live': 'assertive',
+      'aria-atomic': 'true',
+      'data-bt-island-live': 'assertive',
+    }, assertive))
+}
+
+// Persistent pre-mounted live region host for DynamicIsland pods so screen readers
+// reliably announce the initial message when a conditional pod mounts for the first time.
+export function IslandLiveProvider({ children }) {
+  const ownLive = useIslandLiveRegion()
+  const content = h(Fragment, null, children, h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }))
+  return IslandLiveContext?.Provider
+    ? h(IslandLiveContext.Provider, { value: ownLive.channel, children: content }, content)
+    : content
 }
 
 const ISLAND_EXIT_MS = 230
@@ -147,8 +212,23 @@ export function IslandPod({
     : typeof label === 'string' || typeof label === 'number'
       ? String(label)
       : ''
+  const liveChannel = useContext(IslandLiveContext)
+  const podTokenRef = useRef(null)
+  if (!podTokenRef.current) podTokenRef.current = Symbol('island-pod')
+  useEffect(() => {
+    if (!liveChannel) return undefined
+    const token = podTokenRef.current
+    if (!liveRole) {
+      liveChannel.clear(token)
+      return undefined
+    }
+    liveChannel.report(token, live, liveText)
+    return () => liveChannel.clear(token)
+  }, [liveChannel, liveRole, live, liveText])
   // Keep status/alert live region outside interactive <button> so native button role stays intact.
-  const liveRegion = liveRole
+  // When mounted inside DynamicIsland / IslandLiveProvider, route announcements through its
+  // pre-mounted live region instead of inserting a fresh role="status" node with initial text.
+  const liveRegion = !liveChannel && liveRole
     ? h('span', {
         className: 'bt-sr',
         role: liveRole,
@@ -217,10 +297,10 @@ export function IslandPager({ count, index, onStep, onSelect = null, label = '',
 function IslandDismiss({ island, close }) {
   const closeRef = useRef(close)
   closeRef.current = close
-  useEscape(() => closeRef.current?.(), true, { priority: ESCAPE_PRIORITY.ISLAND })
+  useEscape(() => closeRef.current?.('escape'), true, { priority: ESCAPE_PRIORITY.ISLAND })
   useEffect(() => {
     const onDown = (event) => {
-      if (!island.current?.contains(event.target)) closeRef.current?.()
+      if (!island.current?.contains(event.target)) closeRef.current?.('pointer')
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
@@ -244,10 +324,14 @@ export function DynamicIsland({
   dataAttrs = null,
 }) {
   const island = useRef(null)
+  const podsRef = useRef(null)
   const leaveTimer = useRef(null)
   const blurTimer = useRef(null)
+  const suppressFocusReveal = useRef(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
+  const parentLive = useContext(IslandLiveContext)
+  const ownLive = useIslandLiveRegion()
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
   const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
@@ -276,6 +360,7 @@ export function DynamicIsland({
     leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
   } : undefined
   const onFocus = hoverReveal ? () => {
+    if (suppressFocusReveal.current) return
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     setFocused(true)
@@ -297,19 +382,43 @@ export function DynamicIsland({
     }, 180)
   } : undefined
 
-  const dismissHoverReveal = () => {
+  const dismissHoverReveal = (reason) => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+    if (reason === 'escape' && typeof document !== 'undefined') {
+      const active = document.activeElement
+      const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
+      if (active && podsEl?.contains?.(active)) {
+        const topTrigger = island.current?.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
+        if (typeof topTrigger?.focus === 'function') {
+          suppressFocusReveal.current = true
+          try {
+            topTrigger.focus()
+          } finally {
+            suppressFocusReveal.current = false
+          }
+        }
+      }
+    }
     setHovered(false)
     setFocused(false)
   }
-  const handleDismiss = () => {
+  const handleDismiss = (reason) => {
     if ((anyOpen || dismissible) && typeof onClose === 'function') onClose()
-    if (hoverReveal) dismissHoverReveal()
+    if (hoverReveal) dismissHoverReveal(reason)
   }
   const canDismiss = ((anyOpen || dismissible) && typeof onClose === 'function')
     || (hoverReveal && hasPods && revealed)
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
+  const podsEl = compact || !hasPods
+    ? null
+    : h('div', { ref: podsRef, className: 'bt-goal-pod' },
+        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
+          idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
+          entry.node)))
+  const wrappedPods = !parentLive && IslandLiveContext?.Provider
+    ? h(IslandLiveContext.Provider, { value: ownLive.channel, children: podsEl }, podsEl)
+    : podsEl
 
   return h('div', {
     ref: island,
@@ -325,12 +434,8 @@ export function DynamicIsland({
   },
   canDismiss ? h(IslandDismiss, { island, close: handleDismiss }) : null,
   hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null,
-  compact || !hasPods
-    ? null
-    : h('div', { className: 'bt-goal-pod' },
-        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
-          idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
-          entry.node))))
+  wrappedPods,
+  !parentLive ? h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null)
 }
 
 export const ISLAND_CSS = `

@@ -76,7 +76,13 @@ export function makeStatefulReact() {
     useCallback(fn, deps) { return React.useMemo(() => fn, deps) },
     useId() { return 'bt-test-id' },
     useSyncExternalStore(_sub, getSnapshot) { return getSnapshot() },
-    createContext(v) { return { Provider: ({ children }) => children, _v: v } },
+    createContext(v) {
+      const ctx = { _v: v }
+      const Provider = ({ children }) => children
+      Provider._ctx = ctx
+      ctx.Provider = Provider
+      return ctx
+    },
     useContext(c) { return c?._v },
     useEffect: scheduleEffect,
     useLayoutEffect: scheduleEffect,
@@ -87,6 +93,16 @@ export function makeStatefulReact() {
     if (!node || typeof node !== 'object') return node
     const fn = resolveType(node.type)
     if (typeof fn === 'function') {
+      if (fn._ctx) {
+        const prevVal = fn._ctx._v
+        fn._ctx._v = node.props?.value
+        const kids = node.children.length > 0 ? node.children : node.props?.children
+        try {
+          return renderNode(kids, `${path}:Provider`, seen, effects)
+        } finally {
+          fn._ctx._v = prevVal
+        }
+      }
       const key = `${path}:${fn.name || 'fn'}:${node.props?.key ?? ''}`
       seen.add(key)
       let inst = instances.get(key)

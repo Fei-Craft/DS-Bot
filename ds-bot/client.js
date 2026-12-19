@@ -49741,7 +49741,7 @@ function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite"
       "span",
       {
         className: className ? `bt-pill-mem ${className}` : "bt-pill-mem",
-        "aria-hidden": shown ? void 0 : true,
+        "aria-hidden": liveRole || !shown ? true : void 0,
         style: { "--bt-mem-w": `${width}px` }
       },
       (0, import_react12.createElement)(
@@ -49758,6 +49758,66 @@ function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite"
       "aria-atomic": "true"
     }, shown ? label : "") : null
   );
+}
+var IslandLiveContext = (0, import_react12.createContext)(null);
+function useIslandLiveRegion() {
+  const entriesRef = (0, import_react12.useRef)(/* @__PURE__ */ new Map());
+  const [liveState, setLiveState] = (0, import_react12.useState)({ polite: "", assertive: "" });
+  const channel3 = (0, import_react12.useMemo)(() => ({
+    report(token, politeness, text) {
+      if (politeness !== "polite" && politeness !== "assertive") {
+        this.clear(token);
+        return;
+      }
+      const prev = entriesRef.current.get(token);
+      if (prev && prev.politeness === politeness && prev.text === text) return;
+      entriesRef.current.set(token, { politeness, text });
+      setLiveState((cur) => {
+        let next = cur;
+        if (prev && prev.politeness !== politeness && next[prev.politeness] === prev.text) {
+          next = { ...next, [prev.politeness]: "" };
+        }
+        if (text) {
+          if (next[politeness] !== text) next = { ...next, [politeness]: text };
+        } else if (prev && next[politeness] === prev.text) {
+          next = { ...next, [politeness]: "" };
+        }
+        return next;
+      });
+    },
+    clear(token) {
+      const prev = entriesRef.current.get(token);
+      if (!prev) return;
+      entriesRef.current.delete(token);
+      setLiveState((cur) => cur[prev.politeness] === prev.text ? { ...cur, [prev.politeness]: "" } : cur);
+    }
+  }), []);
+  return { channel: channel3, polite: liveState.polite, assertive: liveState.assertive };
+}
+function IslandLiveNodes({ polite, assertive }) {
+  return (0, import_react12.createElement)(
+    import_react12.Fragment,
+    null,
+    (0, import_react12.createElement)("span", {
+      className: "bt-sr",
+      role: "status",
+      "aria-live": "polite",
+      "aria-atomic": "true",
+      "data-bt-island-live": "polite"
+    }, polite),
+    (0, import_react12.createElement)("span", {
+      className: "bt-sr",
+      role: "alert",
+      "aria-live": "assertive",
+      "aria-atomic": "true",
+      "data-bt-island-live": "assertive"
+    }, assertive)
+  );
+}
+function IslandLiveProvider({ children }) {
+  const ownLive = useIslandLiveRegion();
+  const content = (0, import_react12.createElement)(import_react12.Fragment, null, children, (0, import_react12.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }));
+  return IslandLiveContext?.Provider ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: ownLive.channel, children: content }, content) : content;
 }
 var ISLAND_EXIT_MS = 230;
 var canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
@@ -49852,7 +49912,20 @@ function IslandPod({
   }, ...content) : (0, import_react12.createElement)("div", { className: barClasses, ...barAttrs }, ...content);
   const liveRole = live2 === "assertive" ? "alert" : live2 === "polite" ? "status" : void 0;
   const liveText = announcement !== null && announcement !== void 0 ? String(announcement) : typeof label === "string" || typeof label === "number" ? String(label) : "";
-  const liveRegion = liveRole ? (0, import_react12.createElement)("span", {
+  const liveChannel = (0, import_react12.useContext)(IslandLiveContext);
+  const podTokenRef = (0, import_react12.useRef)(null);
+  if (!podTokenRef.current) podTokenRef.current = /* @__PURE__ */ Symbol("island-pod");
+  (0, import_react12.useEffect)(() => {
+    if (!liveChannel) return void 0;
+    const token = podTokenRef.current;
+    if (!liveRole) {
+      liveChannel.clear(token);
+      return void 0;
+    }
+    liveChannel.report(token, live2, liveText);
+    return () => liveChannel.clear(token);
+  }, [liveChannel, liveRole, live2, liveText]);
+  const liveRegion = !liveChannel && liveRole ? (0, import_react12.createElement)("span", {
     className: "bt-sr",
     role: liveRole,
     "aria-live": live2,
@@ -49927,10 +50000,10 @@ function IslandPager({ count, index, onStep, onSelect = null, label = "", keyboa
 function IslandDismiss({ island, close }) {
   const closeRef = (0, import_react12.useRef)(close);
   closeRef.current = close;
-  useEscape(() => closeRef.current?.(), true, { priority: ESCAPE_PRIORITY.ISLAND });
+  useEscape(() => closeRef.current?.("escape"), true, { priority: ESCAPE_PRIORITY.ISLAND });
   (0, import_react12.useEffect)(() => {
     const onDown = (event) => {
-      if (!island.current?.contains(event.target)) closeRef.current?.();
+      if (!island.current?.contains(event.target)) closeRef.current?.("pointer");
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
@@ -49950,10 +50023,14 @@ function DynamicIsland({
   dataAttrs = null
 }) {
   const island = (0, import_react12.useRef)(null);
+  const podsRef = (0, import_react12.useRef)(null);
   const leaveTimer = (0, import_react12.useRef)(null);
   const blurTimer = (0, import_react12.useRef)(null);
+  const suppressFocusReveal = (0, import_react12.useRef)(false);
   const [hovered, setHovered] = (0, import_react12.useState)(false);
   const [focused, setFocused] = (0, import_react12.useState)(false);
+  const parentLive = (0, import_react12.useContext)(IslandLiveContext);
+  const ownLive = useIslandLiveRegion();
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const hasPods = visiblePods.length > 0;
   const anyOpen = expanded || visiblePods.some((entry) => entry.open === true);
@@ -49986,6 +50063,7 @@ function DynamicIsland({
     }, 180);
   } : void 0;
   const onFocus = hoverReveal ? () => {
+    if (suppressFocusReveal.current) return;
     if (blurTimer.current) {
       clearTimeout(blurTimer.current);
       blurTimer.current = null;
@@ -50013,7 +50091,7 @@ function DynamicIsland({
       setFocused(false);
     }, 180);
   } : void 0;
-  const dismissHoverReveal = () => {
+  const dismissHoverReveal = (reason) => {
     if (leaveTimer.current) {
       clearTimeout(leaveTimer.current);
       leaveTimer.current = null;
@@ -50022,15 +50100,41 @@ function DynamicIsland({
       clearTimeout(blurTimer.current);
       blurTimer.current = null;
     }
+    if (reason === "escape" && typeof document !== "undefined") {
+      const active = document.activeElement;
+      const podsEl2 = podsRef.current ?? island.current?.querySelector?.(".bt-goal-pod");
+      if (active && podsEl2?.contains?.(active)) {
+        const topTrigger = island.current?.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])');
+        if (typeof topTrigger?.focus === "function") {
+          suppressFocusReveal.current = true;
+          try {
+            topTrigger.focus();
+          } finally {
+            suppressFocusReveal.current = false;
+          }
+        }
+      }
+    }
     setHovered(false);
     setFocused(false);
   };
-  const handleDismiss = () => {
+  const handleDismiss = (reason) => {
     if ((anyOpen || dismissible) && typeof onClose === "function") onClose();
-    if (hoverReveal) dismissHoverReveal();
+    if (hoverReveal) dismissHoverReveal(reason);
   };
   const canDismiss = (anyOpen || dismissible) && typeof onClose === "function" || hoverReveal && hasPods && revealed;
   const hasTop = pill !== null && pill !== void 0 || Boolean(compact2 && compactBadge);
+  const podsEl = compact2 || !hasPods ? null : (0, import_react12.createElement)(
+    "div",
+    { ref: podsRef, className: "bt-goal-pod" },
+    visiblePods.map((entry, idx) => (0, import_react12.createElement)(
+      import_react12.Fragment,
+      { key: entry.id ?? idx },
+      idx > 0 ? (0, import_react12.createElement)("span", { className: "bt-island-sep", "aria-hidden": true }) : null,
+      entry.node
+    ))
+  );
+  const wrappedPods = !parentLive && IslandLiveContext?.Provider ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: ownLive.channel, children: podsEl }, podsEl) : podsEl;
   return (0, import_react12.createElement)(
     "div",
     {
@@ -50047,16 +50151,8 @@ function DynamicIsland({
     },
     canDismiss ? (0, import_react12.createElement)(IslandDismiss, { island, close: handleDismiss }) : null,
     hasTop ? (0, import_react12.createElement)("div", { className: "bt-island-top" }, pill, compact2 ? compactBadge : null) : null,
-    compact2 || !hasPods ? null : (0, import_react12.createElement)(
-      "div",
-      { className: "bt-goal-pod" },
-      visiblePods.map((entry, idx) => (0, import_react12.createElement)(
-        import_react12.Fragment,
-        { key: entry.id ?? idx },
-        idx > 0 ? (0, import_react12.createElement)("span", { className: "bt-island-sep", "aria-hidden": true }) : null,
-        entry.node
-      ))
-    )
+    wrappedPods,
+    !parentLive ? (0, import_react12.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null
   );
 }
 var ISLAND_CSS = `
@@ -114447,10 +114543,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   );
   const approvalPod = showApprovals ? (0, import_react123.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
   const headRef = (0, import_react123.useRef)(null);
+  const islandSlot = showIsland ? (0, import_react123.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill;
   return (0, import_react123.createElement)(
     "div",
     { ref: headRef, className: "bt-head" },
-    showIsland ? (0, import_react123.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
+    (0, import_react123.createElement)(IslandLiveProvider, { children: islandSlot }, islandSlot),
     cleanHistory ? (0, import_react123.createElement)(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     room2 !== void 0 && !away ? (0, import_react123.createElement)("button", {
       type: "button",

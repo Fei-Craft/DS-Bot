@@ -18,7 +18,7 @@ import { ISLAND_CSS } from './island.js'
 import { LAYER_CSS } from './layers.js'
 import { SLIDER_CSS } from './slider.js'
 
-export { DynamicIsland, IslandNotice, IslandPager, IslandPanel, IslandPod, useIslandExit, ISLAND_CSS } from './island.js'
+export { DynamicIsland, IslandLiveProvider, IslandNotice, IslandPager, IslandPanel, IslandPod, useIslandExit, ISLAND_CSS } from './island.js'
 export { BlueprintSlot, DeepView, DeepViewRow, getBlueprintRenderer, setBlueprintRenderer, DEEP_VIEW_CSS } from './deep-view.js'
 export {
   DeepViewActions,
