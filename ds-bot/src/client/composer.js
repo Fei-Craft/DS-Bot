@@ -13,7 +13,7 @@ import {
   flushDrafts, hasLivePartDraft, hasOtherTabPartDraft, isSentAdmitted, keepDraft, keepDraftFiles, keepSentDraft,
   markSentAdmitted, maxUserSeqOf, peekSentDraft, takeDraft, takeSentDraft,
 } from './draft-keep.js'
-import { lruGet, lruSet } from './memo.js'
+import { lruGet, lruSet, memo } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
 
@@ -121,7 +121,7 @@ function formatDictationTime(seconds) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+export const ComposerVoice = memo(function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
   const allowDeepseekAsr = useRoster(state => state.prefs?.deepseekServices?.asr !== false)
   const composerRoot = useRef(null)
@@ -434,7 +434,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
       disabled: disabled || listening,
       onMouseDown: keepComposerFocus, onClick: openVoiceChat,
     }, h(WaveIcon, { size: 18 })) : null)
-}
+})
 
 // Character marks for the "@" menu rows. Each Bot keeps one component, so the menu
 // does not remount its mark on every keystroke.
@@ -463,7 +463,7 @@ export function menuIcons(roster) {
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+export const ComposerPlus = memo(function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
   const isRoom = Boolean(roster.roomsById?.[sessionId])
@@ -574,7 +574,7 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
     canReference ? h('button', { type: 'button', role: 'menuitem', onMouseDown: keepComposerFocus, onClick: reference }, h(ChatsIcon), h('span', { className: 'bt-menu-label' }, t('Reference a chat'))) : null,
     canSetGoal(room, roster) ? h('button', { type: 'button', role: 'menuitem', onClick: goal }, h(GoalIcon), h('span', { className: 'bt-menu-label' }, t('Set a goal'))) : null,
     h('button', { type: 'button', role: 'menuitem', onClick: schedule }, h(ClockIcon), h('span', { className: 'bt-menu-label' }, t('Scheduled task')))), document.body) : null)
-}
+})
 
 const NO_IDS = []
 const NO_QUEUE = []

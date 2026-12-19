@@ -1,4 +1,4 @@
-import { Component, Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { Component, Fragment, createElement as h, memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -593,7 +593,7 @@ export function SlotComponent({ entry, owner, registry = slots, children }) {
   return h(entry.component, merged)
 }
 
-export function SlotEntryView({ name, entry, owner, frame: Frame, frameProps, registry = slots }) {
+export const SlotEntryView = memo(function SlotEntryView({ name, entry, owner, frame: Frame, frameProps, registry = slots }) {
   const view = h(SlotComponent, { entry, owner, registry })
   return h(SlotErrorBoundary, {
     slotName: `${name}:${entry.id ?? ''}`,
@@ -605,7 +605,7 @@ export function SlotEntryView({ name, entry, owner, frame: Frame, frameProps, re
       entry.onRetry?.()
     },
   }, Frame ? h(Frame, { ...frameProps, entry }, view) : view)
-}
+})
 
 export function MarkdownFenceOutlet({ registry = slots, lang, code, streaming = false, meta, sessionId, fallback }) {
   const entries = useSlotEntries(registry, MARKDOWN_FENCE_SLOT)

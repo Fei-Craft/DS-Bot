@@ -2,7 +2,7 @@
 // when a message fails to send while the user is already typing the next message.
 // Never overwrites the user's active draft; lets them Retry, Restore to input, or Dismiss.
 // State and reload-guard registration live in `ds-bot/src/client/team-core/drafts.js`.
-import { createElement as h } from 'react'
+import { createElement as h, memo } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 import { DeepView, DeepViewActions, IntoTranscript } from '../../../ds-bot/src/client/ui/deep-view.js'
@@ -101,7 +101,7 @@ function statusNoteOf(entry, reconnecting) {
   return null
 }
 
-export function FailedSendBar({ items, disabled = false, reconnecting = false, retryingId = null, onRetry, onRestore, onDismiss }) {
+export const FailedSendBar = memo(function FailedSendBar({ items, disabled = false, reconnecting = false, retryingId = null, onRetry, onRestore, onDismiss }) {
   if (!Array.isArray(items) || items.length === 0) return null
   return h(IntoTranscript, { blank: true },
     h('div', { className: 'bt-tail dsb-failed-list', 'data-failed-sends': '', role: 'region', 'aria-label': t('Failed to send') },
@@ -155,4 +155,4 @@ export function FailedSendBar({ items, disabled = false, reconnecting = false, r
             }),
           }))
       })))
-}
+})

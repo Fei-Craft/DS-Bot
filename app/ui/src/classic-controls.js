@@ -2,7 +2,7 @@
 //   - Model & thinking level selector (reusing DS Bot's `ModelMenu` visual language)
 //   - Permission preset selector (with risk confirmation for Full access & Auto review)
 //   - Active Plan mode chip with one-click exit
-import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, CloseIcon, LayersIcon, ShieldIcon } from '../../../ds-bot/src/client/icons.js'
@@ -302,7 +302,7 @@ export function formatTokensCompact(count) {
  * Compact context usage ring + click-open breakdown popover (System / Tools / Messages / Free)
  * with optional `/compact` trigger for Classic mode.
  */
-export function ContextMeter({ pressure, breakdown, subtle = false, disabled = false, onCompact }) {
+export const ContextMeter = memo(function ContextMeter({ pressure, breakdown, subtle = false, disabled = false, onCompact }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(256, subtle ? 'right' : 'left')
   const [compacting, setCompacting] = useState(false)
 
@@ -387,9 +387,9 @@ export function ContextMeter({ pressure, breakdown, subtle = false, disabled = f
       disabled: disabled || compacting,
       onClick: () => { void triggerCompact() },
     }, h(LayersIcon), h('span', null, t('Compact conversation'))) : null), document.body) : null)
-}
+})
 
-export function ClassicControls({ sessionId, controls, roster, actions, disabled, onUpdated, openModelRef, openPermissionRef, onCompact }) {
+export const ClassicControls = memo(function ClassicControls({ sessionId, controls, roster, actions, disabled, onUpdated, openModelRef, openPermissionRef, onCompact }) {
   const [savingModel, setSavingModel] = useState(false)
   const modelRef = controls?.model?.ref ?? undefined
   const modelEffort = controls?.model?.effort ?? undefined
@@ -473,4 +473,4 @@ export function ClassicControls({ sessionId, controls, roster, actions, disabled
       disabled,
       onCompact,
     }))
-}
+})
