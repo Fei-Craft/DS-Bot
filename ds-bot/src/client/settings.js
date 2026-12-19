@@ -1,4 +1,4 @@
-import { Component, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
@@ -8,7 +8,7 @@ import { modelLine } from './bot-models-page.js'
 import { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 export { settingsOwnsKeyboard }
-import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
+import { Choice, RecoverableError, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
@@ -520,14 +520,32 @@ function GroupsPage({ roster, actions, run }) {
 // error takes down the plugin's whole overlay, and no dialog opens again until
 // the window reloads. The page's key resets it; Usage stays mounted, so its
 // boundary resets when the shown page changes.
-class PageBoundary extends Component {
-  state = { failed: false, reset: this.props.reset }
+export class PageBoundary extends Component {
+  state = { failed: false, reset: this.props.reset, retryCount: 0 }
   static getDerivedStateFromError() { return { failed: true } }
   static getDerivedStateFromProps(props, state) {
-    return props.reset === state.reset ? null : { failed: false, reset: props.reset }
+    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0 }
   }
   componentDidCatch(error) { console.error('ds-bot: a settings page failed', error); noteClientError('settings-page', error) }
-  render() { return this.state.failed ? h('div', { className: 'bt-error', role: 'alert' }, t('This page could not be shown.')) : this.props.children }
+  retry = () => {
+    this.setState(prev => ({
+      failed: false,
+      retryCount: (prev?.retryCount ?? 0) + 1,
+    }))
+  }
+  render() {
+    if (this.state.failed) {
+      return h(RecoverableError, {
+        title: t('This page could not be shown.'),
+        onRetry: this.retry,
+        secondaryLabel: t('Reload page'),
+        onSecondary: () => requestWindowReload(),
+      })
+    }
+    return this.state.retryCount > 0
+      ? h(Fragment, { key: this.state.retryCount }, this.props.children)
+      : this.props.children
+  }
 }
 
 // Isolates failures inside SettingsPalette (including lazy chunk errors) so the Settings
