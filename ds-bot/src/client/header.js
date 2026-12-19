@@ -15,10 +15,8 @@ import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals 
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
-import { Dialog } from './ui/dialog.js'
-import { ProviderLogo, matchProviderId } from './provider-logos.js'
-import { onUsageUpdated } from './notify.js'
-import { compact, formatUsd } from './usage-data.js'
+import { HeaderSpendPopover } from './header-spend-popover.js'
+import { onUsageUpdated } from './usage-events.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -28,6 +26,15 @@ import { t } from './i18n.js'
 // The pill's tail: a → that springs in on hover, flipping to ← while details are open.
 const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M-7 0H7M2 -5L7 0L2 5' }))
 const SpendChevron = () => h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M4 6l4 4 4-4' }))
+
+function formatPillUsd(amount) {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—'
+  const value = Math.max(0, amount)
+  if (value === 0) return '$0.00'
+  if (value >= 0.01) return `$${value.toFixed(2)}`
+  if (value >= 0.0001) return `$${value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`
+  return '<$0.0001'
+}
 
 export function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   const [data, setData] = useState(null)
@@ -68,14 +75,12 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   const pillLabel = allUnpriced
     ? t('Unpriced')
     : data.localShare > 0
-      ? `${formatUsd(data.cloudSpend)} · ${t('{pct}% local', { pct: data.localShare })}`
-      : formatUsd(data.cloudSpend)
+      ? `${formatPillUsd(data.cloudSpend)} · ${t('{pct}% local', { pct: data.localShare })}`
+      : formatPillUsd(data.cloudSpend)
   const budget = data.dailyBudget
   const budgetTone = budget?.exceeded ? 'danger' : budget?.warned ? 'warn' : 'ok'
   const dotTone = allUnpriced || budget?.warned || budget?.exceeded ? 'warn' : data.localShare > 0 ? 'local' : 'cloud'
   const callsLabel = data.calls === 1 ? t('1 call') : t('{count} calls', { count: data.calls })
-  const budgetUsedText = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
-  const budgetLimitText = budget?.unit === 'tokens' ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0)
 
   return h('div', { ref: wrapRef, className: 'bt-spend-wrap' },
     h('button', {
@@ -90,57 +95,15 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
       h('span', { className: 'bt-spend-text' }, pillLabel),
       h('span', { className: 'bt-spend-chev', 'aria-hidden': true }, h(SpendChevron))),
     open
-      ? h(Dialog, {
-          variant: 'anchored',
-          local: true,
-          label: t('Conversation spend'),
-          className: 'bt-spend-pop',
+      ? h(HeaderSpendPopover, {
+          data,
+          allUnpriced,
+          budget,
+          budgetTone,
+          callsLabel,
+          actions,
           onClose: () => setOpen(false),
-        },
-          h('div', { className: 'bt-spend-head' },
-            h('span', { className: 'bt-spend-title' }, t('Conversation spend')),
-            h('span', { className: 'bt-spend-calls' }, callsLabel)),
-          h('div', { className: 'bt-spend-summary' },
-            h('div', { className: 'bt-spend-tile' },
-              h('div', { className: 'bt-spend-val' }, allUnpriced ? h('span', { className: 'bt-spend-badge-warn' }, t('Unpriced')) : formatUsd(data.cloudSpend)),
-              h('div', { className: 'bt-spend-sub' }, t('Cloud spend'))),
-            h('div', { className: 'bt-spend-tile bt-spend-tile-local' },
-              h('div', { className: 'bt-spend-val' }, data.avoidedCost > 0 ? formatUsd(data.avoidedCost) : '—'),
-              h('div', { className: 'bt-spend-sub' }, t('Local avoided')))),
-          h('div', { className: 'bt-spend-models' },
-            (data.models ?? []).map((entry) => {
-              const providerId = matchProviderId({ provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model' })
-              const logo = providerId ? h(ProviderLogo, { provider: entry.provider, providerName: entry.providerName, model: entry.model, name: entry.name, prefer: 'model', size: 13 }) : null
-              const right = !entry.priced
-                ? h('span', { className: 'bt-spend-badge-warn' }, t('Unpriced'))
-                : entry.local
-                  ? h('span', { className: 'bt-spend-row-local' }, entry.avoidedCost > 0
-                      ? `${formatUsd(0)} · ${t('saved {amount}', { amount: formatUsd(entry.avoidedCost) })}`
-                      : `${formatUsd(0)} · ${t('Local')}`)
-                  : h('span', { className: 'bt-spend-row-amt' }, formatUsd(entry.cost))
-              return h('div', { key: entry.key, className: 'bt-spend-row' },
-                h('span', { className: 'bt-spend-row-who' },
-                  h('span', { className: 'bt-spend-row-ico', 'data-local': entry.local ? '' : undefined, 'aria-hidden': true },
-                    logo ?? (entry.name?.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase()),
-                  h('span', { className: 'bt-spend-row-name' }, entry.local ? `${entry.name} (${t('Local')})` : entry.name)),
-                right)
-            })),
-          h('div', { className: 'bt-spend-foot' },
-            h('div', { className: 'bt-spend-foot-line' },
-              h('span', { className: 'bt-spend-budget-txt' }, budget?.enabled && budget.limit > 0
-                ? t('Daily budget: {used} / {limit} ({pct}%)', { used: budgetUsedText, limit: budgetLimitText, pct: budget.pct })
-                : t('Estimated from model pricing')),
-              actions?.openSettings
-                ? h('button', {
-                    type: 'button',
-                    className: 'bt-spend-link',
-                    onClick: () => { setOpen(false); actions.openSettings('usage') },
-                  }, t('Budget & pricing'))
-                : null),
-            budget?.enabled && budget.limit > 0
-              ? h('div', { className: 'bt-spend-bar', 'data-tone': budgetTone },
-                  h('div', { className: 'bt-spend-bar-fill', style: { width: `${Math.min(100, Math.max(0, budget.pct))}%` } }))
-              : null))
+        })
       : null)
 }
 

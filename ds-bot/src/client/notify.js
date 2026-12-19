@@ -64,30 +64,7 @@ export function budgetNoticeText(alert) {
   }
 }
 
-const budgetAlertListeners = new Set()
-const usageUpdatedListeners = new Set()
-
-export function emitBudgetAlert(alert) {
-  for (const fn of budgetAlertListeners) {
-    try { fn(alert) } catch { /* isolate listener */ }
-  }
-}
-
-export function onBudgetAlert(fn) {
-  budgetAlertListeners.add(fn)
-  return () => { budgetAlertListeners.delete(fn) }
-}
-
-export function emitUsageUpdated(payload) {
-  for (const fn of usageUpdatedListeners) {
-    try { fn(payload) } catch { /* isolate listener */ }
-  }
-}
-
-export function onUsageUpdated(fn) {
-  usageUpdatedListeners.add(fn)
-  return () => { usageUpdatedListeners.delete(fn) }
-}
+export { emitBudgetAlert, onBudgetAlert, emitUsageUpdated, onUsageUpdated } from './usage-events.js'
 
 /**
  * The switches as stored, with the defaults: on, nothing muted.

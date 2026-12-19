@@ -1,7 +1,7 @@
 // Live SSE feed event merger and connection lifecycle controller for standalone
 // frontends (desktop app and future own-UI hosts).
 import { mergeActivityTime } from '../../shared/conversation-order.js'
-import { emitBudgetAlert, emitUsageUpdated } from '../notify.js'
+import { emitBudgetAlert, emitUsageUpdated } from '../usage-events.js'
 import { currentPart } from '../text.js'
 import { reconcileFailedSends } from './drafts.js'
 import { appendTurnOutline } from './sessions.js'

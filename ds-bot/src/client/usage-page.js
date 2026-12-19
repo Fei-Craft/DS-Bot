@@ -16,6 +16,7 @@ import { CLOUD_REFERENCE_MODELS, DAY_MS, DEFAULT_BUDGET_WARN_AT, HOUR, HOUR_MS, 
 import { memo } from './memo.js'
 import { DelayedLoading } from './delayed-loading.js'
 import { UsageQuotasCard } from './quota-strip.js'
+export { HeaderSpendPopover } from './header-spend-popover.js'
 
 // Usage page: the host's ledger as hourly rows, summed here by hour, day, week, or
 // month, over a preset range or days picked on a calendar. The overview stacks the
