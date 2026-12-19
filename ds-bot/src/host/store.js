@@ -6,6 +6,7 @@ import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
+import { warnPersistenceError } from './errors.js'
 import { replaceFile, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
@@ -1379,7 +1380,11 @@ export function install(rt) {
           // instead of being written over; a removed file is just written again.
           const currentStamp = owned ? stamp() : ''
           const changed = owned && currentStamp !== '' && currentStamp !== seen
-          if (changed) void adoptAfterReclaim().catch(() => {})
+          if (changed) {
+            void adoptAfterReclaim().catch((error) => {
+              warnPersistenceError(rt, 'adopting state after lock reclaim', error, { disposed: stopped })
+            })
+          }
           // A different epoch means an adopt replaced the state this snapshot was
           // taken from — another host's writes, or an outside edit it adopted.
           if (!owned || changed || lockEpoch !== epoch) {
