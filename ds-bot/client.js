@@ -1152,6 +1152,8 @@ var init_zh = __esm({
       "Settings pages": "设置页面",
       "Advanced settings": "高级设置",
       "Back to models": "返回模型",
+      "Back to Connectors": "返回连接器",
+      "Not connected": "未连接",
       "Open Plugins": "打开插件页",
       "Open settings": "打开设置",
       "Open settings file": "打开配置文件",
@@ -5514,6 +5516,8 @@ var init_ja = __esm({
       "Settings pages": "設定ページ",
       "Advanced settings": "詳細設定",
       "Back to models": "モデルに戻る",
+      "Back to Connectors": "コネクターに戻る",
+      "Not connected": "未接続",
       "Open Plugins": "プラグインを開く",
       "Open settings": "設定を開く",
       "Open settings file": "設定ファイルを開く",
@@ -10204,6 +10208,8 @@ var init_ko = __esm({
       "Settings pages": "설정 페이지",
       "Advanced settings": "고급 설정",
       "Back to models": "모델로 돌아가기",
+      "Back to Connectors": "커넥터로 돌아가기",
+      "Not connected": "연결되지 않음",
       "Open Plugins": "플러그인 열기",
       "Open settings": "설정 열기",
       "Open settings file": "설정 파일 열기",
@@ -14920,6 +14926,8 @@ var init_es = __esm({
       "Settings pages": "Páginas de ajustes",
       "Advanced settings": "Ajustes avanzados",
       "Back to models": "Volver a modelos",
+      "Back to Connectors": "Volver a conectores",
+      "Not connected": "No conectado",
       "Open Plugins": "Abrir Plugins",
       "Open settings": "Abrir ajustes",
       "Open settings file": "Abrir archivo de ajustes",
@@ -19617,6 +19625,8 @@ var init_fr = __esm({
       "Settings pages": "Pages de paramètres",
       "Advanced settings": "Paramètres avancés",
       "Back to models": "Retour aux modèles",
+      "Back to Connectors": "Retour aux connecteurs",
+      "Not connected": "Non connecté",
       "Open Plugins": "Ouvrir les extensions",
       "Open settings": "Ouvrir les paramètres",
       "Open settings file": "Ouvrir le fichier de configuration",
@@ -24307,6 +24317,8 @@ var init_de = __esm({
       "Settings pages": "Einstellungsseiten",
       "Advanced settings": "Erweiterte Einstellungen",
       "Back to models": "Zurück zu den Modellen",
+      "Back to Connectors": "Zurück zu den Konnektoren",
+      "Not connected": "Nicht verbunden",
       "Open Plugins": "Plugins öffnen",
       "Open settings": "Einstellungen öffnen",
       "Open settings file": "Konfigurationsdatei öffnen",
@@ -76235,6 +76247,78 @@ function openPage(url) {
   return Boolean(window.open(url, "_blank", "noopener,noreferrer"));
 }
 
+// src/client/clipboard.js
+function fallbackCopyText(text) {
+  if (typeof document === "undefined" || !document.body || typeof document.execCommand !== "function") return false;
+  const area = document.createElement("textarea");
+  area.value = String(text ?? "");
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  const previous = document.activeElement;
+  area.focus();
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy") === true;
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  if (previous && typeof previous.focus === "function") previous.focus();
+  return ok;
+}
+async function writeClipboardText(text) {
+  const value = String(text ?? "");
+  if (value === "") return false;
+  const nativeCopy = typeof window !== "undefined" ? window.dsBotApp?.copyText : void 0;
+  if (typeof nativeCopy === "function") {
+    try {
+      const result = await nativeCopy(value);
+      if (result?.ok === true) return true;
+    } catch {
+    }
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+    }
+  }
+  return fallbackCopyText(value);
+}
+var MAX_CODE_COPIES = 50;
+var codeCopies = /* @__PURE__ */ new Map();
+var autoCopyInFlight = /* @__PURE__ */ new Map();
+var copyWatchers = /* @__PURE__ */ new Set();
+var copyCode = (code) => {
+  if (!code) return Promise.resolve(false);
+  return writeClipboardText(code).then((ok) => {
+    if (!ok) return false;
+    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
+    for (const watcher of copyWatchers) watcher();
+    return true;
+  });
+};
+var autoCopyCode = (code) => {
+  if (!code) return Promise.resolve(false);
+  if ((codeCopies.get(code) ?? 0) > 0) return Promise.resolve(true);
+  const existing = autoCopyInFlight.get(code);
+  if (existing) return existing;
+  const pending = copyCode(code).finally(() => {
+    if (autoCopyInFlight.get(code) === pending) autoCopyInFlight.delete(code);
+  });
+  autoCopyInFlight.set(code, pending);
+  return pending;
+};
+var watchCopies = (watcher) => {
+  copyWatchers.add(watcher);
+  return () => copyWatchers.delete(watcher);
+};
+
 // src/client/connector-marks.js
 var import_react58 = require("react");
 var svg = (...kids) => (0, import_react58.createElement)("svg", { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
@@ -76446,7 +76530,10 @@ function BrowserPanel({ connector, actions, run: run2 }) {
     "span",
     { className: "bt-connector-form-actions" },
     (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-    (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+    (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+      cancelSignInEpoch(connector.id);
+      void run2(actions.connectorCancel(connector.id));
+    } }, t("Cancel"))
   );
   return (0, import_react59.createElement)(
     "div",
@@ -76468,30 +76555,39 @@ function BrowserPanel({ connector, actions, run: run2 }) {
     )
   );
 }
-var MAX_CODE_COPIES = 50;
-var codeCopies = /* @__PURE__ */ new Map();
-var copyWatchers = /* @__PURE__ */ new Set();
-var copyCode = (code) => navigator.clipboard?.writeText(code).then(() => {
-  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
-  for (const watcher of copyWatchers) watcher();
-}, () => {
-});
-var watchCopies = (watcher) => {
-  copyWatchers.add(watcher);
-  return () => copyWatchers.delete(watcher);
-};
+function detailStatusText(connector) {
+  if (connector.state === "off" && !(connector.auth?.allowlist && !connector.auth.client?.id)) return t("Not connected");
+  return statusText2(connector);
+}
 function DevicePanel({ connector, actions, run: run2, onUseToken }) {
   const { userCode, verificationUri, verificationUriComplete } = connector.pending;
   const openUrl = verificationUriComplete || verificationUri;
   const hostLabel = verificationUri.replace(/^https?:\/\//, "").split("?")[0];
   const copies = (0, import_react59.useSyncExternalStore)(watchCopies, () => codeCopies.get(userCode) ?? 0);
+  (0, import_react59.useEffect)(() => {
+    if (!userCode) return void 0;
+    void autoCopyCode(userCode);
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const onFocus = () => {
+      if ((codeCopies.get(userCode) ?? 0) === 0) void autoCopyCode(userCode);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [userCode]);
   return (0, import_react59.createElement)(
     "div",
-    { className: "bt-connector-form" },
+    { className: "bt-connector-form bt-connector-device-panel" },
     (0, import_react59.createElement)(
       "div",
       { className: "bt-connector-device" },
-      (0, import_react59.createElement)("code", { className: "bt-connector-code" }, userCode),
+      (0, import_react59.createElement)("button", {
+        type: "button",
+        className: "bt-connector-code-btn",
+        title: t("Copy"),
+        onClick: () => void copyCode(userCode)
+      }, (0, import_react59.createElement)("code", { className: "bt-connector-code" }, userCode)),
       (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(userCode) }, t("Copy")),
       (0, import_react59.createElement)(
         "span",
@@ -76503,9 +76599,22 @@ function DevicePanel({ connector, actions, run: run2, onUseToken }) {
       "div",
       { className: "bt-connector-form-row" },
       (0, import_react59.createElement)("span", { className: "bt-connector-wait" }, t("Paste the code on {host} and authorize.", { host: hostLabel })),
-      (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(openUrl) }, t("Open again")),
-      connector.auth?.token === true && onUseToken ? (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void run2(actions.connectorCancel(connector.id), onUseToken) }, t("Use a token instead")) : null,
-      (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+      (0, import_react59.createElement)(
+        "span",
+        { className: "bt-connector-form-actions" },
+        (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
+          void copyCode(userCode);
+          openPage(openUrl);
+        } }, t("Open again")),
+        connector.auth?.token === true && onUseToken ? (0, import_react59.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => {
+          cancelSignInEpoch(connector.id);
+          void run2(actions.connectorCancel(connector.id), onUseToken);
+        } }, t("Use a token instead")) : null,
+        (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          cancelSignInEpoch(connector.id);
+          void run2(actions.connectorCancel(connector.id));
+        } }, t("Cancel"))
+      )
     )
   );
 }
@@ -76624,12 +76733,28 @@ function TokenPanel({ connector, actions, run: run2, onDone }) {
     )
   );
 }
-var openSignIn = (win, id, view) => {
+var signInEpochs = /* @__PURE__ */ new Map();
+var epochOf = (id) => signInEpochs.get(id) ?? 0;
+var cancelSignInEpoch = (id) => {
+  signInEpochs.set(id, epochOf(id) + 1);
+};
+var openSignIn = (win, id, view, isActive = null) => {
+  if (isActive && !isActive()) {
+    win.close();
+    return;
+  }
   const pending = view?.connectors?.find((entry) => entry.id === id)?.pending;
   if (pending?.kind === "browser") return void win.go(pending.url);
   if (pending?.kind === "device") {
     const target = pending.verificationUriComplete || pending.verificationUri;
-    return void Promise.resolve(copyCode(pending.userCode)).then(() => win.go(target));
+    const epoch = epochOf(id);
+    return void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
+      if (epochOf(id) !== epoch || isActive && !isActive()) {
+        win.close();
+        return;
+      }
+      win.go(target);
+    });
   }
   win.close();
 };
@@ -76639,24 +76764,29 @@ function useAutoOpenCliSignIn(connector, enabled = true) {
   const phase = connector?.cli?.setup?.phase;
   const pending = connector?.pending;
   (0, import_react59.useEffect)(() => {
-    if (!enabled) return;
+    if (!enabled) return void 0;
+    let active = true;
     if (phase === "downloading" || phase === "verifying") {
       sawInstall.current = true;
-      return;
+      return void 0;
     }
     if (sawInstall.current && pending?.kind === "device" && pending.userCode && openedCode.current !== pending.userCode) {
       sawInstall.current = false;
       openedCode.current = pending.userCode;
       const target = pending.verificationUriComplete || pending.verificationUri;
-      void Promise.resolve(copyCode(pending.userCode)).then(() => {
-        if (target) openPage(target);
+      const epoch = epochOf(connector.id);
+      void Promise.resolve(autoCopyCode(pending.userCode)).then(() => {
+        if (active && epochOf(connector.id) === epoch && target) openPage(target);
       });
-      return;
+      return () => {
+        active = false;
+      };
     }
     if (!pending && connector?.state !== "connecting") {
       sawInstall.current = false;
     }
-  }, [enabled, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
+    return void 0;
+  }, [enabled, connector?.id, phase, pending?.kind, pending?.userCode, pending?.verificationUri, pending?.verificationUriComplete, connector?.state]);
 }
 var X_MODES = [["cli", "Grok CLI"], ["api", "X Platform API"]];
 var X_CONSOLE_URL = "https://console.x.com";
@@ -76912,7 +77042,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
+function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null, detail = false }) {
   const [form, setForm] = (0, import_react59.useState)(null);
   const [busy, setBusy] = (0, import_react59.useState)(false);
   const [error, setError] = (0, import_react59.useState)(initialError);
@@ -76945,11 +77075,18 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
   const locked = busy || readOnly;
   const row = (0, import_react59.useRef)(null);
+  const liveRef = (0, import_react59.useRef)(true);
+  (0, import_react59.useEffect)(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
   const signIn = () => {
     if (readOnly) return;
     const win = reserveWindow();
-    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
+    void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view, () => liveRef.current), () => win.close());
   };
   const connect = () => {
     if (readOnly || allowlistBlocked) return void 0;
@@ -76959,28 +77096,91 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     if (connector.auth?.kind === "oauth") return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm("token");
     return void 0;
   };
-  const button = (label, onClick) => (0, import_react59.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+  const button = (label, onClick, primary = false) => (0, import_react59.createElement)("button", { type: "button", className: primary ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
     if (!readOnly) onClick();
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
   else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
+  else if (installingCli) actionsNode = button(t("Cancel"), () => {
+    cancelSignInEpoch(connector.id);
+    void run2(actions.connectorCancel(connector.id));
+  });
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
-  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id))), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn, detail), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
+  else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id)), detail), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
   else {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react59.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: locked, onClick: () => {
         if (!readOnly) setForm("token");
       } }, t("Use a token instead")) : null,
-      (0, import_react59.createElement)("button", { key: "connect", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
+      (0, import_react59.createElement)("button", { key: "connect", type: "button", className: detail ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
       // An added server that has no sign-in token yet still needs a way to be removed.
       connector.custom ? (0, import_react59.createElement)("button", { key: "remove", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
         if (!readOnly) void run2(actions.connectorDisconnect(connector.id));
       } }, t("Remove")) : null
     ];
+  }
+  const showReadOnly = connector.readOnly !== void 0 && on2 && connector.state === "ready";
+  const showCliPanel = connector.auth?.kind === "cli" && !installingCli && !pending && !readOnly && (connector.state !== "ready" || connector.mode !== "api" && connector.mode !== "oauth");
+  const showAllowlist = allowlistBlocked && !pending?.kind;
+  const showClient = !readOnly && connector.state === "needs-client" && !pending?.kind;
+  const showToken = !readOnly && form === "token";
+  const hasPanel = Boolean(pending?.kind || showCliPanel || showAllowlist || showClient || showToken);
+  if (detail) {
+    return (0, import_react59.createElement)(
+      "div",
+      { ref: row, className: "bt-conn-detail", "data-state": connector.state },
+      (0, import_react59.createElement)(
+        "div",
+        { className: "bt-conn-hero", "data-state": connector.state },
+        (0, import_react59.createElement)("span", { className: "bt-conn-hero-icon" }, (0, import_react59.createElement)(ConnectorMark, { connector })),
+        (0, import_react59.createElement)(
+          "div",
+          { className: "bt-conn-hero-copy" },
+          (0, import_react59.createElement)(
+            "div",
+            { className: "bt-conn-hero-head" },
+            (0, import_react59.createElement)("span", { className: "bt-conn-hero-name" }, connector.name),
+            connector.custom ? (0, import_react59.createElement)("span", { className: "bt-tag" }, t("Added")) : null
+          ),
+          connector.about ? (0, import_react59.createElement)("p", { className: "bt-conn-hero-about" }, t(connector.about)) : null,
+          (0, import_react59.createElement)(
+            "div",
+            { className: "bt-conn-hero-meta", "data-state": connector.state },
+            (0, import_react59.createElement)("span", { className: "bt-conn-dot", "data-state": connector.state, "aria-hidden": true }),
+            (0, import_react59.createElement)("span", { className: "bt-conn-hero-status" }, detailStatusText(connector))
+          )
+        ),
+        actionsNode ? (0, import_react59.createElement)("div", { className: "bt-conn-hero-actions" }, actionsNode) : null
+      ),
+      hasPanel ? (0, import_react59.createElement)(
+        "div",
+        { className: "bt-set-card bt-conn-panel-card" },
+        (0, import_react59.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
+          if (!readOnly) setForm("token");
+        } }),
+        showCliPanel ? (0, import_react59.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
+          setXMode(next);
+          setError(null);
+        } }) : null,
+        showAllowlist ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
+        showClient ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+        showToken ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+          setForm(null);
+          setError(null);
+        } }) : null
+      ) : null,
+      error ? (0, import_react59.createElement)("div", { className: "bt-conn-error", role: "alert" }, hostText(error)) : null,
+      showReadOnly ? (0, import_react59.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react59.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, disabled: readOnly, onChange: (checked) => {
+          if (!readOnly) void run2(actions.connectorSet(connector.id, { readOnly: checked }));
+        } })
+      ) : null
+    );
   }
   return (0, import_react59.createElement)(
     "div",
@@ -76997,7 +77197,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       ),
       actionsNode ? (0, import_react59.createElement)("span", { className: "bt-connector-actions" }, actionsNode) : null
     ),
-    connector.readOnly !== void 0 && on2 && connector.state === "ready" ? (0, import_react59.createElement)(
+    showReadOnly ? (0, import_react59.createElement)(
       "div",
       { className: "bt-connector-ro" },
       (0, import_react59.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, disabled: readOnly, onChange: (checked) => {
@@ -77011,9 +77211,9 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
-    allowlistBlocked && !pending?.kind ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
-    !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
-    !readOnly && form === "token" ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
+    showAllowlist ? (0, import_react59.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
+    showClient ? (0, import_react59.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+    showToken ? (0, import_react59.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
       setError(null);
     } }) : null,
@@ -77632,12 +77832,16 @@ var CONNECTOR_CSS = `
 .bt-connector-chips{display:flex;flex-wrap:wrap;gap:6px}
 .bt-connector-chips .bt-secret-seg{height:26px;padding:0 10px;border:.5px solid var(--bt-line)}
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
-.bt-connector-ro{padding-left:48px}
-.bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.bt-connector-ro{margin:2px -16px 0;border-top:.5px solid var(--bt-line)}
+.bt-connector-ro:last-child{margin-bottom:-14px}
+.bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}
 .bt-connector-copied-text svg{flex:none;width:13px;height:13px;color:var(--bt-green)}
-.bt-connector-code{font-family:ui-monospace,Menlo,monospace;font-size:16px;letter-spacing:.12em;padding:4px 10px;border-radius:8px;background:var(--bt-hover)}
+.bt-connector-code-btn{display:inline-flex;align-items:center;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}
+.bt-connector-code-btn:hover .bt-connector-code{background:var(--bt-active)}
+.bt-connector-code-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-connector-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;line-height:20px;font-weight:600;letter-spacing:.14em;padding:5px 12px;border-radius:8px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink);transition:background-color .12s ease}
 .bt-connector-bot .bt-set-copy{min-width:0}
 .bt-x-form{gap:10px}
 .bt-x-seg{align-self:flex-start}
@@ -90505,6 +90709,14 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
 // src/client/connectors-page.js
 var import_react83 = require("react");
 init_i18n();
+var ROUTE_STATE_TTL_MS = 5e3;
+function peekRouteState(routeStateRef, route) {
+  const nav = routeStateRef?.current?.nav;
+  if (!nav) return null;
+  if (typeof nav.at === "number" && Date.now() - nav.at > ROUTE_STATE_TTL_MS) return null;
+  if (nav.route !== route) return null;
+  return nav;
+}
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
 var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
@@ -90540,6 +90752,13 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const [busy, setBusy] = (0, import_react83.useState)(false);
   const [error, setError] = (0, import_react83.useState)(null);
   const fresh = useJustConnected(app.state);
+  const liveRef = (0, import_react83.useRef)(true);
+  (0, import_react83.useEffect)(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+    };
+  }, []);
   useAutoOpenCliSignIn(app, app.auth?.kind === "cli" && showsSignIn);
   const run2 = (task, after, failed) => {
     setBusy(true);
@@ -90557,7 +90776,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
       const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view), (failure) => {
+      return void run2(actions.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view, () => liveRef.current), (failure) => {
         win.close();
         onOpen(failure?.message ?? String(failure));
       });
@@ -90565,7 +90784,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (auth.kind === "oauth") {
       onSignIn();
       const win = reserveWindow();
-      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view), () => win.close());
+      return void run2(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view, () => liveRef.current), () => win.close());
     }
     return void run2(actions.connectorConnect(app.id, {}));
   };
@@ -90582,7 +90801,10 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (actionDisabled) return void 0;
     if (allowlistBlocked) return onOpen();
     if (off || canCliSignIn) return connect();
-    if (installingCli) return void run2(actions.connectorCancel(app.id));
+    if (installingCli) {
+      cancelSignInEpoch(app.id);
+      return void run2(actions.connectorCancel(app.id));
+    }
     if (canRetry) {
       if (app.auth?.kind === "cli") return connect();
       return void run2(actions.connectorRetry(app.id), void 0, (failure) => onOpen(failure?.message ?? String(failure)));
@@ -90643,17 +90865,92 @@ function Section({ title, apps, actions, open, onAll, place, signInPlaces, readO
     (0, import_react83.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly })
   );
 }
-function Subview({ title, onBack, rootRef, children }) {
+function Subview({ title, onBack, rootRef, bare: bare3 = false, children }) {
   return (0, import_react83.createElement)(
     "div",
     { ref: rootRef, className: "bt-app-sub" },
-    (0, import_react83.createElement)(
+    bare3 ? null : (0, import_react83.createElement)(
       "div",
       { className: "bt-app-sub-head" },
       (0, import_react83.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react83.createElement)(ChevronLeftIcon)),
       (0, import_react83.createElement)("h3", null, title)
     ),
     children
+  );
+}
+function ConnectorBotsSection({ connector, bots, actions, run: run2, readOnly = false }) {
+  const [overrides, setOverrides] = (0, import_react83.useState)({});
+  const seqRef = (0, import_react83.useRef)(0);
+  const queueRef = (0, import_react83.useRef)(Promise.resolve());
+  const mountedRef = (0, import_react83.useRef)(true);
+  (0, import_react83.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react83.useEffect)(() => {
+    setOverrides({});
+  }, [connector.id]);
+  if (connector.state !== "ready") return null;
+  const list = Array.isArray(bots) ? bots : [];
+  if (list.length === 0) return null;
+  const bridged = connector.bridged === true || connector.id === "x";
+  const eligible = bridged ? list : list.filter((bot) => !isLocalAgentBot(bot));
+  if (eligible.length === 0) return null;
+  const offFor = Array.isArray(connector.offFor) ? connector.offFor : [];
+  const toggleBot = (botId, checked) => {
+    if (readOnly) return;
+    const seq = ++seqRef.current;
+    setOverrides((cur) => ({ ...cur, [botId]: { enabled: checked, seq } }));
+    const connectorId = connector.id;
+    const clear = () => {
+      if (!mountedRef.current) return;
+      setOverrides((cur) => {
+        if (cur[botId]?.seq !== seq) return cur;
+        const next = { ...cur };
+        delete next[botId];
+        return next;
+      });
+    };
+    const job = queueRef.current.then(
+      () => run2(actions.connectorSet(connectorId, { botId, enabled: checked })),
+      () => run2(actions.connectorSet(connectorId, { botId, enabled: checked }))
+    );
+    queueRef.current = job.finally(clear);
+  };
+  return (0, import_react83.createElement)(
+    "section",
+    { className: "bt-set-section" },
+    (0, import_react83.createElement)("h3", null, t("Bots")),
+    (0, import_react83.createElement)(
+      "div",
+      { className: "bt-set-card" },
+      eligible.map((bot) => {
+        const enabled = Object.hasOwn(overrides, bot.id) ? overrides[bot.id].enabled : !offFor.includes(bot.id);
+        return (0, import_react83.createElement)(
+          "div",
+          { key: bot.id, className: "bt-set-row bt-conn-bot-row" },
+          (0, import_react83.createElement)(BotAvatar, { bot, size: 24, badge: false, live: false }),
+          (0, import_react83.createElement)(
+            "span",
+            { className: "bt-conn-bot-info" },
+            (0, import_react83.createElement)("span", { className: "bt-conn-bot-name" }, bot.name),
+            bot.role ? (0, import_react83.createElement)("span", { className: "bt-tag" }, bot.role) : null
+          ),
+          (0, import_react83.createElement)(
+            "span",
+            { className: "bt-set-control" },
+            (0, import_react83.createElement)(Switch, {
+              label: bot.name,
+              on: enabled,
+              disabled: readOnly,
+              onChange: (checked) => toggleBot(bot.id, checked)
+            })
+          )
+        );
+      })
+    )
   );
 }
 function ConnectedSummary({ apps, count, onClick }) {
@@ -90666,15 +90963,43 @@ function ConnectedSummary({ apps, count, onClick }) {
     (0, import_react83.createElement)(ChevronRightIcon)
   );
 }
-function ConnectorsPage({ roster, actions, only = null }) {
+function viewFromRoute(route, extra = null) {
+  if (!route) return null;
+  if (route === "connected") return "connected";
+  if (route === "custom") return { kind: "custom", name: extra?.name ?? "", url: extra?.url ?? "" };
+  if (route.startsWith("app:")) return { app: route.slice(4), ...extra?.initialError ? { initialError: extra.initialError } : {} };
+  return null;
+}
+function routeFromView(next) {
+  if (next === null || next === void 0) return null;
+  if (next === "connected") return "connected";
+  if (next === "custom" || next?.kind === "custom") return "custom";
+  if (next?.app) return `app:${next.app}`;
+  return null;
+}
+function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null }) {
   const readOnly = Boolean(roster?.readOnly);
+  const useSettingsRoute = only === null && typeof actions?.openSettings === "function";
+  const routed = route !== null && route !== "";
   const [category, setCategory] = (0, import_react83.useState)("");
-  const [view, setView] = (0, import_react83.useState)(null);
+  const [localView, setLocalView] = (0, import_react83.useState)(null);
+  const [routeExtra, setRouteExtra] = (0, import_react83.useState)(() => routed ? peekRouteState(routeStateRef, route) : null);
   const [error, setError] = (0, import_react83.useState)(null);
   const signInPlaces = (0, import_react83.useRef)({});
   const rootRef = (0, import_react83.useRef)(null);
   const savedScroll = (0, import_react83.useRef)(null);
   const scrollIntent = (0, import_react83.useRef)(null);
+  (0, import_react83.useEffect)(() => {
+    if (!routed) {
+      setRouteExtra(null);
+      if (routeStateRef?.current) routeStateRef.current.nav = null;
+      return;
+    }
+    const next = peekRouteState(routeStateRef, route);
+    if (routeStateRef?.current) routeStateRef.current.nav = null;
+    setRouteExtra((prev) => next ?? (prev?.route === route ? prev : null));
+  }, [routed, route, routeStateRef]);
+  const view = routed ? viewFromRoute(route, routeExtra) : localView;
   const scrollBox = () => rootRef.current?.closest?.(".bt-settings-scroll") ?? null;
   (0, import_react83.useLayoutEffect)(() => {
     const intent = scrollIntent.current;
@@ -90689,9 +91014,28 @@ function ConnectorsPage({ roster, actions, only = null }) {
     else box.scrollTop = clamped;
   }, [view, category]);
   const enterView = (next) => {
-    if (view === null) savedScroll.current = scrollBox()?.scrollTop ?? null;
+    const targetRoute = routeFromView(next);
+    if (useSettingsRoute && targetRoute) {
+      if (routeStateRef?.current) {
+        if (!routed) routeStateRef.current.scrollTop = scrollBox()?.scrollTop ?? null;
+        if (typeof next === "object" && next !== null && (next.initialError || next.name || next.url)) {
+          routeStateRef.current.nav = {
+            route: targetRoute,
+            at: Date.now(),
+            ...next.initialError ? { initialError: next.initialError } : {},
+            ...next.name ? { name: next.name } : {},
+            ...next.url ? { url: next.url } : {}
+          };
+        } else {
+          routeStateRef.current.nav = null;
+        }
+      }
+      actions.openSettings("connectors", targetRoute);
+      return;
+    }
+    if (localView === null) savedScroll.current = scrollBox()?.scrollTop ?? null;
     scrollIntent.current = { kind: "top" };
-    setView(next);
+    setLocalView(next);
   };
   const selectCategory = (next) => {
     if (next !== category) scrollIntent.current = { kind: "top" };
@@ -90718,9 +91062,13 @@ function ConnectorsPage({ roster, actions, only = null }) {
   const count = accounts.length + connected.filter((app) => app.id !== "mail").length;
   const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
   const back = () => {
+    if (routed && useSettingsRoute) {
+      actions.openSettings("connectors");
+      return;
+    }
     scrollIntent.current = { kind: "restore", top: savedScroll.current };
     savedScroll.current = null;
-    setView(null);
+    setLocalView(null);
   };
   const banner = error ? (0, import_react83.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   const mailCard = () => (0, import_react83.createElement)(
@@ -90740,27 +91088,29 @@ function ConnectorsPage({ roster, actions, only = null }) {
       (0, import_react83.createElement)(ConnectorRow, { connector: app, actions, readOnly, onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url }) })
     ));
   }
-  if (view?.app === "mail") return (0, import_react83.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef }, banner, mailCard());
+  if (view?.app === "mail") return (0, import_react83.createElement)(Subview, { title: t("Mailbox"), onBack: back, rootRef, bare: routed }, banner, mailCard());
   const shown = view?.app ? apps.find((app) => app.id === view.app) : null;
   if (shown) {
     return (0, import_react83.createElement)(
       Subview,
-      { title: shown.name, onBack: back, rootRef },
-      (0, import_react83.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react83.createElement)(ConnectorRow, {
+      { title: shown.name, onBack: back, rootRef, bare: routed },
+      banner,
+      (0, import_react83.createElement)(ConnectorRow, {
         connector: shown,
         actions,
         readOnly,
+        detail: true,
         initialError: view.initialError ?? null,
         onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
-      })),
-      shown.about && shown.state !== "off" ? (0, import_react83.createElement)("p", { className: "bt-app-about" }, t(shown.about)) : null
+      }),
+      (0, import_react83.createElement)(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run: run2, readOnly })
     );
   }
   if (view === "connected") {
     const rows2 = connected.filter((app) => app.id !== "mail");
     return (0, import_react83.createElement)(
       Subview,
-      { title: t("Connected"), onBack: back, rootRef },
+      { title: t("Connected"), onBack: back, rootRef, bare: routed },
       banner,
       (0, import_react83.createElement)(
         "div",
@@ -90776,7 +91126,7 @@ function ConnectorsPage({ roster, actions, only = null }) {
   if (view === "custom" || view?.kind === "custom") {
     return (0, import_react83.createElement)(
       Subview,
-      { title: t("Other MCP server"), onBack: back, rootRef },
+      { title: t("Other MCP server"), onBack: back, rootRef, bare: routed },
       banner,
       (0, import_react83.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react83.createElement)(AddMenu, {
         key: `${view?.name ?? ""}:${view?.url ?? ""}`,
@@ -90880,13 +91230,42 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-app-sub{display:flex;flex-direction:column;gap:12px}
+.bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.bt-app-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-conn-detail{display:flex;flex-direction:column;gap:16px}
+.bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
+.bt-conn-hero-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:44px;height:44px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-card-shadow);display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink)}
+.bt-conn-hero-icon svg{width:24px;height:24px;transition:filter .3s ease,opacity .3s ease}
+.bt-conn-hero:not([data-state=ready]) .bt-conn-hero-icon svg{filter:grayscale(1);opacity:.6}
+.bt-conn-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-conn-hero-head{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-conn-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-about{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-conn-hero-meta{display:flex;align-items:center;gap:6px;margin-top:2px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-conn-hero-meta[data-state=ready]{color:var(--bt-ink-2)}
+.bt-conn-hero-meta[data-state=error]{color:var(--bt-danger)}
+.bt-conn-hero-status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-conn-hero-meta[data-state=error] .bt-conn-hero-status{white-space:normal}
+.bt-conn-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-conn-dot[data-state=ready]{background:var(--bt-green)}
+.bt-conn-dot[data-state=error]{background:var(--bt-danger)}
+.bt-conn-dot[data-state=needs-sign-in],.bt-conn-dot[data-state=needs-client]{background:var(--bt-star)}
+.bt-conn-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
+.bt-conn-dot[data-state=connecting]{background:var(--bt-accent);animation:bt-conn-breathe 1.4s ease-in-out infinite}
+@keyframes bt-conn-breathe{50%{opacity:.35}}
+.bt-conn-hero-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+@container (max-width:460px){.bt-conn-hero{flex-wrap:wrap}.bt-conn-hero-actions{flex-basis:100%;justify-content:flex-end;padding-top:4px}}
+.bt-conn-panel-card .bt-connector-form{padding:14px 16px}
+.bt-conn-panel-card .bt-connector-device-panel{gap:10px}
+.bt-conn-panel-card .bt-connector-code{font-size:17px;line-height:22px;padding:6px 14px}
+.bt-conn-error{padding:10px 14px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:17px}
+.bt-conn-bot-row{gap:12px;flex-direction:row;align-items:center}
+.bt-conn-bot-info{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+.bt-conn-bot-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
-[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done{animation:none}}
+[data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after,[data-bt-effects=off] .bt-conn-dot{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done,.bt-conn-dot{animation:none}}
 `;
 
 // src/client/create-bot.js
@@ -99347,13 +99726,22 @@ function XaiPlanSettings({ actions, apply: apply2, provider }) {
         retry: () => actions.xaiPlan()
       }[kind]();
       if (win) {
-        if (windowRef.current === win) windowRef.current = null;
         if (!live2.current || version2 !== generation.current) {
+          if (windowRef.current === win) windowRef.current = null;
           win.close();
         } else {
           const target = next?.pending?.kind === "device" ? next.pending.verificationUriComplete || next.pending.verificationUri : next?.pending?.kind === "browser" ? next.pending.url : "";
-          if (target) win.go(target);
-          else win.close();
+          if (next?.pending?.kind === "device" && next.pending.userCode) {
+            await autoCopyCode(next.pending.userCode).catch(() => false);
+          }
+          if (windowRef.current === win) windowRef.current = null;
+          if (!live2.current || version2 !== generation.current) {
+            win.close();
+          } else if (target) {
+            win.go(target);
+          } else {
+            win.close();
+          }
         }
       }
       if (live2.current && version2 === generation.current) {
@@ -99412,7 +99800,6 @@ function XaiPlanSettings({ actions, apply: apply2, provider }) {
   });
 }
 function XaiPlanControls({ status, pending = null, error = "", notice = "", models: models2 = [], showEmptyModels = true, operate }) {
-  const [copiedCode, setCopiedCode] = (0, import_react98.useState)("");
   const [pasting, setPasting] = (0, import_react98.useState)(false);
   const [pasteInput, setPasteInput] = (0, import_react98.useState)("");
   const state = status?.state;
@@ -99420,16 +99807,29 @@ function XaiPlanControls({ status, pending = null, error = "", notice = "", mode
   const flow = status?.pending;
   const working = pending !== null;
   const isBrowserSigningIn = state === "signing-in" && flow?.kind === "browser";
+  const deviceCode = state === "signing-in" && flow?.kind === "device" ? flow.userCode ?? "" : "";
+  const codeCopyCount = (0, import_react98.useSyncExternalStore)(watchCopies, () => deviceCode ? codeCopies.get(deviceCode) ?? 0 : 0);
   (0, import_react98.useEffect)(() => {
     if (!isBrowserSigningIn) {
       setPasting(false);
       setPasteInput("");
     }
   }, [isBrowserSigningIn]);
+  (0, import_react98.useEffect)(() => {
+    if (!deviceCode) return void 0;
+    void autoCopyCode(deviceCode);
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    const onFocus = () => {
+      if ((codeCopies.get(deviceCode) ?? 0) === 0) void autoCopyCode(deviceCode);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [deviceCode]);
   const copyUserCode = (code) => {
     if (!code) return;
-    void navigator?.clipboard?.writeText?.(code).then(() => setCopiedCode(code), () => {
-    });
+    void copyCode(code);
   };
   const button = (label, kind, body, disabled = working, extraClass = "") => (0, import_react98.createElement)("button", {
     key: `${kind}:${body?.method ?? ""}`,
@@ -99491,10 +99891,10 @@ function XaiPlanControls({ status, pending = null, error = "", notice = "", mode
           { className: "bt-connector-device" },
           (0, import_react98.createElement)("code", { className: "bt-connector-code" }, flow.userCode),
           (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUserCode(flow.userCode) }, t("Copy")),
-          copiedCode === flow.userCode ? (0, import_react98.createElement)(
+          codeCopyCount > 0 ? (0, import_react98.createElement)(
             "span",
             { className: "bt-connector-copied", role: "status" },
-            (0, import_react98.createElement)("span", { className: "bt-connector-copied-text" }, (0, import_react98.createElement)(CheckIcon), t("Copied to clipboard"))
+            (0, import_react98.createElement)("span", { key: codeCopyCount, className: "bt-connector-copied-text" }, (0, import_react98.createElement)(CheckIcon), t("Copied to clipboard"))
           ) : null
         )
       ) : null,
@@ -105819,6 +106219,470 @@ function settingsPreferences(ctx) {
   };
 }
 
+// src/client/settings-palette.js
+init_i18n();
+var SEARCH_ENTRIES = [
+  // Overview & Account
+  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", isPage: true, keywords: "home status summary 概览 首页 状态 总览" },
+  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", isPage: true, keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
+  { id: "cloud-sign-in", label: "Sign in", group: "Account", page: "account", icon: "account", settingId: "cloud-sign-in", keywords: "login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号" },
+  // General
+  { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
+  { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
+  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
+  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
+  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
+  { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
+  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
+  { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
+  { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
+  { id: "network", label: "Proxy", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun vpn 代理 网络代理 网络 系统代理 直连 自定义 科学上网" },
+  { id: "network-proxy-address", label: "Proxy address", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy url host port http socks5 clash 代理地址 代理端口 地址" },
+  { id: "network-proxy-bypass", label: "Bypass", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy bypass no proxy localhost direct exclude 绕过代理 代理排除 直连名单" },
+  { id: "mode", label: "Classic Agent mode", group: "General", section: "Mode", page: "general", icon: "general", settingId: "surface-mode", requiresSurface: true, keywords: "bot mode agent mode surface classic switch 经典模式 经典 Agent 模式 切换模式" },
+  { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
+  { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
+  { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
+  { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
+  { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
+  { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
+  { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
+  { id: "notifications", label: "Notifications", group: "General", section: "Preferences", page: "general", icon: "general", settingId: "notifications", requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
+  // Shortcuts
+  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
+  // Appearance
+  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
+  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗" },
+  { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
+  { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
+  { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
+  { id: "colors-text", label: "Text color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-text", keywords: "text color foreground font color 文字颜色 字体颜色 前景色" },
+  { id: "colors-sidebar", label: "Sidebar", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-sidebar", expandColorsMore: true, keywords: "sidebar color theme more colors 侧栏颜色 侧边栏颜色 颜色" },
+  { id: "colors-bubble", label: "Bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bubble", expandColorsMore: true, keywords: "bubble color bot message more colors 气泡颜色 消息气泡 颜色" },
+  { id: "colors-card", label: "Card", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-card", expandColorsMore: true, keywords: "card surface color more colors 卡片颜色 颜色" },
+  { id: "colors-user-bubble", label: "Your bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-user", expandColorsMore: true, keywords: "your bubble user message color more colors 你的气泡 用户气泡 颜色" },
+  { id: "colors-user-text", label: "Your bubble text", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-userText", expandColorsMore: true, keywords: "your bubble text user message text color 你的气泡文字 颜色" },
+  { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
+  { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
+  { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
+  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
+  { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
+  { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
+  { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
+  { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版 text width 正文宽度" },
+  { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
+  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
+  { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
+  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation animations effects reduced quiet normal lively 动效 动画 界面动效" },
+  { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
+  { id: "bot-animation", label: "Bot animation", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "bot-animation", keywords: "bot animation avatar character quiet normal lively Bot 动效 头像动画 安静 正常 活泼" },
+  { id: "custom-css", label: "Your stylesheet", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "custom-css", keywords: "stylesheet custom css style override 样式表 自定义样式 自定义 CSS" },
+  { id: "restore-appearance", label: "Restore default appearance", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "restore-appearance", keywords: "restore reset default appearance theme 恢复默认外观 重置外观 重置主题" },
+  // Models
+  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
+  { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
+  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
+  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
+  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
+  { id: "svc-ocr", label: "Image and document reading", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-ocr", keywords: "ocr pdf word ppt image document reading parse 识图 图片识别 文档阅读 PDF 解析" },
+  { id: "svc-tts", label: "Read replies aloud", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-tts", keywords: "tts text to speech read aloud audio speak voice 语音 朗读 朗读回复 语音朗读 语音播报 语音合成" },
+  { id: "svc-voice", label: "Voice", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-voice", keywords: "tts voice speaker timbre tone 音色 声音 朗读音色" },
+  { id: "svc-asr", label: "Speech recognition", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-asr", keywords: "asr speech recognition voice input dictation microphone stt 语音识别 语音输入 听写 麦克风 转文字" },
+  { id: "svc-web-search", label: "DeepSeek Web Search", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-web-search", keywords: "deepseek web search api official 官方联网搜索 联网搜索" },
+  // Team
+  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", isPage: true, keywords: "main bot create private list 机器人 主bot 新建 隐私" },
+  { id: "main-bots", label: "Main Bots", group: "Team", section: "Bots", page: "bots", icon: "bots", settingId: "main-bots", keywords: "main bot primary tile default bot 主 Bot 主磁贴 默认机器人" },
+  { id: "new-bot", label: "New Bot", group: "Team", section: "Bots", page: "bots", target: "new", icon: "bots", keywords: "create add new bot 新建 Bot 创建机器人" },
+  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
+  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
+  // Connect
+  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
+  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
+  { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
+  { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
+  { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
+  { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
+  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },
+  { id: "api-enable", label: "Enable local API server", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-enable", keywords: "local api server port bind host http enable 启用本地 API 服务 端口 本地服务" },
+  { id: "api-openai-compat", label: "OpenAI compatibility", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-openai-compat", keywords: "openai compat v1 chat completions endpoint OpenAI 兼容 兼容接口" },
+  { id: "api-tokens", label: "Access tokens", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-tokens", keywords: "access tokens bearer api key create revoke 访问令牌 令牌 Token" },
+  { id: "api-audit", label: "Recent API activity", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-audit", keywords: "audit log api requests activity API 活动 审计日志 请求记录" },
+  // Tools
+  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
+  { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
+  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
+  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控" },
+  { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
+  { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
+  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
+  { id: "ws-search-provider", label: "Search provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-provider", keywords: "search provider engine tavily brave exa serper google bing deepseek 搜索提供方 搜索引擎 联网搜索" },
+  { id: "ws-results-per-search", label: "Results per search", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-results-per-search", keywords: "results per search limit count 每次搜索结果数 搜索条数" },
+  { id: "ws-rate-limit", label: "Search requests per second", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-rate-limit", keywords: "rate limit requests per second qps throttle 每秒搜索请求数 限速 频率" },
+  { id: "ws-send-original", label: "Send original question", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-send-original", keywords: "send original question query context 发送原始问题 原始查询" },
+  { id: "ws-search-billing", label: "Search billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-billing", keywords: "search billing account api key deepseek 搜索计费 计费方式" },
+  { id: "ws-fetch-provider", label: "Fetch provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-provider", keywords: "web fetch provider http scraper crawler 抓取提供方 网页抓取" },
+  { id: "ws-fetch-billing", label: "Fetch billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-billing", keywords: "fetch billing account api key 抓取计费 网页抓取计费" },
+  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
+  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
+  { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
+  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
+  // Plugins & Usage
+  { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
+  // About, Privacy, Feedback
+  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
+  { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
+  { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
+  { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
+  { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
+  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
+  { id: "privacy-usage", label: "Anonymous usage statistics", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-usage", keywords: "telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集" },
+  { id: "privacy-errors", label: "Anonymous error reports", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-errors", keywords: "error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报" },
+  { id: "privacy-session-log", label: "Upload Session Log to DeepSeek API", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-session-log", keywords: "upload session log deepseek dsh telemetry 上传会话日志 会话日志" },
+  { id: "privacy-feedback-sessions", label: "Send feedback sessions to DeepSeek", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-feedback-sessions", keywords: "send feedback sessions deepseek telemetry 发送反馈会话 反馈数据" },
+  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", isPage: true, keywords: "bug error log diagnostics issue report 反馈 报错 日志 诊断 问题反馈" },
+  { id: "feedback-diagnostics", label: "Diagnostics", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-diagnostics", keywords: "diagnostics copy report system info 诊断信息 复制诊断" },
+  { id: "feedback-error-log", label: "Error log", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-error-log", keywords: "error log recent errors open log file 错误日志 最近错误 日志文件" }
+];
+var DSH_KEYWORDS = {
+  account: "account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值",
+  plugins: "plugins web search shell bash agent loop extension 插件 网页搜索 命令执行 运行 扩展",
+  "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
+  "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
+};
+var PREFERENCE_GENERAL_ITEMS = ["notifications", "transcript-view", "link-opening", "performance-usage"];
+var PREFERENCE_GENERAL_ITEM_SET = new Set(PREFERENCE_GENERAL_ITEMS);
+var DSH_GENERAL_ITEM_META = {
+  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
+  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
+  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
+  "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
+};
+var SHORTCUT_KEYWORDS = {
+  palette: "search command palette find 搜索 命令面板",
+  "switch-surface": "classic agent bot mode surface 切换模式 经典模式",
+  inbox: "inbox notifications approvals 收件箱 通知 审批",
+  "prev-chat": "previous conversation chat 上一个对话",
+  "next-chat": "next conversation chat 下一个对话",
+  "history-back": "back history navigate 后退 历史",
+  "history-forward": "forward history navigate 前进 历史",
+  sidebar: "sidebar toggle left panel 侧边栏 切换侧边栏",
+  "right-panel": "right panel toggle inspector 右侧栏 右侧面板",
+  browser: "browser toggle bot browser 浏览器 切换浏览器",
+  terminal: "terminal shell console 终端 打开终端",
+  details: "details info panel 详情 切换详情",
+  memory: "memory panel knowledge 记忆 打开记忆",
+  "new-chat": "new chat conversation 新建对话",
+  "focus-composer": "focus message input composer 聚焦输入框 输入框",
+  "group-search": "search in group find message 群内搜索 搜索消息",
+  "stop-turn": "stop generating cancel abort 停止生成 中断",
+  settings: "open settings preferences 打开设置"
+};
+var ENGINE_PLUGIN_SEARCH_ENTRIES = [
+  { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
+  { id: "engine:web-search", label: "Web search", page: "plugins", target: "dsh:web-search", icon: "browser", legacyWebSearch: true, keywords: "web search fetch provider billing deepseek search api 联网搜索 网页搜索 搜索引擎 抓取 计费" },
+  { id: "engine:shell", label: "Shell", page: "plugins", target: "dsh:shell", icon: "local-agents", legacyDiag: true, keywords: "shell bash powershell sandbox timeout cwd working directory 命令执行 终端 沙箱 超时" },
+  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "dsh:agent-loop", icon: "models", legacyDiag: true, keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
+  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "dsh:subagent", icon: "bot-models", legacyDiag: true, surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
+];
+var ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
+  { id: "engine:diagnostics", label: "Engine diagnostics", page: "plugins", target: "diagnostics", icon: "plugins", keywords: "engine diagnostics advanced shell agent loop inventory plugin list session global 引擎诊断 高级 诊断 参数 插件列表 全局插件 会话插件" },
+  { id: "engine:plugin-inventory", label: "Plugin list", page: "plugins", target: "diagnostics:inventory", icon: "plugins", keywords: "plugin list inventory session global preset module entry id runtime 插件列表 清单 会话插件 全局插件 预设 模块" },
+  { id: "engine:shell", label: "Shell", page: "plugins", target: "diagnostics:shell", icon: "local-agents", keywords: "shell bash powershell sandbox timeout spill output cwd working directory 命令执行 终端 沙箱 超时" },
+  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "diagnostics:agent-loop", icon: "models", keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
+  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "diagnostics:subagent", icon: "bot-models", surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
+];
+var PER_KIND = 6;
+var MAX_SETTING_HITS = 16;
+var TITLE_SCORE = 58;
+var CJK_RE = /[\u4e00-\u9fff]/;
+var ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|关掉|关上|禁用|取消|停用|不要|查看|配置|换一下|换个|换成|改一下|改成|设为|设成|调一下|调成|调到|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|关掉|关闭|打开|开启|开关|功能|选项|一下)$/g;
+var normalize = (text) => String(text ?? "").toLowerCase().replace(/[\s_\-/·:：›>]+/g, " ").trim();
+function stripZhFillers(raw) {
+  let out = raw.replace(/\s+/g, "");
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(ZH_FILLER_RE, "");
+  } while (out !== prev && out.length >= 2);
+  return out.replace(/的/g, "");
+}
+function cjkChunks(core) {
+  if (core.length < 3) return [core];
+  const chunks = [];
+  for (let i = 0; i < core.length - 1; i += 2) chunks.push(core.slice(i, i + 2));
+  if (core.length % 2 === 1) chunks.push(core.slice(-2));
+  return [...new Set(chunks)];
+}
+function buildQueryPlan(query) {
+  const str = String(query ?? "");
+  const raw = str.trim().toLowerCase();
+  const norm3 = normalize(str);
+  const tokens = norm3.split(" ").filter(Boolean);
+  const hasCjk = CJK_RE.test(norm3);
+  const stripped = hasCjk ? stripZhFillers(norm3) : "";
+  const core = stripped && stripped !== norm3.replace(/\s+/g, "") && stripped.length >= 2 ? stripped : "";
+  const chunks = hasCjk && tokens.length === 1 && (core || norm3).length >= 4 ? cjkChunks(core || norm3) : [];
+  return { raw, norm: norm3, compact: norm3.replace(/\s+/g, ""), tokens, hasCjk, core, chunks };
+}
+var matchesTokens = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
+function matchSetting(entry, plan) {
+  const { norm: norm3, compact: compact2, tokens, core, chunks } = plan;
+  const titleTexts = [entry.title, entry.label].filter(Boolean).map(normalize);
+  const titleCompacts = titleTexts.map((s) => s.replace(/\s+/g, ""));
+  const metaTexts = [entry.meta, entry.group, entry.section].filter(Boolean).map(normalize);
+  const kwText = entry.kwNorm ?? "";
+  const haystack = entry.haystack;
+  const haystackCompact = entry.haystackCompact;
+  let base = -1;
+  if (matchesTokens(haystack, tokens) || compact2.length >= 2 && haystackCompact.includes(compact2)) {
+    if (titleTexts.some((s) => s === norm3) || titleCompacts.some((s) => s === compact2)) base = 100;
+    else if (titleTexts.some((s) => s.startsWith(norm3)) || titleCompacts.some((s) => s.startsWith(compact2))) base = 86;
+    else if (titleTexts.some((s) => s.includes(norm3)) || titleCompacts.some((s) => s.includes(compact2))) base = 76;
+    else if (titleTexts.some((s) => tokens.every((tok) => s.includes(tok)))) base = 68;
+    else if (tokens.every((tok) => titleTexts.some((s) => s.includes(tok)) || metaTexts.some((s) => s.includes(tok)))) base = 52;
+    else if (entry.kwWords?.some((word) => word === norm3 || word === compact2)) base = 46;
+    else if (tokens.some((tok) => titleTexts.some((s) => s.includes(tok)))) base = 42;
+    else if (kwText.includes(norm3)) base = 36;
+    else base = 28;
+  } else if (core && (haystack.includes(core) || haystackCompact.includes(core))) {
+    if (titleCompacts.some((s) => s === core)) base = 82;
+    else if (titleCompacts.some((s) => s.includes(core))) base = 66;
+    else if (entry.kwWords?.some((word) => word === core)) base = 44;
+    else base = 30;
+  } else if (chunks.length >= 2 && chunks.every((chunk) => haystackCompact.includes(chunk))) {
+    const titleHits = chunks.filter((chunk) => titleCompacts.some((s) => s.includes(chunk))).length;
+    base = titleHits === chunks.length ? 58 : titleHits > 0 ? 38 : 24;
+  }
+  if (base < 0) return -1;
+  let bonus = 0;
+  if (entry.isShortcut) bonus -= 8;
+  else if (!entry.isPage && base < 100) bonus += 4;
+  else if (entry.isPage && base === 100) bonus += 4;
+  else if (entry.isPage && base < 60) bonus -= 4;
+  return base + bonus;
+}
+function settingMeta(entry) {
+  const groupText = entry.group ? t(entry.group) : "";
+  const sectionText = entry.section ? t(entry.section) : "";
+  const titleText = t(entry.label);
+  if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText;
+  if (!groupText) return sectionText;
+  return `${groupText} › ${sectionText}`;
+}
+function buildHaystack(entry, title, meta) {
+  const kwNorm = normalize(entry.keywords ?? "");
+  const kwWords = kwNorm ? kwNorm.split(" ").filter(Boolean) : [];
+  const full2 = normalize(`${entry.label ?? ""} ${title} ${entry.group ?? ""} ${entry.section ?? ""} ${meta} ${entry.keywords ?? ""}`);
+  return {
+    kwNorm,
+    kwWords,
+    haystack: full2,
+    haystackCompact: full2.replace(/\s+/g, "")
+  };
+}
+function dynamicDshItemEntries(dsh) {
+  const items = dsh?.items ?? [];
+  if (items.length === 0) return [];
+  const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
+  const locale = dsh?.preferences?.locale;
+  const entries3 = [];
+  for (const row of items) {
+    const id = row?.id;
+    if (!id || handled.has(id)) continue;
+    const known = DSH_GENERAL_ITEM_META[id];
+    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
+    let prefTitle = "";
+    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
+      try {
+        const translated2 = locale.bind(known.localeNs)(known.localeKey);
+        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
+      } catch {
+      }
+    }
+    const label = known?.label || hostLabel || id;
+    const title = hostLabel || prefTitle || t(label);
+    const promoted = PREFERENCE_GENERAL_ITEM_SET.has(id);
+    const section = promoted ? "Preferences" : "Advanced";
+    const meta = `${t("General")} › ${t(section)}`;
+    const keywords = known?.keywords ?? id;
+    entries3.push({
+      id: `dsh-item:${id}`,
+      kind: "setting",
+      label,
+      group: "General",
+      section,
+      page: "general",
+      icon: "general",
+      settingId: id,
+      ...promoted ? {} : { expandAdvanced: true },
+      title,
+      meta,
+      ...buildHaystack({ label, group: "General", section, keywords }, title, meta)
+    });
+  }
+  return entries3;
+}
+function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
+  const host = ownWindow ? "desktop" : "plugin";
+  const classic = surfaceMode === "agent";
+  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
+  return defs.map((def) => {
+    const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
+    const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
+    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
+    const extraKw = SHORTCUT_KEYWORDS[def.id] ?? (def.slot === 0 ? "quick switch conversation bot 1 9 快速切换 切换对话" : "");
+    const keywords = `shortcut hotkey keybind 快捷键 ${extraKw}`;
+    return {
+      id: `shortcut:${def.id}`,
+      kind: "setting",
+      isShortcut: true,
+      label: rawLabel,
+      group: "General",
+      section: "Keyboard shortcuts",
+      page: "shortcuts",
+      icon: "shortcuts",
+      settingId: `shortcut:${def.id}`,
+      title,
+      meta,
+      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
+    };
+  });
+}
+function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
+  const dshSections = dsh?.sections ?? [];
+  const dshItems = dsh?.items ?? [];
+  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
+  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
+  const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
+  const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
+  const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
+  const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
+  const flatLayout = layoutOf(roster?.prefs) === "flat";
+  const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
+  const surfaceMode = dsh?.surfaceMode ?? "bot";
+  const engineEntries = [
+    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => {
+      const title = t(entry.label);
+      const meta = t("Engine");
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `dsh engine ${t("Engine")} ${entry.keywords}` }, title, meta)
+      };
+    }) : [],
+    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => {
+      const title = t(entry.label);
+      const meta = `${t("Plugins")} › ${t("Advanced")}`;
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}` }, title, meta)
+      };
+    }) : []
+  ];
+  const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+    const title = t(entry.label);
+    const meta = settingMeta(entry);
+    return {
+      ...entry,
+      kind: "setting",
+      title,
+      meta,
+      ...buildHaystack(entry, title, meta)
+    };
+  });
+  const dshExtraEntries = extra.map((row) => {
+    const title = row.label;
+    const meta = t("Engine");
+    return {
+      id: `dsh:${row.id}`,
+      kind: "setting",
+      isPage: true,
+      label: row.label,
+      title,
+      meta,
+      page: "dsh",
+      dshId: row.id,
+      dshRow: row,
+      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}` }, title, meta)
+    };
+  });
+  const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
+  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
+  return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries];
+}
+function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
+  const entry = (kind, id, title, group, page, rest) => {
+    const { words = "", ...more } = rest;
+    return { id: `${kind}:${id}`, kind, title, meta: t(group), page, ...more, haystack: normalize(`${title} ${words}`) };
+  };
+  const apps = (roster.connectors?.connectors ?? []).filter((app) => app.id !== "mail");
+  const providers = new Map((roster.models ?? []).filter((model) => model.provider && !isLocalRoute(model.ref)).map((model) => [model.provider, model.providerName ?? model.provider]));
+  const mail = roster.connectors ? [entry("app", "mail", t("Mailbox"), "Connectors", "connectors", { only: "mail", words: "mailbox mail email imap gmail qq 163 126 icloud 邮箱 邮件" })] : [];
+  return [
+    ...mail,
+    ...apps.map((app) => entry("app", app.id, app.name, "Connectors", "connectors", { only: app.id, words: app.id })),
+    ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter((plugin) => plugin.id !== "builtin:readonly").map((plugin) => entry("plugin", plugin.id, pluginText(plugin, "name") || plugin.id, "Plugins", "plugins", { only: plugin.id, words: `${plugin.name ?? ""} ${plugin.packageName ?? ""}` })),
+    ...(roster.im?.platforms ?? []).flatMap((id) => {
+      const platform = IM_PLATFORMS.find((one) => one.id === id);
+      return platform ? [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id}` })] : [];
+    }),
+    ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
+  ];
+}
+function searchHits(query, context) {
+  const plan = buildQueryPlan(query);
+  if (plan.tokens.length === 0) return [];
+  const { roster } = context;
+  const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
+  const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
+  const covered = new Set(entities.map((entry) => entry.page));
+  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
+  const bots = (roster.bots ?? []).map((bot) => ({
+    id: `bot:${bot.id}`,
+    kind: "bot",
+    bot,
+    title: bot.name,
+    meta: modelLine(bot, roster),
+    page: "bots",
+    target: bot.id,
+    haystack: normalize(`${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
+  const rooms = (roster.rooms ?? []).map((room2) => ({
+    id: `room:${room2.id}`,
+    kind: "room",
+    room: room2,
+    title: room2.name,
+    meta: t("{count} members", { count: room2.members?.length ?? 0 }),
+    page: "groups",
+    target: room2.id,
+    haystack: normalize(`${room2.name} ${t("Group chats")}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
+  const usable = (roster.models ?? []).filter((entry) => !entry.needsKey && !isLocalRoute(entry.ref));
+  const models2 = usable.filter((entry) => matchesTokens(normalize(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`), plan.tokens)).slice(0, 3).flatMap((entry) => {
+    const name = modelName(entry, usable);
+    const movers = (roster.bots ?? []).filter((bot) => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref);
+    return [
+      { id: `model:${entry.ref}`, kind: "model", title: entry.name ?? entry.ref, meta: entry.providerName ?? entry.ref.split("/")[0], page: "models", target: entry.provider ? `provider:${entry.provider}` : void 0, icon: "models" },
+      movers.length > 0 ? { id: `switch:${entry.ref}`, kind: "action", title: t("Switch Bots to {model}…", { model: name }), meta: t("Bot models"), page: "bot-models", target: entry.ref } : null
+    ].filter(Boolean);
+  });
+  return [...settingsIn(true), ...entities, ...settingsIn(false), ...bots, ...rooms, ...models2];
+}
+
 // src/client/settings-part.js
 var import_react107 = require("react");
 init_i18n();
@@ -105829,7 +106693,6 @@ var DIAGNOSTIC_TARGETS = /* @__PURE__ */ new Set(["shell", "agent-loop", "subage
 var LOOK_ITEMS = ["appearance", "font-size"];
 var NEW_BOT_ITEMS = ["permission"];
 var BASIC_ITEMS = ["language", "composer-enter"];
-var PREFERENCE_GENERAL_ITEMS = ["notifications", "transcript-view", "link-opening", "performance-usage"];
 var PRIVACY_ITEMS = ["session-log-deepseek"];
 var lookRows = (dsh) => LOOK_ITEMS.filter((id) => (dsh?.items ?? []).some((row) => row.id === id)).map((id) => dshItem(dsh, id));
 var hasSection = (dsh, id) => (dsh?.sections ?? []).some((row) => row.id === id);
@@ -106397,6 +107260,10 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const bot = shown === "bots" && id && !creatingBot ? roster.byId[id] : void 0;
   const room2 = shown === "groups" && id ? roster.roomsById[id] : void 0;
   const provider = shown === "models" && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null;
+  const rawConnector = shown === "connectors" && (text === "connected" || text === "custom" || /^app:./.test(text)) ? text : null;
+  const connectorAppId = rawConnector?.startsWith("app:") ? rawConnector.slice(4) : null;
+  const connectorEntry = connectorAppId && connectorAppId !== "mail" ? (roster?.connectors?.connectors ?? []).find((entry) => entry.id === connectorAppId) : null;
+  const connector = rawConnector && (!connectorAppId || connectorAppId === "mail" || connectorEntry) ? rawConnector : null;
   return {
     shown,
     id,
@@ -106405,10 +107272,12 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
     bot,
     room: room2,
     provider,
+    connector,
+    connectorEntry,
     engine: engine && shown === "plugins",
     sub: rawSub,
     diagnostics: diagnostics ? rawSub ?? "" : null,
-    depth: bot || creatingBot || room2 || provider || engine && shown === "plugins" ? 1 : 0
+    depth: bot || creatingBot || room2 || provider || connector || engine && shown === "plugins" ? 1 : 0
   };
 }
 function settingsPage(page, id, env) {
@@ -106455,7 +107324,7 @@ function settingsPage(page, id, env) {
     case "schedules":
       return (0, import_react107.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0 });
     case "connectors":
-      return (0, import_react107.createElement)(ConnectorsPage, { roster, actions, only: env.only });
+      return (0, import_react107.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef });
     case "plugins":
       return (0, import_react107.createElement)(PluginsPage, {
         roster,
@@ -106504,6 +107373,7 @@ function settingsRoutePage(route, env) {
   if (route.engine) return (0, import_react107.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, jump: env.jump }, { only: "plugins" }));
   if (route.creatingBot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
   if (provider) return (0, import_react107.createElement)(ProviderPage, { key: provider, route: provider, actions, roster });
+  if (route.connector) return (0, import_react107.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
   return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
@@ -106558,6 +107428,7 @@ function useLive2({ env, start }) {
   const [trail, setTrail] = (0, import_react108.useState)([start]);
   const [error, setError] = (0, import_react108.useState)("");
   const pluginsView = (0, import_react108.useRef)(env.plugins ?? null);
+  const connectorStateRef = (0, import_react108.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
   const go = (0, import_react108.useCallback)((page, id = null) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
@@ -106580,7 +107451,7 @@ function useLive2({ env, start }) {
       setError("");
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, jump: trail.length },
+    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? (0, import_react108.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -106823,6 +107694,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [tour, setTour] = (0, import_react109.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react109.useRef)(null);
   const pluginsView = (0, import_react109.useRef)(null);
+  const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
   const tourNonceRef = (0, import_react109.useRef)(1);
   const tourRef = (0, import_react109.useRef)(tour);
   tourRef.current = tour;
@@ -106839,8 +107711,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       return hostActions.openSettings(...route2);
     };
     const same2 = (asked) => asked?.page === nextPage && (asked.id ?? null) === nextId;
+    if (nextPage !== "connectors" || !nextId) connectorStateRef.current.nav = null;
+    if (nextPage !== "connectors" || counted) connectorStateRef.current.scrollTop = null;
     if (tourRef.current || same2(routeRef.current)) {
-      if (transition.busy() && !same2(askedRef.current)) transition.cancel();
+      if (transition.busy() && !same2(askedRef.current)) {
+        connectorStateRef.current.nav = null;
+        transition.cancel();
+      }
       return apply2();
     }
     if (transition.busy() && same2(askedRef.current)) return void 0;
@@ -106867,6 +107744,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react109.useCallback)(() => {
+    connectorStateRef.current.nav = null;
+    connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
   }, [dismissTour, closeWindow]);
@@ -106911,14 +107790,16 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   })).filter((group) => group.pages.length > 0), [hasProviders, hasServices, hasAnyAccount, hasWebSearch, ownWindow]);
   const extra = dshPages(dsh);
   const opened = settingsRoute({ page, id, roster, actions, dsh });
-  const { shown, section, bot, room: room2, creatingBot, provider: providerRoute, engine: enginePlugins, depth } = opened;
+  const { shown, section, bot, room: room2, creatingBot, provider: providerRoute, connector: connectorRoute, connectorEntry, engine: enginePlugins, depth } = opened;
+  const connectorAppId = connectorRoute?.startsWith("app:") ? connectorRoute.slice(4) : null;
   const isDiagRoute = opened.diagnostics !== null;
   const diagSubTarget = opened.diagnostics;
   const activeGroup = section ? null : groups.find((group) => group.pages.some(([key]) => key === shown)) ?? groups[0];
   const usageFocus = shown === "usage" && id ? id : null;
   const atHome = shown === "overview";
-  const label = section ? extra.length > 1 ? t("Engine") : section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
-  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
+  const connectorLabel = connectorRoute === "connected" ? t("Connected") : connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
+  const label = section ? extra.length > 1 ? t("Engine") : section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
+  const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
     pendingSettingRef.current = null;
     clearSearchHighlight();
@@ -106965,12 +107846,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const partKeys = tabItems ? tabItems.map((item) => item.key) : [];
   const activePart = domainPages ? shown : engineTabs ? `dsh-${section.id}` : null;
   const anchors = useGlide(activePart ?? "", { axis: "x", selector: '[aria-selected="true"]', syncKey: layoutSyncKey });
+  const tabRefs = (0, import_react109.useRef)(/* @__PURE__ */ new Map());
   useScrollFade(anchors.box, { axis: "x", active: tabbed, syncKey: partKeys.join(",") });
   (0, import_react109.useEffect)(() => {
     anchors.box.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activePart]);
   const domainKey = section ? "engine" : activeGroup.id;
-  const pageKey = `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
+  const pageKey = `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
   const tabSwitch = (0, import_react109.useRef)(null);
   const requests = (0, import_react109.useRef)({ domainKey, route: null, parts: {} });
   if (requests.current.domainKey !== domainKey) requests.current = { domainKey, route: null, parts: {} };
@@ -106992,6 +107874,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react109.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
+      connectorStateRef.current.nav = null;
+      connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
     }
   }, [leaving, clearSearchHighlight]);
@@ -107232,14 +108116,60 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       observer2?.disconnect();
     };
   }, [shown, pageKey, jump, settingFocusToken]);
+  (0, import_react109.useEffect)(() => {
+    if (shown !== "connectors" || connectorRoute) return void 0;
+    if (typeof connectorStateRef.current.scrollTop !== "number") return void 0;
+    userScrolled.current = false;
+    const restore = () => {
+      if (userScrolled.current) return;
+      if (pendingSettingRef.current && scrollToSetting()) return;
+      const saved = connectorStateRef.current.scrollTop;
+      const box3 = scrollRef.current;
+      if (typeof saved !== "number" || !box3) return;
+      box3.scrollTo?.({ top: Math.max(0, saved), behavior: "auto" });
+    };
+    const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(restore) : 0;
+    const later = setTimeout(() => {
+      restore();
+      if (typeof ResizeObserver !== "function") connectorStateRef.current.scrollTop = null;
+    }, 420);
+    let observer2 = null;
+    let stopObserve = 0;
+    const box = scrollRef.current;
+    if (box && typeof ResizeObserver === "function") {
+      observer2 = new ResizeObserver(() => {
+        if (userScrolled.current) {
+          observer2?.disconnect();
+          observer2 = null;
+          return;
+        }
+        restore();
+      });
+      if (box.firstElementChild) observer2.observe(box.firstElementChild);
+      else observer2.observe(box);
+      stopObserve = setTimeout(() => {
+        observer2?.disconnect();
+        observer2 = null;
+        connectorStateRef.current.scrollTop = null;
+      }, 3e3);
+    }
+    return () => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
+      clearTimeout(later);
+      clearTimeout(stopObserve);
+      observer2?.disconnect();
+    };
+  }, [shown, connectorRoute, pageKey, jump]);
   const takeOver = () => {
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
     pendingSettingRef.current = null;
+    if (!connectorRoute) connectorStateRef.current.scrollTop = null;
   };
   const goPart = (item) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
+    connectorStateRef.current.scrollTop = null;
     clearSearchHighlight();
     userScrolled.current = false;
     pendingAdvancedScroll.current = false;
@@ -107261,7 +108191,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     event.preventDefault();
     const nextItem = tabItems[nextIndex];
     goPart(nextItem);
-    anchors.box.current?.querySelector?.(`#bt-anchor-${nextItem.key}`)?.focus?.({ preventScroll: true });
+    tabRefs.current.get(nextItem.key)?.focus?.({ preventScroll: true });
   };
   const railGroups = [["top"], ["app"], ["team"], ["more", "engine", "last"]].map((sections) => sections.flatMap((name) => name === "engine" ? extra.length > 0 ? [{ key: "engine", engine: true }] : [] : groups.filter((group) => group.section === name).map((group) => ({ key: group.id, group })))).filter((items) => items.length > 0);
   const railOrder = railGroups.flatMap((items) => items.map(({ key }) => key));
@@ -107333,6 +108263,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     deviceSaves,
     jump,
     pluginsView,
+    connectorStateRef,
     startTour: () => startTour("full"),
     openAdvanced: advancedToken,
     openMoreColors: moreColorsToken,
@@ -107415,7 +108346,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         "div",
         { className: "bt-settings-head", "data-parts": tabbed ? "" : void 0 },
         back ? (0, import_react109.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react109.createElement)(ChevronLeftIcon)) : null,
-        (0, import_react109.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? (section ? extra.length > 1 ? "engine" : section.id : null) ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
+        (0, import_react109.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? (section ? extra.length > 1 ? "engine" : section.id : null) ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
         (0, import_react109.createElement)(
           "div",
           { className: "bt-settings-head-end" },
@@ -107444,6 +108375,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           (0, import_react109.createElement)("span", { ref: anchors.thumb, className: "bt-thumb", "aria-hidden": true }),
           tabItems.map((item) => (0, import_react109.createElement)("button", {
             key: item.key,
+            ref: (el) => {
+              if (el) tabRefs.current.set(item.key, el);
+              else tabRefs.current.delete(item.key);
+            },
             id: `bt-anchor-${item.key}`,
             type: "button",
             role: "tab",
@@ -108099,469 +109034,6 @@ function readPlan(text, specs, models2 = []) {
     items.set(spec.id, { id: spec.id, value: accepted.value });
   }
   return { items: [...items.values()], note: clip4(answer.note, NOTE_MAX), dropped };
-}
-
-// src/client/settings-palette.js
-init_i18n();
-var SEARCH_ENTRIES = [
-  // Overview & Account
-  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", isPage: true, keywords: "home status summary 概览 首页 状态 总览" },
-  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", isPage: true, keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
-  { id: "cloud-sign-in", label: "Sign in", group: "Account", page: "account", icon: "account", settingId: "cloud-sign-in", keywords: "login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号" },
-  // General
-  { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
-  { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
-  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
-  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
-  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
-  { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
-  { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
-  { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
-  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
-  { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
-  { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
-  { id: "network", label: "Proxy", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun vpn 代理 网络代理 网络 系统代理 直连 自定义 科学上网" },
-  { id: "network-proxy-address", label: "Proxy address", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy url host port http socks5 clash 代理地址 代理端口 地址" },
-  { id: "network-proxy-bypass", label: "Bypass", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy bypass no proxy localhost direct exclude 绕过代理 代理排除 直连名单" },
-  { id: "mode", label: "Classic Agent mode", group: "General", section: "Mode", page: "general", icon: "general", settingId: "surface-mode", requiresSurface: true, keywords: "bot mode agent mode surface classic switch 经典模式 经典 Agent 模式 切换模式" },
-  { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
-  { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
-  { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
-  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
-  { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
-  { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
-  { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
-  { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
-  { id: "notifications", label: "Notifications", group: "General", section: "Preferences", page: "general", icon: "general", settingId: "notifications", requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
-  // Shortcuts
-  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
-  // Appearance
-  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
-  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗" },
-  { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
-  { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
-  { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
-  { id: "colors-text", label: "Text color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-text", keywords: "text color foreground font color 文字颜色 字体颜色 前景色" },
-  { id: "colors-sidebar", label: "Sidebar", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-sidebar", expandColorsMore: true, keywords: "sidebar color theme more colors 侧栏颜色 侧边栏颜色 颜色" },
-  { id: "colors-bubble", label: "Bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bubble", expandColorsMore: true, keywords: "bubble color bot message more colors 气泡颜色 消息气泡 颜色" },
-  { id: "colors-card", label: "Card", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-card", expandColorsMore: true, keywords: "card surface color more colors 卡片颜色 颜色" },
-  { id: "colors-user-bubble", label: "Your bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-user", expandColorsMore: true, keywords: "your bubble user message color more colors 你的气泡 用户气泡 颜色" },
-  { id: "colors-user-text", label: "Your bubble text", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-userText", expandColorsMore: true, keywords: "your bubble text user message text color 你的气泡文字 颜色" },
-  { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
-  { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
-  { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
-  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
-  { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
-  { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
-  { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
-  { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
-  { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版 text width 正文宽度" },
-  { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
-  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
-  { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
-  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation animations effects reduced quiet normal lively 动效 动画 界面动效" },
-  { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
-  { id: "bot-animation", label: "Bot animation", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "bot-animation", keywords: "bot animation avatar character quiet normal lively Bot 动效 头像动画 安静 正常 活泼" },
-  { id: "custom-css", label: "Your stylesheet", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "custom-css", keywords: "stylesheet custom css style override 样式表 自定义样式 自定义 CSS" },
-  { id: "restore-appearance", label: "Restore default appearance", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "restore-appearance", keywords: "restore reset default appearance theme 恢复默认外观 重置外观 重置主题" },
-  // Models
-  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
-  { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
-  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
-  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
-  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
-  { id: "svc-ocr", label: "Image and document reading", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-ocr", keywords: "ocr pdf word ppt image document reading parse 识图 图片识别 文档阅读 PDF 解析" },
-  { id: "svc-tts", label: "Read replies aloud", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-tts", keywords: "tts text to speech read aloud audio speak voice 语音 朗读 朗读回复 语音朗读 语音播报 语音合成" },
-  { id: "svc-voice", label: "Voice", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-voice", keywords: "tts voice speaker timbre tone 音色 声音 朗读音色" },
-  { id: "svc-asr", label: "Speech recognition", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-asr", keywords: "asr speech recognition voice input dictation microphone stt 语音识别 语音输入 听写 麦克风 转文字" },
-  { id: "svc-web-search", label: "DeepSeek Web Search", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-web-search", keywords: "deepseek web search api official 官方联网搜索 联网搜索" },
-  // Team
-  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", isPage: true, keywords: "main bot create private list 机器人 主bot 新建 隐私" },
-  { id: "main-bots", label: "Main Bots", group: "Team", section: "Bots", page: "bots", icon: "bots", settingId: "main-bots", keywords: "main bot primary tile default bot 主 Bot 主磁贴 默认机器人" },
-  { id: "new-bot", label: "New Bot", group: "Team", section: "Bots", page: "bots", target: "new", icon: "bots", keywords: "create add new bot 新建 Bot 创建机器人" },
-  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
-  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
-  // Connect
-  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
-  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
-  { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
-  { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
-  { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
-  { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
-  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },
-  { id: "api-enable", label: "Enable local API server", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-enable", keywords: "local api server port bind host http enable 启用本地 API 服务 端口 本地服务" },
-  { id: "api-openai-compat", label: "OpenAI compatibility", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-openai-compat", keywords: "openai compat v1 chat completions endpoint OpenAI 兼容 兼容接口" },
-  { id: "api-tokens", label: "Access tokens", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-tokens", keywords: "access tokens bearer api key create revoke 访问令牌 令牌 Token" },
-  { id: "api-audit", label: "Recent API activity", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-audit", keywords: "audit log api requests activity API 活动 审计日志 请求记录" },
-  // Tools
-  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
-  { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
-  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
-  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控" },
-  { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
-  { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
-  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
-  { id: "ws-search-provider", label: "Search provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-provider", keywords: "search provider engine tavily brave exa serper google bing deepseek 搜索提供方 搜索引擎 联网搜索" },
-  { id: "ws-results-per-search", label: "Results per search", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-results-per-search", keywords: "results per search limit count 每次搜索结果数 搜索条数" },
-  { id: "ws-rate-limit", label: "Search requests per second", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-rate-limit", keywords: "rate limit requests per second qps throttle 每秒搜索请求数 限速 频率" },
-  { id: "ws-send-original", label: "Send original question", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-send-original", keywords: "send original question query context 发送原始问题 原始查询" },
-  { id: "ws-search-billing", label: "Search billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-billing", keywords: "search billing account api key deepseek 搜索计费 计费方式" },
-  { id: "ws-fetch-provider", label: "Fetch provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-provider", keywords: "web fetch provider http scraper crawler 抓取提供方 网页抓取" },
-  { id: "ws-fetch-billing", label: "Fetch billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-billing", keywords: "fetch billing account api key 抓取计费 网页抓取计费" },
-  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
-  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
-  { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
-  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
-  // Plugins & Usage
-  { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
-  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
-  // About, Privacy, Feedback
-  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
-  { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
-  { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
-  { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
-  { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
-  { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
-  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
-  { id: "privacy-usage", label: "Anonymous usage statistics", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-usage", keywords: "telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集" },
-  { id: "privacy-errors", label: "Anonymous error reports", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-errors", keywords: "error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报" },
-  { id: "privacy-session-log", label: "Upload Session Log to DeepSeek API", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-session-log", keywords: "upload session log deepseek dsh telemetry 上传会话日志 会话日志" },
-  { id: "privacy-feedback-sessions", label: "Send feedback sessions to DeepSeek", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-feedback-sessions", keywords: "send feedback sessions deepseek telemetry 发送反馈会话 反馈数据" },
-  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", isPage: true, keywords: "bug error log diagnostics issue report 反馈 报错 日志 诊断 问题反馈" },
-  { id: "feedback-diagnostics", label: "Diagnostics", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-diagnostics", keywords: "diagnostics copy report system info 诊断信息 复制诊断" },
-  { id: "feedback-error-log", label: "Error log", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-error-log", keywords: "error log recent errors open log file 错误日志 最近错误 日志文件" }
-];
-var DSH_KEYWORDS = {
-  account: "account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值",
-  plugins: "plugins web search shell bash agent loop extension 插件 网页搜索 命令执行 运行 扩展",
-  "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
-  "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
-};
-var PREFERENCE_GENERAL_ITEMS2 = /* @__PURE__ */ new Set(["transcript-view", "link-opening", "performance-usage"]);
-var DSH_GENERAL_ITEM_META = {
-  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
-  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
-  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
-  "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
-};
-var SHORTCUT_KEYWORDS = {
-  palette: "search command palette find 搜索 命令面板",
-  "switch-surface": "classic agent bot mode surface 切换模式 经典模式",
-  inbox: "inbox notifications approvals 收件箱 通知 审批",
-  "prev-chat": "previous conversation chat 上一个对话",
-  "next-chat": "next conversation chat 下一个对话",
-  "history-back": "back history navigate 后退 历史",
-  "history-forward": "forward history navigate 前进 历史",
-  sidebar: "sidebar toggle left panel 侧边栏 切换侧边栏",
-  "right-panel": "right panel toggle inspector 右侧栏 右侧面板",
-  browser: "browser toggle bot browser 浏览器 切换浏览器",
-  terminal: "terminal shell console 终端 打开终端",
-  details: "details info panel 详情 切换详情",
-  memory: "memory panel knowledge 记忆 打开记忆",
-  "new-chat": "new chat conversation 新建对话",
-  "focus-composer": "focus message input composer 聚焦输入框 输入框",
-  "group-search": "search in group find message 群内搜索 搜索消息",
-  "stop-turn": "stop generating cancel abort 停止生成 中断",
-  settings: "open settings preferences 打开设置"
-};
-var ENGINE_PLUGIN_SEARCH_ENTRIES = [
-  { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
-  { id: "engine:web-search", label: "Web search", page: "plugins", target: "dsh:web-search", icon: "browser", legacyWebSearch: true, keywords: "web search fetch provider billing deepseek search api 联网搜索 网页搜索 搜索引擎 抓取 计费" },
-  { id: "engine:shell", label: "Shell", page: "plugins", target: "dsh:shell", icon: "local-agents", legacyDiag: true, keywords: "shell bash powershell sandbox timeout cwd working directory 命令执行 终端 沙箱 超时" },
-  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "dsh:agent-loop", icon: "models", legacyDiag: true, keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
-  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "dsh:subagent", icon: "bot-models", legacyDiag: true, surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
-];
-var ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
-  { id: "engine:diagnostics", label: "Engine diagnostics", page: "plugins", target: "diagnostics", icon: "plugins", keywords: "engine diagnostics advanced shell agent loop inventory plugin list session global 引擎诊断 高级 诊断 参数 插件列表 全局插件 会话插件" },
-  { id: "engine:plugin-inventory", label: "Plugin list", page: "plugins", target: "diagnostics:inventory", icon: "plugins", keywords: "plugin list inventory session global preset module entry id runtime 插件列表 清单 会话插件 全局插件 预设 模块" },
-  { id: "engine:shell", label: "Shell", page: "plugins", target: "diagnostics:shell", icon: "local-agents", keywords: "shell bash powershell sandbox timeout spill output cwd working directory 命令执行 终端 沙箱 超时" },
-  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "diagnostics:agent-loop", icon: "models", keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
-  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "diagnostics:subagent", icon: "bot-models", surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
-];
-var PER_KIND = 6;
-var MAX_SETTING_HITS = 16;
-var TITLE_SCORE = 58;
-var CJK_RE = /[\u4e00-\u9fff]/;
-var ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|关掉|关上|禁用|取消|停用|不要|查看|配置|换一下|换个|换成|改一下|改成|设为|设成|调一下|调成|调到|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|关掉|关闭|打开|开启|开关|功能|选项|一下)$/g;
-var normalize = (text) => String(text ?? "").toLowerCase().replace(/[\s_\-/·:：›>]+/g, " ").trim();
-function stripZhFillers(raw) {
-  let out = raw.replace(/\s+/g, "");
-  let prev;
-  do {
-    prev = out;
-    out = out.replace(ZH_FILLER_RE, "");
-  } while (out !== prev && out.length >= 2);
-  return out.replace(/的/g, "");
-}
-function cjkChunks(core) {
-  if (core.length < 3) return [core];
-  const chunks = [];
-  for (let i = 0; i < core.length - 1; i += 2) chunks.push(core.slice(i, i + 2));
-  if (core.length % 2 === 1) chunks.push(core.slice(-2));
-  return [...new Set(chunks)];
-}
-function buildQueryPlan(query) {
-  const str = String(query ?? "");
-  const raw = str.trim().toLowerCase();
-  const norm3 = normalize(str);
-  const tokens = norm3.split(" ").filter(Boolean);
-  const hasCjk = CJK_RE.test(norm3);
-  const stripped = hasCjk ? stripZhFillers(norm3) : "";
-  const core = stripped && stripped !== norm3.replace(/\s+/g, "") && stripped.length >= 2 ? stripped : "";
-  const chunks = hasCjk && tokens.length === 1 && (core || norm3).length >= 4 ? cjkChunks(core || norm3) : [];
-  return { raw, norm: norm3, compact: norm3.replace(/\s+/g, ""), tokens, hasCjk, core, chunks };
-}
-var matchesTokens = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
-function matchSetting(entry, plan) {
-  const { norm: norm3, compact: compact2, tokens, core, chunks } = plan;
-  const titleTexts = [entry.title, entry.label].filter(Boolean).map(normalize);
-  const titleCompacts = titleTexts.map((s) => s.replace(/\s+/g, ""));
-  const metaTexts = [entry.meta, entry.group, entry.section].filter(Boolean).map(normalize);
-  const kwText = entry.kwNorm ?? "";
-  const haystack = entry.haystack;
-  const haystackCompact = entry.haystackCompact;
-  let base = -1;
-  if (matchesTokens(haystack, tokens) || compact2.length >= 2 && haystackCompact.includes(compact2)) {
-    if (titleTexts.some((s) => s === norm3) || titleCompacts.some((s) => s === compact2)) base = 100;
-    else if (titleTexts.some((s) => s.startsWith(norm3)) || titleCompacts.some((s) => s.startsWith(compact2))) base = 86;
-    else if (titleTexts.some((s) => s.includes(norm3)) || titleCompacts.some((s) => s.includes(compact2))) base = 76;
-    else if (titleTexts.some((s) => tokens.every((tok) => s.includes(tok)))) base = 68;
-    else if (tokens.every((tok) => titleTexts.some((s) => s.includes(tok)) || metaTexts.some((s) => s.includes(tok)))) base = 52;
-    else if (entry.kwWords?.some((word) => word === norm3 || word === compact2)) base = 46;
-    else if (tokens.some((tok) => titleTexts.some((s) => s.includes(tok)))) base = 42;
-    else if (kwText.includes(norm3)) base = 36;
-    else base = 28;
-  } else if (core && (haystack.includes(core) || haystackCompact.includes(core))) {
-    if (titleCompacts.some((s) => s === core)) base = 82;
-    else if (titleCompacts.some((s) => s.includes(core))) base = 66;
-    else if (entry.kwWords?.some((word) => word === core)) base = 44;
-    else base = 30;
-  } else if (chunks.length >= 2 && chunks.every((chunk) => haystackCompact.includes(chunk))) {
-    const titleHits = chunks.filter((chunk) => titleCompacts.some((s) => s.includes(chunk))).length;
-    base = titleHits === chunks.length ? 58 : titleHits > 0 ? 38 : 24;
-  }
-  if (base < 0) return -1;
-  let bonus = 0;
-  if (entry.isShortcut) bonus -= 8;
-  else if (!entry.isPage && base < 100) bonus += 4;
-  else if (entry.isPage && base === 100) bonus += 4;
-  else if (entry.isPage && base < 60) bonus -= 4;
-  return base + bonus;
-}
-function settingMeta(entry) {
-  const groupText = entry.group ? t(entry.group) : "";
-  const sectionText = entry.section ? t(entry.section) : "";
-  const titleText = t(entry.label);
-  if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText;
-  if (!groupText) return sectionText;
-  return `${groupText} › ${sectionText}`;
-}
-function buildHaystack(entry, title, meta) {
-  const kwNorm = normalize(entry.keywords ?? "");
-  const kwWords = kwNorm ? kwNorm.split(" ").filter(Boolean) : [];
-  const full2 = normalize(`${entry.label ?? ""} ${title} ${entry.group ?? ""} ${entry.section ?? ""} ${meta} ${entry.keywords ?? ""}`);
-  return {
-    kwNorm,
-    kwWords,
-    haystack: full2,
-    haystackCompact: full2.replace(/\s+/g, "")
-  };
-}
-function dynamicDshItemEntries(dsh) {
-  const items = dsh?.items ?? [];
-  if (items.length === 0) return [];
-  const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
-  const locale = dsh?.preferences?.locale;
-  const entries3 = [];
-  for (const row of items) {
-    const id = row?.id;
-    if (!id || handled.has(id)) continue;
-    const known = DSH_GENERAL_ITEM_META[id];
-    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
-    let prefTitle = "";
-    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
-      try {
-        const translated2 = locale.bind(known.localeNs)(known.localeKey);
-        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
-      } catch {
-      }
-    }
-    const label = known?.label || hostLabel || id;
-    const title = hostLabel || prefTitle || t(label);
-    const promoted = PREFERENCE_GENERAL_ITEMS2.has(id);
-    const section = promoted ? "Preferences" : "Advanced";
-    const meta = `${t("General")} › ${t(section)}`;
-    const keywords = known?.keywords ?? id;
-    entries3.push({
-      id: `dsh-item:${id}`,
-      kind: "setting",
-      label,
-      group: "General",
-      section,
-      page: "general",
-      icon: "general",
-      settingId: id,
-      ...promoted ? {} : { expandAdvanced: true },
-      title,
-      meta,
-      ...buildHaystack({ label, group: "General", section, keywords }, title, meta)
-    });
-  }
-  return entries3;
-}
-function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
-  const host = ownWindow ? "desktop" : "plugin";
-  const classic = surfaceMode === "agent";
-  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
-  return defs.map((def) => {
-    const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
-    const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
-    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
-    const extraKw = SHORTCUT_KEYWORDS[def.id] ?? (def.slot === 0 ? "quick switch conversation bot 1 9 快速切换 切换对话" : "");
-    const keywords = `shortcut hotkey keybind 快捷键 ${extraKw}`;
-    return {
-      id: `shortcut:${def.id}`,
-      kind: "setting",
-      isShortcut: true,
-      label: rawLabel,
-      group: "General",
-      section: "Keyboard shortcuts",
-      page: "shortcuts",
-      icon: "shortcuts",
-      settingId: `shortcut:${def.id}`,
-      title,
-      meta,
-      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
-    };
-  });
-}
-function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
-  const dshSections = dsh?.sections ?? [];
-  const dshItems = dsh?.items ?? [];
-  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
-  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
-  const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
-  const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
-  const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
-  const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
-  const flatLayout = layoutOf(roster?.prefs) === "flat";
-  const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
-  const surfaceMode = dsh?.surfaceMode ?? "bot";
-  const engineEntries = [
-    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => {
-      const title = t(entry.label);
-      const meta = t("Engine");
-      return {
-        ...entry,
-        kind: "setting",
-        title,
-        meta,
-        ...buildHaystack({ ...entry, keywords: `dsh engine ${t("Engine")} ${entry.keywords}` }, title, meta)
-      };
-    }) : [],
-    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => {
-      const title = t(entry.label);
-      const meta = `${t("Plugins")} › ${t("Advanced")}`;
-      return {
-        ...entry,
-        kind: "setting",
-        title,
-        meta,
-        ...buildHaystack({ ...entry, keywords: `plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}` }, title, meta)
-      };
-    }) : []
-  ];
-  const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
-    const title = t(entry.label);
-    const meta = settingMeta(entry);
-    return {
-      ...entry,
-      kind: "setting",
-      title,
-      meta,
-      ...buildHaystack(entry, title, meta)
-    };
-  });
-  const dshExtraEntries = extra.map((row) => {
-    const title = row.label;
-    const meta = t("Engine");
-    return {
-      id: `dsh:${row.id}`,
-      kind: "setting",
-      isPage: true,
-      label: row.label,
-      title,
-      meta,
-      page: "dsh",
-      dshId: row.id,
-      dshRow: row,
-      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}` }, title, meta)
-    };
-  });
-  const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
-  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
-  return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries];
-}
-function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
-  const entry = (kind, id, title, group, page, rest) => {
-    const { words = "", ...more } = rest;
-    return { id: `${kind}:${id}`, kind, title, meta: t(group), page, ...more, haystack: normalize(`${title} ${words}`) };
-  };
-  const apps = (roster.connectors?.connectors ?? []).filter((app) => app.id !== "mail");
-  const providers = new Map((roster.models ?? []).filter((model) => model.provider && !isLocalRoute(model.ref)).map((model) => [model.provider, model.providerName ?? model.provider]));
-  const mail = roster.connectors ? [entry("app", "mail", t("Mailbox"), "Connectors", "connectors", { only: "mail", words: "mailbox mail email imap gmail qq 163 126 icloud 邮箱 邮件" })] : [];
-  return [
-    ...mail,
-    ...apps.map((app) => entry("app", app.id, app.name, "Connectors", "connectors", { only: app.id, words: app.id })),
-    ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter((plugin) => plugin.id !== "builtin:readonly").map((plugin) => entry("plugin", plugin.id, pluginText(plugin, "name") || plugin.id, "Plugins", "plugins", { only: plugin.id, words: `${plugin.name ?? ""} ${plugin.packageName ?? ""}` })),
-    ...(roster.im?.platforms ?? []).flatMap((id) => {
-      const platform = IM_PLATFORMS.find((one) => one.id === id);
-      return platform ? [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id}` })] : [];
-    }),
-    ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
-  ];
-}
-function searchHits(query, context) {
-  const plan = buildQueryPlan(query);
-  if (plan.tokens.length === 0) return [];
-  const { roster } = context;
-  const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
-  const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
-  const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
-  const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
-  const bots = (roster.bots ?? []).map((bot) => ({
-    id: `bot:${bot.id}`,
-    kind: "bot",
-    bot,
-    title: bot.name,
-    meta: modelLine(bot, roster),
-    page: "bots",
-    target: bot.id,
-    haystack: normalize(`${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`)
-  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
-  const rooms = (roster.rooms ?? []).map((room2) => ({
-    id: `room:${room2.id}`,
-    kind: "room",
-    room: room2,
-    title: room2.name,
-    meta: t("{count} members", { count: room2.members?.length ?? 0 }),
-    page: "groups",
-    target: room2.id,
-    haystack: normalize(`${room2.name} ${t("Group chats")}`)
-  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
-  const usable = (roster.models ?? []).filter((entry) => !entry.needsKey && !isLocalRoute(entry.ref));
-  const models2 = usable.filter((entry) => matchesTokens(normalize(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`), plan.tokens)).slice(0, 3).flatMap((entry) => {
-    const name = modelName(entry, usable);
-    const movers = (roster.bots ?? []).filter((bot) => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref);
-    return [
-      { id: `model:${entry.ref}`, kind: "model", title: entry.name ?? entry.ref, meta: entry.providerName ?? entry.ref.split("/")[0], page: "models", target: entry.provider ? `provider:${entry.provider}` : void 0, icon: "models" },
-      movers.length > 0 ? { id: `switch:${entry.ref}`, kind: "action", title: t("Switch Bots to {model}…", { model: name }), meta: t("Bot models"), page: "bot-models", target: entry.ref } : null
-    ].filter(Boolean);
-  });
-  return [...settingsIn(true), ...entities, ...settingsIn(false), ...bots, ...rooms, ...models2];
 }
 
 // src/client/settings-intent-model.js
@@ -116378,7 +116850,7 @@ function buildSessionRecoveryCommands(logPath, { platform = "posix" } = {}) {
 // src/client/session-recovery-card.js
 var import_react126 = require("react");
 init_i18n();
-function fallbackCopyText(text) {
+function fallbackCopyText2(text) {
   if (typeof document === "undefined" || !document.body) return false;
   const area = document.createElement("textarea");
   area.value = String(text ?? "");
@@ -116402,9 +116874,9 @@ function fallbackCopyText(text) {
 }
 var defaultCopyText2 = (text) => {
   if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-    return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopyText(text));
+    return navigator.clipboard.writeText(text).then(() => true, () => fallbackCopyText2(text));
   }
-  return Promise.resolve(fallbackCopyText(text));
+  return Promise.resolve(fallbackCopyText2(text));
 };
 var SESSION_RECOVERY_CSS = `
 .bt-sr-toggle{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;margin-left:-10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}

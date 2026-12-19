@@ -156,8 +156,10 @@ const DSH_KEYWORDS = {
   'archived-sessions': 'archived sessions history chats archive restore 归档 会话 历史 聊天 恢复',
 }
 
-// DSH general items dynamically placed under General → Preferences or General → Advanced (when registered by host/plugins).
-const PREFERENCE_GENERAL_ITEMS = new Set(['transcript-view', 'link-opening', 'performance-usage'])
+// Everyday DSH general items promoted into General → Preferences (shared with settings-part.js;
+// 'notifications' is indexed statically in SEARCH_ENTRIES while the rest are added dynamically below).
+export const PREFERENCE_GENERAL_ITEMS = ['notifications', 'transcript-view', 'link-opening', 'performance-usage']
+const PREFERENCE_GENERAL_ITEM_SET = new Set(PREFERENCE_GENERAL_ITEMS)
 const DSH_GENERAL_ITEM_META = {
   'transcript-view': { label: 'Transcript view', localeNs: 'chat', localeKey: 'settings.transcript.title', keywords: 'transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示' },
   'link-opening': { label: 'Link opening', localeNs: 'chat', localeKey: 'settings.links.title', keywords: 'link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页' },
@@ -337,7 +339,7 @@ function dynamicDshItemEntries(dsh) {
     }
     const label = known?.label || hostLabel || id
     const title = hostLabel || prefTitle || t(label)
-    const promoted = PREFERENCE_GENERAL_ITEMS.has(id)
+    const promoted = PREFERENCE_GENERAL_ITEM_SET.has(id)
     const section = promoted ? 'Preferences' : 'Advanced'
     const meta = `${t('General')} › ${t(section)}`
     const keywords = known?.keywords ?? id
