@@ -1,6 +1,36 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.14",
+    "date": "2026-12-19",
+    "notes": {
+      "zh": {
+        "items": [
+          "内置浏览器成为默认 Bot 浏览器，支持侧栏多标签预览文件与网页",
+          "升级创建 Bot 表单，支持直接填写工作区、标签与说明并将引擎和模型放一起",
+          "手机端新增实时灵动岛、@ 提及与 / 指令选择，优化切换模型与群权限",
+          "大幅优化超长历史群聊加载、唤醒与发送速度，修复启动卡顿和内存暴涨",
+          "损坏会话支持页面引导一键恢复，修复电脑操控步骤与关闭思考开关问题",
+          "修复定时检查脚本报错、偶发发送卡死、切聊丢消息与长会话漏回复问题",
+          "修复插件退出死锁、内置连接器启用、网络连接稳定性与 Windows 自动更新"
+        ],
+        "intro": "内置浏览器、创建体验与手机灵动岛升级，多项卡顿与稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Made the built-in browser the default Bot Browser with tabbed sidebar file previews",
+          "Upgraded Create Bot with workspace, label, and instructions fields alongside the model picker",
+          "Added mobile Dynamic Island, @ mentions, / command pickers, and smoother model switching",
+          "Sped up long group chat loading, wakeup, and sending, fixing startup stalls and memory spikes",
+          "Added guided recovery for corrupt sessions, clearer Computer Use steps, and reasoning toggle fixes",
+          "Fixed scheduled check script failures, stuck sends, lost messages on chat switch, and missed replies",
+          "Fixed plugin unload deadlocks, connector sign-in layout, network stability, and Windows auto-updates"
+        ],
+        "intro": "Upgraded Bot Browser, Bot creation, and mobile Dynamic Island, plus major stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.13",
     "date": "2026-12-15",
     "notes": {
