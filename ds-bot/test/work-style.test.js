@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
 import { install as installPrompt } from '../src/host/prompt.js'
-import { createApiRoutes } from '../src/host/api/routes.js'
+import { createApiRoutes, sendError } from '../src/host/api/routes.js'
 import {
   DEFAULT_WORK_STYLE,
   WORK_STYLES,
@@ -340,7 +340,8 @@ test('host set-prefs, create-bot, update-bot, duplicate-bot, tools, and external
   assert.match(toolUpdate, /Updated Scout/)
   assert.equal(scout.workStyle, undefined)
 
-  // 6. External API allows team:manage create/update and reports workStyle + effectiveWorkStyle.
+  // 6. External API allows team:manage create/update, maps invalid workStyle to HTTP 400 (bot/invalid),
+  //    and reports sanitized workStyle + effectiveWorkStyle.
   const { service } = createApiRoutes(host.rt)
   const principal = {
     hasScope: () => true,
@@ -348,13 +349,74 @@ test('host set-prefs, create-bot, update-bot, duplicate-bot, tools, and external
     canAccessGroup: () => true,
     assertBotAccess: () => ({ ok: true }),
   }
+  const captureApiStatus = async (fn) => {
+    try {
+      await fn()
+      assert.fail('expected validation error')
+    } catch (err) {
+      let status = 0
+      let payload = null
+      const res = {
+        headersSent: false,
+        writableEnded: false,
+        writeHead(code) { status = code },
+        end(body) { payload = JSON.parse(String(body)) },
+      }
+      sendError(res, err)
+      return { status, payload }
+    }
+  }
+  const badApiCreate = await captureApiStatus(() => service.createBot(principal, { name: 'BadApiBot', workStyle: 'bogus' }))
+  assert.equal(badApiCreate.status, 400)
+  assert.equal(badApiCreate.payload?.error?.code, 'bot/invalid')
+
   const apiCreated = await service.createBot(principal, { name: 'ApiBot', role: 'Ops', workStyle: 'action' })
   assert.equal(apiCreated.workStyle, 'action')
   assert.equal(apiCreated.effectiveWorkStyle, 'action')
 
+  const badApiUpdate = await captureApiStatus(() => service.updateBot(principal, apiCreated.id, { workStyle: 123 }))
+  assert.equal(badApiUpdate.status, 400)
+  assert.equal(badApiUpdate.payload?.error?.code, 'bot/invalid')
+
   const apiUpdated = await service.updateBot(principal, apiCreated.id, { workStyle: null })
   assert.equal(apiUpdated.workStyle, null)
   assert.equal(apiUpdated.effectiveWorkStyle, 'confirm')
+
+  // 7. Dirty runtime values (e.g. workStyle: null or bogus string) do not break duplicateBot,
+  //    do not suppress team-default silent update notes, and are sanitized in botSummary.
+  host.rt.state.bots.dev.workStyle = null
+  host.rt.state.bots.chief.kickoff = { pending: true }
+  host.sent.length = 0
+  const setActionAgain = await host.call('set-prefs', { defaultWorkStyle: 'action' })
+  assert.equal(setActionAgain.ok, true)
+  assert.ok(host.sent.some(entry => entry.sessionId === 'dev' && entry.target === 'update' && /work style is now "Act first"/i.test(String(entry.message))))
+  assert.equal(host.sent.some(entry => entry.sessionId === 'chief'), false, 'Bot with pending kickoff skips silent update note')
+  delete host.rt.state.bots.chief.kickoff
+
+  host.rt.state.bots.dev.workStyle = 'stale_invalid_value'
+  const dupDirty = await host.call('duplicate-bot', { id: 'dev' })
+  assert.equal(dupDirty.ok, true)
+  assert.equal(dupDirty.value.workStyle, undefined)
+  const listedBots = service.listBots(principal)
+  const devSummary = listedBots.bots.find(b => b.id === 'dev')
+  assert.equal(devSummary.workStyle, null)
+  assert.equal(devSummary.effectiveWorkStyle, 'action')
+})
+
+test('store load sanitizes invalid persisted bot.workStyle and prefs.defaultWorkStyle', async (t) => {
+  const host = startHost({
+    ...TEAM,
+    bots: {
+      chief: { id: 'chief', sessionId: 'chief', name: 'Chief', role: 'Lead', instructions: '', workStyle: 'bogus', createdAt: 1 },
+      dev: { id: 'dev', sessionId: 'dev', name: 'Dev', role: 'Engineer', instructions: '', workStyle: 'action', createdAt: 2 },
+    },
+    prefs: { defaultWorkStyle: 'confirm' },
+  })
+  t.after(() => host.cleanup())
+  await host.rt.load()
+  assert.equal(host.rt.state.bots.chief.workStyle, undefined)
+  assert.equal(host.rt.state.bots.dev.workStyle, 'action')
+  assert.equal(host.rt.state.prefs.defaultWorkStyle, undefined)
 })
 
 test('client createPayload, team-core persistPrefs, and WorkStyleSelect work end to end', async () => {

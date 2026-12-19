@@ -278,7 +278,6 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         h(WorkStyleSelect, {
           value: bot.workStyle,
           prefs: roster?.prefs,
-          wide: drawer,
           disabled: readOnly || savingWorkStyle,
           onPick: saveWorkStyle,
         }))),

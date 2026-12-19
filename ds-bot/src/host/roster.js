@@ -9,7 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
-import { effectiveWorkStyle, normalizeWorkStyle, workStyleLabel } from '../shared/work-style.js'
+import { effectiveWorkStyle, isWorkStyle, normalizeWorkStyle, workStyleLabel } from '../shared/work-style.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -640,7 +640,7 @@ export function install(rt) {
   async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, workStyle, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
     const workStylePick = workStyle === undefined ? undefined : normalizeWorkStyle(workStyle)
     if (workStyle !== undefined && workStylePick === undefined) {
-      throw new Error('Choose workStyle "confirm", "action", or null for default')
+      throw Object.assign(new Error('Choose workStyle "confirm", "action", or null for default'), { code: 'bot/invalid' })
     }
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
@@ -893,7 +893,7 @@ export function install(rt) {
       agentPreset: bot.agentPreset ?? null,
       workDir,
       extraDirs,
-      workStyle: bot.workStyle,
+      workStyle: isWorkStyle(bot.workStyle) ? bot.workStyle : undefined,
       sectionId: bot.sectionId,
       copyOf: bot.id,
     })
@@ -928,7 +928,7 @@ export function install(rt) {
       : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
     const workStylePick = patch.workStyle === undefined ? undefined : normalizeWorkStyle(patch.workStyle)
     if (patch.workStyle !== undefined && workStylePick === undefined) {
-      throw new Error('Choose workStyle "confirm", "action", or null for default')
+      throw Object.assign(new Error('Choose workStyle "confirm", "action", or null for default'), { code: 'bot/invalid' })
     }
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.

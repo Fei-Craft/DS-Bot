@@ -12,6 +12,7 @@ import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
 import { cleanSemver } from '../shared/semver.js'
+import { isWorkStyle } from '../shared/work-style.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
 // outside (a request body, a tool argument, a name a model gives) go through this, so
@@ -710,6 +711,10 @@ export function install(rt) {
         delete bot.codeMode
         migrated = true
       }
+      if (bot.workStyle !== undefined && !isWorkStyle(bot.workStyle)) {
+        delete bot.workStyle
+        migrated = true
+      }
       // LEGACY: Bots saved with a lab ran on that lab's default model; the model they
       // last ran on becomes their own, so dropping the lab changes nothing for them.
       if ('lab' in bot) {
@@ -882,6 +887,10 @@ export function install(rt) {
         state.prefs.defaultBotPreset = clean
         migrated = true
       }
+    }
+    if (state.prefs.defaultWorkStyle !== undefined && state.prefs.defaultWorkStyle !== 'action') {
+      delete state.prefs.defaultWorkStyle
+      migrated = true
     }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}
     if (state.closedWorks === null || typeof state.closedWorks !== 'object' || Array.isArray(state.closedWorks)) state.closedWorks = {}

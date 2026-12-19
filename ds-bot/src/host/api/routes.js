@@ -8,7 +8,7 @@ import { openTasksOf } from '../tasks.js'
 import { API_ACTOR } from '../roster.js'
 import { AvatarValidationError, mimeOf } from '../avatar.js'
 import { cleanText } from '../diagnostics.js'
-import { effectiveWorkStyle } from '../../shared/work-style.js'
+import { effectiveWorkStyle, isWorkStyle } from '../../shared/work-style.js'
 import { createSseEnder, createSseLeaseManager, destroyResponseAndSocket } from './sse-leases.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
@@ -724,7 +724,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       private: bot.private === true,
       engine: rt.localAgentBadge?.(bot.model ?? bot.appliedModel) ?? 'dsh',
       model: bot.model ?? bot.appliedModel ?? rt.cachedDefault?.() ?? null,
-      workStyle: bot.workStyle ?? null,
+      workStyle: isWorkStyle(bot.workStyle) ? bot.workStyle : null,
       effectiveWorkStyle: effectiveWorkStyle(bot, state.prefs),
       busy,
       activeTaskCount: activeTasks.length,

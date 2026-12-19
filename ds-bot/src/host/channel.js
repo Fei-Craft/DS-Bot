@@ -27,7 +27,7 @@ import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
-import { defaultWorkStyleOf, normalizeWorkStyle, workStyleLabel } from '../shared/work-style.js'
+import { defaultWorkStyleOf, isWorkStyle, normalizeWorkStyle, workStyleLabel } from '../shared/work-style.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { inboxRoutes } from './inbox.js'
 
@@ -862,7 +862,7 @@ export function install(rt) {
     if (prevDefaultWorkStyle !== nextDefaultWorkStyle) {
       const text = `Your work style is now "${workStyleLabel(nextDefaultWorkStyle)}".`
       for (const bot of Object.values(state.bots)) {
-        if (bot.workStyle !== undefined || bot.kickoff !== undefined) continue
+        if (isWorkStyle(bot.workStyle) || bot.kickoff !== undefined) continue
         void rt.deliver({ toId: bot.id, text, role: 'update', wake: false, logicalAddress: foregroundAddress(bot.id) })
           .catch(error => rt.warn('ds-bot: work style update for %s not delivered: %s', bot.name, error?.message ?? error))
       }

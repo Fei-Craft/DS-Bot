@@ -75800,7 +75800,6 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         (0, import_react56.createElement)(WorkStyleSelect, {
           value: bot.workStyle,
           prefs: roster?.prefs,
-          wide: drawer,
           disabled: readOnly || savingWorkStyle,
           onPick: saveWorkStyle
         })
