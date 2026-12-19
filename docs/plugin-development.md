@@ -4,10 +4,12 @@ Machine-oriented engineering reference for extending **DS Bot** across all suppo
 
 - **Bundled runtime skill:** [`ds-bot/src/host/skills/ds-bot-plugin-dev/SKILL.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/SKILL.md) with progressive-disclosure references:
   - [`capabilities-and-mcp.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/references/capabilities-and-mcp.md)
+  - [`side-apps-and-ui-plugins.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/references/side-apps-and-ui-plugins.md)
   - [`dsh-plugins-and-connectors.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/references/dsh-plugins-and-connectors.md)
   - [`local-agents-and-core.md`](../ds-bot/src/host/skills/ds-bot-plugin-dev/references/local-agents-and-core.md)
 - **Operations & recovery counterpart:** [Self-Maintenance & Operations Reference](self-maintenance.md) (`ds-bot-maintenance`).
-- **Human-oriented plugin docs:** [`ds-bot/README.md`](../ds-bot/README.md).
+- **Human-oriented developer guide (Side Apps & plugins):** [Plugin Developer Guide](plugin-guide.md) · [插件开发指南（中文）](plugin-guide.zh.md).
+- **Human-oriented core module docs:** [`ds-bot/README.md`](../ds-bot/README.md).
 - **Official DeepSeek Harness docs:** [Documentation Root](https://deepseek-harness.github.io/deepseek-harness/), [LLM Markdown Index (`llms.txt`)](https://deepseek-harness.github.io/deepseek-harness/llms.txt), and [Source Repository](https://github.com/deepseek-ai/deepseek-harness).
 
 ---
@@ -252,9 +254,9 @@ ctx.inject?.({ skills: null }, (sub) => {
 
 ### 4.5 Desktop App UI & Theme Plugins (`<DSH_HOME>/ui-plugins/` & `dsBot.ui`)
 
-In the standalone Desktop App (`dsbot-engine` + `app/ui/`), DSH Web frontend bundles (`@deepseek-ai/dsh-web-app`, `dsh.client`) are not mounted:
+In the standalone Desktop App (`dsbot-engine` + `app/ui/`), the official DSH Web shell (`@deepseek-ai/dsh-web-app`) is not mounted. Third-party packages that declare standard DSH Web `dsh.client` metadata (`"dsh": { "client": { "platform": "web" } }` and `exports["./client"]`) are lazy-loaded through [`app/ui/src/dsh-client-bridge.js`](../app/ui/src/dsh-client-bridge.js), which maps `--dsw-*` tokens onto `--bt-*`. Authoring details are in [Plugin Developer Guide §2.2](plugin-guide.md#22-three-discovery--distribution-paths).
 
-- **Host-side DSH plugins and custom `cordis.patch.yml` entries** still run in the engine and appear under **Settings → Plugins → Engine plugins** (bundles under **Installed plugins**, standalone patch entries under **Custom profile plugins**). Bundles that only ship `dsh.client` UI are explicitly labeled **DSH Web UI only**; bundles skipped due to a DSH version mismatch show their incompatibility details and a confirmation-gated **Allow for this version** exemption control.
+- **Host-side DSH plugins and custom `cordis.patch.yml` entries** still run in the engine and appear under **Settings → Plugins → Engine plugins** (bundles under **Installed plugins**, standalone patch entries under **Custom profile plugins**). A bundle whose client surface is DSH Web but whose `dsh.client` entry did not actually load is labeled **DSH Web UI only** (host tools still run; that UI is not loaded). A loaded `dsh.client` or `dsBot.ui` bundle is labeled **Desktop UI**. Bundles skipped due to a DSH version mismatch show their incompatibility details and a confirmation-gated **Allow for this version** exemption control.
 - **Desktop themes and UI plugins** load from two authenticated, root-confined sources served by `dsbot-engine` at `/api/ui-plugins/manifest` and `/api/ui-plugins/files/<id>/<path>`:
   1. **Drop-in folder:** `<DSH_HOME>/ui-plugins/<name>/manifest.json` (or `package.json`), opened via **Settings → Plugins → Engine plugins → Window plugins → Open folder** and hot-reloaded via **Reload**.
   2. **Enabled profile bundle:** add `"dsBot": { "ui": "./ui/index.js" }` or `"dsBot": { "ui": { "entry": "./ui/index.js", "theme": "./theme.json", "pages": ["chat"] } }` to the bundle's `package.json`.
@@ -275,7 +277,7 @@ In the standalone Desktop App (`dsbot-engine` + `app/ui/`), DSH Web frontend bun
 ```
 
 - **ESM UI plugin (`entry: "./index.js"`):** exports `apply(ctx)` (or `default(ctx)`). `ctx` provides `ctx.slot(spec, Component)` (compatible slots: `tool.call.toolview`, `conversation.chat.node`, `sidebar.right.pane.tab`, `settings.section`, `settings.general.item`, `shell.overlay`), `ctx.theme(id, themeDef)`, `ctx.shape(id, shapeDef)`, `ctx.style(cssText)` (CSSOM-sanitized and auto-disposed), `ctx.get('react')`, `ctx.get('slots')`, and `ctx.effect(fn)`.
-- **Migrating DSH Web skins:** DSH Web theme plugins targeting `--dsw-*` tokens or `@deepseek-ai/dsh-client-ui-theme` do not mount in Desktop. Move color/background/font/CSS customizations into **Settings → Appearance** (supports custom themes, VS Code theme import, and `--bt-*` CSS) or package them as a `<DSH_HOME>/ui-plugins/<name>/` theme plugin above. Users who depend on full DSH Web frontend plugins can also run `ds-bot` inside DSH Desktop / DSH Web.
+- **Migrating DSH Web skins:** Official theme packages such as `@deepseek-ai/dsh-client-ui-theme` are not mounted as Desktop themes. `--dsw-*` tokens are bridged onto `--bt-*` only for a loaded third-party `dsh.client` plugin (see §2.2 of the Plugin Developer Guide). Color, background, font, and extra CSS that are not that client entry still belong in **Settings → Appearance** (custom themes, VS Code theme import, and `--bt-*` CSS) or in a `<DSH_HOME>/ui-plugins/<name>/` theme plugin above. Plugins that need the full DSH Web frontend, rather than this compatibility bridge, can run `ds-bot` inside DSH Desktop / DSH Web.
 
 ---
 
