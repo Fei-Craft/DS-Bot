@@ -21,6 +21,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'create_group',
   'update_group',
   'delete_group',
+  'delete_section',
   'group_goal',
   'group_task',
   'group_todo',

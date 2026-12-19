@@ -48,6 +48,7 @@ function statusText(connector) {
     if (connector.pending) return t('Waiting for sign-in…')
     return cliSetupText(connector.cli?.setup) ?? t('Connecting…')
   }
+  if ((connector.state === 'off' || connector.state === 'needs-sign-in') && connector.auth?.allowlist && !connector.auth.client?.id) return t('Remote MCP unavailable')
   if (connector.state === 'needs-sign-in') return t('Sign in again')
   if (connector.state === 'needs-client') return t('This service needs an app client ID')
   if (connector.state === 'error') return t('Could not connect: {error}', { error: hostText(connector.error ?? '') })
@@ -63,16 +64,21 @@ function statusText(connector) {
 function BrowserPanel({ connector, actions, run }) {
   const [pasting, setPasting] = useState(false)
   const [input, setInput] = useState('')
+  const controls = h('span', { className: 'bt-connector-form-actions' },
+    h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(connector.pending.url) }, t('Open again')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel')))
   return h('div', { className: 'bt-connector-form' },
-    h('div', { className: 'bt-connector-form-row' },
-      h('span', { className: 'bt-connector-wait' }, t('Finish signing in in your browser.')),
-      h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(connector.pending.url) }, t('Open again')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel'))),
+    h('span', { className: 'bt-connector-wait' }, t('Finish signing in in your browser.')),
     pasting
-      ? h('div', { className: 'bt-connector-form-row' },
-        h('input', { className: 'bt-input', 'aria-label': t('Paste the address you land on'), placeholder: t('Paste the address you land on'), value: input, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: e => setInput(e.target.value) }),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: input.trim() === '', onClick: () => void run(actions.connectorSignInCode(connector.id, input.trim())) }, t('Finish sign-in')))
-      : h('button', { type: 'button', className: 'bt-connector-link bt-connector-aside', onClick: () => setPasting(true) }, t('Did not come back here?')))
+      ? [
+        h('div', { key: 'paste', className: 'bt-connector-form-row' },
+          h('input', { className: 'bt-input', 'aria-label': t('Paste the address you land on'), placeholder: t('Paste the address you land on'), value: input, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: e => setInput(e.target.value) }),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: input.trim() === '', onClick: () => void run(actions.connectorSignInCode(connector.id, input.trim())) }, t('Finish sign-in'))),
+        h('div', { key: 'actions', className: 'bt-connector-form-row bt-connector-form-end' }, controls),
+      ]
+      : h('div', { className: 'bt-connector-form-row' },
+        h('button', { type: 'button', className: 'bt-connector-link', onClick: () => setPasting(true) }, t('Did not come back here?')),
+        controls))
 }
 
 // The copy has to start before the sign-in page takes the focus, and the host's
@@ -144,6 +150,30 @@ function ClientPanel({ connector, actions, run }) {
         : h('span', { className: 'bt-connector-wait' }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: clientId.trim() === '', onClick: () => void run(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || undefined)) }, t('Continue'))))
+}
+
+function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
+  const allowlist = connector.auth?.allowlist
+  const localUrl = allowlist?.localUrl
+  const docsUrl = allowlist?.docsUrl
+  const copies = useSyncExternalStore(watchCopies, () => (localUrl ? codeCopies.get(localUrl) ?? 0 : 0))
+  return h('div', { className: 'bt-connector-form' },
+    h('div', { className: 'bt-connector-setup' },
+      h('span', null, t('{name} remote MCP only allows approved clients.', { name: connector.name })),
+      localUrl ? h('div', null,
+        h('span', null, t('Use the desktop local MCP server instead:')),
+        h('div', { className: 'bt-connector-setup-uri' },
+          h('code', { className: 'bt-connector-uri' }, localUrl),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void copyCode(localUrl) }, t('Copy')),
+          copies > 0 ? h('span', { className: 'bt-connector-copied', role: 'status' },
+            h('span', { key: copies, className: 'bt-connector-copied-text' }, h(CheckIcon), t('Copied to clipboard'))) : null)) : null),
+    (docsUrl || (localUrl && onUseLocal && !readOnly)) ? h('div', { className: 'bt-connector-form-row' },
+      docsUrl
+        ? h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(docsUrl) }, t('Official help'))
+        : h('span', { className: 'bt-connector-wait' }),
+      localUrl && onUseLocal && !readOnly
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onUseLocal({ name: `${connector.name} Local`, url: localUrl }) }, t('Add local server'))
+        : null) : null)
 }
 
 function TokenPanel({ connector, actions, run, onDone }) {
@@ -422,7 +452,7 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
         }, cliActionLabel)))
 }
 
-export function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
+export function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
   const [form, setForm] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(initialError)
@@ -443,6 +473,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
     return Promise.resolve(task).then(value => { after?.(value) }, (failure) => { failed?.(); setError(failure?.message ?? String(failure)) }).finally(() => setBusy(false))
   }
   const on = connector.state !== 'off' && connector.state !== 'needs-client'
+  const allowlistBlocked = (connector.state === 'off' || connector.state === 'needs-sign-in') && Boolean(connector.auth?.allowlist && !connector.auth.client?.id)
   const pending = connector.pending
   const installingCli = connector.state === 'connecting' && Boolean(connector.cli?.setup) && !pending
   const isDualSetup = connector.auth?.kind === 'cli' && !readOnly && connector.state !== 'ready' && !installingCli && !pending
@@ -455,7 +486,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
     void run(actions.connectorConnect(connector.id, connector.auth?.kind === 'cli' ? { mode: 'cli' } : {}), view => openSignIn(win, connector.id, view), () => win.close())
   }
   const connect = () => {
-    if (readOnly) return undefined
+    if (readOnly || allowlistBlocked) return undefined
     if (connector.auth?.kind === 'none') return void run(actions.connectorConnect(connector.id, {}))
     if (connector.auth?.kind === 'cli') return signIn()
     if (connector.auth?.kind === 'key') return setForm('token')
@@ -465,6 +496,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
   const button = (label, onClick) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) onClick() } }, label)
   let actionsNode = null
   if (pending || form || connector.state === 'needs-client') actionsNode = null
+  else if (allowlistBlocked) actionsNode = connector.state === 'needs-sign-in' ? button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id))) : null
   else if (installingCli) actionsNode = button(t('Cancel'), () => void run(actions.connectorCancel(connector.id)))
   else if (isDualSetup) actionsNode = on ? button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id))) : null
   else if (connector.state === 'needs-sign-in') actionsNode = [button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
@@ -491,6 +523,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
       h(SwitchRow, { label: t('Read-only'), on: connector.readOnly === true, disabled: readOnly, onChange: checked => { if (!readOnly) void run(actions.connectorSet(connector.id, { readOnly: checked })) } })) : null,
     h(SignInPanel, { connector, actions, run, onUseToken: () => { if (!readOnly) setForm('token') } }),
     connector.auth?.kind === 'cli' ? h(CliPanel, { connector, actions, run, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => { setXMode(next); setError(null) } }) : null,
+    allowlistBlocked && !pending?.kind ? h(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
     !readOnly && connector.state === 'needs-client' && !pending?.kind ? h(ClientPanel, { connector, actions, run }) : null,
     !readOnly && form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
     error ? h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(error)) : null)
@@ -701,10 +734,10 @@ export function MailCatalogRow({ mail, actions, readOnly = false }) {
 }
 
 // Your own MCP servers: an address, a command, or ones found in other apps.
-export function AddMenu({ actions, run, initialKind = null, onCancel = null, readOnly = false }) {
+export function AddMenu({ actions, run, initialKind = null, initialName = '', initialUrl = '', onCancel = null, readOnly = false }) {
   const [kind, setKind] = useState(initialKind)
-  const [name, setName] = useState('')
-  const [url, setUrl] = useState('')
+  const [name, setName] = useState(initialName)
+  const [url, setUrl] = useState(initialUrl)
   const [oauth, setOauth] = useState(false)
   const [command, setCommand] = useState('')
   const [found, setFound] = useState(null)
