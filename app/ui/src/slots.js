@@ -1,7 +1,8 @@
-import { Component, Fragment, createElement as h, memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { Component, Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { memo } from '../../../ds-bot/src/client/memo.js'
 import { getAppLocale } from './locale.js'
 import { reloadWindowSafely } from './retryable-lazy.js'
 
@@ -593,7 +594,7 @@ export function SlotComponent({ entry, owner, registry = slots, children }) {
   return h(entry.component, merged)
 }
 
-export const SlotEntryView = memo(function SlotEntryView({ name, entry, owner, frame: Frame, frameProps, registry = slots }) {
+export const SlotEntryView = /* @__PURE__ */ memo(function SlotEntryView({ name, entry, owner, frame: Frame, frameProps, registry = slots }) {
   const view = h(SlotComponent, { entry, owner, registry })
   return h(SlotErrorBoundary, {
     slotName: `${name}:${entry.id ?? ''}`,

@@ -1,9 +1,10 @@
 // Composer sub-rails & Classic Agent "+" menu split out of eager composer-area.js so
 // empty Bot-mode cold start does not download quote, attachment, or Classic "+" UI.
-import { createElement as h, Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { memo } from '../../../ds-bot/src/client/memo.js'
 import { CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { PasteCard } from '../../../ds-bot/src/client/paste-card.js'
@@ -11,7 +12,7 @@ import { quotePreviewText } from '../../../ds-bot/src/client/text-annotation.js'
 
 const keepComposerFocus = event => event.preventDefault()
 
-export const ComposerQuotes = memo(function ComposerQuotes({ items, onUpdateNote, onRemove }) {
+export const ComposerQuotes = /* @__PURE__ */ memo(function ComposerQuotes({ items, onUpdateNote, onRemove }) {
   const [expandedId, setExpandedId] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [draftNote, setDraftNote] = useState('')
@@ -109,7 +110,7 @@ export const ComposerQuotes = memo(function ComposerQuotes({ items, onUpdateNote
   }))
 })
 
-export const ComposerAttachments = memo(function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBackPaste }) {
+export const ComposerAttachments = /* @__PURE__ */ memo(function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBackPaste }) {
   if (!items || items.length === 0) return null
   return h('div', { className: 'dsb-attach-rail' }, items.map((item) => {
     if (item.pastedText) {
@@ -190,7 +191,7 @@ export const ComposerAttachments = memo(function ComposerAttachments({ items, on
 
 // The composer's "+" menu for DSH Agent sessions (in Bot & group chats, ComposerPlus owns
 // the seat). Shares the exact .bt-plus trigger, spring rotation, and portal menu chrome.
-export const AgentComposerPlus = memo(function AgentComposerPlus({ disabled, fileInput, actions }) {
+export const AgentComposerPlus = /* @__PURE__ */ memo(function AgentComposerPlus({ disabled, fileInput, actions }) {
   const [open, setOpen] = useState(false)
   const [shown, leaving] = useLinger(open, 120)
   const buttonRef = useRef(null)

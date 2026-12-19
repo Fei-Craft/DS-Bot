@@ -1,7 +1,8 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
-import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { memo } from '../../../ds-bot/src/client/memo.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -136,8 +137,8 @@ const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
 
-const MemoDesktopQueueDock = memo(DesktopQueueDock)
-const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
+const MemoDesktopQueueDock = /* @__PURE__ */ memo(DesktopQueueDock)
+const MemoSubagentReadOnlyBar = /* @__PURE__ */ memo(SubagentReadOnlyBar)
 
 export { clearFailedSends, pruneFailedSends }
 
@@ -521,7 +522,7 @@ function countNewlines(str) {
   return count
 }
 
-export const ComposerInput = memo(function ComposerInput({
+export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   bridgeRef,
   initialText,
   textRef,
@@ -1199,7 +1200,7 @@ registerDraftConfirmReconciler((chatKey, confirmedIds, { recoveredIds } = {}) =>
   return clearedStorage
 })
 
-export const Composer = memo(function Composer({
+export const Composer = /* @__PURE__ */ memo(function Composer({
   sessionId,
   placeholder,
   disabled,
@@ -3472,7 +3473,7 @@ export const Composer = memo(function Composer({
 
 // Bottom area (Member status line, Queue Dock, and Composer). All business cards live
 // in the conversation transcript tail (`ChatTail`); isolated from streaming frames.
-export const ComposerArea = memo(function ComposerArea({
+export const ComposerArea = /* @__PURE__ */ memo(function ComposerArea({
   activeSessionId,
   viewedSessionId,
   isRoom,
