@@ -372,6 +372,24 @@ export function installPluginManagerBridge(rt, api) {
       if (!runtimeVersion || typeof args.enabled !== 'boolean') {
         return failResult('invalid-spec', 'target (package-name@version), runtimeVersion, and enabled (boolean) are required for set_version_exemption.')
       }
+      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetBarePkg = api.packageNameForSpec?.(targetPkg) ?? targetPkg
+      let targetsReservedCuaComponent = Boolean(
+        api.isReservedCuaPackage?.(targetPkg)
+        || api.isReservedCuaComponentPackage?.(targetPkg),
+      )
+      if (!targetsReservedCuaComponent && typeof pluginManager?.listBundles === 'function') {
+        try {
+          const liveBundles = await pluginManager.listBundles()
+          const cuaBundle = liveBundles.find(bundle => api.isReservedCuaPackage?.(bundle))
+          if (cuaBundle && Array.isArray(cuaBundle.rows)) {
+            targetsReservedCuaComponent = cuaBundle.rows.some(row => packageNameFromModule(row?.moduleName) === targetBarePkg)
+          }
+        } catch { /* fall back to static check */ }
+      }
+      if (targetsReservedCuaComponent) {
+        return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
       if (args.enabled && args.acceptRisk !== true) {
         return failResult('operation-error', 'Granting a version exemption requires acceptRisk: true after warning the user about crash and data-loss risk and getting their explicit permission.')
       }
@@ -421,6 +439,12 @@ export function installPluginManagerBridge(rt, api) {
         Array.isArray(bundle.rows) && bundle.rows.some(r => r.entryId === rawTarget || (entry.patchId && r.rowId === entry.patchId)),
       )
       const ownerPkg = owningBundle?.name ?? packageNameFromModule(entry.moduleName)
+      if (
+        (owningBundle && api.isReservedCuaPackage?.(owningBundle))
+        || (ownerPkg && (api.isReservedCuaPackage?.(ownerPkg) || api.isReservedCuaComponentPackage?.(ownerPkg)))
+      ) {
+        return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
       if ((owningBundle && api.isSystemPackage?.(owningBundle)) || (ownerPkg && api.isSystemPackage?.(ownerPkg))) {
         return failResult('management-required', `"${rawTarget}" belongs to host system bundle "${ownerPkg || owningBundle?.name}" and cannot be changed.`)
       }
@@ -445,6 +469,9 @@ export function installPluginManagerBridge(rt, api) {
       }
       if (args.enabled && ownerItem?.status === 'unverifiable') {
         return failResult('operation-error', `${ownerItem.name} (${ownerItem.packageName || ownerItem.id}) could not be verified safely${ownerItem.error ? ` (${ownerItem.error})` : ''}. Remove and reinstall it instead.`)
+      }
+      if (args.enabled && (ownerItem?.unsupportedPlatform || owningBundle?.error?.code === 'unsupported-platform')) {
+        return failResult('unsupported-platform', ownerItem?.error || 'Not supported on this platform.')
       }
       try {
         await requestPluginApproval(exec, bot, {
@@ -481,15 +508,22 @@ export function installPluginManagerBridge(rt, api) {
         ? [...new Set(args.approvedBuilds.map(entry => String(entry ?? '').trim()).filter(Boolean))]
         : []
 
+      const installSpec = item ? (item.installSpec || item.packageName || rawTarget) : rawTarget
+      const specPkg = api.packageNameForSpec?.(installSpec)
+      if (
+        api.isReservedCuaPackage?.(rawTarget.replace(/^dsh:/, ''))
+        || api.isReservedCuaPackage?.(item?.packageName)
+        || api.isReservedCuaPackage?.(specPkg || installSpec)
+      ) {
+        return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
       if (item && api.isBundleInstalled(item.packageName)) {
         return failResult(
           'already-installed',
           `${item.name} (${item.packageName || item.id}) is already installed. Call remove_bundle first to reinstall, or set_bundle to enable/disable it.`,
         )
       }
-      const installSpec = item ? (item.installSpec || item.packageName || rawTarget) : rawTarget
       if (!item) {
-        const specPkg = api.packageNameForSpec?.(installSpec)
         if (specPkg && api.isBundleInstalled(specPkg)) {
           const already = view.plugins.find(p => p.packageName === specPkg)
           if (already) {
@@ -545,15 +579,17 @@ export function installPluginManagerBridge(rt, api) {
             ? 'overridden'
             : 'applied'
         const restartReason = result?.restartReason || after?.restartReason || pending?.reason || undefined
-        const nextStep = application === 'restart-required'
-          ? `Tell the user to restart DS Bot to finish loading this plugin${restartReason ? ` (${restartReason})` : ''}.`
-          : application === 'overridden'
-            ? 'Installed, but a higher-priority layer such as the agent preset overrides activation; tell the user it is not in effect.'
-            : after?.status === 'consent-required'
-              ? `Installed disabled and requires consent approval in Settings → Plugins${after.error ? ` (${after.error})` : ''}.`
-              : after?.status === 'error' || after?.status === 'killed' || after?.status === 'unverifiable'
-                ? `Plugin installed with status ${after.status}${after.error ? `: ${after.error}` : ''}.`
-                : undefined
+        const nextStep = after?.unsupportedPlatform
+          ? `Installed disabled because this plugin is not supported on this platform${after.error ? ` (${after.error})` : ''}.`
+          : application === 'restart-required'
+            ? `Tell the user to restart DS Bot to finish loading this plugin${restartReason ? ` (${restartReason})` : ''}.`
+            : application === 'overridden'
+              ? 'Installed, but a higher-priority layer such as the agent preset overrides activation; tell the user it is not in effect.'
+              : after?.status === 'consent-required'
+                ? `Installed disabled and requires consent approval in Settings → Plugins${after.error ? ` (${after.error})` : ''}.`
+                : after?.status === 'error' || after?.status === 'killed' || after?.status === 'unverifiable'
+                  ? `Plugin installed with status ${after.status}${after.error ? `: ${after.error}` : ''}.`
+                  : undefined
         return okResult({
           changed: true,
           application,
@@ -576,16 +612,25 @@ export function installPluginManagerBridge(rt, api) {
     }
 
     if (action === 'remove_bundle') {
-      if (api.isSystemPackage?.(rawTarget.replace(/^dsh:/, ''))) {
+      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetsReservedCua = Boolean(
+        api.isReservedCuaPackage?.(targetPkg)
+        || (item?.packageName && api.isReservedCuaPackage?.(item.packageName)),
+      )
+      const isLegacyReservedCua = targetsReservedCua && Boolean(item?.custom)
+      if (targetsReservedCua && !isLegacyReservedCua) {
+        return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
+      if (api.isSystemPackage?.(targetPkg)) {
         return failResult('not-removable', `"${rawTarget}" is a built-in host bundle and cannot be removed.`)
       }
-      if (!item || !item.installed) {
+      if (!item || (!item.installed && !isLegacyReservedCua)) {
         return failResult('unknown-plugin', `Bundle "${rawTarget}" is not installed. Call list_bundles to see installed bundles.`)
       }
       if (!item.removable) {
         return failResult('not-removable', `"${item.packageName || item.id}" cannot be removed from this profile.`)
       }
-      if (!api.canRemoveBundles()) {
+      if (!isLegacyReservedCua && !api.canRemoveBundles()) {
         return failResult('operation-error', 'Plugin removal is unavailable in this environment.')
       }
       const slotFallback = item.slot ? (api.slotDefaultFor?.(item.slot) ?? null) : null
@@ -633,7 +678,11 @@ export function installPluginManagerBridge(rt, api) {
       if (typeof args.enabled !== 'boolean') {
         return failResult('invalid-spec', 'enabled (boolean) is required for set_bundle.')
       }
-      if (api.isSystemPackage?.(rawTarget.replace(/^dsh:/, ''))) {
+      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      if (api.isReservedCuaPackage?.(targetPkg) || (item?.packageName && api.isReservedCuaPackage?.(item.packageName))) {
+        return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
+      if (api.isSystemPackage?.(targetPkg)) {
         return failResult('management-required', `"${rawTarget}" is a host system bundle and cannot be changed.`)
       }
       if (!item || !item.installed) {
@@ -675,6 +724,9 @@ export function installPluginManagerBridge(rt, api) {
       }
       if (enabling && item.status === 'unverifiable') {
         return failResult('operation-error', `${item.name} (${item.packageName || item.id}) could not be verified safely${item.error ? ` (${item.error})` : ''}. Remove and reinstall it instead.`)
+      }
+      if (enabling && item.unsupportedPlatform) {
+        return failResult('unsupported-platform', item.error || 'Not supported on this platform.')
       }
       if (!item.slot && !api.canToggleBundles()) {
         return failResult('operation-error', 'Plugin toggling is unavailable in this environment.')
