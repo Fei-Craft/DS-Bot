@@ -154,9 +154,11 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     hold()
     if (secret?.kind === 'external') {
       setSource('onepassword')
-      if (typeof secret.reference === 'string' && secret.reference !== '') {
-        setReference(prev => (prev === '' ? secret.reference : prev))
-      }
+      const nextRef = reference === '' && typeof secret.reference === 'string' && secret.reference !== ''
+        ? secret.reference
+        : reference
+      if (nextRef !== reference) setReference(nextRef)
+      if (nextRef !== '' && !validOpRef(nextRef)) setTechOpen(true)
     }
     setReplacing(true)
   }
@@ -198,7 +200,15 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h('span', { className: 'bt-secret-note-ico', 'aria-hidden': true }, h(LockIcon)),
     h('span', { className: 'bt-secret-note-text' }, ...note))
   const fieldHeaderRight = isVault
-    ? h(SourceSwitch, { value: source, onChange: next => { hold(); setSource(next) }, className: 'bt-secret-seg-compact' })
+    ? h(SourceSwitch, {
+        value: source,
+        onChange: next => {
+          hold()
+          setSource(next)
+          if (next === 'onepassword' && reference !== '' && !validOpRef(reference)) setTechOpen(true)
+        },
+        className: 'bt-secret-seg-compact',
+      })
     : null
   const fields = filling
     ? [
@@ -214,7 +224,12 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
               autoFocus: replacing,
               headerRight: fieldHeaderRight,
               note: noteNode,
-              onChange: next => { hold(); setReference(next) },
+              onChange: next => {
+                hold()
+                const wasInvalid = reference !== '' && !refReady
+                setReference(next)
+                if (!wasInvalid && next !== '' && !validOpRef(next)) setTechOpen(true)
+              },
             }
           : {
               id: 'value',

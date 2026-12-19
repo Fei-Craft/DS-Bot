@@ -136,13 +136,16 @@ function classifyTool(toolId) {
   const key = local.toLowerCase().replace(/_v\d+$/, '')
   const ns = namespace.toLowerCase()
 
+  if (ns === 'browser') return 'browser'
+  if (ns && ns !== 'builtin' && ns !== 'default') return null
+
   if (SHELL_TOOLS.has(key)) return 'shell'
   if (FILE_EDIT_TOOLS.has(key)) return 'file-edit'
   if (FILE_READ_TOOLS.has(key)) return 'file-read'
   if (FILE_SEARCH_TOOLS.has(key)) return 'file-search'
   if (WEB_SEARCH_TOOLS.has(key)) return 'web-search'
   if (WEB_FETCH_TOOLS.has(key)) return 'web-fetch'
-  if (BROWSER_TOOLS.has(key) || key.startsWith('browser_') || ns === 'browser') return 'browser'
+  if (BROWSER_TOOLS.has(key) || key.startsWith('browser_')) return 'browser'
   if (COMPUTER_TOOLS.has(key) || key.startsWith('computer_')) return 'computer'
   if (CODE_RUN_TOOLS.has(key)) return 'code-run'
   if (MAIL_SEND_TOOLS.has(key)) return 'mail-send'

@@ -53474,13 +53474,15 @@ function classifyTool(toolId) {
   const { namespace, local } = stripNamespace(raw);
   const key = local.toLowerCase().replace(/_v\d+$/, "");
   const ns = namespace.toLowerCase();
+  if (ns === "browser") return "browser";
+  if (ns && ns !== "builtin" && ns !== "default") return null;
   if (SHELL_TOOLS.has(key)) return "shell";
   if (FILE_EDIT_TOOLS.has(key)) return "file-edit";
   if (FILE_READ_TOOLS.has(key)) return "file-read";
   if (FILE_SEARCH_TOOLS.has(key)) return "file-search";
   if (WEB_SEARCH_TOOLS.has(key)) return "web-search";
   if (WEB_FETCH_TOOLS.has(key)) return "web-fetch";
-  if (BROWSER_TOOLS.has(key) || key.startsWith("browser_") || ns === "browser") return "browser";
+  if (BROWSER_TOOLS.has(key) || key.startsWith("browser_")) return "browser";
   if (COMPUTER_TOOLS.has(key) || key.startsWith("computer_")) return "computer";
   if (CODE_RUN_TOOLS.has(key)) return "code-run";
   if (MAIL_SEND_TOOLS.has(key)) return "mail-send";
@@ -69845,9 +69847,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     hold();
     if (secret?.kind === "external") {
       setSource("onepassword");
-      if (typeof secret.reference === "string" && secret.reference !== "") {
-        setReference((prev) => prev === "" ? secret.reference : prev);
-      }
+      const nextRef = reference === "" && typeof secret.reference === "string" && secret.reference !== "" ? secret.reference : reference;
+      if (nextRef !== reference) setReference(nextRef);
+      if (nextRef !== "" && !validOpRef(nextRef)) setTechOpen(true);
     }
     setReplacing(true);
   };
@@ -69894,10 +69896,15 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     (0, import_react43.createElement)("span", { className: "bt-secret-note-ico", "aria-hidden": true }, (0, import_react43.createElement)(LockIcon)),
     (0, import_react43.createElement)("span", { className: "bt-secret-note-text" }, ...note)
   );
-  const fieldHeaderRight = isVault ? (0, import_react43.createElement)(SourceSwitch, { value: source, onChange: (next) => {
-    hold();
-    setSource(next);
-  }, className: "bt-secret-seg-compact" }) : null;
+  const fieldHeaderRight = isVault ? (0, import_react43.createElement)(SourceSwitch, {
+    value: source,
+    onChange: (next) => {
+      hold();
+      setSource(next);
+      if (next === "onepassword" && reference !== "" && !validOpRef(reference)) setTechOpen(true);
+    },
+    className: "bt-secret-seg-compact"
+  }) : null;
   const fields = filling ? [
     usingExternal ? {
       id: "reference",
@@ -69912,7 +69919,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       note: noteNode,
       onChange: (next) => {
         hold();
+        const wasInvalid = reference !== "" && !refReady;
         setReference(next);
+        if (!wasInvalid && next !== "" && !validOpRef(next)) setTechOpen(true);
       }
     } : {
       id: "value",

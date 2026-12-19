@@ -237,6 +237,16 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   const mcpTitle = formatToolApprovalTitle('mcp__github__create_issue', 'Chief')
   assert.equal(mcpTitle, 'Allow Chief to use GitHub: create issue?')
   assert.doesNotMatch(mcpTitle, /mcp__|create_issue/)
+
+  // Namespaced external tools whose local names overlap built-in tool sets preserve service context
+  assert.equal(formatToolApprovalTitle('mcp__github__create_file', 'Chief'), 'Allow Chief to use GitHub: create file?')
+  assert.equal(formatToolApprovalTitle('gdrive:read_file', 'Chief'), 'Allow Chief to use Gdrive: read file?')
+  assert.equal(formatToolApprovalTitle('filesystem/read_file', 'Chief'), 'Allow Chief to use Filesystem: read file?')
+
+  // Builtin, default, and explicit browser namespaces still classify as built-in actions
+  assert.equal(formatToolApprovalTitle('builtin:read_file', 'Chief'), 'Allow Chief to read files?')
+  assert.equal(formatToolApprovalTitle('default:bash', 'Chief'), 'Allow Chief to run this command?')
+  assert.equal(formatToolApprovalTitle('browser:navigate', 'Chief'), 'Allow Chief to use the browser?')
 })
 
 test('ToolApprovalCard hides raw tool ID behind collapsible Technical details disclosure by default', () => {
@@ -310,6 +320,29 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
   opToggle.props.onClick()
   opTree = render(SecretCard, regularProps)
   assert.match(textOf(opTree), /op:\/\/vault\/item\/field/, 'op:// format example should appear inside Technical details')
+
+  // Entering an invalid 1Password reference auto-expands Technical details so the op:// example is visible immediately
+  reset()
+  tree = render(SecretCard, regularProps)
+  allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0].props.onClick()
+  opTree = render(SecretCard, regularProps)
+  const refInput = allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0]
+  assert.ok(refInput, '1Password reference input must be rendered')
+  refInput.props.onChange({ target: { value: 'invalid-ref' } })
+  opTree = render(SecretCard, regularProps)
+  const invalidText = textOf(opTree)
+  assert.match(invalidText, /Enter a valid 1Password secret reference\./)
+  assert.match(invalidText, /op:\/\/vault\/item\/field/, 'Technical details must auto-expand on invalid 1Password reference')
+  const autoExpandedToggle = allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0]
+  assert.equal(autoExpandedToggle.props['aria-expanded'], true)
+
+  // User can still manually collapse Technical details without subsequent invalid edits forcing it back open
+  autoExpandedToggle.props.onClick()
+  opTree = render(SecretCard, regularProps)
+  assert.equal(allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'], false)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'still-invalid' } })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'], false)
 })
 
 test('plain-language copy glossary avoids banned jargon while preserving /new-part protocol and steer RPC kind', async () => {
