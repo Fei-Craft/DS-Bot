@@ -930,3 +930,284 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
   podBars[1].props.onClick()
   assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
 })
+
+test('HeaderPill splits MemoryNotice into its own click target and keeps main pill opening details during MEMORY_NOTICE_MS', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const timeouts = new Set()
+  const intervals = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  const trackInterval = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id }
+  const untrackInterval = (id) => { intervals.delete(id); clearInterval(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const id of intervals) clearInterval(id)
+    intervals.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, setInterval: trackInterval, clearInterval: untrackInterval, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: RealHeaderPill } = localMod.exports
+  const calls = []
+  const now = Date.now()
+  const memRoster = {
+    byId: { a: { id: 'a', name: 'Chief', sessionId: 'a' } },
+    roomsById: {}, bots: [], exchangeTurns: {}, questions: {},
+  }
+  const actions = {
+    beginVisit() {}, endVisit() {}, clearLive() {},
+    toggleDetails: id => calls.push(['toggleDetails', id]),
+    openMemory: id => calls.push(['openMemory', id]),
+  }
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      sessionId: 'a',
+      useRoster: hook(memRoster),
+      useSessions: hook({ byId: {} }),
+      useSessionStatus: hook(new Map()),
+      useSession: hook({}),
+      useActivity: hook({}),
+      useMemoryNews: hook({ a: { seen: now, changed: now } }),
+      useTurnClock: hook({}),
+      useUi: hook({}),
+      useLive: hook({}),
+      actions,
+    }))
+  })
+  const mainPill = document.querySelector('button.bt-pill')
+  const memBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(mainPill, 'primary conversation button renders')
+  assert.ok(memBtn, 'independent Memory updated button renders')
+  assert.equal(mainPill.contains(memBtn), false, 'Memory updated button is not nested inside primary pill button')
+  assert.equal(mainPill.getAttribute('aria-label'), 'View conversation details')
+  assert.equal(memBtn.textContent, 'Memory updated')
+
+  await act(async () => { mainPill.click() })
+  await act(async () => { memBtn.click() })
+  assert.deepEqual(calls, [
+    ['toggleDetails', 'a'],
+    ['openMemory', 'a'],
+  ])
+})
+
+test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with overflow tray, and publishes --bt-island-height via ResizeObserver ignoring open panels', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  const roInstances = []
+  win.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; roInstances.push(this) }
+    observe(el) { this.targets.push(el) }
+    unobserve(el) { this.targets = this.targets.filter(t => t !== el) }
+    disconnect() { this.targets = [] }
+    trigger() {
+      if (this.targets.length === 0) return
+      this.cb(this.targets.map(target => ({
+        target,
+        borderBoxSize: [{ blockSize: target.getBoundingClientRect?.().height ?? 0, inlineSize: 380 }],
+      })))
+    }
+  }
+  const timeouts = new Set()
+  const intervals = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  const trackInterval = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id }
+  const untrackInterval = (id) => { intervals.delete(id); clearInterval(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'PointerEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, PointerEvent: win.MouseEvent, MutationObserver: win.MutationObserver,
+    ResizeObserver: win.ResizeObserver, requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const id of intervals) clearInterval(id)
+    intervals.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    Event: win.Event, MouseEvent: win.MouseEvent, KeyboardEvent: win.KeyboardEvent,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, setInterval: trackInterval, clearInterval: untrackInterval, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: RealHeaderPill } = localMod.exports
+  const room = {
+    id: 'r1',
+    name: 'Product Launch Team',
+    members: ['a', 'b'],
+    admin: 'a',
+    goal: {
+      id: 'g1', status: 'active', title: 'Ship v2.4 Release', current: 1,
+      stages: [
+        { title: 'Build', status: 'passed', tasks: [] },
+        { title: 'Verify', status: 'active', tasks: [{ botId: 'a', task: 'check', status: 'working' }] },
+        { title: 'Release', status: 'pending', tasks: [] },
+      ],
+    },
+  }
+  const teamRoster = {
+    byId: { a: { id: 'a', name: 'Atlas', sessionId: 'a' }, b: { id: 'b', name: 'Nova', sessionId: 'b' } },
+    roomsById: { r1: room },
+    bots: [], exchangeTurns: {}, questions: {},
+    learning: {
+      pending: [{ id: 'lp1', sessionId: 'r1', botId: 'a', title: 'Remember release flow', body: 'Always tag rc first' }],
+    },
+  }
+  const closedCalls = []
+  const actions = {
+    beginVisit() {}, endVisit() {}, clearLive() {},
+    toggleDetails() {},
+    toggleApproval() {},
+    toggleGoal() {},
+    closeApproval: () => closedCalls.push('closeApproval'),
+    closeGoal: () => closedCalls.push('closeGoal'),
+  }
+  const props = (uiState = {}) => ({
+    sessionId: 'r1',
+    useRoster: hook(teamRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({}),
+    useTurnClock: hook({}),
+    useUi: hook(uiState),
+    useLive: hook({}),
+    useConnection: hook({ status: 'reconnecting' }),
+    useWork: hook({
+      bots: {},
+      rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+      approvals: [{ id: 'ap1', botId: 'a', roomId: 'r1', tool: 'bash', answerable: true, at: 100 }],
+    }),
+    useComputer: hook({
+      asks: {},
+      leases: [{ id: 'c1', botId: 'a', appName: 'Terminal' }],
+    }),
+    PendingLearning: () => null,
+    actions,
+  })
+
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
+
+  // 5 active room pods (connection, approvals, goal, computer, member-work):
+  // Top 2 urgency rows are connection (0) and approvals (1); remaining 3 sit in overflow.
+  const island = document.querySelector('.bt-island')
+  assert.ok(island)
+  assert.equal(document.querySelector('.bt-pill-name')?.textContent, 'Product Launch Team')
+  const moreBtn = document.querySelector('button.bt-island-more')
+  assert.ok(moreBtn, 'overflow +N more button renders')
+  assert.equal(moreBtn.textContent, '+3 more')
+  assert.equal(document.querySelector('.bt-island-overflow-panel'), null)
+  // Primary rows show connection alert and approval bar, NOT goal, computer, or member-work directly.
+  assert.ok(document.querySelector('[data-tone="warn"]'), 'connection alert is rank 1')
+  assert.ok(document.querySelector('.bt-apv-bar'), 'approvals is rank 2')
+  assert.equal(document.querySelector('.bt-goal-bar'), null, 'goal is in overflow while connection + approvals are top 2')
+
+  // Clicking +3 more closes open approval panel and reveals hidden pods inside one scrollable panel.
+  await act(async () => { moreBtn.click() })
+  assert.deepEqual(closedCalls, ['closeApproval'])
+  // Re-render with approvalOpen cleared (as host UI store does when closeApproval fires).
+  await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: null }))) })
+  const overflowPanel = document.querySelector('.bt-island-overflow-panel')
+  assert.ok(overflowPanel, 'overflow panel opens')
+  assert.ok(overflowPanel.querySelector('.bt-goal-bar'), 'goal pod renders inside overflow panel')
+  assert.ok(overflowPanel.querySelector('.bt-mw-island-bar'), 'member-work pod renders inside overflow panel')
+
+  // Pressing Escape closes the overflow panel.
+  await act(async () => {
+    document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  assert.equal(document.querySelector('.bt-island-overflow-panel'), null, 'Escape closes overflow panel')
+
+  // Opening again and clicking outside closes the overflow panel.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.ok(document.querySelector('.bt-island-overflow-panel'))
+  await act(async () => {
+    document.body.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true }))
+  })
+  assert.equal(document.querySelector('.bt-island-overflow-panel'), null, 'outside pointerdown closes overflow panel')
+
+  // ResizeObserver publishes --bt-island-height when collapsed, and ignores open expansions.
+  const head = document.querySelector('.bt-head')
+  let mockHeight = 108
+  head.getBoundingClientRect = () => ({ height: 40 })
+  island.getBoundingClientRect = () => ({ height: mockHeight })
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px')
+
+  // Open the overflow panel (sets data-open) and grow mockHeight -> must NOT overwrite --bt-island-height.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(island.hasAttribute('data-open'), true)
+  mockHeight = 420
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'open panel height must not shift --bt-island-height')
+})

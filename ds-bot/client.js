@@ -1803,6 +1803,9 @@ var init_zh = __esm({
       "Updating memory": "正在更新记忆",
       "Checking memory": "正在查看记忆",
       "Memory updated": "记忆已更新",
+      "+{count} more": "+{count} 项",
+      "Show {count} more items": "展开其余 {count} 项状态",
+      "More status items": "更多状态项",
       "Already saved": "已经保存过了",
       "Couldn't save to memory": "没能保存到记忆",
       "Couldn't remove from memory": "没能从记忆里删除",
@@ -5955,6 +5958,9 @@ var init_ja = __esm({
       "Updating memory": "メモリを更新中",
       "Checking memory": "メモリを確認中",
       "Memory updated": "メモリを更新しました",
+      "+{count} more": "他 {count} 件",
+      "Show {count} more items": "他 {count} 件のステータスを表示",
+      "More status items": "その他のステータス項目",
       "Already saved": "すでに保存されています",
       "Couldn't save to memory": "メモリに保存できませんでした",
       "Couldn't remove from memory": "メモリから削除できませんでした",
@@ -10637,6 +10643,9 @@ var init_ko = __esm({
       "Updating memory": "메모리 업데이트 중",
       "Checking memory": "메모리 확인 중",
       "Memory updated": "메모리 업데이트됨",
+      "+{count} more": "+{count}개 더보기",
+      "Show {count} more items": "상태 항목 {count}개 더 보기",
+      "More status items": "추가 상태 항목",
       "Already saved": "이미 저장됨",
       "Couldn't save to memory": "메모리에 저장하지 못했습니다",
       "Couldn't remove from memory": "메모리에서 삭제하지 못했습니다",
@@ -15330,6 +15339,9 @@ var init_es = __esm({
       "Updating memory": "Actualizando la memoria",
       "Checking memory": "Consultando la memoria",
       "Memory updated": "Memoria actualizada",
+      "+{count} more": "+{count} más",
+      "Show {count} more items": "Mostrar {count} elementos más",
+      "More status items": "Más elementos de estado",
       "Already saved": "Ya estaba guardado",
       "Couldn't save to memory": "No se pudo guardar en la memoria",
       "Couldn't remove from memory": "No se pudo quitar de la memoria",
@@ -19989,6 +20001,9 @@ var init_fr = __esm({
       "Updating memory": "Mise à jour de la mémoire",
       "Checking memory": "Consultation de la mémoire",
       "Memory updated": "Mémoire mise à jour",
+      "+{count} more": "+{count} de plus",
+      "Show {count} more items": "Afficher {count} éléments de plus",
+      "More status items": "Autres éléments d’état",
       "Already saved": "Déjà enregistré",
       "Couldn't save to memory": "Impossible d’enregistrer en mémoire",
       "Couldn't remove from memory": "Impossible de supprimer de la mémoire",
@@ -24671,6 +24686,9 @@ var init_de = __esm({
       "Updating memory": "Aktualisiert das Gedächtnis",
       "Checking memory": "Prüft das Gedächtnis",
       "Memory updated": "Gedächtnis aktualisiert",
+      "+{count} more": "+{count} mehr",
+      "Show {count} more items": "{count} weitere Einträge anzeigen",
+      "More status items": "Weitere Statuseinträge",
       "Already saved": "Bereits gespeichert",
       "Couldn't save to memory": "Speichern im Gedächtnis fehlgeschlagen",
       "Couldn't remove from memory": "Entfernen aus dem Gedächtnis fehlgeschlagen",
@@ -44566,6 +44584,17 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.bt-pill-shell{pointer-events:auto;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);box-sizing:border-box}
+.bt-pill-shell .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
+.bt-pill-shell .bt-pill:hover{background:var(--bt-hover)}
+.bt-pill-shell .bt-pill:active{transform:none}
+.bt-pill-mem-sep{flex:none;width:1px;height:14px;margin:0 6px 0 2px;background:var(--bt-line-2)}
+.bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
+.bt-pill-mem-btn:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-pill-mem-btn:active{scale:.94}
+.bt-pill-mem-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-pill-mem-btn .bt-pill-mem-ico{width:14px;height:14px;animation:bt-mem-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} both}
+.bt-pill-mem-btn .bt-pill-mem-ico svg{width:14px;height:14px}
 .bt-pill-mem{flex:none;display:inline-flex;width:0;margin-left:-8px;overflow:hidden;transition:${spring(SPRING_SHAPE, "width", "margin-left")}}
 .bt-pill[data-memory=updated] .bt-pill-mem{width:var(--bt-mem-w);margin-left:0;transition:${spring(SPRING_STRETCH, "width", "margin-left")}}
 .bt-pill-mem-in{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--bt-ink-2);font-size:13px;font-weight:500;opacity:0;filter:blur(6px);transform:translateX(-8px);transition:opacity .14s ease,filter .18s ease,${spring(SPRING_SHAPE, "transform")}}
@@ -44576,13 +44605,12 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill[data-memory=updated] .bt-pill-mem-ico{animation:bt-mem-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} 90ms both}
 @keyframes bt-mem-pop{from{transform:scale(.4) rotate(-14deg)}to{transform:none}}
 .bt-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-@media (prefers-reduced-motion:reduce){.bt-pill-mem,.bt-pill-mem-in{transition:none!important}.bt-pill-mem-in{filter:none;transform:none}.bt-pill[data-memory=updated] .bt-pill-mem-ico{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-pill-mem,.bt-pill-mem-in,.bt-pill-mem-btn{transition:none!important}.bt-pill-mem-in{filter:none;transform:none}.bt-pill[data-memory=updated] .bt-pill-mem-ico,.bt-pill-mem-btn .bt-pill-mem-ico{animation:none}}
 .bt-swap{color:var(--bt-ink-3);font-size:12px}
 .bt-pill-go{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;width:0;margin-left:-8px;overflow:hidden;opacity:0;filter:blur(6px);transform:translateX(-6px);color:var(--bt-ink-2);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},margin-left ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},opacity .18s ease,filter .18s ease}
 .bt-pill-go svg{flex:none;transition:transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-pill:hover .bt-pill-go,.bt-pill:focus-visible .bt-pill-go,.bt-pill[aria-expanded=true] .bt-pill-go{width:18px;margin-left:0;opacity:1;filter:none;transform:none}
 .bt-pill[aria-expanded=true] .bt-pill-go svg{transform:rotate(180deg)}
-.bt-pill[data-memory=updated]:is(:hover,:focus-visible,[aria-expanded=true]) .bt-pill-go{width:0;margin-left:-8px;opacity:0;filter:blur(6px);transform:translateX(-6px)}
 @media (prefers-reduced-motion:reduce){.bt-pill,.bt-pill-go,.bt-pill-go svg{transition:none!important}.bt-pill-go{filter:none}.bt-pill:active{transform:none}}
 
 /* The width settings: the share of the column a bubble may take, and the flat text. */
@@ -46100,7 +46128,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :i
 body :is([data-bt-composer],.bt-to-bottom){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-bcard-x{background:var(--bt-main)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-us-tip,body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-menu.bt-sel-menu{background:var(--bt-card)}
-body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is(.bt-pill-mem-in,.bt-pill-go,.bt-pill-swap>*,.bt-typing-bg,.bt-toast[data-leaving]){filter:none!important}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is(.bt-pill-mem-in,.bt-pill-go,.bt-typing-bg,.bt-toast[data-leaving]){filter:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-shimmer{animation:none!important;background:none;color:var(--bt-ink-2);will-change:auto}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-typing .bt-mark-live{will-change:auto}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is(.bt-mem-skel-block span,.bt-us-skel,.bt-im-qr-blank){animation:none!important;background:var(--bt-hover)}
@@ -49608,12 +49636,32 @@ var DIALOG_CSS = `
 // src/client/ui/island.js
 var import_react12 = require("react");
 init_i18n();
-function IslandNotice({ shown, icon: icon4 = null, label, className = "" }) {
+function IslandNotice({ shown, icon: icon4 = null, label, onClick = null, ariaLabel = null, className = "" }) {
   const inner = (0, import_react12.useRef)(null);
   const [width, setWidth] = (0, import_react12.useState)(0);
+  const interactive = typeof onClick === "function";
   (0, import_react12.useLayoutEffect)(() => {
-    if (shown) setWidth(inner.current?.scrollWidth ?? 0);
-  }, [label, shown]);
+    if (!interactive && shown) setWidth(inner.current?.scrollWidth ?? 0);
+  }, [interactive, label, shown]);
+  if (interactive) {
+    if (!shown) return null;
+    return (0, import_react12.createElement)(
+      import_react12.Fragment,
+      null,
+      (0, import_react12.createElement)("span", { className: "bt-pill-mem-sep", "aria-hidden": true }),
+      (0, import_react12.createElement)(
+        "button",
+        {
+          type: "button",
+          className: className ? `bt-pill-mem-btn ${className}` : "bt-pill-mem-btn",
+          "aria-label": ariaLabel || label,
+          onClick
+        },
+        icon4 ? (0, import_react12.createElement)("span", { className: "bt-pill-mem-ico", "aria-hidden": true }, icon4) : null,
+        (0, import_react12.createElement)("span", { className: "bt-pill-mem-lbl" }, label)
+      )
+    );
+  }
   return (0, import_react12.createElement)(
     "span",
     {
@@ -49799,7 +49847,9 @@ function IslandDismiss({ island, close }) {
 }
 function DynamicIsland({
   pill,
+  topActions = null,
   pods = [],
+  maxVisiblePods = 2,
   compactBadge = null,
   hoverReveal = false,
   expanded = false,
@@ -49812,11 +49862,19 @@ function DynamicIsland({
   const island = (0, import_react12.useRef)(null);
   const leaveTimer = (0, import_react12.useRef)(null);
   const [hovered, setHovered] = (0, import_react12.useState)(false);
+  const [overflowOpen, setOverflowOpen] = (0, import_react12.useState)(false);
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
-  const hasPods = visiblePods.length > 0;
-  const anyOpen = expanded || visiblePods.some((entry) => entry.open === true);
-  const compact2 = hoverReveal && hasPods && !anyOpen && !hovered;
-  const resolvedMorphKey = compact2 ? `compact:${morphKey}` : morphKey;
+  const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length;
+  const primaryPods = visiblePods.slice(0, cap);
+  const overflowPods = visiblePods.slice(cap);
+  const hasPods = primaryPods.length > 0;
+  const hasOverflow = overflowPods.length > 0;
+  const primaryOpen = primaryPods.some((entry) => entry.open === true);
+  const overflowPodOpen = overflowPods.some((entry) => entry.open === true);
+  const showOverflowPanel = hasOverflow && !primaryOpen && (overflowOpen || overflowPodOpen);
+  const anyOpen = expanded || primaryOpen || showOverflowPanel;
+  const compact2 = hoverReveal && hasPods && !anyOpen && !hovered && !hasOverflow;
+  const resolvedMorphKey = compact2 ? `compact:${morphKey}` : `${morphKey}:ov:${showOverflowPanel ? overflowPods.length : 0}`;
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE });
   (0, import_react12.useEffect)(() => () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current);
@@ -49824,6 +49882,15 @@ function DynamicIsland({
   (0, import_react12.useEffect)(() => {
     if (!hoverReveal || !hasPods) setHovered(false);
   }, [hoverReveal, hasPods]);
+  (0, import_react12.useEffect)(() => {
+    if (!hasOverflow && overflowOpen) setOverflowOpen(false);
+  }, [hasOverflow, overflowOpen]);
+  const prevPrimaryOpen = (0, import_react12.useRef)(primaryOpen);
+  (0, import_react12.useEffect)(() => {
+    const wasOpen = prevPrimaryOpen.current;
+    prevPrimaryOpen.current = primaryOpen;
+    if (!wasOpen && primaryOpen && overflowOpen) setOverflowOpen(false);
+  }, [primaryOpen, overflowOpen]);
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) {
       clearTimeout(leaveTimer.current);
@@ -49838,8 +49905,43 @@ function DynamicIsland({
       setHovered(false);
     }, 180);
   } : void 0;
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === "function";
-  const hasTop = pill !== null && pill !== void 0 || Boolean(compact2 && compactBadge);
+  const handleClose = () => {
+    setOverflowOpen(false);
+    onClose?.();
+  };
+  const toggleOverflow = () => {
+    if (showOverflowPanel) {
+      setOverflowOpen(false);
+      if (overflowPodOpen) onClose?.();
+      return;
+    }
+    if (expanded || primaryOpen || overflowPodOpen) onClose?.();
+    setOverflowOpen(true);
+  };
+  const overflowPanel = hasOverflow ? (0, import_react12.createElement)(
+    IslandPanel,
+    {
+      label: t("More status items"),
+      className: "bt-island-overflow-panel"
+    },
+    overflowPods.map((entry, idx) => (0, import_react12.createElement)(
+      import_react12.Fragment,
+      { key: entry.id ?? `ov-${idx}` },
+      idx > 0 ? (0, import_react12.createElement)("span", { className: "bt-island-sep", "aria-hidden": true }) : null,
+      entry.node
+    ))
+  ) : null;
+  const overflowSlot = useIslandExit(showOverflowPanel, overflowPanel);
+  const overflowChip = hasOverflow ? (0, import_react12.createElement)("button", {
+    type: "button",
+    className: "bt-island-chip bt-island-more",
+    "aria-expanded": showOverflowPanel,
+    "aria-label": t("Show {count} more items", { count: overflowPods.length }),
+    "data-active": showOverflowPanel || void 0,
+    onClick: toggleOverflow
+  }, t("+{count} more", { count: overflowPods.length })) : null;
+  const canDismiss = (anyOpen || dismissible) && (typeof onClose === "function" || showOverflowPanel);
+  const hasTop = pill !== null && pill !== void 0 || Boolean(topActions) || Boolean(compact2 && compactBadge) || hasOverflow;
   return (0, import_react12.createElement)(
     "div",
     {
@@ -49852,17 +49954,18 @@ function DynamicIsland({
       onMouseLeave: onLeave,
       ...dataAttrs
     },
-    canDismiss ? (0, import_react12.createElement)(IslandDismiss, { island, close: onClose }) : null,
-    hasTop ? (0, import_react12.createElement)("div", { className: "bt-island-top" }, pill, compact2 ? compactBadge : null) : null,
+    canDismiss ? (0, import_react12.createElement)(IslandDismiss, { island, close: handleClose }) : null,
+    hasTop ? (0, import_react12.createElement)("div", { className: "bt-island-top" }, pill, topActions, compact2 ? compactBadge : null, overflowChip) : null,
     compact2 || !hasPods ? null : (0, import_react12.createElement)(
       "div",
       { className: "bt-goal-pod" },
-      visiblePods.map((entry, idx) => (0, import_react12.createElement)(
+      primaryPods.map((entry, idx) => (0, import_react12.createElement)(
         import_react12.Fragment,
         { key: entry.id ?? idx },
         idx > 0 ? (0, import_react12.createElement)("span", { className: "bt-island-sep", "aria-hidden": true }) : null,
         entry.node
-      ))
+      )),
+      overflowSlot
     )
   );
 }
@@ -49888,6 +49991,10 @@ var ISLAND_CSS = `
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
+:where(.bt-island-overflow-panel .bt-island-panel-body){gap:0;padding:4px 0}
+:where(.bt-island-more){margin-left:auto}
+:where(.bt-island-more[data-active]){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+:where(.bt-island-more:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-panel-foot){display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:6px 12px;border-top:.5px solid var(--bt-line);box-sizing:border-box}
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
 :where(.bt-island-page-btn){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
@@ -50702,9 +50809,9 @@ var DSH_CONVERSATION_CSS = `
 [data-step-process]:has(> [data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]):not(:has(> [data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied]))){display:none!important}
 [class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
 header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
-header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(74px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(28px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(52px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
-body[data-bt-goal] header[class*="_header"]:has(.bt-head)::before{height:calc(102px + env(safe-area-inset-top,0px))}
-body[data-bt-goal="2"] header[class*="_header"]:has(.bt-head)::before{height:calc(132px + env(safe-area-inset-top,0px))}
+header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(var(--bt-island-height,40px) + 34px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(var(--bt-island-height,40px) - 12px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(var(--bt-island-height,40px) + 12px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
+body[data-bt-goal]{--bt-island-height:70px}
+body[data-bt-goal="2"]{--bt-island-height:100px}
 header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"]{position:absolute;left:12px;top:10px;z-index:1;pointer-events:auto}
 header[class*="_header"] .bt-head{flex:1 1 auto;width:100%}
 /* The phone host already insets the root vertically. Its floating buttons
@@ -50724,9 +50831,7 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
 [data-content-phase=hero] [class*="_composerHero"]{align-self:stretch!important;width:auto!important;padding-bottom:0!important}
 [data-content-phase=hero] [class*="_composerHero"]>[class$="_root"],[data-content-phase=hero] [class*="_heroWorkspaceRow"]{display:none!important}
 [data-content-phase=hero] [class*="_composerHero"] [class*="_input"]{min-height:0!important}
-[class*="_scroll"]:has(> [class*="_column"]){padding:calc(60px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))!important;scroll-padding-top:calc(64px + env(safe-area-inset-top,0px));--bt-top-fade-a:26px;--bt-top-fade-b:40px;--bt-top-fade-c:52px;--bt-top-fade-d:60px;-webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--bt-top-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--bt-top-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--bt-top-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--bt-top-fade-d) + env(safe-area-inset-top,0px)),#000 100%);mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--bt-top-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--bt-top-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--bt-top-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--bt-top-fade-d) + env(safe-area-inset-top,0px)),#000 100%)}
-body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(90px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(94px + env(safe-area-inset-top,0px));--bt-top-fade-a:52px;--bt-top-fade-b:68px;--bt-top-fade-c:82px;--bt-top-fade-d:90px}
-body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(124px + env(safe-area-inset-top,0px));--bt-top-fade-a:80px;--bt-top-fade-b:96px;--bt-top-fade-c:110px;--bt-top-fade-d:120px}
+[class*="_scroll"]:has(> [class*="_column"]){padding:calc(var(--bt-island-height,40px) + 20px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))!important;scroll-padding-top:calc(var(--bt-island-height,40px) + 24px + env(safe-area-inset-top,0px));--bt-top-fade-a:max(0px,calc(var(--bt-island-height,40px) - 14px));--bt-top-fade-b:var(--bt-island-height,40px);--bt-top-fade-c:calc(var(--bt-island-height,40px) + 12px);--bt-top-fade-d:calc(var(--bt-island-height,40px) + 20px);-webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--bt-top-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--bt-top-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--bt-top-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--bt-top-fade-d) + env(safe-area-inset-top,0px)),#000 100%);mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--bt-top-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--bt-top-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--bt-top-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--bt-top-fade-d) + env(safe-area-inset-top,0px)),#000 100%)}
 html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:has([data-dsh-mobile-header]) [class*="_scroll"]:has(> [class*="_column"]){-webkit-mask-image:none;mask-image:none}
 [data-composer-card]:has(> [data-slot="conversation.input.attachments"] :not([data-slot-item])),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
@@ -110915,12 +111020,33 @@ function installFrameWatch(frame3) {
 var import_react112 = require("react");
 init_i18n();
 var FACES_MAX = 4;
+var POD_PRIORITY = Object.freeze({
+  connection: 0,
+  approvals: 1,
+  goal: 2,
+  tasks: 3,
+  computer: 4,
+  learning: 5,
+  todo: 6,
+  "member-work": 7
+});
+function rankPods(pods) {
+  return pods.filter(Boolean).map((pod, index) => ({ pod, index, rank: POD_PRIORITY[pod.id] ?? 100 })).sort((a, b2) => a.rank - b2.rank || a.index - b2.index).map((entry) => entry.pod);
+}
 function GoalBar({ view, open, room: room2, actions }) {
+  const hasTitle = Boolean(view.title);
+  const stageDetail = hasTitle && view.barLabel && view.barLabel !== view.title ? view.barLabel : "";
   return (0, import_react112.createElement)(
     "button",
     { type: "button", className: "bt-goal-bar", "aria-expanded": open, onClick: () => actions.toggleGoal(room2.id) },
     view.status === "complete" ? (0, import_react112.createElement)("span", { className: "bt-goal-check", "aria-hidden": true }, (0, import_react112.createElement)(CheckIcon)) : (0, import_react112.createElement)("span", { className: "bt-goal-dot", "aria-hidden": true }),
-    (0, import_react112.createElement)("span", { className: "bt-goal-label" }, view.barLabel),
+    (0, import_react112.createElement)(
+      "span",
+      { className: "bt-goal-label" },
+      hasTitle ? (0, import_react112.createElement)("span", { className: "bt-goal-title" }, view.title) : null,
+      stageDetail ? (0, import_react112.createElement)("span", { className: "bt-goal-stage" }, stageDetail) : null,
+      !hasTitle ? view.barLabel : null
+    ),
     view.segments.length > 0 ? (0, import_react112.createElement)(
       "span",
       { className: "bt-goal-segs", "aria-hidden": true },
@@ -110936,6 +111062,7 @@ function GoalBar({ view, open, room: room2, actions }) {
       )),
       view.faces.length > FACES_MAX ? (0, import_react112.createElement)("span", { className: "bt-goal-more" }, `+${view.faces.length - FACES_MAX}`) : null
     ) : null,
+    view.number !== void 0 ? (0, import_react112.createElement)("span", { className: "bt-goal-count" }, `${view.number}/${view.count}`) : null,
     (0, import_react112.createElement)("span", { className: "bt-goal-chev", "aria-hidden": true }, (0, import_react112.createElement)(ChevronDownIcon))
   );
 }
@@ -111150,20 +111277,19 @@ function GoalIslandPod({ room: room2, goal, view, open, composing, roomWork, ros
     panelSlot
   );
 }
-function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill }) {
+function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null }) {
   const hasApprovals = approvalPod !== null;
   const hasTasks = taskPod !== null;
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen;
   const taskExpanded = taskOpen && hasTasks && !apvExpanded && !extraOpen;
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen;
   const hasGoalRow = composing || view !== null;
-  const pods = [
-    ...extraPods.filter((p) => p && p.placement !== "after"),
+  const pods = rankPods([
+    ...extraPods,
     hasApprovals ? { id: "approvals", node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: "tasks", node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: "goal", node: (0, import_react112.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
-    ...extraPods.filter((p) => p && p.placement === "after")
-  ].filter(Boolean);
+    hasGoalRow ? { id: "goal", node: (0, import_react112.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null
+  ]);
   const extraKey = extraPods.map((p) => `${p.id}:${p.open ? `1:${p.count ?? ""}` : "0"}`).join(",");
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? "goal" : composing ? "compose" : `closed:${extraKey}`;
   const close = () => {
@@ -111175,6 +111301,7 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
   };
   return (0, import_react112.createElement)(DynamicIsland, {
     pill,
+    topActions,
     pods,
     compactBadge: taskBadge,
     hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
@@ -111200,13 +111327,14 @@ var GOAL_CSS = `
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
+.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
 .bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
-.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
-.bt-island[data-compact] .bt-pill{width:auto;border-radius:20px;padding-right:10px}
+.bt-island .bt-pill{flex:1 1 auto;width:auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
+.bt-island[data-compact] .bt-pill{flex:0 1 auto;width:auto;border-radius:20px;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
 .bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
@@ -111217,14 +111345,6 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-open] .bt-pill{border-radius:22px 22px 0 0}
 .bt-island .bt-pill:hover{background:var(--bt-hover)}
 .bt-island .bt-pill:active{transform:none}
-/* The swap area holds the goal title and the group name in one cell, so hover
-   only swaps the text and never resizes the pill. */
-.bt-pill-swap{flex:1 1 auto;min-width:0;display:grid;justify-items:start;text-align:left}
-.bt-pill-swap>*{grid-area:1/1;min-width:0;transition:opacity .18s ease,filter .18s ease}
-.bt-pill-goal{display:flex;align-items:center;gap:6px;min-width:0}
-.bt-pill-swap>.bt-pill-name{opacity:0;filter:blur(4px)}
-.bt-pill:hover .bt-pill-swap>.bt-pill-goal,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-goal,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-goal{opacity:0;filter:blur(4px)}
-.bt-pill:hover .bt-pill-swap>.bt-pill-name,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-name,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-name{opacity:1;filter:none}
 .bt-pill-ico{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
 .bt-pill-ico svg{width:14px;height:14px}
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
@@ -111253,7 +111373,11 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-goal=stopped] .bt-goal-dot{background:var(--bt-ink-3)}
 .bt-goal-check{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-green)}
 .bt-goal-check svg{width:14px;height:14px}
-.bt-goal-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-goal-label{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
+.bt-goal-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
+.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-goal-stage::before{content:"·";margin-right:6px}
+.bt-goal-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 /* The track shrinks so 20 stages still fit the bar: each segment is 14px and
    gives up to 3px, the current one 20px. */
 .bt-goal-segs{display:inline-flex;align-items:center;gap:3px;flex:0 1 auto;min-width:0}
@@ -111326,7 +111450,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-chint{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-goal-cbtns{display:flex;justify-content:flex-end;gap:6px}
 .bt-event .bt-event-ico{display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-island,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `;
 
 // src/shared/learning-card-model.js
@@ -112396,8 +112520,14 @@ function useMemoryNotice(ids, useMemoryNews) {
   }, [seen]);
   return shown;
 }
-function MemoryNotice({ shown }) {
-  return (0, import_react118.createElement)(IslandNotice, { shown, icon: (0, import_react118.createElement)(MemoryIcon), label: t("Memory updated") });
+function MemoryNotice({ shown, targetName, onOpen }) {
+  return (0, import_react118.createElement)(IslandNotice, {
+    shown,
+    icon: (0, import_react118.createElement)(MemoryIcon),
+    label: t("Memory updated"),
+    ariaLabel: t("Memory updated. Open {name}'s memory", { name: targetName }),
+    onClick: onOpen
+  });
 }
 function ConnectionIslandPod({ status, onReconnect }) {
   if (!status || status === "connected") return null;
@@ -112685,7 +112815,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     return [];
   }, [room2, bot, sessionId, roomApprovalsRaw, roomComputerAsksRaw, workApprovalsKey, drawnApprovalKeys, pendingApprovalKey, roster]);
   const view = goal ? goalView(goal, { roster, roomWork }) : null;
-  const goalShown = room2 !== void 0 && !away && goal !== void 0;
   const subjectId = bot?.id ?? room2?.id ?? sessionId;
   const detailsOpen = useUi((state) => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId));
   const name = bot?.name ?? room2?.name ?? "";
@@ -112806,7 +112935,6 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     } : null,
     showMemberWork ? {
       id: "member-work",
-      placement: "after",
       node: (0, import_react118.createElement)(MemberWorkIslandPod, {
         sessionId,
         roster,
@@ -112828,7 +112956,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   (0, import_react118.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
   }, [approvalOpen, showApprovals]);
-  const podRows = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length;
+  const podRows = Math.min(2, (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length);
   (0, import_react118.useEffect)(() => {
     if (podRows <= 0) return void 0;
     document.body.dataset.btGoal = podRows > 1 ? "2" : "";
@@ -112836,6 +112964,46 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       delete document.body.dataset.btGoal;
     };
   }, [podRows]);
+  const headRef = (0, import_react118.useRef)(null);
+  const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen;
+  (0, import_react118.useEffect)(() => {
+    if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
+    const head = headRef.current;
+    const body = document.body;
+    if (!head || !body?.style) return void 0;
+    const targetOf = () => head.querySelector?.(".bt-island, .bt-pill-shell, .bt-pill") ?? head;
+    const measure = () => {
+      const target2 = targetOf();
+      const island = target2?.classList?.contains?.("bt-island") ? target2 : head.querySelector?.(".bt-island");
+      if (island && (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]"))) {
+        return;
+      }
+      const headHeight = head.getBoundingClientRect?.().height ?? 0;
+      const targetHeight = target2?.getBoundingClientRect?.().height ?? 0;
+      const height = Math.ceil(Math.max(headHeight, targetHeight));
+      if (height <= 0) return;
+      const next = `${height}px`;
+      if (body.style.getPropertyValue?.("--bt-island-height") !== next) {
+        body.style.setProperty("--bt-island-height", next);
+      }
+      if (body.dataset.btIslandMeasured !== "") {
+        body.dataset.btIslandMeasured = "";
+      }
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(head);
+    const target = targetOf();
+    if (target && target !== head) ro.observe(target);
+    measure();
+    return () => {
+      ro.disconnect();
+    };
+  }, [showIsland, podRows, islandExpanded, memoryNotice]);
+  (0, import_react118.useEffect)(() => () => {
+    if (typeof document === "undefined") return;
+    document.body?.style?.removeProperty?.("--bt-island-height");
+    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured;
+  }, []);
   const pill = (0, import_react118.createElement)(
     "button",
     {
@@ -112843,28 +113011,25 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       className: "bt-pill",
       "data-panel-opener": "",
       "aria-expanded": away ? void 0 : detailsOpen,
-      "data-memory": memoryNotice ? "updated" : void 0,
-      "aria-label": away ? t("Back to chat") : memoryNotice ? t("Memory updated. Open {name}'s memory", { name: roster.byId[changed]?.name ?? name }) : t("View conversation details"),
+      "aria-label": away ? t("Back to chat") : t("View conversation details"),
       title: away ? name : void 0,
-      onClick: () => away ? selectView("chat") : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)
+      onClick: () => away ? selectView("chat") : actions.toggleDetails(sessionId)
     },
     bot ? (0, import_react118.createElement)(BotAvatar, { bot, size: 24, state: botMarkState, badge: false }) : room2 ? (0, import_react118.createElement)(RoomAvatar, { room: room2, roster, size: 24 }) : null,
-    goalShown ? (0, import_react118.createElement)(
-      "span",
-      { className: "bt-pill-swap" },
-      (0, import_react118.createElement)("span", { className: "bt-pill-goal" }, (0, import_react118.createElement)("span", { className: "bt-pill-ico", "aria-hidden": true }, (0, import_react118.createElement)(GoalIcon)), (0, import_react118.createElement)("span", { className: "bt-pill-title" }, view.title)),
-      (0, import_react118.createElement)("span", { className: "bt-pill-name" }, name)
-    ) : (0, import_react118.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react118.createElement)(AgentBadge, { engine: bot.engine }) : null),
-    goalShown && view?.number !== void 0 ? (0, import_react118.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
-    (0, import_react118.createElement)(MemoryNotice, { shown: memoryNotice }),
+    (0, import_react118.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react118.createElement)(AgentBadge, { engine: bot.engine }) : null),
     (0, import_react118.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react118.createElement)(GoArrow))
   );
+  const memoryAction = memoryNotice ? (0, import_react118.createElement)(MemoryNotice, {
+    shown: true,
+    targetName: roster.byId[changed]?.name ?? name,
+    onOpen: () => actions.openMemory(changed)
+  }) : null;
   const approvalPod = showApprovals ? (0, import_react118.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
-  const headRef = (0, import_react118.useRef)(null);
+  const primaryHeader = showIsland ? (0, import_react118.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction }) : memoryAction ? (0, import_react118.createElement)("div", { className: "bt-pill-shell" }, pill, memoryAction) : pill;
   return (0, import_react118.createElement)(
     "div",
     { ref: headRef, className: "bt-head" },
-    showIsland ? (0, import_react118.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
+    primaryHeader,
     cleanHistory ? (0, import_react118.createElement)(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     (0, import_react118.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
     room2 !== void 0 && !away ? (0, import_react118.createElement)("button", {

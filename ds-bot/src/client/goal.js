@@ -16,20 +16,46 @@ export { canSetGoal, goalEventText, goalView, hasGoalAdmin }
 
 const FACES_MAX = 4
 
-// The pod's closed face: state dot or check, the bar label, one segment per
-// stage, the faces of the members the current stage is for, and the chevron.
+export const POD_PRIORITY = Object.freeze({
+  connection: 0,
+  approvals: 1,
+  goal: 2,
+  tasks: 3,
+  computer: 4,
+  learning: 5,
+  todo: 6,
+  'member-work': 7,
+})
+
+function rankPods(pods) {
+  return pods
+    .filter(Boolean)
+    .map((pod, index) => ({ pod, index, rank: POD_PRIORITY[pod.id] ?? 100 }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(entry => entry.pod)
+}
+
+// The pod's closed face: state dot or check, the goal title (with stage/status
+// context when available), one segment per stage, the faces of the members the
+// current stage is for, the stage progress count, and the chevron.
 function GoalBar({ view, open, room, actions }) {
+  const hasTitle = Boolean(view.title)
+  const stageDetail = hasTitle && view.barLabel && view.barLabel !== view.title ? view.barLabel : ''
   return h('button', { type: 'button', className: 'bt-goal-bar', 'aria-expanded': open, onClick: () => actions.toggleGoal(room.id) },
     view.status === 'complete'
       ? h('span', { className: 'bt-goal-check', 'aria-hidden': true }, h(CheckIcon))
       : h('span', { className: 'bt-goal-dot', 'aria-hidden': true }),
-    h('span', { className: 'bt-goal-label' }, view.barLabel),
+    h('span', { className: 'bt-goal-label' },
+      hasTitle ? h('span', { className: 'bt-goal-title' }, view.title) : null,
+      stageDetail ? h('span', { className: 'bt-goal-stage' }, stageDetail) : null,
+      !hasTitle ? view.barLabel : null),
     view.segments.length > 0 ? h('span', { className: 'bt-goal-segs', 'aria-hidden': true },
       view.segments.map((seg, i) => h('i', { key: i, 'data-seg': seg }))) : null,
     view.faces.length > 0 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },
       view.faces.slice(0, FACES_MAX).map(face => h('span', { key: face.bot.id, className: 'bt-goal-face' },
         h(BotMark, { bot: face.bot, size: 18, state: face.working ? 'working' : 'idle' }))),
       view.faces.length > FACES_MAX ? h('span', { className: 'bt-goal-more' }, `+${view.faces.length - FACES_MAX}`) : null) : null,
+    view.number !== undefined ? h('span', { className: 'bt-goal-count' }, `${view.number}/${view.count}`) : null,
     h('span', { className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)))
 }
 
@@ -187,20 +213,19 @@ export function GoalIslandPod({ room, goal, view, open, composing, roomWork, ros
 }
 
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
-export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill }) {
+export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null }) {
   const hasApprovals = approvalPod !== null
   const hasTasks = taskPod !== null
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen
   const taskExpanded = taskOpen && hasTasks && !apvExpanded && !extraOpen
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen
   const hasGoalRow = composing || view !== null
-  const pods = [
-    ...extraPods.filter(p => p && p.placement !== 'after'),
+  const pods = rankPods([
+    ...extraPods,
     hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
     hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
-    ...extraPods.filter(p => p && p.placement === 'after'),
-  ].filter(Boolean)
+  ])
   const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
   const close = () => {
@@ -212,6 +237,7 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
   }
   return h(DynamicIsland, {
     pill,
+    topActions,
     pods,
     compactBadge: taskBadge,
     hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
@@ -238,13 +264,14 @@ export const GOAL_CSS = `
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
+.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
 .bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
-.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
-.bt-island[data-compact] .bt-pill{width:auto;border-radius:20px;padding-right:10px}
+.bt-island .bt-pill{flex:1 1 auto;width:auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px 20px 0 0}
+.bt-island[data-compact] .bt-pill{flex:0 1 auto;width:auto;border-radius:20px;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
 .bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
@@ -255,14 +282,6 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-open] .bt-pill{border-radius:22px 22px 0 0}
 .bt-island .bt-pill:hover{background:var(--bt-hover)}
 .bt-island .bt-pill:active{transform:none}
-/* The swap area holds the goal title and the group name in one cell, so hover
-   only swaps the text and never resizes the pill. */
-.bt-pill-swap{flex:1 1 auto;min-width:0;display:grid;justify-items:start;text-align:left}
-.bt-pill-swap>*{grid-area:1/1;min-width:0;transition:opacity .18s ease,filter .18s ease}
-.bt-pill-goal{display:flex;align-items:center;gap:6px;min-width:0}
-.bt-pill-swap>.bt-pill-name{opacity:0;filter:blur(4px)}
-.bt-pill:hover .bt-pill-swap>.bt-pill-goal,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-goal,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-goal{opacity:0;filter:blur(4px)}
-.bt-pill:hover .bt-pill-swap>.bt-pill-name,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-name,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-name{opacity:1;filter:none}
 .bt-pill-ico{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
 .bt-pill-ico svg{width:14px;height:14px}
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
@@ -291,7 +310,11 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-goal=stopped] .bt-goal-dot{background:var(--bt-ink-3)}
 .bt-goal-check{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-green)}
 .bt-goal-check svg{width:14px;height:14px}
-.bt-goal-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-goal-label{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
+.bt-goal-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
+.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-goal-stage::before{content:"·";margin-right:6px}
+.bt-goal-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 /* The track shrinks so 20 stages still fit the bar: each segment is 14px and
    gives up to 3px, the current one 20px. */
 .bt-goal-segs{display:inline-flex;align-items:center;gap:3px;flex:0 1 auto;min-width:0}
@@ -364,5 +387,5 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-chint{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-goal-cbtns{display:flex;justify-content:flex-end;gap:6px}
 .bt-event .bt-event-ico{display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-island,.bt-goal-segs i,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `
