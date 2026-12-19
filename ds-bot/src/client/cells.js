@@ -1408,7 +1408,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
-      if (row.role === 'event' || row.eventKind === 'watch-event') return h(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions })
+      if (row.role === 'event' || row.eventKind === 'watch-event') {
+        if (row.silent === true || row.deferred === true || row.source?.silent === true || row.source?.deferred === true) return null
+        return h(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions })
+      }
       if (row.role === 'report') return h(MemoGroupEvent, { key, prefix: t('Replies from'), room: roster?.roomsById?.[row.roomId], name: t('a group chat'), roster, actions, locale })
       const other = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), 'gray')
       const prefix = {
@@ -1643,8 +1646,8 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'secret' || deferred) return null
       // A non-waking profile notice still appears as a chat event.
       if (source.role === 'update') return h(ProfileUpdateCell, { node })
-      if (source.role === 'event') return h(EventMessageRow, { source, content: data.content, time: data.time, actions })
       if (source.role === 'note' || source.role === 'cancelled' || source.silent === true) return null
+      if (source.role === 'event') return h(EventMessageRow, { source, content: data.content, time: data.time, actions })
       if (source.role === 'post') {
         // A post logged into a running round already shows there, not again as a trigger.
         if (source.logged !== undefined) return null
@@ -1713,7 +1716,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       })
     }
     if (source.kind === 'event') {
-      if (source.deferred === true) return null
+      if (source.deferred === true || source.silent === true) return null
       return h(EventMessageRow, { source, content: data.content, time: data.time, actions })
     }
     if (source.kind === 'schedule') {

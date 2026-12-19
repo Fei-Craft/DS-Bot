@@ -4159,6 +4159,8 @@ var init_zh = __esm({
       "No events recorded yet.": "暂无事件记录。",
       "No dead letters.": "暂无死信。",
       "Event replayed": "事件已重放",
+      "Event was not replayed ({outcome})": "事件未重放（{outcome}）",
+      "Event could not be replayed": "无法重放事件",
       "Bot session": "Bot 会话",
       "Delegated work": "委派工作",
       "GitHub": "GitHub",
@@ -4218,6 +4220,9 @@ var init_zh = __esm({
       "Triggered 1 event": "触发了 1 条事件",
       "Triggered {count} events": "触发了 {count} 条事件",
       "No new events": "暂无新事件",
+      "Check failed": "检测失败",
+      "Check skipped ({reason})": "已跳过检测（{reason}）",
+      "Check skipped": "已跳过检测",
       "1 hit": "触发 1 次",
       "{count} hits": "触发 {count} 次",
       "1 error": "1 个异常",
@@ -4351,10 +4356,11 @@ var init_zh_tw = __esm({
       ["为准", "為準"],
       ["关系", "關係"],
       ["配置文件", "設定檔"],
-      ["折叠", "摺疊"]
+      ["折叠", "摺疊"],
+      ["监听", "監聽"]
     ];
-    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅";
-    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢";
+    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅监滞";
+    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢監滯";
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
@@ -8095,6 +8101,8 @@ var init_ja = __esm({
       "No events recorded yet.": "イベントはまだ記録されていません。",
       "No dead letters.": "デッドレターはありません。",
       "Event replayed": "イベントを再送しました",
+      "Event was not replayed ({outcome})": "イベントは再送されませんでした（{outcome}）",
+      "Event could not be replayed": "イベントを再送できませんでした",
       "Bot session": "Bot セッション",
       "Delegated work": "委任タスク",
       "GitHub": "GitHub",
@@ -8154,6 +8162,9 @@ var init_ja = __esm({
       "Triggered 1 event": "1 件のイベントを検出",
       "Triggered {count} events": "{count} 件のイベントを検出",
       "No new events": "新しいイベントはありません",
+      "Check failed": "確認に失敗しました",
+      "Check skipped ({reason})": "確認をスキップしました（{reason}）",
+      "Check skipped": "確認をスキップしました",
       "1 hit": "1 回検出",
       "{count} hits": "{count} 回検出",
       "1 error": "1 件エラー",
@@ -12897,6 +12908,8 @@ var init_ko = __esm({
       "No events recorded yet.": "기록된 이벤트가 아직 없습니다.",
       "No dead letters.": "실패한 이벤트가 없습니다.",
       "Event replayed": "이벤트를 다시 재생했습니다",
+      "Event was not replayed ({outcome})": "이벤트가 다시 재생되지 않았습니다({outcome})",
+      "Event could not be replayed": "이벤트를 다시 재생할 수 없습니다",
       "Bot session": "Bot 세션",
       "Delegated work": "위임 작업",
       "GitHub": "GitHub",
@@ -12956,6 +12969,9 @@ var init_ko = __esm({
       "Triggered 1 event": "이벤트 1건 발생",
       "Triggered {count} events": "이벤트 {count}건 발생",
       "No new events": "새 이벤트 없음",
+      "Check failed": "확인에 실패했습니다",
+      "Check skipped ({reason})": "확인을 건너뛰었습니다({reason})",
+      "Check skipped": "확인을 건너뛰었습니다",
       "1 hit": "1회 감지",
       "{count} hits": "{count}회 감지",
       "1 error": "1개 오류",
@@ -17700,6 +17716,8 @@ var init_es = __esm({
       "No events recorded yet.": "Aún no se han registrado eventos.",
       "No dead letters.": "No hay eventos fallidos.",
       "Event replayed": "Evento reenviado",
+      "Event was not replayed ({outcome})": "No se reenvió el evento ({outcome})",
+      "Event could not be replayed": "No se pudo reenviar el evento",
       "Bot session": "Sesión de Bot",
       "Delegated work": "Trabajo delegado",
       "GitHub": "GitHub",
@@ -17759,6 +17777,9 @@ var init_es = __esm({
       "Triggered 1 event": "Se activó 1 evento",
       "Triggered {count} events": "Se activaron {count} eventos",
       "No new events": "Sin eventos nuevos",
+      "Check failed": "Error en la comprobación",
+      "Check skipped ({reason})": "Comprobación omitida ({reason})",
+      "Check skipped": "Comprobación omitida",
       "1 hit": "1 evento",
       "{count} hits": "{count} eventos",
       "1 error": "1 error",
@@ -22459,6 +22480,8 @@ var init_fr = __esm({
       "No events recorded yet.": "Aucun événement enregistré.",
       "No dead letters.": "Aucun événement en échec.",
       "Event replayed": "Événement rejoué",
+      "Event was not replayed ({outcome})": "Événement non rejoué ({outcome})",
+      "Event could not be replayed": "Impossible de rejouer l'événement",
       "Bot session": "Session Bot",
       "Delegated work": "Travail délégué",
       "GitHub": "GitHub",
@@ -22518,6 +22541,9 @@ var init_fr = __esm({
       "Triggered 1 event": "1 événement déclenché",
       "Triggered {count} events": "{count} événements déclenchés",
       "No new events": "Aucun nouvel événement",
+      "Check failed": "Échec de la vérification",
+      "Check skipped ({reason})": "Vérification ignorée ({reason})",
+      "Check skipped": "Vérification ignorée",
       "1 hit": "1 déclenchement",
       "{count} hits": "{count} déclenchements",
       "1 error": "1 erreur",
@@ -27261,6 +27287,8 @@ var init_de = __esm({
       "No events recorded yet.": "Noch keine Ereignisse erfasst.",
       "No dead letters.": "Keine fehlgeschlagenen Ereignisse.",
       "Event replayed": "Ereignis erneut zugestellt",
+      "Event was not replayed ({outcome})": "Ereignis wurde nicht erneut zugestellt ({outcome})",
+      "Event could not be replayed": "Ereignis konnte nicht erneut zugestellt werden",
       "Bot session": "Bot-Sitzung",
       "Delegated work": "Delegierte Aufgabe",
       "GitHub": "GitHub",
@@ -27320,6 +27348,9 @@ var init_de = __esm({
       "Triggered 1 event": "1 Ereignis ausgelöst",
       "Triggered {count} events": "{count} Ereignisse ausgelöst",
       "No new events": "Keine neuen Ereignisse",
+      "Check failed": "Prüfung fehlgeschlagen",
+      "Check skipped ({reason})": "Prüfung übersprungen ({reason})",
+      "Check skipped": "Prüfung übersprungen",
       "1 hit": "1 Treffer",
       "{count} hits": "{count} Treffer",
       "1 error": "1 Fehler",
@@ -52431,7 +52462,7 @@ var ROOM_EVENT_OPTIONS = [
   ["goal_change", "Goal change"],
   ["task_change", "Task change"]
 ];
-var DEFAULT_ROOM_EVENTS = ["message", "member_done", "goal_change"];
+var DEFAULT_ROOM_EVENTS = ["message", "member_done", "goal_change", "task_change"];
 var WORK_EVENT_OPTIONS = [
   ["completed", "Completed"],
   ["blocked", "Blocked"],
@@ -52458,7 +52489,7 @@ var HTTP_METHOD_OPTIONS = [
   ["HEAD", "HEAD"]
 ];
 var POLLING_KINDS = /* @__PURE__ */ new Set(["github", "http", "folder", "mail", "watchdog"]);
-var EXTERNAL_SOURCE_KINDS = /* @__PURE__ */ new Set(["github", "http", "mail", "push"]);
+var EXTERNAL_SOURCE_KINDS = /* @__PURE__ */ new Set(["github", "http", "folder", "mail", "push", "api", "external"]);
 function isExternalEventTrust(env) {
   if (!env || typeof env !== "object") return false;
   if (env.trust === "external_untrusted") return true;
@@ -83333,7 +83364,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       );
     }
     case "event": {
-      if (row.role === "event" || row.eventKind === "watch-event") return (0, import_react67.createElement)(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions });
+      if (row.role === "event" || row.eventKind === "watch-event") {
+        if (row.silent === true || row.deferred === true || row.source?.silent === true || row.source?.deferred === true) return null;
+        return (0, import_react67.createElement)(EventMessageRow, { key, source: row, content: row.content ?? row.text, time: row.time, actions });
+      }
       if (row.role === "report") return (0, import_react67.createElement)(MemoGroupEvent, { key, prefix: t("Replies from"), room: roster?.roomsById?.[row.roomId], name: t("a group chat"), roster, actions, locale });
       const other = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t("a Bot"), "gray");
       const prefix = {
@@ -83525,8 +83559,8 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "kickoff" || source.role === "room" || source.role === "goal" || source.role === "task-handoff" || source.role === "handback") return null;
       if (source.role === "secret" || deferred) return null;
       if (source.role === "update") return (0, import_react67.createElement)(ProfileUpdateCell, { node });
-      if (source.role === "event") return (0, import_react67.createElement)(EventMessageRow, { source, content: data.content, time: data.time, actions });
       if (source.role === "note" || source.role === "cancelled" || source.silent === true) return null;
+      if (source.role === "event") return (0, import_react67.createElement)(EventMessageRow, { source, content: data.content, time: data.time, actions });
       if (source.role === "post") {
         if (source.logged !== void 0) return null;
         if (source.failed !== void 0 || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) return null;
@@ -83597,7 +83631,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       });
     }
     if (source.kind === "event") {
-      if (source.deferred === true) return null;
+      if (source.deferred === true || source.silent === true) return null;
       return (0, import_react67.createElement)(EventMessageRow, { source, content: data.content, time: data.time, actions });
     }
     if (source.kind === "schedule") {
@@ -92941,11 +92975,12 @@ var UNAVAILABLE_RETRY_COOLDOWN_MS = 6e4;
 var DISABLED_UNDO_MS = 6e3;
 function isEventsUnavailableError(error) {
   if (!error || typeof error !== "object") return false;
-  const code = String(error.code ?? "");
-  const message = String(error.message ?? "");
-  if (code === "HTTP_404" || error.status === 404) return true;
+  const code = String(error.code ?? "").trim();
+  const message = String(error.message ?? "").trim();
+  if (code === "HTTP_404") return true;
   if (/unknown endpoint\b/i.test(message)) return true;
-  if (code === "bot/not-found" && message.trim() === "") return true;
+  if (error.status === 404 && (code === "" || message === "")) return true;
+  if (code === "bot/not-found" && message === "") return true;
   return false;
 }
 function targetKeyOf(target) {
@@ -94321,6 +94356,15 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
       (res) => {
         setPolling(false);
         if (res?.watch) upsertWatchInStore(res.watch);
+        if (res?.ok === false) {
+          const detail = res.error ?? res.reason;
+          setError(detail ? hostText(String(detail)) : t("Check failed"));
+          return;
+        }
+        if (res?.skipped) {
+          setFeedback(typeof res.skipped === "string" ? t("Check skipped ({reason})", { reason: res.skipped }) : t("Check skipped"));
+          return;
+        }
         const emitted = Number(res?.emitted ?? 0);
         setFeedback(emitted === 1 ? t("Triggered 1 event") : emitted > 1 ? t("Triggered {count} events", { count: emitted }) : t("No new events"));
       },
@@ -94525,26 +94569,51 @@ function TimelineRow({ item, roster, actions }) {
 function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const [busy, setBusy] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)("");
-  const env = item.event ?? item.envelope ?? item;
-  const isExternal = isExternalEventTrust(env);
-  const title = env?.title ?? item.title ?? item.eventType ?? item.id;
-  const reason = item.error ?? item.reason ?? item.lastError ?? "";
+  const env = item.event ?? item.envelope ?? null;
+  const sourceKind = String(env?.source?.kind ?? item.source?.kind ?? item.sourceKind ?? item.watchKind ?? "").trim();
+  const sourceName = String(env?.source?.name ?? item.source?.name ?? item.sourceName ?? item.watchName ?? "").trim();
+  const isExternal = isExternalEventTrust({
+    trust: env?.trust ?? item.trust,
+    actorTrusted: env?.source?.actorTrusted ?? item.source?.actorTrusted ?? item.actorTrusted,
+    sourceKind
+  });
+  const title = [
+    env?.title,
+    item.title,
+    item.summary,
+    item.watchName,
+    sourceKind ? kindLabel(sourceKind) : "",
+    item.eventType,
+    item.id
+  ].find((value) => typeof value === "string" && value.trim() !== "") || String(item.id ?? "");
+  const rawSummary = env?.summary ?? item.summary ?? "";
+  const summary = rawSummary && rawSummary !== title ? rawSummary : "";
+  const primaryReason = item.error ?? item.reason ?? item.pauseReason ?? item.lastError ?? "";
+  const pauseNote = item.pauseReason && item.pauseReason !== primaryReason ? item.pauseReason : "";
+  const reason = [primaryReason, pauseNote].filter(Boolean).join(" · ");
   const attempts = Number(item.attempts ?? item.retryCount ?? 0);
   const targetName = watchTargetLabel(item.target ?? env?.target, roster);
+  const sourceLabel = sourceName && sourceName !== title ? sourceKind && sourceName !== kindLabel(sourceKind) ? `${kindLabel(sourceKind)} · ${sourceName}` : sourceName : sourceKind ? kindLabel(sourceKind) : "";
   const metaParts = [
-    env?.source?.name || (env?.source?.kind ? kindLabel(env.source.kind) : ""),
+    sourceLabel,
+    item.mode ? modeLabel(item.mode) : "",
     targetName ? `→ ${targetName}` : "",
     attempts > 0 ? t("{count} attempts", { count: attempts }) : "",
-    formatStamp(item.failedAt ?? item.updatedAt ?? item.createdAt)
+    formatStamp(item.time ?? item.failedAt ?? item.updatedAt ?? item.createdAt)
   ].filter(Boolean);
   const replay = () => {
     if (readOnly || busy || typeof actions?.eventsDlqReplay !== "function") return;
     setBusy(true);
     setError("");
     void Promise.resolve(actions.eventsDlqReplay(item.id)).then(
-      () => {
+      (res) => {
         setBusy(false);
-        onReplayed?.(item.id);
+        if (res?.replayed === true) {
+          onReplayed?.(item.id);
+          return;
+        }
+        const detail = res?.error || res?.reason;
+        setError(detail ? hostText(String(detail)) : res?.outcome ? t("Event was not replayed ({outcome})", { outcome: String(res.outcome) }) : t("Event could not be replayed"));
       },
       (failure) => {
         setBusy(false);
@@ -94567,6 +94636,7 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
           isExternal ? (0, import_react87.createElement)("span", { className: "bt-ev-trust", "data-trust": "external_untrusted" }, (0, import_react87.createElement)(ShieldIcon), t("External source")) : null,
           (0, import_react87.createElement)("span", { className: "bt-ev-name" }, title)
         ),
+        summary ? (0, import_react87.createElement)("span", { className: "bt-set-hint bt-ev-tl-summary" }, summary) : null,
         reason ? (0, import_react87.createElement)("span", { className: "bt-ev-note", "data-tone": "error" }, reason) : null,
         metaParts.length > 0 ? (0, import_react87.createElement)("span", { className: "bt-set-hint bt-ev-meta" }, metaParts.join(" · ")) : null
       ),
@@ -115545,7 +115615,7 @@ function WatchIslandPod({
   onToggle,
   onClose
 }) {
-  const [busyId, setBusyId] = (0, import_react122.useState)(null);
+  const [busyState, setBusyState] = (0, import_react122.useState)(() => ({ targetKey: "", id: null }));
   const [confirmDeleteId, setConfirmDeleteId] = (0, import_react122.useState)(null);
   const [localUndo, setLocalUndo] = (0, import_react122.useState)(null);
   const [errorState, setErrorState] = (0, import_react122.useState)(() => ({ targetKey: "", message: "" }));
@@ -115556,8 +115626,11 @@ function WatchIslandPod({
   openRef.current = open;
   const isControlledUndo = undo !== void 0;
   const items = Array.isArray(watches) ? watches : [];
+  const busyId = busyState.targetKey === targetKey ? busyState.id : null;
   const error = errorState.targetKey === targetKey ? errorState.message : "";
   const clearError = () => setErrorState((prev) => prev.message === "" && prev.targetKey === "" ? prev : { targetKey: "", message: "" });
+  const clearBusy = () => setBusyState((prev) => prev.id === null && prev.targetKey === "" ? prev : { targetKey: "", id: null });
+  const releaseBusy = (actionTargetKey, id) => setBusyState((prev) => prev.targetKey === actionTargetKey && prev.id === id ? { targetKey: "", id: null } : prev);
   if (!isControlledUndo && localUndo) {
     if (localUndoAbsentRef.current.id !== localUndo.id) {
       localUndoAbsentRef.current = { id: localUndo.id, absent: false };
@@ -115588,6 +115661,7 @@ function WatchIslandPod({
     setConfirmDeleteId(null);
     setLocalUndo(null);
     clearError();
+    clearBusy();
   }, [targetKey]);
   (0, import_react122.useEffect)(() => {
     if (isControlledUndo || !localUndo) return void 0;
@@ -115614,16 +115688,16 @@ function WatchIslandPod({
   const runAction = (id, fn2, onSuccess) => {
     if (readOnly || busyId !== null) return;
     const actionTargetKey = targetKey;
-    setBusyId(id);
+    setBusyState({ targetKey: actionTargetKey, id });
     clearError();
     void Promise.resolve(fn2()).then(
       (res) => {
-        setBusyId((prev) => prev === id ? null : prev);
+        releaseBusy(actionTargetKey, id);
         if (res?.watch) upsertWatchInStore(res.watch);
         onSuccess?.(res);
       },
       (failure) => {
-        setBusyId((prev) => prev === id ? null : prev);
+        releaseBusy(actionTargetKey, id);
         if (targetKeyRef.current === actionTargetKey && openRef.current) {
           setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) });
         }
@@ -115676,16 +115750,16 @@ function WatchIslandPod({
     }
     const actionTargetKey = targetKey;
     setConfirmDeleteId(null);
-    setBusyId(watch2.id);
+    setBusyState({ targetKey: actionTargetKey, id: watch2.id });
     clearError();
     void Promise.resolve(actions.eventsWatchDelete(watch2.id)).then(
       () => {
-        setBusyId((prev) => prev === watch2.id ? null : prev);
+        releaseBusy(actionTargetKey, watch2.id);
         removeWatchFromStore(watch2.id);
         if (!isControlledUndo) setLocalUndo((prev) => prev?.id === watch2.id ? null : prev);
       },
       (failure) => {
-        setBusyId((prev) => prev === watch2.id ? null : prev);
+        releaseBusy(actionTargetKey, watch2.id);
         if (targetKeyRef.current === actionTargetKey && openRef.current) {
           setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) });
         }

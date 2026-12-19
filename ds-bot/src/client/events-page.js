@@ -969,6 +969,17 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
       (res) => {
         setPolling(false)
         if (res?.watch) upsertWatchInStore(res.watch)
+        if (res?.ok === false) {
+          const detail = res.error ?? res.reason
+          setError(detail ? hostText(String(detail)) : t('Check failed'))
+          return
+        }
+        if (res?.skipped) {
+          setFeedback(typeof res.skipped === 'string'
+            ? t('Check skipped ({reason})', { reason: res.skipped })
+            : t('Check skipped'))
+          return
+        }
         const emitted = Number(res?.emitted ?? 0)
         setFeedback(emitted === 1 ? t('Triggered 1 event') : emitted > 1 ? t('Triggered {count} events', { count: emitted }) : t('No new events'))
       },
@@ -1145,17 +1156,39 @@ function TimelineRow({ item, roster, actions }) {
 function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const env = item.event ?? item.envelope ?? item
-  const isExternal = isExternalEventTrust(env)
-  const title = env?.title ?? item.title ?? item.eventType ?? item.id
-  const reason = item.error ?? item.reason ?? item.lastError ?? ''
+  const env = item.event ?? item.envelope ?? null
+  const sourceKind = String(env?.source?.kind ?? item.source?.kind ?? item.sourceKind ?? item.watchKind ?? '').trim()
+  const sourceName = String(env?.source?.name ?? item.source?.name ?? item.sourceName ?? item.watchName ?? '').trim()
+  const isExternal = isExternalEventTrust({
+    trust: env?.trust ?? item.trust,
+    actorTrusted: env?.source?.actorTrusted ?? item.source?.actorTrusted ?? item.actorTrusted,
+    sourceKind,
+  })
+  const title = [
+    env?.title,
+    item.title,
+    item.summary,
+    item.watchName,
+    sourceKind ? kindLabel(sourceKind) : '',
+    item.eventType,
+    item.id,
+  ].find(value => typeof value === 'string' && value.trim() !== '') || String(item.id ?? '')
+  const rawSummary = env?.summary ?? item.summary ?? ''
+  const summary = rawSummary && rawSummary !== title ? rawSummary : ''
+  const primaryReason = item.error ?? item.reason ?? item.pauseReason ?? item.lastError ?? ''
+  const pauseNote = item.pauseReason && item.pauseReason !== primaryReason ? item.pauseReason : ''
+  const reason = [primaryReason, pauseNote].filter(Boolean).join(' · ')
   const attempts = Number(item.attempts ?? item.retryCount ?? 0)
   const targetName = watchTargetLabel(item.target ?? env?.target, roster)
+  const sourceLabel = sourceName && sourceName !== title
+    ? (sourceKind && sourceName !== kindLabel(sourceKind) ? `${kindLabel(sourceKind)} · ${sourceName}` : sourceName)
+    : (sourceKind ? kindLabel(sourceKind) : '')
   const metaParts = [
-    env?.source?.name || (env?.source?.kind ? kindLabel(env.source.kind) : ''),
+    sourceLabel,
+    item.mode ? modeLabel(item.mode) : '',
     targetName ? `→ ${targetName}` : '',
     attempts > 0 ? t('{count} attempts', { count: attempts }) : '',
-    formatStamp(item.failedAt ?? item.updatedAt ?? item.createdAt),
+    formatStamp(item.time ?? item.failedAt ?? item.updatedAt ?? item.createdAt),
   ].filter(Boolean)
 
   const replay = () => {
@@ -1163,9 +1196,18 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
     setBusy(true)
     setError('')
     void Promise.resolve(actions.eventsDlqReplay(item.id)).then(
-      () => {
+      (res) => {
         setBusy(false)
-        onReplayed?.(item.id)
+        if (res?.replayed === true) {
+          onReplayed?.(item.id)
+          return
+        }
+        const detail = res?.error || res?.reason
+        setError(detail
+          ? hostText(String(detail))
+          : (res?.outcome
+              ? t('Event was not replayed ({outcome})', { outcome: String(res.outcome) })
+              : t('Event could not be replayed')))
       },
       (failure) => {
         setBusy(false)
@@ -1180,6 +1222,7 @@ function DeadLetterRow({ item, roster, actions, readOnly, onReplayed }) {
         h('span', { className: 'bt-ev-title-line' },
           isExternal ? h('span', { className: 'bt-ev-trust', 'data-trust': 'external_untrusted' }, h(ShieldIcon), t('External source')) : null,
           h('span', { className: 'bt-ev-name' }, title)),
+        summary ? h('span', { className: 'bt-set-hint bt-ev-tl-summary' }, summary) : null,
         reason ? h('span', { className: 'bt-ev-note', 'data-tone': 'error' }, reason) : null,
         metaParts.length > 0 ? h('span', { className: 'bt-set-hint bt-ev-meta' }, metaParts.join(' · ')) : null),
       h('button', {

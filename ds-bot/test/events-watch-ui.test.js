@@ -380,6 +380,20 @@ const SAMPLE_DLQ = [
       eventType: 'http.health',
     },
   },
+  {
+    id: 'dlq-flat-folder',
+    eventId: 'ev-folder-1',
+    watchId: 'w-folder',
+    watchKind: 'folder',
+    watchName: 'Spec directory',
+    target: { kind: 'bot', botId: 'chief' },
+    mode: 'wake',
+    title: 'Spec files updated',
+    summary: '3 markdown files changed in /tmp/specs',
+    reason: 'rate_limit',
+    pauseReason: 'Circuit breaker: 5 wake bursts',
+    time: Date.now() - 120_000,
+  },
 ]
 
 const bundleCode = await loadEventsBundle()
@@ -459,9 +473,12 @@ test('404 and unknown-endpoint errors degrade silently with Retry recovery, whil
     }
     const { React, render, flushEffects, renderPage, mod, cleanup } = mountHarness(actions)
     assert.equal(mod.isEventsUnavailableError(err), true)
-    // Unrelated bot/not-found errors (e.g. missing resource/bot) must NOT be treated as unavailable.
-    assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', message: 'Watch w-404 not found' }), false)
+    // Unrelated bot/not-found errors (even with HTTP status 404) must NOT be treated as unavailable.
+    assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', status: 404, message: 'Unknown Bot' }), false)
+    assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', status: 404, message: 'Watch w-404 not found' }), false)
     assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', message: 'Target bot chief not found' }), false)
+    assert.equal(mod.isEventsUnavailableError({ status: 404, message: 'Not Found' }), true)
+    assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', status: 404, message: 'Unknown endpoint events-watches-list' }), true)
     assert.equal(mod.isEventsUnavailableError({ status: 500, message: 'Internal error' }), false)
 
     let tree = renderPage()
@@ -775,11 +792,18 @@ test('Create & Edit Watch forms emit exact #3705 backend contracts across all 9 
   })
   assert.equal('eventTypes' in session.config, false)
 
-  // 6. room: { roomId, events: [...], ignoreSelf } (no mentionOnly; supports task_change chip and toggling Goal change)
+  // 6. room: { roomId, events: [...], ignoreSelf } (defaults to all 4 including task_change; toggling Goal change leaves message, member_done, task_change)
+  const roomDefault = await openAndSubmit('room', 'Group chat', () => {
+    setFieldByLabel('Name', 'Release room default')
+  })
+  assert.deepEqual(roomDefault.config, {
+    roomId: 'release',
+    events: ['message', 'member_done', 'goal_change', 'task_change'],
+    ignoreSelf: true,
+  })
   const room = await openAndSubmit('room', 'Group chat', () => {
     setFieldByLabel('Name', 'Release room')
     toggleChip('Goal change')
-    toggleChip('Task change')
   })
   assert.deepEqual(room.config, {
     roomId: 'release',
@@ -788,6 +812,11 @@ test('Create & Edit Watch forms emit exact #3705 backend contracts across all 9 
   })
   assert.equal('mentionOnly' in room.config, false)
   assert.match(mod.watchSourceSummary({ kind: 'room', config: room.config }, ROSTER), /Task change/)
+  assert.equal(mod.isExternalEventTrust({ source: { kind: 'folder' } }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'api' }), true)
+  assert.equal(mod.isExternalEventTrust({ watchKind: 'external' }), true)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'folder', trust: 'internal' }), false)
+  assert.equal(mod.isExternalEventTrust({ sourceKind: 'session' }), false)
 
   // 7. work: { workRef, events: [...], staleAfterSec? } (no workId / states)
   const work = await openAndSubmit('work', 'Delegated work', () => {
@@ -902,18 +931,35 @@ test('Timeline tab distinguishes Internal vs External trust, reads event detail 
   assert.match(textOf(tree), /Detailed payload from events-read/)
   assert.match(textOf(tree), /External source \(untrusted\)/)
 
-  // Switch to Dead letters tab and replay item.
+  // Switch to Dead letters tab: renders both nested and flat backend DLQ payloads (including folder external badge & timestamp).
   findAll(tree, n => n.type === 'button' && /Dead letters/.test(textOf(n)))[0].props.onClick()
   tree = renderPage()
   await flushMicrotasks()
   tree = renderPage()
   assert.match(textOf(tree), /Health endpoint returned 503/)
   assert.match(textOf(tree), /Target session busy timeout/)
-  const replayBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Replay')[0]
-  replayBtn.props.onClick()
+  const flatRow = findAll(tree, n => n.props?.['data-dlq-id'] === 'dlq-flat-folder')[0]
+  assert.ok(flatRow, 'flat backend DLQ entry must render')
+  const flatText = textOf(flatRow)
+  assert.match(flatText, /External source/, 'folder watch DLQ must show external_untrusted badge')
+  assert.match(flatText, /Spec files updated/)
+  assert.match(flatText, /3 markdown files changed in \/tmp\/specs/)
+  assert.match(flatText, /Folder · Spec directory/)
+  assert.match(flatText, /Wake/)
+  assert.match(flatText, /rate_limit/)
+  assert.match(flatText, /Circuit breaker: 5 wake bursts/)
+  assert.match(flatText, /2m ago/)
+
+  // Replay both items -> removes rows and shows Event replayed.
+  const firstRow = findAll(tree, n => n.props?.['data-dlq-id'] === 'dlq-1')[0]
+  findAll(firstRow, n => n.type === 'button' && textOf(n) === 'Replay')[0].props.onClick()
   await flushMicrotasks()
   tree = renderPage()
-  assert.deepEqual(replayedIds, ['dlq-1'])
+  const secondRow = findAll(tree, n => n.props?.['data-dlq-id'] === 'dlq-flat-folder')[0]
+  findAll(secondRow, n => n.type === 'button' && textOf(n) === 'Replay')[0].props.onClick()
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.deepEqual(replayedIds, ['dlq-1', 'dlq-flat-folder'])
   assert.match(textOf(tree), /Event replayed/)
   assert.match(textOf(tree), /No dead letters\./)
   cleanup()
@@ -1635,11 +1681,15 @@ test('TriggerCell and ChatRows enforce deferred:true hiding and render structure
     return tree
   }
 
-  // Deferred event triggers (both bot role:'event' and kind:'event') must stay hidden.
+  // Deferred and silent (mode:'context') event triggers (both bot role:'event' and kind:'event') must stay hidden.
   const defBot = renderTrigger({ kind: 'bot', role: 'event', deferred: true, sourceKind: 'github', title: 'Deferred bot event' })
   assert.equal(findAll(defBot, n => n.props?.['data-event-msg'] !== undefined).length, 0, 'deferred bot role:event must be hidden in TriggerCell')
   const defKind = renderTrigger({ kind: 'event', deferred: true, sourceKind: 'session', title: 'Deferred event' })
   assert.equal(findAll(defKind, n => n.props?.['data-event-msg'] !== undefined).length, 0, 'deferred kind:event must be hidden in TriggerCell')
+  const silentBot = renderTrigger({ kind: 'bot', role: 'event', silent: true, sourceKind: 'room', title: 'Silent context bot event' })
+  assert.equal(findAll(silentBot, n => n.props?.['data-event-msg'] !== undefined).length, 0, 'silent bot role:event must be hidden in TriggerCell')
+  const silentKind = renderTrigger({ kind: 'event', silent: true, sourceKind: 'folder', title: 'Silent context kind event' })
+  assert.equal(findAll(silentKind, n => n.props?.['data-event-msg'] !== undefined).length, 0, 'silent kind:event must be hidden in TriggerCell')
 
   // Live structured envelope from PR #3705 (no source.title; protocol brackets + Title:/Summary: in content) parses cleanly without showing raw headers.
   const liveTree = renderTrigger(
@@ -1704,6 +1754,22 @@ test('TriggerCell and ChatRows enforce deferred:true hiding and render structure
         text: '[Internal Event · source: session (Reviewer-Neon)]\nTitle: Reviewer finished\nSummary: Review done',
         time: 1700000002000,
       },
+      {
+        kind: 'event',
+        role: 'event',
+        eventId: 'ev-hist-silent',
+        silent: true,
+        sourceKind: 'room',
+        title: 'Hidden historical silent event',
+        time: 1700000003000,
+      },
+      {
+        kind: 'event',
+        role: 'event',
+        eventId: 'ev-hist-nested-silent',
+        source: { kind: 'bot', role: 'event', silent: true, sourceKind: 'folder', summary: 'Hidden nested silent event' },
+        time: 1700000004000,
+      },
     ],
     sessionId: 'chief',
     roster: triggerRoster,
@@ -1711,11 +1777,156 @@ test('TriggerCell and ChatRows enforce deferred:true hiding and render structure
   }))
   flushEffects()
   const histRows = findAll(earlierTree, n => n.props?.['data-event-msg'] !== undefined)
-  assert.equal(histRows.length, 2, 'ChatRows/EarlierParts must render both flat and nested historical watch event items')
+  assert.equal(histRows.length, 2, 'ChatRows/EarlierParts must render non-silent flat and nested historical watch events and hide silent ones')
   assert.equal(histRows[0].props['data-trust'], 'external_untrusted')
   assert.match(textOf(histRows[0]), /Historical PR merged/)
   assert.equal(histRows[1].props['data-trust'], 'internal')
   assert.match(textOf(histRows[1]), /Reviewer finished/)
   assert.doesNotMatch(textOf(histRows[1]), /\[Internal Event/)
+  cleanup()
+})
+
+test('DLQ replay keeps item and shows alert when replayed is false, and WatchRow Check now handles ok:false and skipped', async () => {
+  // 1. DLQ replay with replayed: false keeps the item and surfaces an inline error.
+  const dlqItem = {
+    id: 'dlq-stuck',
+    eventId: 'ev-stuck',
+    watchId: 'w-folder',
+    watchKind: 'folder',
+    watchName: 'Spec directory',
+    target: { kind: 'bot', botId: 'chief' },
+    mode: 'wake',
+    summary: 'Spec dir changed',
+    reason: 'failed_dlq',
+    time: Date.now() - 60_000,
+  }
+  const h1 = mountHarness({
+    eventsWatchesList: async () => ({ watches: [SAMPLE_WATCHES[0]] }),
+    eventsDlqList: async () => ({ items: [dlqItem] }),
+    eventsDlqReplay: async () => ({ ok: true, replayed: false, outcome: 'failed_dlq' }),
+  })
+  h1.renderPage()
+  await flushMicrotasks()
+  let t1 = h1.renderPage()
+  findAll(t1, n => n.type === 'button' && /Dead letters/.test(textOf(n)))[0].props.onClick()
+  t1 = h1.renderPage()
+  await flushMicrotasks()
+  t1 = h1.renderPage()
+  assert.equal(findAll(t1, n => n.props?.['data-dlq-id'] === 'dlq-stuck').length, 1)
+  findAll(t1, n => n.type === 'button' && textOf(n) === 'Replay')[0].props.onClick()
+  await flushMicrotasks()
+  t1 = h1.renderPage()
+  assert.equal(findAll(t1, n => n.props?.['data-dlq-id'] === 'dlq-stuck').length, 1, 'replayed:false must keep DLQ item in list')
+  assert.doesNotMatch(textOf(t1), /Event replayed/)
+  assert.match(textOf(findAll(t1, n => n.props?.role === 'alert')[0]), /Event was not replayed \(failed_dlq\)/)
+  h1.cleanup()
+
+  // 2. WatchRow Check now: ok:false surfaces error + updates watch status; skipped shows skipped status (never "No new events").
+  let pollResponse = {
+    ok: false,
+    error: 'GitHub rate limit exceeded',
+    watch: { ...SAMPLE_WATCHES[0], status: 'error', lastError: 'GitHub rate limit exceeded' },
+  }
+  const h2 = mountHarness({
+    eventsWatchesList: async () => ({ watches: [SAMPLE_WATCHES[0]] }),
+    eventsWatchPoll: async () => pollResponse,
+  })
+  h2.renderPage()
+  await flushMicrotasks()
+  let t2 = h2.renderPage()
+  const clickCheck = () => {
+    const row = findAll(t2, n => n.props?.['data-watch-id'] === 'w-gh')[0]
+    findAll(row, n => n.type === 'button' && n.props['aria-label'] === 'Check now')[0].props.onClick()
+  }
+  clickCheck()
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  assert.match(textOf(findAll(t2, n => n.props?.role === 'alert')[0]), /GitHub rate limit exceeded/)
+  assert.doesNotMatch(textOf(t2), /No new events/)
+  assert.equal(findAll(t2, n => n.props?.['data-watch-id'] === 'w-gh')[0].props['data-status'], 'error', 'failed poll must still upsert returned watch')
+
+  pollResponse = {
+    ok: true,
+    skipped: 'in_flight',
+    watch: { ...SAMPLE_WATCHES[0], status: 'active', lastError: null },
+  }
+  clickCheck()
+  await flushMicrotasks()
+  t2 = h2.renderPage()
+  assert.equal(findAll(t2, n => n.props?.role === 'alert').length, 0)
+  assert.match(textOf(t2), /Check skipped \(in_flight\)/)
+  assert.doesNotMatch(textOf(t2), /No new events/)
+  h2.cleanup()
+})
+
+test('WatchIslandPod scopes busyId to targetKey so in-flight actions on Bot A never disable Bot B', async () => {
+  const { React, render, flushEffects, cleanup } = makeReact()
+  const mod = loadFromBundle(bundleCode, React)
+  mod.resetEventsStore()
+
+  let resolveA = null
+  let resolveB = null
+  const calls = []
+  const actions = {
+    eventsWatchResume: (id) => {
+      calls.push(id)
+      return new Promise((resolve) => {
+        if (id === 'w-http') resolveA = resolve
+        else resolveB = resolve
+      })
+    },
+  }
+
+  const renderPod = (props) => {
+    const tree = render(React.createElement(mod.WatchIslandPod, {
+      watches: [SAMPLE_WATCHES[1], SAMPLE_WATCHES[0]],
+      active: 1,
+      paused: 1,
+      errorCount: 0,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: true,
+      onToggle: () => {},
+      ...props,
+    }))
+    flushEffects()
+    return tree
+  }
+
+  // Start slow Resume on Bot A (chief) -> buttons disabled on Bot A.
+  let treeA = renderPod({})
+  findAll(treeA, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.onClick()
+  treeA = renderPod({})
+  assert.equal(findAll(treeA, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.disabled, true)
+
+  // Switch to Bot B (ops) while Bot A is still in flight -> Bot B buttons MUST be enabled immediately.
+  const opsProps = {
+    watches: [SAMPLE_WATCHES[4]],
+    active: 0,
+    paused: 0,
+    errorCount: 1,
+    targetKey: 'bot:ops',
+    open: true,
+  }
+  let treeB = renderPod(opsProps)
+  const opsResumeBtn = findAll(treeB, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0]
+  assert.equal(opsResumeBtn.props.disabled, false, 'switching chats must not carry Bot A busyId onto Bot B')
+
+  // Start Resume on Bot B, then settle Bot A's older promise -> Bot B MUST stay busy until Bot B settles.
+  opsResumeBtn.props.onClick()
+  treeB = renderPod(opsProps)
+  assert.equal(findAll(treeB, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.disabled, true)
+  resolveA({ watch: { ...SAMPLE_WATCHES[1], status: 'active' } })
+  await flushMicrotasks()
+  treeB = renderPod(opsProps)
+  assert.equal(findAll(treeB, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.disabled, true, 'late Bot A settlement must not unlock Bot B in-flight action')
+
+  // Settling Bot B unlocks Bot B cleanly.
+  resolveB({ watch: { ...SAMPLE_WATCHES[4], status: 'active' } })
+  await flushMicrotasks()
+  treeB = renderPod(opsProps)
+  assert.equal(findAll(treeB, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.disabled, false)
+  assert.deepEqual(calls, ['w-http', 'w-mail'])
   cleanup()
 })

@@ -49,7 +49,7 @@ export const ROOM_EVENT_OPTIONS = [
   ['goal_change', 'Goal change'],
   ['task_change', 'Task change'],
 ]
-export const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change']
+export const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change', 'task_change']
 
 export const WORK_EVENT_OPTIONS = [
   ['completed', 'Completed'],
@@ -82,7 +82,7 @@ export const HTTP_METHOD_OPTIONS = [
 
 export const POLLING_KINDS = new Set(['github', 'http', 'folder', 'mail', 'watchdog'])
 
-export const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'mail', 'push'])
+export const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'folder', 'mail', 'push', 'api', 'external'])
 
 export function isExternalEventTrust(env) {
   if (!env || typeof env !== 'object') return false

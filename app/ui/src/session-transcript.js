@@ -253,8 +253,8 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     if (source.handoff === true) return { kind: 'part-start', key: `part:${event.seq}`, seq: event.seq, time: event.time, turn }
     if (HIDDEN_BOT_ROLES.has(source.role) || source.deferred === true) return null
     if (source.role === 'update') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'update' }
-    if (source.role === 'event') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'watch-event', source, content }
     if (source.silent === true || source.role === 'note' || source.role === 'cancelled') return null
+    if (source.role === 'event') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'watch-event', source, content }
     if (source.role === 'resume' || source.resumed === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'resume' }
     if (source.role === 'retry' || source.retried === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'retry' }
     if (source.role === 'continue') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'continue' }
@@ -280,7 +280,7 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     return null
   }
   if (source.kind === 'event') {
-    if (source.deferred === true) return null
+    if (source.deferred === true || source.silent === true) return null
     return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'watch-event', source, content }
   }
   if (source.kind === 'schedule') {

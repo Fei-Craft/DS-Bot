@@ -79,7 +79,7 @@ export function WatchIslandPod({
   onToggle,
   onClose,
 }) {
-  const [busyId, setBusyId] = useState(null)
+  const [busyState, setBusyState] = useState(() => ({ targetKey: '', id: null }))
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [localUndo, setLocalUndo] = useState(null)
   const [errorState, setErrorState] = useState(() => ({ targetKey: '', message: '' }))
@@ -90,8 +90,13 @@ export function WatchIslandPod({
   openRef.current = open
   const isControlledUndo = undo !== undefined
   const items = Array.isArray(watches) ? watches : []
+  const busyId = busyState.targetKey === targetKey ? busyState.id : null
   const error = errorState.targetKey === targetKey ? errorState.message : ''
   const clearError = () => setErrorState(prev => (prev.message === '' && prev.targetKey === '' ? prev : { targetKey: '', message: '' }))
+  const clearBusy = () => setBusyState(prev => (prev.id === null && prev.targetKey === '' ? prev : { targetKey: '', id: null }))
+  const releaseBusy = (actionTargetKey, id) => setBusyState(prev => (
+    prev.targetKey === actionTargetKey && prev.id === id ? { targetKey: '', id: null } : prev
+  ))
 
   if (!isControlledUndo && localUndo) {
     if (localUndoAbsentRef.current.id !== localUndo.id) {
@@ -129,6 +134,7 @@ export function WatchIslandPod({
     setConfirmDeleteId(null)
     setLocalUndo(null)
     clearError()
+    clearBusy()
   }, [targetKey])
 
   useEffect(() => {
@@ -160,16 +166,16 @@ export function WatchIslandPod({
   const runAction = (id, fn, onSuccess) => {
     if (readOnly || busyId !== null) return
     const actionTargetKey = targetKey
-    setBusyId(id)
+    setBusyState({ targetKey: actionTargetKey, id })
     clearError()
     void Promise.resolve(fn()).then(
       (res) => {
-        setBusyId(prev => (prev === id ? null : prev))
+        releaseBusy(actionTargetKey, id)
         if (res?.watch) upsertWatchInStore(res.watch)
         onSuccess?.(res)
       },
       (failure) => {
-        setBusyId(prev => (prev === id ? null : prev))
+        releaseBusy(actionTargetKey, id)
         if (targetKeyRef.current === actionTargetKey && openRef.current) {
           setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) })
         }
@@ -226,16 +232,16 @@ export function WatchIslandPod({
     }
     const actionTargetKey = targetKey
     setConfirmDeleteId(null)
-    setBusyId(watch.id)
+    setBusyState({ targetKey: actionTargetKey, id: watch.id })
     clearError()
     void Promise.resolve(actions.eventsWatchDelete(watch.id)).then(
       () => {
-        setBusyId(prev => (prev === watch.id ? null : prev))
+        releaseBusy(actionTargetKey, watch.id)
         removeWatchFromStore(watch.id)
         if (!isControlledUndo) setLocalUndo(prev => (prev?.id === watch.id ? null : prev))
       },
       (failure) => {
-        setBusyId(prev => (prev === watch.id ? null : prev))
+        releaseBusy(actionTargetKey, watch.id)
         if (targetKeyRef.current === actionTargetKey && openRef.current) {
           setErrorState({ targetKey: actionTargetKey, message: hostText(failure?.message ?? String(failure)) })
         }

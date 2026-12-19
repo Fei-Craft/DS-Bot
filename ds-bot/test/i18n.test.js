@@ -187,6 +187,10 @@ test('every DICTIONARY.zh key exists in all other supported locales', () => {
     }
   }
   assert.deepEqual(missing, [])
+  assert.equal(DICTIONARY['zh-TW'].Watches, '監聽')
+  assert.equal(DICTIONARY['zh-TW'].Stale, '停滯超時')
+  const mixed = Object.entries(DICTIONARY['zh-TW']).filter(([, value]) => /[监滞]/.test(value))
+  assert.deepEqual(mixed, [], 'zh-TW dictionary must not contain simplified 监 or 滞')
 })
 
 test('the group task board heading has its own key, apart from the drawer Tasks tab', async () => {

@@ -10,11 +10,12 @@ export const DISABLED_UNDO_MS = 6_000
 // `bot/not-found` errors (e.g. "Unknown Bot", "Event not found") must surface normally.
 export function isEventsUnavailableError(error) {
   if (!error || typeof error !== 'object') return false
-  const code = String(error.code ?? '')
-  const message = String(error.message ?? '')
-  if (code === 'HTTP_404' || error.status === 404) return true
+  const code = String(error.code ?? '').trim()
+  const message = String(error.message ?? '').trim()
+  if (code === 'HTTP_404') return true
   if (/unknown endpoint\b/i.test(message)) return true
-  if (code === 'bot/not-found' && message.trim() === '') return true
+  if (error.status === 404 && (code === '' || message === '')) return true
+  if (code === 'bot/not-found' && message === '') return true
   return false
 }
 
