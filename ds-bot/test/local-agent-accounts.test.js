@@ -150,6 +150,17 @@ function flatOf(snapshot) {
   return { ...snapshot.challenge, ...snapshot }
 }
 
+// The device challenge arrives one line at a time: the URL can turn the run
+// `waiting` before its code and expiry lines are parsed. Assert only on a
+// challenge whose fields have all arrived (presence, not a type check, so the
+// contract assertions still report malformed values themselves).
+function hasDeviceChallenge(status) {
+  return status?.state === 'waiting'
+    && status.url !== undefined
+    && status.userCode !== undefined
+    && status.expiresAt !== undefined
+}
+
 // Wait until `check` returns truthy, polling every 50ms up to timeoutMs.
 async function until(check, timeoutMs = 8000, label = 'condition') {
   const start = Date.now()
@@ -284,8 +295,8 @@ test('login challenge wire shape: flat fields, frozen terminal spelling (contrac
   await rt.localAgentsEndpoint('local-agent-login-begin', { route: base })
   const waiting = await until(async () => {
     const status = await rt.localAgentsEndpoint('local-agent-login-status', { route: base }).catch(() => null)
-    return status?.state === 'waiting' ? status : null
-  }, 6000, 'device challenge')
+    return hasDeviceChallenge(status) ? status : null
+  }, 6000, 'device challenge fields')
   // Flat, not nested: the UI reads these directly off the status payload.
   assert.equal('challenge' in waiting, false, 'the wire shape is flat, not nested under `challenge`')
   assert.equal(typeof waiting.url, 'string')
@@ -302,6 +313,65 @@ test('login challenge wire shape: flat fields, frozen terminal spelling (contrac
     return ['complete', 'completed'].includes(status?.state) ? status : null
   }, 12000, 'login completion')
   assert.equal(final.state, 'complete', 'the frozen terminal spelling is `complete`')
+  await rt.localAgentsEndpoint('local-agent-login-cancel', { route: base }).catch(() => {})
+})
+
+test('device challenge: waiting waits for url, user code and expiry arriving separately', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-acct-device-gated-'))
+  const codexHome = join(root, 'codex-home')
+  mkdirSync(codexHome, { recursive: true })
+  const script = join(root, 'gated-device-cli.mjs')
+  writeFileSync(script, `
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+const home = process.env.CODEX_HOME
+const emit = text => new Promise(resolve => process.stdout.write(text, resolve))
+const waitFor = async gate => {
+  while (!existsSync(join(home, gate))) await new Promise(r => setTimeout(r, 10))
+}
+await emit('Device authorization requested.\\n')
+await emit('Open https://auth.openai.com/codex/device in a browser and enter the code\\n')
+await waitFor('release-code')
+await emit('FCOD-E42A\\n')
+await waitFor('release-expiry')
+await emit('This code expires in 10 minutes.\\n')
+setInterval(() => {}, 60_000)
+await new Promise(() => {})
+`)
+  const shim = writeCliShim(root, 'gated-device-codex', script)
+  const base = 'local-codex-cli'
+  swapEngines(t, root, { [base]: { command: shim, commands: [shim] } })
+  const { rt } = setupHost(t, root)
+  const homeDir = join(root, 'cli-home')
+  withProcessEnv(t, { HOME: homeDir, USERPROFILE: homeDir, CODEX_HOME: codexHome })
+  const readStatus = async () => flatOf(
+    await rt.localAgentsEndpoint('local-agent-login-status', { route: base }).catch(() => null),
+  )
+
+  await rt.localAgentsEndpoint('local-agent-login-begin', { route: base })
+  const urlOnly = await until(async () => {
+    const status = await readStatus()
+    return status?.state === 'waiting' && status.url !== undefined ? status : null
+  }, 6000, 'device URL')
+  assert.equal(urlOnly.userCode, undefined, 'the URL-only snapshot has no user code yet')
+  assert.equal(urlOnly.expiresAt, undefined, 'the URL-only snapshot has no expiry yet')
+  assert.equal(hasDeviceChallenge(urlOnly), false, 'a URL-only snapshot is not a complete device challenge')
+
+  writeFileSync(join(codexHome, 'release-code'), '')
+  const withCode = await until(async () => {
+    const status = await readStatus()
+    return status?.userCode !== undefined ? status : null
+  }, 6000, 'device user code')
+  assert.equal(withCode.expiresAt, undefined, 'the expiry is still pending')
+  assert.equal(hasDeviceChallenge(withCode), false, 'URL and code without an expiry are incomplete')
+
+  writeFileSync(join(codexHome, 'release-expiry'), '')
+  const challenge = await until(async () => {
+    const status = await readStatus()
+    return hasDeviceChallenge(status) ? status : null
+  }, 6000, 'complete device challenge')
+  assert.equal(challenge.userCode, 'FCOD-E42A')
+  assert.equal(typeof challenge.expiresAt, 'number')
   await rt.localAgentsEndpoint('local-agent-login-cancel', { route: base }).catch(() => {})
 })
 
@@ -325,11 +395,12 @@ test('login begin→status→complete: device flow yields url+userCode, completi
   const begin = await rt.localAgentsEndpoint('local-agent-login-begin', { route: base })
   assert.equal(begin.state === 'starting' || begin.state === 'waiting', true, 'the login run begins immediately')
 
-  // The challenge arrives asynchronously as the CLI prints it: poll until waiting.
+  // The challenge arrives asynchronously as the CLI prints it: poll until the
+  // URL and the later user-code and expiry lines have all been parsed.
   const waiting = await until(async () => {
     const status = flatOf(await rt.localAgentsEndpoint('local-agent-login-status', { route: base }).catch(() => null))
-    return status?.state === 'waiting' ? status : null
-  }, 6000, 'device challenge')
+    return hasDeviceChallenge(status) ? status : null
+  }, 6000, 'device challenge fields')
   assert.equal(waiting.flow, 'device')
   const parsed = new URL(waiting.url)
   assert.equal(parsed.protocol, 'https:', 'the challenge url is https')
