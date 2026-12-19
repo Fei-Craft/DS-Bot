@@ -47507,7 +47507,8 @@ function PendingFrame({
   const shownIcon = icon4 ? (0, import_react6.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
   const shownDot = !icon4 && dotTone ? (0, import_react6.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
   const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
-  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react6.createElement)(DeepViewActions, { actions: buttons, className: footClassName }) : null;
+  const hasConfirm = Array.isArray(buttons) && buttons.some((item) => item && typeof item === "object" && "label" in item && Boolean(item.confirm));
+  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? hasConfirm ? (0, import_react6.createElement)(DeepViewActions, { actions: buttons, className: footClassName }) : (0, import_react6.createElement)("div", { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" }, ...buttons.map(renderActionButton)) : null;
   return (0, import_react6.createElement)(
     as,
     {

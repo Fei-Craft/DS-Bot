@@ -118,10 +118,13 @@ function PendingFrame({
   const shownIcon = icon ? h('span', { className: 'bt-card-icon', 'aria-hidden': true }, icon) : null
   const shownDot = !icon && dotTone ? h('span', { className: 'bt-card-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null
   const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss)
+  const hasConfirm = Array.isArray(buttons) && buttons.some(item => item && typeof item === 'object' && 'label' in item && Boolean(item.confirm))
   const footNode = footer !== null && footer !== undefined
     ? footer
     : Array.isArray(buttons) && buttons.some(Boolean)
-      ? h(DeepViewActions, { actions: buttons, className: footClassName })
+      ? (hasConfirm
+          ? h(DeepViewActions, { actions: buttons, className: footClassName })
+          : h('div', { className: footClassName ? `bt-q-foot ${footClassName}` : 'bt-q-foot' }, ...buttons.map(renderActionButton)))
       : null
 
   return h(as, {
