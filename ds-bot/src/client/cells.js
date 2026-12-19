@@ -35,7 +35,7 @@ import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
+import { activateMention, keepMentionCaret, roomMentionSession, EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -52,7 +52,7 @@ export { clockLabel }
 const useNullUi = () => null
 const EMPTY_PICKED = []
 const ASSISTANT_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs']
-const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards']
+const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards']
 export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'resolvedViews', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const sameStringList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]))
@@ -91,6 +91,8 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.streaming === b.streaming
   && a.lang === b.lang
   && a.sessionId === b.sessionId
+  && a.mentionSessionId === b.mentionSessionId
+  && a.roster?.roomsById?.[a.mentionSessionId]?.members === b.roster?.roomsById?.[b.mentionSessionId]?.members
   && a.anchorSessionId === b.anchorSessionId
   && a.anchor === b.anchor
   && a.turn === b.turn
@@ -115,13 +117,13 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
 // `fold`: past what a bubble folds (fold.js); `whole`: the last text is only the start
 // of its message (see useFold). `time` marks the bubbles' message below them; a caller
 // whose own head already shows one (the flat speaker line, the group name row) leaves it unset.
-export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, mentionSessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event)
     if (target === null) return
     event.preventDefault()
     event.stopPropagation()
-    actions.openSession(target)
+    activateMention(event, roomMentionSession(roster, mentionSessionId, target), roster.byId?.[target] ?? { id: target }, actions)
   }
   const cleaned = (Array.isArray(texts) ? texts : []).map((text, sourceIndex) => ({ text: stripToolCallTags(text), sourceIndex })).filter(({ text }) => text.trim() !== '')
   const useReadUi = useUi ?? useNullUi
@@ -136,7 +138,11 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
   useEffect(() => {
     if (firstLegacyKey && msgKey) actions?.migrateReactions?.(msgKey, legacyMsgKeys)
   }, [firstLegacyKey, msgKey, legacyMsgKeys, actions])
-  return h('div', { className: 'bt-astack', 'data-lead': lead ? '' : undefined, ...(anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, 'response', messageId) : undefined), onClickCapture: onClick },
+  return h('div', { className: 'bt-astack', 'data-lead': lead ? '' : undefined, ...(anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, 'response', messageId) : undefined), onClickCapture: onClick,
+    onMouseDownCapture: mentionSessionId && actions.mentionInsert ? event => {
+      const target = mentionTarget(event)
+      if (target !== null && roomMentionSession(roster, mentionSessionId, target)) keepMentionCaret(event)
+    } : undefined },
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0
       const last = index === cleaned.length - 1
@@ -714,10 +720,18 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
     scheduleGroupChains(flow)
     return () => scheduleGroupChains(flow)
   }, [safeBot.id])
+  const mentionSessionId = roomMentionSession(roster, room ? (sessionId ?? room.sessionId ?? room.id) : undefined)
+  const senderMentionSession = roomMentionSession(roster, mentionSessionId, safeBot.id)
+  const mentionBot = senderMentionSession ? roster.byId[safeBot.id] : safeBot
+  const canMention = Boolean(senderMentionSession && actions.mentionInsert)
+  const onBotClick = useCallback(event => {
+    if (mentionBot.id) activateMention(event, senderMentionSession, mentionBot, actions)
+  }, [mentionBot, senderMentionSession, actions])
   const lead = useMemo(
-    () => h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
+    () => h('button', { type: 'button', className: 'bt-lead', 'aria-label': canMention ? `@${safeBot.name}` : t("Open {name}'s chat", { name: safeBot.name }),
+      onMouseDown: canMention ? keepMentionCaret : undefined, onClick: onBotClick },
       h(BotMark, { bot: safeBot, size: 22 })),
-    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, actions, locale],
+    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, canMention, onBotClick, locale],
   )
   const flat = layoutOf(roster?.prefs) === 'flat'
   const took = Number.isFinite(duration) && duration >= 1000 ? elapsedLabel(duration) : undefined
@@ -730,14 +744,15 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0
   const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions }) : null
   return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },
-    h('span', { className: 'bt-group-name', style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
+    h('span', { className: 'bt-group-name', style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null,
+      canMention ? h('button', { type: 'button', className: 'bt-group-mention', title: `@${safeBot.name}`, onMouseDown: keepMentionCaret, onClick: onBotClick }, safeBot.name) : safeBot.name,
       room?.admin === safeBot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,
       Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null,
       took ? h('span', { className: 'bt-group-took', title: t('Ran for {duration}', { duration: took }) }, took) : null),
     filesOnly
       ? (flat ? fileCards : h('div', { className: 'bt-pfiles-row' }, lead, fileCards))
       : h(Fragment, null,
-        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
+        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, mentionSessionId, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
         fileCards),
     changes === undefined ? null : h(ChangesCard, { changes, actions }),
     claimLines(claims).map(line => h('div', { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: 'status', title: line.detail ?? undefined }, line.text)))
@@ -848,11 +863,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
         }))
       : secretSpans.length > 0
         ? h(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret })
-        : h('div', { onClick: event => {
+        : h('div', { onMouseDownCapture: roomMentionSession(roster, sessionId) && actions.mentionInsert ? event => {
+          const target = mentionTarget(event)
+          if (target !== null && roomMentionSession(roster, sessionId, target)) keepMentionCaret(event)
+        } : undefined, onClick: event => {
           const target = mentionTarget(event)
           if (target === null) return
           event.preventDefault()
-          actions.openSession(target)
+          activateMention(event, roomMentionSession(roster, sessionId, target), roster.byId?.[target] ?? { id: target }, actions)
         } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact' })))
     : null
   const area = foldArea(body, code, codeHead, actions)
@@ -1206,6 +1224,7 @@ const sameGroupMessageProps = (a, b) => a.bot === b.bot
   && a.mentionRefsByText === b.mentionRefsByText
   && a.mentionTimesByText === b.mentionTimesByText
   && layoutOf(a.roster?.prefs) === layoutOf(b.roster?.prefs)
+  && a.roster?.readOnly === b.roster?.readOnly
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
 const MemoEarlierUser = memo(EarlierUser, undefined, 'EarlierUser')
 const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')

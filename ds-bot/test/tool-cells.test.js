@@ -56,9 +56,13 @@ class ClipboardItem {
   constructor(items) { this.getType = type => Promise.resolve(items[type]) }
 }
 const module = { exports: {} }
+class MentionAnchor {
+  closest(selector) { return selector === 'a[href^="https://bots.local/"]' ? this : null }
+  getAttribute() { return 'https://bots.local/chief' }
+}
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver,
+  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver, Element: MentionAnchor,
   navigator: { clipboard }, ClipboardItem, Blob,
   setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
   clearTimeout: timer => timers.delete(timer),
@@ -281,6 +285,76 @@ const show = (root, options) => {
   return out
 }
 const shown = (root, options) => text(show(root, options))
+
+test('group sender name, avatar and message mentions insert; modified and direct-chat clicks open the Bot', () => {
+  const mentions = []
+  const opened = []
+  const actions = { mentionInsert: (sessionId, { id, name }) => mentions.push([sessionId, id, name]), openSession: id => opened.push(id) }
+  const out = expand(ChatRows({
+    items: [{ kind: 'post', botId: writer.id, texts: ['@Chief review this'], seq: 1 }],
+    sessionId: room.id, roster: team(), actions,
+  }))
+  effects = []
+  find(out, entry => entry.props?.className === 'bt-group-mention').props.onClick({})
+  find(out, entry => entry.props?.className === 'bt-lead').props.onClick({})
+  const click = { target: new MentionAnchor(), preventDefault() {}, stopPropagation() {} }
+  const bubble = find(out, entry => entry.props?.className === 'bt-astack')
+  bubble.props.onClickCapture(click)
+  bubble.props.onClickCapture({ ...click, metaKey: true })
+  bubble.props.onClickCapture({ ...click, ctrlKey: true })
+  const dm = Bubbles({ texts: ['@Chief review this'], roster: team(), actions, sessionId: writer.id })
+  dm.props.onClickCapture(click)
+  assert.deepEqual(mentions, [[room.id, writer.id, writer.name], [room.id, writer.id, writer.name], [room.id, chief.id, chief.name]])
+  assert.deepEqual(opened, [chief.id, chief.id, chief.id])
+})
+
+test('read-only groups and non-member or deleted senders retain normal chat links', () => {
+  const opened = []
+  const actions = { mentionInsert: () => assert.fail('should not insert'), openSession: id => opened.push(id) }
+  const click = { target: new MentionAnchor(), preventDefault() {}, stopPropagation() {} }
+  const cases = [
+    team({ readOnly: true }),
+    team({ roomsById: { room: { ...room, members: [] } } }),
+    team({ bots: [chief], byId: { chief }, roomsById: { room: { ...room, members: [writer.id] } } }),
+  ]
+  for (const roster of cases) {
+    const out = expand(ChatRows({
+      items: [{ kind: 'post', botId: writer.id, name: writer.name, texts: ['@Chief review this'], seq: 1 }],
+      sessionId: room.id, roster, actions,
+    }))
+    effects = []
+    assert.equal(find(out, entry => entry.props?.className === 'bt-group-mention'), undefined)
+    const avatar = find(out, entry => entry.props?.className === 'bt-lead')
+    assert.equal(avatar.props.onMouseDown, undefined)
+    avatar.props.onClick({})
+    find(out, entry => entry.props?.className === 'bt-astack').props.onClickCapture(click)
+  }
+  assert.deepEqual(opened, [writer.id, chief.id, writer.id, chief.id, writer.id, chief.id])
+})
+
+test('group inline mentions allow transcript selection unless preserving a focused composer caret', () => {
+  const inserted = []
+  const actions = { mentionInsert: (...args) => inserted.push(args), openSession: () => assert.fail('should not navigate') }
+  const bubble = Bubbles({ texts: ['@Chief review this'], roster: team(), actions, sessionId: room.id, mentionSessionId: room.id })
+  const target = new MentionAnchor()
+  const composer = { closest: () => composer }
+  const selection = { isCollapsed: true, anchorNode: target }
+  target.ownerDocument = { activeElement: target, getSelection: () => selection }
+  let prevented = 0
+  const event = { target, button: 0, preventDefault: () => { prevented += 1 }, stopPropagation() {} }
+  bubble.props.onMouseDownCapture(event)
+  assert.equal(prevented, 0)
+  selection.isCollapsed = false
+  bubble.props.onClickCapture(event)
+  assert.equal(inserted.length, 0)
+
+  target.ownerDocument.activeElement = composer
+  selection.anchorNode = composer
+  bubble.props.onMouseDownCapture(event)
+  assert.equal(prevented, 2)
+  bubble.props.onClickCapture(event)
+  assert.deepEqual(inserted, [[room.id, chief]])
+})
 
 // One finished call of every kind ToolCell draws, and what it shows.
 const BRANCHES = [

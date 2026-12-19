@@ -2,6 +2,13 @@
 // and the client draws the same mentions in the bubbles, so what the user sees called
 // is what gets called. Pure, so both sides import it.
 
+// In a group only its members are called; elsewhere a mention opens that Bot's chat.
+export function mentionableBots(roster, sessionId) {
+  const room = roster.roomsById[sessionId]
+  if (room) return room.members.map(id => roster.byId[id]).filter(Boolean)
+  return roster.byId[sessionId] ? roster.bots : []
+}
+
 export const ALL_WORDS = ['all', 'everyone', '所有人', '全体']
 // The speaker names a group log and a Bot's own chat give the user ("User: …",
 // "You: …"). A Bot with one of them would read as the user.

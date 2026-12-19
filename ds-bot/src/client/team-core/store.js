@@ -73,6 +73,7 @@ export function createTeamStore({
     fileTabs: readFileTabs(storage),
     fileTab: null,
     draft: null,
+    mention: null,
     taskDeck: null,
     newChat: null,
     exchange: null,
