@@ -55,13 +55,17 @@ function AskCard({ pick, onClose, onAdd, onSend }) {
   const [leaving, setLeaving] = useState(false)
   const field = useRef(null)
   const box = useRef(null)
-  // The pill's spot is clamped for a 28px pill; the open card is far taller, so it
-  // re-clamps against its real height once mounted instead of falling off the screen.
-  const [top, setTop] = useState(pick.top)
+  // The pill's spot is clamped for a 28px pill; the open card is wider and taller, so it
+  // re-clamps against its real width and height once mounted instead of falling off the screen.
+  const [pos, setPos] = useState(() => ({ left: pick.left, top: pick.top }))
   useLayoutEffect(() => {
     const node = box.current
-    if (node) setTop(Math.max(8, Math.min(pick.top, window.innerHeight - node.offsetHeight - 8)))
-  }, [pick.top])
+    if (!node) return
+    setPos({
+      left: Math.max(8, Math.min(pick.left, window.innerWidth - node.offsetWidth - 8)),
+      top: Math.max(8, Math.min(pick.top, window.innerHeight - node.offsetHeight - 8)),
+    })
+  }, [pick.left, pick.top])
   useEffect(() => { field.current?.focus() }, [])
   useEscape(() => onClose(true), true, { priority: -1 })
   const key = (event) => {
@@ -74,7 +78,7 @@ function AskCard({ pick, onClose, onAdd, onSend }) {
   return h('div', {
     ref: box,
     className: 'bt-sapp-ask', role: 'region', 'aria-label': t('Ask Bot about this passage'), 'data-leaving': leaving || undefined,
-    style: { left: `${pick.left}px`, top: `${top}px` },
+    style: { left: `${pos.left}px`, top: `${pos.top}px` },
     onMouseDown: event => event.stopPropagation(),
   },
   h('blockquote', { className: 'bt-sapp-ask-quote' }, excerpt),
@@ -121,7 +125,7 @@ function ReadingBody({ tab, text, revision, scroller, headings, onHeadings, open
     const quote = selection.toString().trim()
     if (quote === '') { if (!asking) setPick(null); return }
     const rect = range.getBoundingClientRect()
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320))
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320 - 8))
     const below = rect.bottom + 8
     const top = below > window.innerHeight - 44 ? Math.max(8, rect.top - 36) : below
     setPick({ quote, section: sectionOfRange(headings.current, range), left, top })
