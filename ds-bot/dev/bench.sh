@@ -10,7 +10,8 @@
 # Environment: CONTEXT_WINDOW (the mock models' context window, in tokens, with an 8,000
 # token reply; default: the adapter's own), CHECK_RATIO (the plugin's checkRatio), MOCK_DELAY_MS,
 # DSH_HARNESS (the deepseek-harness checkout; default: beside this checkout, else at the
-# same place in the main worktree).
+# same place in the main worktree; falls back to ds-bot/dev/harness/node_modules when absent,
+# or force that mode with DSH_BENCH_MODE=harness).
 set -eu
 NAME=${1:?usage: bench.sh <name> <web-port> <mock-port> [start|stop|reset|status]}
 WEB_PORT=${2:?usage: bench.sh <name> <web-port> <mock-port> [start|stop|reset|status]}
@@ -22,13 +23,22 @@ if [ "$WEB_PORT" = 3080 ]; then echo "port 3080 belongs to the real service" >&2
 PLUGIN="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(dirname "$PLUGIN")"
 HOME_DIR="$ROOT/.dsh-test-$NAME"
-if [ -z "${DSH_HARNESS:-}" ]; then
-  DSH_HARNESS="$ROOT/deepseek-harness"
-  if [ ! -d "$DSH_HARNESS" ]; then
-    MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/$(git -C "$ROOT" rev-parse --show-prefix)"
-    DSH_HARNESS="${MAIN%/}/deepseek-harness"
+HARNESS_DSH_BIN="$PLUGIN/dev/harness/node_modules/@deepseek-ai/dsh/lib/bin.js"
+USE_HARNESS_BIN=0
+if [ "${DSH_BENCH_MODE:-}" = "harness" ]; then
+  USE_HARNESS_BIN=1
+else
+  if [ -z "${DSH_HARNESS:-}" ]; then
+    DSH_HARNESS="$ROOT/deepseek-harness"
+    if [ ! -d "$DSH_HARNESS" ]; then
+      MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/$(git -C "$ROOT" rev-parse --show-prefix)"
+      DSH_HARNESS="${MAIN%/}/deepseek-harness"
+    fi
+    [ -d "$DSH_HARNESS" ] || DSH_HARNESS="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/deepseek-harness"
   fi
-  [ -d "$DSH_HARNESS" ] || DSH_HARNESS="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/deepseek-harness"
+  if [ ! -d "$DSH_HARNESS" ] && [ -f "$HARNESS_DSH_BIN" ]; then
+    USE_HARNESS_BIN=1
+  fi
 fi
 
 alive() { [ -f "$HOME_DIR/$1.pid" ] && kill -0 "-$(cat "$HOME_DIR/$1.pid")" 2>/dev/null; }
@@ -61,7 +71,7 @@ stop_one() {
 
 ensure_profile() {
   profile="$HOME_DIR/profiles/web"
-  if [ -f "$profile/package.json" ] && grep -q "\"link:$PLUGIN\"" "$profile/package.json"; then return 0; fi
+  if [ -f "$profile/package.json" ] && grep -q "\"link:$PLUGIN\"" "$profile/package.json" && [ -e "$profile/node_modules/ds-bot" ]; then return 0; fi
   mkdir -p "$profile"
   cat > "$profile/package.json" <<EOF
 {
@@ -71,8 +81,13 @@ ensure_profile() {
   "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "ds-bot"] } }
 }
 EOF
-  printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$profile/pnpm-workspace.yaml"
-  (cd "$profile" && DSH_HOME="$HOME_DIR" pnpm install >/dev/null)
+  if [ "$USE_HARNESS_BIN" = "1" ]; then
+    mkdir -p "$profile/node_modules"
+    ln -sfn "$PLUGIN" "$profile/node_modules/ds-bot"
+  else
+    printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$profile/pnpm-workspace.yaml"
+    (cd "$profile" && DSH_HOME="$HOME_DIR" pnpm install >/dev/null)
+  fi
 }
 
 # Bench-only plugin config, layered over the profile with --patch.
@@ -109,10 +124,21 @@ start() {
   if ! alive web; then
     log="$HOME_DIR/web.log"
     rm -f "$log" "$HOME_DIR/web.pid"
-    (cd "$DSH_HARNESS" && DSH_HOME="$HOME_DIR" DEEPSEEK_BASE_URL="http://127.0.0.1:$MOCK_PORT/v1" DEEPSEEK_API_KEY=mock-key \
-      exec "$SETSID" sh -c 'set -eu; echo $$ >"$1"; shift; exec "$@"' sh "$HOME_DIR/web.pid" \
-      pnpm -s dsh --profile web --patch apps/web/tests/pin-browse-picker.overlay.yml --patch "$HOME_DIR/bench.patch.yml" \
-      --no-open --port "$WEB_PORT") </dev/null >"$log" 2>&1 &
+    if [ "$USE_HARNESS_BIN" = "1" ]; then
+      if [ ! -f "$HARNESS_DSH_BIN" ]; then
+        echo "dsh harness binary not found at $HARNESS_DSH_BIN; run 'npm run harness' in ds-bot/" >&2
+        exit 1
+      fi
+      (cd "$PLUGIN" && DSH_HOME="$HOME_DIR" DEEPSEEK_BASE_URL="http://127.0.0.1:$MOCK_PORT/v1" DEEPSEEK_API_KEY=mock-key \
+        exec "$SETSID" sh -c 'set -eu; echo $$ >"$1"; shift; exec "$@"' sh "$HOME_DIR/web.pid" \
+        node "$HARNESS_DSH_BIN" --profile web --patch "$HOME_DIR/bench.patch.yml" \
+        --no-open --port "$WEB_PORT") </dev/null >"$log" 2>&1 &
+    else
+      (cd "$DSH_HARNESS" && DSH_HOME="$HOME_DIR" DEEPSEEK_BASE_URL="http://127.0.0.1:$MOCK_PORT/v1" DEEPSEEK_API_KEY=mock-key \
+        exec "$SETSID" sh -c 'set -eu; echo $$ >"$1"; shift; exec "$@"' sh "$HOME_DIR/web.pid" \
+        pnpm -s dsh --profile web --patch apps/web/tests/pin-browse-picker.overlay.yml --patch "$HOME_DIR/bench.patch.yml" \
+        --no-open --port "$WEB_PORT") </dev/null >"$log" 2>&1 &
+    fi
     # The process writes its own pid just before dsh starts; wait for that file so a
     # start still in progress is not read as an exit.
     i=0

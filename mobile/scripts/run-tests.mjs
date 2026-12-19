@@ -1,0 +1,111 @@
+// Cross-platform recursive test runner for mobile unit tests.
+// Discovers all *.test.ts and *.test.js files under mobile/src/ and mobile/plugins/
+// so new test files in any subdirectory are automatically executed by `npm test`.
+import { spawnSync } from 'node:child_process'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const MOBILE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const DEFAULT_ROOTS = ['src', 'plugins']
+const TEST_FILE_RE = /\.test\.(?:ts|js)$/u
+const IGNORED_DIRS = new Set(['node_modules', '.git'])
+
+function compareAscii(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/**
+ * Recursively discover *.test.ts and *.test.js files under mobile/src and mobile/plugins.
+ * Returns deterministic, ASCII-sorted POSIX-relative paths.
+ * @param {string} [mobileRoot]
+ * @param {string[]} [roots]
+ * @returns {string[]}
+ */
+export function discoverMobileTestFiles(mobileRoot = MOBILE_ROOT, roots = DEFAULT_ROOTS) {
+  const discovered = []
+
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name)) continue
+        walk(join(dir, entry.name))
+      } else if (entry.isFile() && TEST_FILE_RE.test(entry.name)) {
+        const rel = relative(mobileRoot, join(dir, entry.name)).split('\\').join('/')
+        discovered.push(rel)
+      }
+    }
+  }
+
+  for (const root of roots) {
+    const absRoot = join(mobileRoot, root)
+    if (existsSync(absRoot)) walk(absRoot)
+  }
+
+  discovered.sort(compareAscii)
+  return discovered
+}
+
+/**
+ * Split CLI arguments into flags and explicit test file paths.
+ * @param {string[]} argv
+ * @returns {{ listOnly: boolean, flags: string[], explicitFiles: string[] }}
+ */
+export function parseCliArgs(argv) {
+  let listOnly = false
+  const flags = []
+  const explicitFiles = []
+  let afterDoubleDash = false
+
+  for (const arg of argv) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    if (!afterDoubleDash && arg === '--list') {
+      listOnly = true
+      continue
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) {
+      flags.push(arg)
+    } else {
+      explicitFiles.push(arg)
+    }
+  }
+
+  return { listOnly, flags, explicitFiles }
+}
+
+function main(argv) {
+  const { listOnly, flags, explicitFiles } = parseCliArgs(argv)
+  const files = explicitFiles.length > 0 ? explicitFiles : discoverMobileTestFiles()
+
+  if (files.length === 0) {
+    console.error('mobile/scripts/run-tests.mjs: no *.test.ts or *.test.js files found under src/ or plugins/')
+    process.exit(1)
+  }
+
+  if (listOnly) {
+    for (const file of files) process.stdout.write(`${file}\n`)
+    return
+  }
+
+  const res = spawnSync(process.execPath, ['--test', ...flags, ...files], {
+    cwd: MOBILE_ROOT,
+    stdio: 'inherit',
+  })
+
+  if (res.error) {
+    console.error(`mobile/scripts/run-tests.mjs: failed to spawn node: ${res.error.message}`)
+    process.exit(1)
+  }
+  if (res.signal) {
+    console.error(`mobile/scripts/run-tests.mjs: terminated by signal ${res.signal}`)
+    process.exit(1)
+  }
+  process.exit(res.status ?? 1)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2))
+}
