@@ -1078,6 +1078,8 @@ export const ZH = {
   'Settings pages': '设置页面',
   'Advanced settings': '高级设置',
   'Back to models': '返回模型',
+  'Back to Connectors': '返回连接器',
+  'Not connected': '未连接',
   'Open Plugins': '打开插件页',
   'Open settings': '打开设置',
   'Open settings file': '打开配置文件',
