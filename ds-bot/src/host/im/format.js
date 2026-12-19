@@ -12,6 +12,7 @@ const INLINE_LINK = /\[([^\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/g
 const LINK_MARKER = '\x01'
 const LINK_ESCAPE = LINK_MARKER.repeat(2)
 const LINK_RESTORE = new RegExp(`${LINK_MARKER}(?:${LINK_MARKER}|(\\d+)${LINK_MARKER})`, 'g')
+const CODE_SPAN_RESTORE = new RegExp(`${String.fromCharCode(0)}(\\d+)${String.fromCharCode(0)}`, 'g')
 
 // Inline Markdown inside one line or block: `code`, **bold**, _italic_, ~~strike~~,
 // [label](url). Code spans are pulled out first so markers inside them stay literal.
@@ -32,7 +33,7 @@ function withCodeSpans(line, renderCode, renderInline) {
     spans.push(renderCode(code))
     at = end
   }
-  return renderInline(kept + line.slice(at)).replace(new RegExp(`${String.fromCharCode(0)}(\\d+)${String.fromCharCode(0)}`, 'g'), (_all, index) => spans[Number(index)])
+  return renderInline(kept + line.slice(at)).replace(CODE_SPAN_RESTORE, (_all, index) => spans[Number(index)])
 }
 
 // Keep link destinations out of the emphasis matches without changing their labels.

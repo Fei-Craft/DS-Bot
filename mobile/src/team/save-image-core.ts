@@ -38,13 +38,15 @@ export function photoUnavailable(photo: Photo): string | undefined {
     : undefined
 }
 
+const UNSAFE_GALLERY_NAME_RE = new RegExp(`[\\\\/:${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g')
+
 // The gallery and share sheet show the file under the name it is given, and its extension
 // decides which apps handle it (notably iOS share sheet UTI inference): the name follows
 // the bytes, strips path separators and leading dots, and falls back to DS Bot.
 export function galleryName(photo: Photo): string {
   const extension = EXTENSIONS[photo.mime.toLowerCase()]
   if (extension === undefined) throw failPhoto('unsupported-format', t('This image format cannot be saved to the gallery'))
-  const raw = (photo.name ?? '').replace(new RegExp(`[\\\\/:${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g'), '_').trim()
+  const raw = (photo.name ?? '').replace(UNSAFE_GALLERY_NAME_RE, '_').trim()
   const base = raw.replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/^[.\s]+/, '').trim()
   return `${base === '' ? 'DS Bot' : base}.${extension}`
 }

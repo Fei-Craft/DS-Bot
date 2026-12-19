@@ -29140,6 +29140,11 @@ function readPage(limits) {
   const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
   const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
   const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
+  const STASH_TOKEN_RE = new RegExp(`${String.fromCharCode(1)}(\\d+)[${String.fromCharCode(2)}${String.fromCharCode(3)}]`, "g");
+  const PRE_LINE_BREAK_RE = new RegExp(`${String.fromCharCode(3)}
+
+(?=${String.fromCharCode(1)}\\d+${String.fromCharCode(3)})`, "g");
+  const TEXT_CONTROL_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}]`, "g");
   const items = [];
   const stash = [];
   const stats = { nodes: 0, frames: 0 };
@@ -29160,10 +29165,8 @@ function readPage(limits) {
 
 `;
   };
-  const expand = (text2) => text2.replace(new RegExp(`${String.fromCharCode(1)}(\\d+)[${String.fromCharCode(2)}${String.fromCharCode(3)}]`, "g"), (_, index) => expand(stash[Number(index)]));
-  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(new RegExp(`${String.fromCharCode(3)}
-
-(?=${String.fromCharCode(1)}\\d+${String.fromCharCode(3)})`, "g"), "\n").trim();
+  const expand = (text2) => text2.replace(STASH_TOKEN_RE, (_, index) => expand(stash[Number(index)]));
+  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(PRE_LINE_BREAK_RE, "\n").trim();
   const block = (text2) => expand(flow(text2));
   const oneLine = (text2) => block(text2).replace(/\s*\n+\s*/g, " ").trim();
   const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
@@ -29338,7 +29341,7 @@ ${body2 || "(no text)"}
     stats.nodes += 1;
     if (node.nodeType === 3) {
       if (!ctx.shown) return "";
-      const data = node.data.replace(new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}]`, "g"), "");
+      const data = node.data.replace(TEXT_CONTROL_RE, "");
       const text2 = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, " ");
       chars += text2.length;
       return text2;

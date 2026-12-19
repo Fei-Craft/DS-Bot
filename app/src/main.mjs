@@ -63,6 +63,7 @@ import { appCommandHistoryDirection, matchBrowserViewSurfaceAction, matchForward
 import { clearDetectedAppsCache, detectInstalledAppsCached, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
 
 const { rm } = disk.promises
+const CONTROL_CHARS_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'g')
 
 const IPC = {
   caption: 'ds-bot:caption-colors', nativeTheme: 'ds-bot:native-theme', fullscreen: 'ds-bot:fullscreen',
@@ -1923,7 +1924,7 @@ function handleIpc() {
     assertWindow(event)
     const buf = decodeImageBase64(base64)
     if (!buf) return { ok: false, error: 'invalid-image' }
-    const safeName = basename(String(name || 'image.png')).replace(new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'g'), '').trim() || 'image.png'
+    const safeName = basename(String(name || 'image.png')).replace(CONTROL_CHARS_RE, '').trim() || 'image.png'
     const picked = await askPicker(mainWindow, { mode: 'save', title: tx('dialog.saveAs'), start: knownFolder('downloads'), name: safeName })
     if (picked === undefined) return { ok: false, canceled: true }
     await writeFile(picked, buf)

@@ -30,6 +30,9 @@ export function readPage(limits) {
   const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/
   const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/
   const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/
+  const STASH_TOKEN_RE = new RegExp(`${String.fromCharCode(1)}(\\d+)[${String.fromCharCode(2)}${String.fromCharCode(3)}]`, 'g')
+  const PRE_LINE_BREAK_RE = new RegExp(`${String.fromCharCode(3)}\n\n(?=${String.fromCharCode(1)}\\d+${String.fromCharCode(3)})`, 'g')
+  const TEXT_CONTROL_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(0xb)}${String.fromCharCode(0xc)}${String.fromCharCode(0xe)}-${String.fromCharCode(0x1f)}]`, 'g')
 
   const items = []
   const stash = []
@@ -52,13 +55,13 @@ export function readPage(limits) {
     stash.push(text)
     return `\n\n\u0001${stash.length - 1}${end}\n\n`
   }
-  const expand = text => text.replace(new RegExp(`${String.fromCharCode(1)}(\\d+)[${String.fromCharCode(2)}${String.fromCharCode(3)}]`, 'g'), (_, index) => expand(stash[Number(index)]))
+  const expand = text => text.replace(STASH_TOKEN_RE, (_, index) => expand(stash[Number(index)]))
   const flow = text => text
     .split('\n')
     .map(line => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, ' ').trim().replace(/^· /, ''))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
-    .replace(new RegExp(`${String.fromCharCode(3)}\n\n(?=${String.fromCharCode(1)}\\d+${String.fromCharCode(3)})`, 'g'), '\u0003\n')
+    .replace(PRE_LINE_BREAK_RE, '\u0003\n')
     .trim()
   const block = text => expand(flow(text))
   const oneLine = text => block(text).replace(/\s*\n+\s*/g, ' ').trim()
@@ -216,7 +219,7 @@ export function readPage(limits) {
     stats.nodes += 1
     if (node.nodeType === 3) {
       if (!ctx.shown) return ''
-      const data = node.data.replace(new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(0xb)}${String.fromCharCode(0xc)}${String.fromCharCode(0xe)}-${String.fromCharCode(0x1f)}]`, 'g'), '')
+      const data = node.data.replace(TEXT_CONTROL_RE, '')
       const text = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, ' ')
       chars += text.length
       return text

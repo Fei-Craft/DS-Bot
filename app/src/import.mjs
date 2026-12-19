@@ -22,6 +22,7 @@ export const MODEL_ROWS = ['llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai', 
 // The team's lock, its turns in flight and its workspace belong to the old home.
 const LEFT_BEHIND = new Set(['state.lock', 'inflight.json', 'workspace'])
 const LOCK_STALE_MS = 60_000
+const NON_ASCII_OR_SLASH_RE = new RegExp(`[^${String.fromCharCode(1)}-\x7f]|[/\\\\]`, 'u')
 // Folders that a project makes again from its own files (windows-onboarding §4): the import card
 // offers to leave them out of the work files, and does so by default from 200 MB on.
 export const REGENERABLE = new Set(['node_modules', '.venv', '__pycache__', '.pnpm-store', '.next'])
@@ -365,7 +366,7 @@ function sessionFinder(root, groups, probeFirst) {
   const start = probeFirst ? 1 : 0
   return (id) => {
     if (first !== undefined && existsSync(join(first, id))) return groups[0]
-    const key = id !== '' && id !== '.' && id !== '..' && !new RegExp(`[^${String.fromCharCode(1)}-\x7f]|[/\\\\]`, 'u').test(id) ? id.toLowerCase() : undefined
+    const key = id !== '' && id !== '.' && id !== '..' && !NON_ASCII_OR_SLASH_RE.test(id) ? id.toLowerCase() : undefined
     for (let i = start; i < groups.length; i++) {
       const path = paths[i] ??= join(root, groups[i])
       if (key !== undefined) {

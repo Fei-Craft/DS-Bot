@@ -3,6 +3,8 @@ import { fileChunks } from '../../../ds-bot/src/shared/file-chunks.js'
 import type { BinaryCall } from './context.tsx'
 import { acquireTransferHold } from './transfer-hold.ts'
 
+const UNSAFE_FILENAME_RE = new RegExp(`[\\\\/${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g')
+
 export async function downloadFile(
   call: (endpoint: string, payload: object) => Promise<unknown>,
   target: object,
@@ -21,7 +23,7 @@ export async function downloadFile(
       onProgress: options?.onProgress,
     })) {
       if (file === undefined) {
-        const name = String(part.name || 'file').replace(new RegExp(`[\\\\/${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}]`, 'g'), '_')
+        const name = String(part.name || 'file').replace(UNSAFE_FILENAME_RE, '_')
         file = new File(dir, name === '.' || name === '..' ? 'file' : name)
         file.create()
         handle = file.open(FileMode.Truncate)

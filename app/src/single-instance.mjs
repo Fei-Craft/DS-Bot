@@ -16,9 +16,11 @@ export const MAX_LOCK_BACKOFF_MS = 1_600
 
 const defaultNow = () => performance.now()
 
+const REASON_CONTROL_RE = new RegExp(`[\r\n\t${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'gu')
+
 const sanitizeReason = (raw) => {
   if (typeof raw !== 'string') return 'update'
-  const cleaned = raw.replace(new RegExp(`[\r\n\t${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'gu'), '').trim().slice(0, 32)
+  const cleaned = raw.replace(REASON_CONTROL_RE, '').trim().slice(0, 32)
   return /^[A-Za-z0-9._-]+$/u.test(cleaned) ? cleaned : 'update'
 }
 
