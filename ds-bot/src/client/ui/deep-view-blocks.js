@@ -1,5 +1,6 @@
 // Declarative block primitives for DeepView cards:
 //   - DeepViewOptions + keyLetter / useOptionKeys / useOptionKeyCount
+//   - DeepViewStepPager + useStepDrafts
 //   - DeepViewFields + MaskedInput
 //   - DeepViewCode + clipLongText
 //   - DeepViewDiff
@@ -10,9 +11,10 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isImeComposing } from '../enter-key.js'
 import { hostText, t } from '../i18n.js'
-import { CheckIcon } from '../icons.js'
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
 import { Segmented } from './controls.js'
-export { DeepViewActions, DeepViewCode, DeepViewFileRows, clipLongText } from './deep-view.js'
+import { hasActiveInlineConfirm, useInlineConfirmCount } from './deep-view.js'
+export { DeepViewActions, DeepViewCode, DeepViewFileRows, clipLongText, hasActiveInlineConfirm, useInlineConfirmCount } from './deep-view.js'
 
 // -------------------------------------------------------------------------
 // Option letter shortcuts: bare letters A/B/C… answer a card only while it is
@@ -49,13 +51,15 @@ export function useOptionKeys(count, onPick, ownRef) {
   const pick = useRef(onPick)
   pick.current = onPick
   const listening = useSyncExternalStore(keyCards.subscribe, keyCards.getSnapshot, keyCards.getSnapshot)
+  const confirming = useInlineConfirmCount()
   useEffect(() => {
     if (count === 0 || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
     keyCards.set(value => value + 1)
     const onKey = (event) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key?.length !== 1) return
       if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return
-      if (typeof document.querySelector === 'function' && document.querySelector('[role="dialog"], [aria-modal="true"]') !== null) return
+      if (hasActiveInlineConfirm()) return
+      if (typeof document.querySelector === 'function' && document.querySelector('[role="dialog"], [aria-modal="true"], [data-inline-confirm]') !== null) return
       if (keyCards.getSnapshot() !== 1) return
       const index = event.key.toUpperCase().charCodeAt(0) - 65
       if (index >= 0 && index < count) {
@@ -72,7 +76,238 @@ export function useOptionKeys(count, onPick, ownRef) {
       keyCards.set(value => value - 1)
     }
   }, [count, ownRef])
-  return count > 0 && listening <= 1
+  return count > 0 && listening <= 1 && confirming === 0
+}
+
+// -------------------------------------------------------------------------
+// DeepViewStepPager + useStepDrafts: shared multi-step pager header and draft
+// state controller for multi-question DeepView cards.
+
+export function isStepDraftReady(draft) {
+  if (!draft || typeof draft !== 'object') return false
+  return draft.skipped === true
+    || (Array.isArray(draft.selected) && draft.selected.length > 0)
+    || String(draft.custom ?? '').trim() !== ''
+}
+
+export function buildStepAnswers(drafts) {
+  return (Array.isArray(drafts) ? drafts : []).map((draft) => {
+    if (draft?.skipped) return { id: draft.id, selected: [] }
+    const custom = String(draft?.custom ?? '').trim()
+    return {
+      id: draft?.id,
+      selected: Array.isArray(draft?.selected) ? [...draft.selected] : [],
+      ...(custom !== '' ? { custom } : {}),
+    }
+  })
+}
+
+function defaultCreateDraft(step) {
+  return {
+    id: step?.id,
+    selected: [],
+    custom: '',
+    skipped: false,
+  }
+}
+
+export function DeepViewStepPager({
+  index = 0,
+  total = 0,
+  onPrev = null,
+  onNext = null,
+  busy = false,
+  label = null,
+  prevLabel = null,
+  nextLabel = null,
+  className = '',
+}) {
+  if (total <= 1) return null
+  const safeIndex = Math.max(0, Math.min(index, total - 1))
+  const text = label ?? t('Question {current} of {total}', { current: safeIndex + 1, total })
+  const prevText = prevLabel ?? t('Previous question')
+  const nextText = nextLabel ?? t('Next question')
+  return h('div', { className: ['bt-q-pager', className].filter(Boolean).join(' ') },
+    h('span', { className: 'bt-q-step' }, text),
+    h('div', { className: 'bt-q-nav' },
+      h('button', {
+        type: 'button',
+        className: 'bt-q-nav-btn',
+        disabled: safeIndex === 0 || busy,
+        'aria-label': prevText,
+        title: prevText,
+        onClick: () => { if (!busy && safeIndex > 0) onPrev?.(safeIndex - 1) },
+      }, h(ChevronLeftIcon)),
+      h('button', {
+        type: 'button',
+        className: 'bt-q-nav-btn',
+        disabled: safeIndex >= total - 1 || busy,
+        'aria-label': nextText,
+        title: nextText,
+        onClick: () => { if (!busy && safeIndex < total - 1) onNext?.(safeIndex + 1) },
+      }, h(ChevronRightIcon))))
+}
+
+export function useStepDrafts(steps, {
+  resetKey = null,
+  createDraft = defaultCreateDraft,
+  loadInitial = null,
+  isReady = isStepDraftReady,
+  onReset = null,
+} = {}) {
+  const list = Array.isArray(steps) ? steps : []
+  const total = list.length
+
+  const makeInitial = () => {
+    if (typeof loadInitial === 'function') {
+      const restored = loadInitial(resetKey, list)
+      if (restored && Array.isArray(restored.drafts)) {
+        const clamped = Math.max(0, Math.min(restored.index ?? 0, Math.max(0, total - 1)))
+        const visited = Array.isArray(restored.visited) && restored.visited.length > 0
+          ? Array.from(new Set([...restored.visited.filter(n => Number.isInteger(n) && n >= 0 && n < total), clamped]))
+          : [clamped]
+        return { index: clamped, drafts: restored.drafts, visited, extra: restored }
+      }
+    }
+    return {
+      index: 0,
+      drafts: list.map((step, idx) => createDraft(step, idx)),
+      visited: [0],
+      extra: null,
+    }
+  }
+
+  const initial = useMemo(makeInitial, [resetKey])
+  const [stateKey, setStateKey] = useState(resetKey)
+  const [index, setIndexState] = useState(() => initial.index)
+  const [drafts, setDraftsState] = useState(() => initial.drafts)
+  const [visited, setVisited] = useState(() => initial.visited)
+  const prevKeyRef = useRef(resetKey)
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
+  const indexRef = useRef(index)
+  indexRef.current = index
+  const onResetRef = useRef(onReset)
+  onResetRef.current = onReset
+
+  useEffect(() => {
+    if (prevKeyRef.current === resetKey) return
+    prevKeyRef.current = resetKey
+    const restored = makeInitial()
+    draftsRef.current = restored.drafts
+    indexRef.current = restored.index
+    setStateKey(resetKey)
+    setIndexState(restored.index)
+    setDraftsState(restored.drafts)
+    setVisited(restored.visited)
+    onResetRef.current?.(restored.extra ?? restored)
+  }, [resetKey])
+
+  useEffect(() => {
+    setVisited(prev => (prev.includes(index) ? prev : [...prev, index]))
+  }, [index])
+
+  const safeIndex = Math.max(0, Math.min(index, Math.max(0, total - 1)))
+
+  const setIndex = useCallback((next) => {
+    const resolved = typeof next === 'function' ? next(indexRef.current) : next
+    const clamped = Math.max(0, Math.min(resolved, Math.max(0, total - 1)))
+    indexRef.current = clamped
+    setIndexState(clamped)
+  }, [total])
+
+  const setDrafts = useCallback((next) => {
+    const resolved = typeof next === 'function' ? next(draftsRef.current) : next
+    draftsRef.current = resolved
+    setDraftsState(resolved)
+    return resolved
+  }, [])
+
+  const updateDraft = useCallback((at, updater) => {
+    return setDrafts(prev => prev.map((item, idx) => (idx === at ? updater(item) : item)))
+  }, [setDrafts])
+
+  const goPrev = useCallback(() => {
+    setIndex(cur => Math.max(0, cur - 1))
+  }, [setIndex])
+
+  const goNext = useCallback(() => {
+    setIndex(cur => Math.min(Math.max(0, total - 1), cur + 1))
+  }, [setIndex, total])
+
+  const toggleOption = useCallback((at, value) => {
+    return updateDraft(at, (cur) => {
+      const selected = Array.isArray(cur.selected) ? cur.selected : []
+      const has = selected.includes(value)
+      return {
+        ...cur,
+        skipped: false,
+        selected: has ? selected.filter(x => x !== value) : [...selected, value],
+      }
+    })
+  }, [updateDraft])
+
+  const selectOption = useCallback((at, value) => {
+    return updateDraft(at, cur => ({
+      ...cur,
+      selected: [value],
+      custom: '',
+      skipped: false,
+    }))
+  }, [updateDraft])
+
+  const setCustom = useCallback((at, value, { clearSelectedOnText = false } = {}) => {
+    return updateDraft(at, cur => ({
+      ...cur,
+      skipped: false,
+      custom: value,
+      selected: clearSelectedOnText && String(value).trim() !== '' ? [] : cur.selected,
+    }))
+  }, [updateDraft])
+
+  const skipStep = useCallback((at) => {
+    return updateDraft(at, cur => ({
+      id: cur.id,
+      selected: [],
+      custom: '',
+      skipped: true,
+    }))
+  }, [updateDraft])
+
+  const step = list[safeIndex]
+  const draft = drafts[safeIndex] ?? (step ? createDraft(step, safeIndex) : null)
+  const answeredCount = drafts.filter(isReady).length
+  const allReady = total > 0 && drafts.length === total && drafts.every(isReady)
+  const allVisited = total <= 1 || visited.length >= total
+  const currentReady = isReady(draft)
+
+  return {
+    initial: initial.extra ?? initial,
+    stateKey,
+    index: safeIndex,
+    total,
+    step,
+    draft,
+    drafts,
+    draftsRef,
+    visited,
+    answeredCount,
+    currentReady,
+    allReady,
+    allVisited,
+    canPrev: safeIndex > 0,
+    canNext: safeIndex < total - 1,
+    setIndex,
+    goPrev,
+    goNext,
+    setDrafts,
+    updateDraft,
+    toggleOption,
+    selectOption,
+    setCustom,
+    skipStep,
+    buildAnswers: (target = draftsRef.current) => buildStepAnswers(target),
+  }
 }
 
 // -------------------------------------------------------------------------
@@ -524,6 +759,13 @@ export function useCardAction(send, {
 
 export const DEEP_VIEW_BLOCKS_CSS = `
 .bt-q-options{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-q-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.bt-q-step{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-q-nav{display:inline-flex;align-items:center;gap:4px}
+.bt-q-nav-btn{width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;box-shadow:inset 0 0 0 1px var(--bt-q-rule);color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-q-nav-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-nav-btn:disabled{opacity:.35;cursor:default}
+.bt-q-nav-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-q-list{display:flex;flex-direction:column;gap:2px;min-width:0;box-sizing:border-box;margin:0 -8px}
 .bt-q>.bt-q-head:has(+.bt-q-list),.bt-q>.bt-q-head:has(+.bt-q-options){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}

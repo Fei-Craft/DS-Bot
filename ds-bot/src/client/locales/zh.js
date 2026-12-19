@@ -3778,6 +3778,8 @@ const HOST_ZH = {
   'Allow using {tool}?': '允许使用 {tool} 吗？',
   'Allow {name} to continue?': '允许 {name} 继续吗？',
   'Allow {name} to use all apps without asking': '允许 {name} 使用所有应用，不再逐个询问',
+  'Allow {name} to use all apps without asking?': '允许 {name} 使用所有应用且不再逐个询问吗？',
+  'Confirm full access': '确认完全访问',
   'This time': '这一次',
   'Always': '一直允许',
   'Needs your confirmation': '需要你确认',

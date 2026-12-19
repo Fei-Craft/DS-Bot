@@ -2576,6 +2576,8 @@ export const KO = {
   'Allow using {tool}?': '{tool}을(를) 사용하도록 허용하시겠습니까?',
   'Allow {name} to continue?': '{name}이(가) 계속하도록 허용하시겠습니까?',
   'Allow {name} to use all apps without asking': '{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용',
+  'Allow {name} to use all apps without asking?': '{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용하시겠습니까?',
+  'Confirm full access': '전체 액세스 확인',
   'This time': '이번에만',
   'Always': '항상 허용',
   'Needs your confirmation': '사용자 확인 필요',

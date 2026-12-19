@@ -2542,6 +2542,8 @@ export const JA = {
   "Allow using {tool}?": "{tool} の使用を許可しますか？",
   "Allow {name} to continue?": "{name} の続行を許可しますか？",
   "Allow {name} to use all apps without asking": "{name} にすべてのアプリの使用を確認なしで許可",
+  "Allow {name} to use all apps without asking?": "{name} にすべてのアプリの使用を確認なしで許可しますか？",
+  "Confirm full access": "フルアクセスを確認",
   "This time": "今回のみ",
   "Always": "常に許可",
   "Needs your confirmation": "確認が必要です",

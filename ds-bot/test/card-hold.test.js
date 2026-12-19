@@ -461,11 +461,11 @@ const labelOf = button => button.props.children[0]
 const press = (node, label) => find(node, child => child.type === 'button' && labelOf(child) === label).props.onClick()
 const byClass = (node, name) => find(node, child => child.props.className === name)
 
-test('a handoff card names the step and the site, with Skip, Take over and I\'m done in that order', () => {
+test('a handoff card names the step and the site, with Skip, I\'m done and Take over (primary) before takeover', () => {
   const { actions } = lease()
   actions.browserGiveBack = () => Promise.resolve()
   const card = mount(PendingHandoff, { actions, sessionId: 'b2', bot: { id: 'b2' }, hold: handoff(), hooks: browser, inline: true }).render()
-  assert.deepEqual(buttons(card).map(labelOf), ['Skip', 'Take over', "I'm done"])
+  assert.deepEqual(buttons(card).map(labelOf), ['Skip', "I'm done", 'Take over'])
   assert.deepEqual(buttons(card).map(button => button.props.className), ['bt-q-btn', 'bt-q-btn', 'bt-q-submit'])
   assert.equal(byClass(card, 'bt-q-title').props.children[0], 'Sign-in needed')
   assert.equal(byClass(card, 'bt-q-detail').props.children[0], 'Sign in to the shop.')
@@ -525,6 +525,7 @@ test('Take over opens the browser and keeps the card, which then shows who has i
   assert.equal(pending.render().props.style, undefined)
   const taken = pending.render({ ...pending.props, hold: handoff({ by: 'user' }) })
   assert.deepEqual(buttons(taken).map(labelOf), ['Skip', "I'm done"])
+  assert.deepEqual(buttons(taken).map(button => button.props.className), ['bt-q-btn', 'bt-q-submit'])
   const state = byClass(taken, 'bt-handoff-state')
   assert.equal(state.props.role, 'status')
   assert.equal(state.props.children[1], 'You control this browser')
