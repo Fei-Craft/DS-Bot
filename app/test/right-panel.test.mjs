@@ -76,6 +76,7 @@ export const callKeepalive = (endpoint, payload) => {
 
 const entryCode = `
   export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng } from './ui/src/file-preview.js'
+  export { parseJsonlTable, tryParseJsonPreview } from './ui/src/file-preview-renderers.js'
   export { parseFileTarget } from './ui/src/file-references.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
   export { ChangesReview } from './ui/src/changes-review.js'
@@ -252,6 +253,8 @@ const {
   HtmlPreviewNotice,
   resolveRelativePreviewPath,
   convertImageBlobToPng,
+  parseJsonlTable,
+  tryParseJsonPreview,
   parseFileTarget,
   createLocalLineEditor,
   createTerminalKeyHandler,
@@ -5245,6 +5248,459 @@ test('RIGHT_PANE_TAB_SLOT respects optional teamOnly filter and passes visible/a
   } finally {
     view.unmount()
     for (const dispose of disposers) dispose()
+  }
+})
+
+test('FilePreview renders rich multi-format views (document, presentation, notebook, email, archive drill-down, font, JSON tree, JSONL table)', async () => {
+  // 1. DocumentPreview (.docx / .epub / .rtf) + RTF Preview/Source toggle
+  const docView = mount(FilePreview, {
+    file: {
+      kind: 'document',
+      format: 'rtf',
+      previewMode: 'native',
+      name: 'memo.rtf',
+      path: 'docs/memo.rtf',
+      size: 512,
+      title: 'Quarterly Memo',
+      author: 'Ada',
+      text: '{\\rtf1 Hello}',
+      blocks: [
+        { type: 'heading', level: 1, runs: [{ text: 'Overview' }] },
+        { type: 'paragraph', runs: [{ text: 'Important ', bold: true }, { text: 'link', href: 'https://example.com' }] },
+        { type: 'list-item', ordered: true, level: 0, runs: [{ text: 'Step 1' }] },
+        { type: 'table', rows: [[{ text: 'Key' }, { text: 'Val' }], [{ text: 'A' }, { text: '1' }]] },
+        { type: 'image', src: 'data:image/png;base64,AAAA', alt: 'Chart' },
+      ],
+      notes: [{ id: '1', text: 'Footnote one' }],
+      comments: [{ id: 'c1', author: 'Bob', text: 'Nice' }],
+    },
+  })
+  try {
+    let tree = docView.render()
+    const docText = textOf(tree)
+    assert.match(docText, /Quarterly Memo/)
+    assert.match(docText, /Overview/)
+    assert.match(docText, /Footnote one/)
+    assert.match(docText, /Bob:/)
+    assert.ok(all(tree, n => n.type === 'a' && n.props?.href === 'https://example.com').length === 1)
+    assert.ok(all(tree, n => n.type === 'img' && n.props?.src === 'data:image/png;base64,AAAA').length === 1)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    assert.ok(srcBtn, 'RTF document with source text exposes Preview/Source toggle')
+    srcBtn.props.onClick()
+    tree = docView.render()
+    assert.match(textOf(tree), /\\rtf1 Hello/)
+  } finally {
+    docView.unmount()
+  }
+
+  // 2. PresentationPreview (.pptx / .odp) slide navigation + hidden badge + notes
+  const presView = mount(FilePreview, {
+    file: {
+      kind: 'presentation',
+      format: 'pptx',
+      name: 'deck.pptx',
+      path: 'deck.pptx',
+      size: 2048,
+      totalSlides: 2,
+      slides: [
+        { index: 1, title: 'Intro', items: [{ type: 'text', runs: [{ text: 'Bullet A' }] }], notes: 'Speak slowly' },
+        { index: 2, title: 'Appendix', hidden: true, items: [{ type: 'text', runs: [{ text: 'Backup' }] }] },
+      ],
+    },
+  })
+  try {
+    let tree = presView.render()
+    assert.match(textOf(tree), /Slide 1 of 2/)
+    assert.match(textOf(tree), /Speak slowly/)
+    assert.match(textOf(tree), /Hidden/)
+    const nextBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next slide')[0]
+    assert.ok(nextBtn)
+    nextBtn.props.onClick()
+    tree = presView.render()
+    assert.match(textOf(tree), /Slide 2 of 2/)
+  } finally {
+    presView.unmount()
+  }
+
+  // 3. NotebookPreview (.ipynb) + Source toggle
+  const nbView = mount(FilePreview, {
+    file: {
+      kind: 'notebook',
+      name: 'demo.ipynb',
+      path: 'demo.ipynb',
+      size: 1024,
+      language: 'python',
+      kernelName: 'Python 3',
+      totalCells: 2,
+      text: '{"cells":[]}',
+      cells: [
+        { type: 'markdown', source: '# Report' },
+        {
+          type: 'code',
+          executionCount: 3,
+          source: 'print(1)',
+          outputs: [
+            { type: 'stream', name: 'stdout', text: '1\n' },
+            { type: 'image', src: 'data:image/png;base64,BBBB' },
+            { type: 'error', ename: 'ValueError', evalue: 'bad', traceback: 'ValueError: bad' },
+          ],
+        },
+      ],
+    },
+  })
+  try {
+    let tree = nbView.render()
+    const nbText = textOf(tree)
+    assert.match(nbText, /Python 3/)
+    assert.match(nbText, /\[3\]/)
+    assert.match(nbText, /ValueError: bad/)
+    assert.ok(all(tree, n => n.type === 'img' && n.props?.src === 'data:image/png;base64,BBBB').length === 1)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    assert.ok(srcBtn)
+    srcBtn.props.onClick()
+    tree = nbView.render()
+    assert.match(textOf(tree), /"cells":\[\]/)
+  } finally {
+    nbView.unmount()
+  }
+
+  // 4. EmailPreview (.eml): falls back to plain text when DOMParser is absent, and renders strict sandbox="" iframe when DOMParser is available
+  const emlProps = {
+    file: {
+      kind: 'email',
+      name: 'notice.eml',
+      path: 'notice.eml',
+      size: 900,
+      subject: 'Hello Team',
+      from: 'alice@example.com',
+      to: 'bob@example.com',
+      date: '2026-12-14T09:00:00.000Z',
+      html: '<p>HTML body</p><script>alert(1)</script>',
+      bodyText: 'Plain body',
+      text: 'Subject: Hello Team',
+      attachments: [{ name: 'report.pdf', mime: 'application/pdf', size: 4096 }],
+    },
+  }
+  const emlPlainView = mount(FilePreview, emlProps)
+  try {
+    const tree = emlPlainView.render()
+    assert.match(textOf(tree), /Hello Team/)
+    assert.match(textOf(tree), /alice@example\.com/)
+    assert.match(textOf(tree), /report\.pdf/)
+    assert.match(textOf(tree), /Plain body/)
+  } finally {
+    emlPlainView.unmount()
+  }
+  const origDomParser = sandbox.DOMParser
+  sandbox.DOMParser = class FakeDOMParser {
+    parseFromString() {
+      const el = {
+        tagName: 'HTML',
+        attributes: [],
+        children: [],
+        firstChild: null,
+        insertBefore() {},
+        appendChild() {},
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        getAttribute: () => null,
+        removeAttribute() {},
+        setAttribute() {},
+        outerHTML: '<html><head></head><body><p>HTML body</p></body></html>',
+      }
+      return { documentElement: el, head: el, body: el, createElement: () => ({ ...el }), querySelectorAll: () => [] }
+    }
+  }
+  const emlHtmlView = mount(FilePreview, emlProps)
+  try {
+    const tree = emlHtmlView.render()
+    const iframe = all(tree, n => n.type === 'iframe')[0]
+    assert.ok(iframe, 'HTML email renders inside an iframe when DOMParser is available')
+    assert.equal(iframe.props.sandbox, '', 'email HTML iframe must use empty strict sandbox')
+  } finally {
+    emlHtmlView.unmount()
+    sandbox.DOMParser = origDomParser
+  }
+
+  // 5. ArchivePreview with filter, inner entry click -> embedded preview, and Back to archive
+  const archiveReads = []
+  const archiveEntries = Array.from({ length: 10 }, (_, idx) => ({
+    path: idx === 0 ? 'src/main.js' : `docs/file-${idx}.txt`,
+    kind: 'file',
+    size: 120 + idx,
+    previewable: true,
+  }))
+  const arcView = mount(FilePreview, {
+    file: {
+      kind: 'archive',
+      format: 'ZIP',
+      name: 'release.zip',
+      path: 'release.zip',
+      size: 2048,
+      fileCount: 10,
+      totalUncompressedSize: 1250,
+      entries: archiveEntries,
+    },
+    onReadArchiveEntry: async (entryPath) => {
+      archiveReads.push(entryPath)
+      return { kind: 'code', language: 'javascript', name: 'main.js', path: entryPath, size: 120, text: 'console.log("inside zip")' }
+    },
+  })
+  try {
+    let tree = arcView.render()
+    const filterInput = all(tree, n => n.type === 'input' && n.props?.type === 'search')[0]
+    assert.ok(filterInput, 'archive with >8 entries renders filter input')
+    filterInput.props.onChange({ target: { value: 'main.js' } })
+    tree = arcView.render()
+    const rows = all(tree, n => n.props?.role === 'listitem')
+    assert.equal(rows.length, 1)
+    await rows[0].props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = arcView.render()
+    assert.deepEqual(plain(archiveReads), ['src/main.js'])
+    assert.match(textOf(tree), /Back to archive/)
+    assert.match(textOf(tree), /inside zip/)
+    const backBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Back to archive'))[0]
+    backBtn.props.onClick()
+    tree = arcView.render()
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 1, 'returning from inner preview preserves archive filter')
+    all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: '' } })
+    tree = arcView.render()
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 10)
+  } finally {
+    arcView.unmount()
+  }
+
+  // 6. FontPreview graceful fallback when FontFace API is unavailable and ready specimen when available
+  const origFontFace = sandbox.FontFace
+  const origFonts = sandbox.document.fonts
+  const addedFaces = []
+  sandbox.FontFace = class FakeFontFace {
+    constructor(family, src) { this.family = family; this.src = src }
+    async load() { return this }
+  }
+  sandbox.document.fonts = {
+    add(f) { addedFaces.push(f) },
+    delete() {},
+  }
+  const fontView = mount(FilePreview, {
+    file: { kind: 'font', name: 'Inter.woff2', path: 'fonts/Inter.woff2', size: 1024, mime: 'font/woff2', base64: 'd09GMg==' },
+  })
+  try {
+    fontView.render()
+    await Promise.resolve()
+    await Promise.resolve()
+    const tree = fontView.render()
+    assert.equal(addedFaces.length, 1)
+    assert.match(textOf(tree), /ABCDEFGHIJKLMNOPQRSTUVWXYZ/)
+    assert.ok(all(tree, n => n.type === 'input' && n.props?.type === 'text').length === 1)
+  } finally {
+    fontView.unmount()
+    sandbox.FontFace = origFontFace
+    sandbox.document.fonts = origFonts
+  }
+
+  // 7. JSON Tree + JSONL Table structured previews + Source toggle
+  assert.ok(tryParseJsonPreview('{"a":{"b":1}}'))
+  assert.equal(tryParseJsonPreview('not-json'), null)
+  const jsonlParsed = parseJsonlTable('{"id":1,"name":"Ada"}\n{"id":2,"name":"Grace"}')
+  assert.deepEqual(plain(jsonlParsed.headers), ['id', 'name'])
+  assert.equal(jsonlParsed.rows.length, 2)
+
+  const jsonView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'pkg.json', path: 'pkg.json', size: 40, text: '{"name":"ds-bot","nested":{"ok":true}}' },
+  })
+  try {
+    let tree = jsonView.render()
+    assert.match(textOf(tree), /Expand all/)
+    assert.match(textOf(tree), /Collapse all/)
+    const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
+    srcBtn.props.onClick()
+    tree = jsonView.render()
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Expand all').length, 0)
+  } finally {
+    jsonView.unmount()
+  }
+
+  const jsonlView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.jsonl', name: 'events.jsonl', path: 'events.jsonl', size: 60, text: '{"ev":"start","ms":12}\n{"ev":"done","ms":44}' },
+  })
+  try {
+    const tree = jsonlView.render()
+    const headers = all(tree, n => n.type === 'th').map(textOf)
+    assert.ok(headers.includes('ev') && headers.includes('ms'))
+  } finally {
+    jsonlView.unmount()
+  }
+})
+
+test('FilePreview renders BinaryInspectorPreview hex dump, streamed mediaUrl PDF/image, encoding & decompressedFrom banners, and downloadUrl in More menu', async () => {
+  // 1. BinaryInspectorPreview with detectedType + hexPreview preserves Open in app & Show in folder
+  let opened = 0
+  let revealed = 0
+  const binView = mount(FilePreview, {
+    file: {
+      kind: 'binary',
+      name: 'mod.wasm',
+      path: 'mod.wasm',
+      size: 4096,
+      detectedType: 'WebAssembly binary',
+      downloadUrl: 'api/bot/workspace-media?token=dl1&download=1',
+      hexPreview: {
+        shownBytes: 16,
+        rows: [{ offset: '00000000', hex: '00 61 73 6d 01 00 00 00  01 02 03 04 05 06 07 08', ascii: '.asm............' }],
+      },
+    },
+    onOpenInDefaultApp: () => { opened += 1 },
+    onRevealInFolder: () => { revealed += 1 },
+  })
+  try {
+    let tree = binView.render()
+    assert.match(textOf(tree), /WebAssembly binary/)
+    assert.match(textOf(tree), /00000000/)
+    assert.match(textOf(tree), /\.asm/)
+    const openBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Open in app'))[0]
+    const revealBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Show in folder'))[0]
+    openBtn.props.onClick()
+    revealBtn.props.onClick()
+    assert.equal(opened, 1)
+    assert.equal(revealed, 1)
+    // Verify More menu exposes streaming downloadUrl anchor
+    tree = openPreviewMore(binView, tree)
+    const dlLink = all(tree, n => n.type === 'a' && n.props?.href === 'api/bot/workspace-media?token=dl1&download=1')[0]
+    assert.ok(dlLink, 'More menu must use streaming downloadUrl when present')
+  } finally {
+    binView.unmount()
+  }
+
+  // 2. Streamed large PDF (mediaUrl without base64) fetches into a same-origin blob: URL and revokes on unmount
+  const origFetch = sandbox.fetch
+  const beforeCreated = createdUrls.length
+  const beforeRevoked = revokedUrls.length
+  sandbox.fetch = async (url) => ({
+    ok: true,
+    blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
+    url,
+  })
+  const pdfView = mount(FilePreview, {
+    file: { kind: 'pdf', name: 'huge.pdf', path: 'huge.pdf', size: 25 * 1024 * 1024, mime: 'application/pdf', mediaUrl: 'api/bot/workspace-media?token=pdf1' },
+  })
+  try {
+    pdfView.render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = pdfView.render()
+    const iframe = all(tree, n => n.type === 'iframe')[0]
+    assert.ok(iframe, 'streamed PDF renders inside iframe once fetched to blob URL')
+    assert.ok(iframe.props.src.startsWith('blob:test/'), 'streamed PDF iframe must use blob: URL for Electron frame guard')
+    assert.equal(createdUrls.length, beforeCreated + 1)
+  } finally {
+    pdfView.unmount()
+    sandbox.fetch = origFetch
+  }
+  assert.equal(revokedUrls.length, beforeRevoked + 1, 'streamed PDF blob URL must be revoked on unmount')
+
+  // 3. Streamed large image (mediaUrl without base64) renders img with mediaUrl
+  const imgView = mount(FilePreview, {
+    file: { kind: 'image', name: 'pano.png', path: 'pano.png', size: 22 * 1024 * 1024, mime: 'image/png', mediaUrl: 'api/bot/workspace-media?token=img1' },
+  })
+  try {
+    const tree = imgView.render()
+    const img = all(tree, n => n.type === 'img')[0]
+    assert.ok(img)
+    assert.equal(img.props.src, 'api/bot/workspace-media?token=img1')
+  } finally {
+    imgView.unmount()
+  }
+
+  // 4. Encoding badge & decompressedFrom banner render on decoded/decompressed files; truncated with hasMore:false hides Load more button
+  const encView = mount(FilePreview, {
+    file: { kind: 'text', name: 'notes.log.gz', path: 'notes.log.gz', size: 128, text: 'hello', encoding: 'gb18030', decompressedFrom: '.gz', truncated: true, hasMore: false },
+    onLoadMore: () => { throw new Error('must not trigger Load more when hasMore is false') },
+  })
+  try {
+    const tree = encView.render()
+    const txt = textOf(tree)
+    assert.match(txt, /GB18030/)
+    assert.match(txt, /Decompressed from GZ/)
+    assert.match(txt, /File truncated for preview/)
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n).includes('Load more')).length, 0, 'truncated file with hasMore:false must not show Load more')
+  } finally {
+    encView.unmount()
+  }
+
+  // 5. JsonTreePreview surfaces 2000-node cap notice via pure useMemo and avoids path collision between "a.b" and { a: { b: ... } }
+  const bigJson = {}
+  for (let i = 0; i < 2050; i += 1) bigJson[`k${i}`] = i
+  const bigJsonView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'big.json', path: 'big.json', size: 30_000, text: JSON.stringify(bigJson) },
+  })
+  try {
+    const tree = bigJsonView.render()
+    assert.match(textOf(tree), /Showing first 2000 nodes/, 'JsonTreePreview must report node cap accurately')
+  } finally {
+    bigJsonView.unmount()
+  }
+
+  const collisionJson = { 'a.b': { flat: 1 }, a: { b: { nested: 2 } } }
+  const colView = mount(FilePreview, {
+    file: { kind: 'code', language: 'json', ext: '.json', name: 'col.json', path: 'col.json', size: 64, text: JSON.stringify(collisionJson) },
+  })
+  try {
+    let tree = colView.render()
+    // Expand all first so both "a.b" and "a" -> "b" are open
+    all(tree, n => n.type === 'button' && textOf(n) === 'Expand all')[0].props.onClick()
+    tree = colView.render()
+    assert.match(textOf(tree), /flat/)
+    assert.match(textOf(tree), /nested/)
+    // Collapse only the flat key "a.b"
+    const abBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-json-toggle' && textOf(n).trim().startsWith('a.b:'))[0]
+    assert.ok(abBtn)
+    abBtn.props.onClick()
+    tree = colView.render()
+    assert.doesNotMatch(textOf(tree), /flat/)
+    assert.match(textOf(tree), /nested/, 'collapsing key "a.b" must not collapse nested a -> b')
+  } finally {
+    colView.unmount()
+  }
+
+  // 6. Round 2 hardening: NotebookCodeCell caps rendered lines before DOM creation, and streamed PDF does not re-fetch on fresh onReload callback
+  const bigNbView = mount(FilePreview, {
+    file: {
+      kind: 'notebook',
+      name: 'many-lines.ipynb',
+      path: 'many-lines.ipynb',
+      size: 2000,
+      language: 'python',
+      totalCells: 1,
+      cells: [{ type: 'code', executionCount: 1, source: Array.from({ length: 1000 }, (_, i) => `x = ${i}`).join('\n') }],
+    },
+  })
+  try {
+    const tree = bigNbView.render()
+    const lineDivs = all(tree, n => n.type === 'div' && n.props?.className === 'dsb-pv-nb-code-line')
+    assert.equal(lineDivs.length, 400, 'NotebookCodeCell must cap rendered line divs at MAX_NOTEBOOK_CELL_LINES')
+    assert.match(textOf(tree), /Showing first 400 of 1000/)
+  } finally {
+    bigNbView.unmount()
+  }
+
+  let fetchCalls = 0
+  const savedFetch = sandbox.fetch
+  sandbox.fetch = async () => {
+    fetchCalls += 1
+    return { ok: true, blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }) }
+  }
+  const stablePdfFile = { kind: 'pdf', name: 'stable.pdf', path: 'stable.pdf', size: 25 * 1024 * 1024, mime: 'application/pdf', mediaUrl: 'api/bot/workspace-media?token=stable-pdf' }
+  const stablePdfView = mount(FilePreview, { file: stablePdfFile, onReload: () => {} })
+  try {
+    stablePdfView.render()
+    await new Promise(resolve => setImmediate(resolve))
+    stablePdfView.render({ file: stablePdfFile, onReload: () => {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(fetchCalls, 1, 'parent re-render with a fresh onReload callback must not re-fetch streamed PDF')
+  } finally {
+    stablePdfView.unmount()
+    sandbox.fetch = savedFetch
   }
 })
 
