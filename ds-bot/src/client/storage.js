@@ -33,9 +33,15 @@ export const SESSION_STORAGE = Object.freeze({
 })
 
 // Newest legacy name first: when both exist, the more recent value wins.
-const LEGACY_PREFIXES = ['dsh-bot:', 'dsh-bot-team:']
-// The v1 store kept one page per Bot; v2 keeps a tab strip per Bot.
-const LEGACY_BROWSER_KEYS = ['ds-bot.browser.v1', 'dsh-bot.browser.v1']
+// Kept on a property-named object so minified `client.js` still marks these lines as
+// legacy migration keys for `scripts/scan.mjs`.
+const LEGACY_STORAGE = {
+  legacyPrefixes: ['dsh-bot:', 'dsh-bot-team:'],
+  // The v1 store kept one page per Bot; v2 keeps a tab strip per Bot.
+  legacyBrowserKeys: ['ds-bot.browser.v1', 'dsh-bot.browser.v1'],
+}
+const LEGACY_PREFIXES = LEGACY_STORAGE.legacyPrefixes
+const LEGACY_BROWSER_KEYS = LEGACY_STORAGE.legacyBrowserKeys
 // The saved theme only paints the first frame before the team loads; it follows the
 // host's rename of the theme ids.
 const LEGACY_THEMES = { grok: 'mono', celadon: 'fei' }

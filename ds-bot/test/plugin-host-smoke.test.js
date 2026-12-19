@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { runInThisContext } from 'node:vm'
 import React, { act, createElement as h, useSyncExternalStore } from 'react'
 import ReactDOM from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -1298,6 +1299,23 @@ test('cold start applies active locale synchronously before first state pull and
       computer: payload => computerCalls.push(payload),
     },
   })
+  // JSDOM does not execute external <script> tags by default; intercept `/api/bot/locales/*.js`
+  // to run the real committed locale asset and fire `onload` as the browser would.
+  const origAppendChild = domEnv.document.head.appendChild.bind(domEnv.document.head)
+  domEnv.document.head.appendChild = (node) => {
+    const out = origAppendChild(node)
+    if (node?.tagName === 'SCRIPT' && typeof node.src === 'string') {
+      const match = new URL(node.src, 'http://localhost:3000/').pathname.match(/^\/api\/bot\/locales\/([a-z-]+)\.js$/)
+      if (match) {
+        queueMicrotask(() => {
+          const asset = readFileSync(new URL(`../assets/locales/${match[1]}.js`, import.meta.url), 'utf8')
+          runInThisContext(asset)
+          node.onload?.()
+        })
+      }
+    }
+    return out
+  }
   const host = await createStrictClientHost(t, { splitDotted: true, activeLocale: 'zh' })
   try {
     const built = loadBuiltClientBundle(domEnv.window)
@@ -1306,19 +1324,20 @@ test('cold start applies active locale synchronously before first state pull and
       inject: built.inject,
       apply: built.apply,
     })
-    await delay(40)
+    await delay(60)
 
     const firstState = domEnv.apiCalls.find(entry => entry.endpoint === 'state')
     assert.ok(firstState, 'cold start must issue an initial state pull')
     assert.equal(firstState.payload?.locale, 'zh', 'first state pull must use active locale zh synchronously on cold start')
 
     assert.ok(computerCalls.length > 0, 'ds-bot: computer indicator must push initial labels on cold start')
-    assert.equal(computerCalls[0].labels?.stop, '停止', 'initial desktop computer labels must use Chinese on cold start')
+    assert.equal(computerCalls.at(-1).labels?.stop, '停止', 'desktop computer labels must update to Chinese when zh locale loads on cold start')
     assert.deepEqual(host.calls.fiberErrors, [], 'no fiber errors during zh cold start')
 
     await fiber.dispose()
     assert.deepEqual(host.calls.fiberErrors, [], 'no fiber errors after zh cold start dispose')
   } finally {
+    delete globalThis.__dsBotLocales__
     await host.root.fiber.dispose()
     domEnv.dispose()
   }

@@ -39,6 +39,11 @@ const DEFAULT_LOCALE_RETRY_DELAY_MS = 150
 const lastFailedChunkUrls = new Map()
 const localeAttempts = new Map()
 let localeTestHooks = null
+let customChunkLoader = null
+
+export function setLocaleChunkLoader(loader) {
+  customChunkLoader = typeof loader === 'function' ? loader : null
+}
 
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== 'string' || !url) return url
@@ -79,7 +84,9 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
   const bustedUrl = knownUrl ? bustLocaleUrl(knownUrl, attempt) : null
   const invoke = localeTestHooks?.importChunk
     ? () => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, bustedUrl)
-    : () => (bustedUrl ? import(/* @vite-ignore */ bustedUrl) : defaultImport())
+    : customChunkLoader
+      ? () => customChunkLoader(chunkKey, attempt)
+      : () => (bustedUrl ? import(/* @vite-ignore */ bustedUrl) : defaultImport())
   return Promise.resolve().then(invoke).catch((err) => {
     const discovered = findLocaleChunkUrl(err, chunkKey)
     if (discovered) lastFailedChunkUrls.set(chunkKey, discovered)
@@ -130,7 +137,20 @@ const LOCALE_LOADERS = {
 const loadedPacks = new Map()
 const pendingLoads = new Map()
 const activeSyncHooks = new Set()
+const localeChangeListeners = new Set()
 let zhTwTools = null
+
+function notifyLocaleChange() {
+  for (const listener of Array.from(localeChangeListeners)) {
+    try { listener() } catch { /* ignore listener errors */ }
+  }
+}
+
+export function onLocaleChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  localeChangeListeners.add(listener)
+  return () => { localeChangeListeners.delete(listener) }
+}
 
 /** Test seam: override locale chunk import / retry timing in unit tests. */
 export function setLocaleTestHooks(hooks) {
@@ -171,6 +191,7 @@ export function registerLocalePack(langId, pack) {
     zhTwTools = { convertDict: pack.convertDict, toTraditional: pack.toTraditional }
   }
   for (const hook of Array.from(activeSyncHooks)) hook(langId)
+  notifyLocaleChange()
 }
 
 export function ensureLocale(tag, options = {}) {
@@ -318,6 +339,7 @@ export function installLocale(locale, options = {}) {
     pushOff(locale.subscribe(() => {
       syncDshNamespaces()
       ensureActive()
+      notifyLocaleChange()
     }))
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
