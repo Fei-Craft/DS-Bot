@@ -1060,6 +1060,15 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(winHotfix.ds_bot, 'true')
       assert.equal(winHotfix.ds_bot_win, 'true', 'Windows-specific hotfix (start.ps1) must run Windows unit tests')
       assert.equal(winHotfix.app_unit_win, 'false')
+
+      // The source launcher wrappers and its Node script run the ds-bot suite (start-script.test.js).
+      for (const file of ['scripts/start.mjs', 'start.cmd', 'start.sh', 'start.command']) {
+        const launcherHotfix = runClassifier('test.yml', [file], overrides)
+        assert.equal(launcherHotfix.hotfix, 'true')
+        assert.equal(launcherHotfix.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
+        assert.equal(launcherHotfix.ds_bot_win, 'true', `${file} must run Windows unit tests on a hotfix to main`)
+        assert.equal(launcherHotfix.app_unit_win, 'false', `${file} must not run Windows desktop unit tests`)
+      }
     }
 
     // A fork PR named hotfix/* without maintainer release/hotfix label must NOT bypass full checks.
