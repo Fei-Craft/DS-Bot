@@ -993,6 +993,8 @@ var init_zh = __esm({
       Change: "更换",
       "Can create and change Bots, and runs every group chat.": "可以创建和修改 Bot，并管理所有群聊。",
       Sidebar: "侧栏",
+      "Sidebar navigation": "侧栏导航",
+      "Skip to main content": "跳到主要内容",
       "Search still finds it.": "仍然可以搜索到。",
       Manage: "管理",
       // Avatar library
@@ -5346,6 +5348,8 @@ var init_ja = __esm({
       "Change": "変更",
       "Can create and change Bots, and runs every group chat.": "Bot の作成・変更ができ、すべてのグループチャットを管理します。",
       "Sidebar": "サイドバー",
+      "Sidebar navigation": "サイドバーナビゲーション",
+      "Skip to main content": "メインコンテンツへスキップ",
       "Search still finds it.": "非表示にしても検索からは見つけられます。",
       "Manage": "管理",
       "Library": "ライブラリ",
@@ -10009,6 +10013,8 @@ var init_ko = __esm({
       Change: "변경",
       "Can create and change Bots, and runs every group chat.": "Bot을 생성·수정하고 모든 그룹 채팅을 관리할 수 있습니다.",
       Sidebar: "사이드바",
+      "Sidebar navigation": "사이드바 탐색",
+      "Skip to main content": "본문으로 건너뛰기",
       "Search still finds it.": "검색을 통해 계속 찾을 수 있습니다.",
       Manage: "관리",
       // Avatar library
@@ -14706,6 +14712,8 @@ var init_es = __esm({
       Change: "Cambiar",
       "Can create and change Bots, and runs every group chat.": "Puede crear y modificar Bots, y gestiona todos los chats grupales.",
       Sidebar: "Barra lateral",
+      "Sidebar navigation": "Navegación lateral",
+      "Skip to main content": "Ir al contenido principal",
       "Search still finds it.": "Aún aparece en la búsqueda.",
       Manage: "Gestionar",
       // Avatar library
@@ -19392,6 +19400,8 @@ var init_fr = __esm({
       "Change": "Modifier",
       "Can create and change Bots, and runs every group chat.": "Peut créer et modifier des Bots, et gère toutes les discussions de groupe.",
       "Sidebar": "Barre latérale",
+      "Sidebar navigation": "Navigation latérale",
+      "Skip to main content": "Aller au contenu principal",
       "Search still finds it.": "Reste trouvable via la recherche.",
       "Manage": "Gérer",
       "Library": "Bibliothèque",
@@ -24055,6 +24065,8 @@ var init_de = __esm({
       Change: "Ändern",
       "Can create and change Bots, and runs every group chat.": "Kann Bots erstellen und ändern sowie alle Gruppenchats verwalten.",
       Sidebar: "Seitenleiste",
+      "Sidebar navigation": "Seitenleisten-Navigation",
+      "Skip to main content": "Zum Hauptinhalt springen",
       "Search still finds it.": "Über die Suche weiterhin auffindbar.",
       Manage: "Verwalten",
       // Avatar library
@@ -43973,7 +43985,7 @@ function fitSegmented(node) {
   }
   return node.dataset.layout;
 }
-function Segmented({ label, value, className, children }) {
+function Segmented({ label, "aria-labelledby": ariaLabelledby, value, className, children }) {
   const box = (0, import_react2.useRef)(null);
   const fitRef = (0, import_react2.useRef)({ sig: null, parentW: -1, rowW: -1, nodeW: -1, observer: null, node: null });
   const syncThumb = (0, import_react2.useRef)(null);
@@ -44038,7 +44050,7 @@ function Segmented({ label, value, className, children }) {
   syncThumb.current = glide2.sync;
   return (0, import_react2.createElement)(
     "div",
-    { ref: box, className: className ? `bt-seg ${className}` : "bt-seg", role: "group", "aria-label": label },
+    { ref: box, className: className ? `bt-seg ${className}` : "bt-seg", role: "group", "aria-label": label, "aria-labelledby": label ? void 0 : ariaLabelledby },
     (0, import_react2.createElement)("span", { ref: glide2.thumb, className: "bt-thumb", "aria-hidden": true }),
     children
   );
@@ -48535,13 +48547,14 @@ function useStableBusyWidth(busy) {
     style: width > 0 ? { minWidth: `${width}px` } : void 0
   };
 }
-function Switch({ on: on2, label, disabled = false, className = "", onChange }) {
+function Switch({ on: on2, label, "aria-labelledby": ariaLabelledby, disabled = false, className = "", onChange }) {
   return (0, import_react9.createElement)("button", {
     type: "button",
     role: "switch",
     className: className ? `bt-switch ${className}` : "bt-switch",
     "aria-checked": on2,
     "aria-label": label,
+    "aria-labelledby": label ? void 0 : ariaLabelledby,
     disabled,
     onClick: () => onChange(!on2)
   }, (0, import_react9.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true }));
@@ -48563,7 +48576,7 @@ function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, cl
     (0, import_react9.createElement)(Switch, { on: on2, label, disabled, onChange })
   );
 }
-function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
+function InlineText({ label, "aria-labelledby": ariaLabelledby, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
   const [draft, setDraft] = (0, import_react9.useState)(null);
   const reverting = (0, import_react9.useRef)(false);
   const field = (0, import_react9.useRef)(null);
@@ -48609,6 +48622,7 @@ function InlineText({ label, value, placeholder, required = false, maxLength, mu
     required,
     disabled,
     "aria-label": label,
+    "aria-labelledby": label ? void 0 : ariaLabelledby,
     spellCheck: false,
     onChange: (event) => {
       if (!disabled) setDraft(event.target.value);
@@ -48641,7 +48655,58 @@ function SettingSection({ title = null, action = null, className = "", tour = nu
 function SettingCard({ title = null, children }) {
   return (0, import_react9.createElement)(SettingSection, { title }, children);
 }
+var NATIVE_LABELED_CONTROLS = /* @__PURE__ */ new Set(["input", "textarea", "select", "button"]);
+var isReactElement = (node) => typeof import_react9.isValidElement === "function" ? (0, import_react9.isValidElement)(node) : Boolean(node && typeof node === "object" && "type" in node && "props" in node);
+var cloneWithProps = (el, extra) => typeof import_react9.cloneElement === "function" ? (0, import_react9.cloneElement)(el, extra) : { ...el, props: { ...el.props, ...extra } };
+function hasVisibleText(node) {
+  if (typeof node === "string") return node.trim().length > 0;
+  if (typeof node === "number") return true;
+  if (Array.isArray(node)) return node.some(hasVisibleText);
+  if (isReactElement(node)) return hasVisibleText(node.props?.children);
+  return false;
+}
+function wireSettingControl(children, labelId) {
+  if (!children) return { content: children, groupProps: null };
+  const list = Array.isArray(children) ? children : [children];
+  const validIndexes = [];
+  for (let i = 0; i < list.length; i += 1) {
+    if (isReactElement(list[i])) validIndexes.push(i);
+  }
+  if (validIndexes.length === 0) return { content: children, groupProps: null };
+  if (validIndexes.length > 1) {
+    return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+  }
+  const idx = validIndexes[0];
+  const child = list[idx];
+  const props = child.props ?? {};
+  if (props["aria-label"] || props["aria-labelledby"] || props.label) {
+    return { content: children, groupProps: null };
+  }
+  if (typeof child.type === "string") {
+    if (!NATIVE_LABELED_CONTROLS.has(child.type) && !props.role) {
+      return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+    }
+    let extra;
+    if (child.type === "button" && hasVisibleText(props.children ?? child.children)) {
+      const ctrlId = props.id ?? `${labelId}-ctrl`;
+      extra = { id: ctrlId, "aria-labelledby": `${labelId} ${ctrlId}` };
+    } else {
+      extra = { "aria-labelledby": labelId };
+    }
+    const next2 = cloneWithProps(child, extra);
+    if (!Array.isArray(children)) return { content: next2, groupProps: null };
+    const copy3 = list.slice();
+    copy3[idx] = next2;
+    return { content: copy3, groupProps: null };
+  }
+  const next = cloneWithProps(child, { "aria-labelledby": labelId });
+  if (!Array.isArray(children)) return { content: next, groupProps: null };
+  const copy2 = list.slice();
+  copy2[idx] = next;
+  return { content: copy2, groupProps: null };
+}
 function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, settingId = null, children = null }) {
+  const labelId = (0, import_react9.useId)();
   if (asLabel) {
     return (0, import_react9.createElement)(
       "label",
@@ -48653,12 +48718,13 @@ function SettingRow({ label, hint = null, stack = false, asLabel = false, classN
       (0, import_react9.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react9.createElement)("span", { className: "bt-bs-label" }, label),
+        (0, import_react9.createElement)("span", { id: labelId, className: "bt-bs-label" }, label),
         hint ? (0, import_react9.createElement)("span", { className: "bt-set-hint" }, hint) : null
       ),
       children
     );
   }
+  const { content, groupProps } = wireSettingControl(children, labelId);
   return (0, import_react9.createElement)(
     "div",
     {
@@ -48669,14 +48735,14 @@ function SettingRow({ label, hint = null, stack = false, asLabel = false, classN
     (0, import_react9.createElement)(
       "div",
       { className: "bt-set-copy" },
-      (0, import_react9.createElement)("span", null, label),
+      (0, import_react9.createElement)("span", { id: labelId }, label),
       hint ? (0, import_react9.createElement)("span", { className: "bt-set-hint" }, hint) : null
     ),
-    children ? (0, import_react9.createElement)("div", { className: "bt-set-control" }, children) : null
+    children ? (0, import_react9.createElement)("div", { className: "bt-set-control", ...groupProps }, content) : null
   );
 }
-function Choice({ label, value, options, pick: pick2, className = "bt-look-seg", translate = true, disabled = false }) {
-  return (0, import_react9.createElement)(Segmented, { label, value, className }, options.map(([id, text]) => (0, import_react9.createElement)("button", {
+function Choice({ label, "aria-labelledby": ariaLabelledby, value, options, pick: pick2, className = "bt-look-seg", translate = true, disabled = false }) {
+  return (0, import_react9.createElement)(Segmented, { label, "aria-labelledby": ariaLabelledby, value, className }, options.map(([id, text]) => (0, import_react9.createElement)("button", {
     key: id,
     type: "button",
     "aria-pressed": value === id,
@@ -84285,8 +84351,16 @@ function useListGlide(listRef, layout, key) {
 }
 function LeftColumn({ columnRef, mode, width, onGrip, leaving, children }) {
   return (0, import_react_dom15.createPortal)((0, import_react69.createElement)(
-    "div",
-    { ref: columnRef, className: "bt-leftcol", "data-left": mode, "data-leaving": leaving || void 0, "aria-hidden": leaving || void 0, style: { width: `${width}px` } },
+    "nav",
+    {
+      ref: columnRef,
+      className: "bt-leftcol",
+      "aria-label": t("Sidebar navigation"),
+      "data-left": mode,
+      "data-leaving": leaving || void 0,
+      "aria-hidden": leaving || void 0,
+      style: { width: `${width}px` }
+    },
     children,
     (0, import_react69.createElement)("div", { className: "bt-leftcol-grip", role: "separator", "aria-orientation": "vertical", "aria-label": t("Resize sidebar"), title: t("Resize sidebar"), onPointerDown: onGrip })
   ), document.body);
@@ -88268,6 +88342,7 @@ function computePopoverPlace(rect, pathsOnly = false) {
 }
 function QuotaHoverRow({
   route = null,
+  label = "",
   supportsQuota = true,
   initialQuota = null,
   quota = void 0,
@@ -88514,9 +88589,12 @@ function QuotaHoverRow({
     ) : null
   )) : null;
   const portal = popNode === null ? null : typeof document !== "undefined" && document.body ? (0, import_react_dom17.createPortal)(popNode, document.body) : popNode;
+  const rowLabel = label || (supportsQuota ? t("Quotas") : t("Details"));
   return (0, import_react75.createElement)("div", {
     ref: anchorRef,
     className: supportsQuota ? "bt-la-item bt-la-hover-quota" : "bt-la-item bt-la-hover-detail",
+    role: canOpen ? "button" : void 0,
+    "aria-label": canOpen ? rowLabel : void 0,
     tabIndex: canOpen ? 0 : void 0,
     "data-pinned": showPopover && pinned ? "true" : void 0,
     "aria-expanded": canOpen ? String(showPopover) : void 0,
@@ -90223,6 +90301,7 @@ function PasteCard({ flow, busy, inline = false, onSubmitPaste, onBack, onCancel
       className: "bt-import-textarea",
       rows: 5,
       spellCheck: false,
+      "aria-label": t("Paste cookies or cURL"),
       placeholder: t("Paste Cookie-Editor JSON, Netscape cookies.txt, Copy as cURL, or a Cookie header…"),
       value: text,
       onChange: (event) => setText(event.target.value)
@@ -90231,6 +90310,7 @@ function PasteCard({ flow, busy, inline = false, onSubmitPaste, onBack, onCancel
       type: "text",
       className: "bt-import-input",
       spellCheck: false,
+      "aria-label": t("Site URL (only needed for plain Cookie headers)"),
       placeholder: t("Site URL (only needed for plain Cookie headers)"),
       value: siteUrl,
       onChange: (event) => setSiteUrl(event.target.value)
@@ -90320,6 +90400,7 @@ function PreviewCard({ flow, page = { url: "" }, busy, canApply = true, inline =
         type: "text",
         className: "bt-import-search-in",
         spellCheck: false,
+        "aria-label": t("Filter sites…"),
         placeholder: t("Filter sites…"),
         value: query,
         onChange: (event) => setQuery(event.target.value)
@@ -95310,7 +95391,7 @@ function AgentSignInRow({ agent, account = null, ...rest }) {
   };
   const paths = uniquePaths([resolved.path, resolved.configDir]);
   const row = (0, import_react89.createElement)(AccountRow, { ...rest, account: resolved });
-  return paths.length > 0 ? (0, import_react89.createElement)(QuotaHoverRow, { supportsQuota: false, paths }, row) : row;
+  return paths.length > 0 ? (0, import_react89.createElement)(QuotaHoverRow, { label: resolved.title || resolved.name || "", supportsQuota: false, paths }, row) : row;
 }
 function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove }) {
   const command = [agent.command, ...agent.args ?? []].join(" ").trim();
@@ -95337,7 +95418,7 @@ function CustomAgentRow({ agent, readOnly, armed, onEdit, onRemove, onBlurRemove
       }, armed ? t("Remove?") : (0, import_react89.createElement)(TrashIcon))
     )
   );
-  return (0, import_react89.createElement)(QuotaHoverRow, { supportsQuota: false, paths: uniquePaths([command]) }, row);
+  return (0, import_react89.createElement)(QuotaHoverRow, { label: agent.name || "", supportsQuota: false, paths: uniquePaths([command]) }, row);
 }
 function quotaEligibleRoutesOf(viewData) {
   if (!viewData || viewData.available === false) return [];
@@ -95543,6 +95624,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     return (0, import_react89.createElement)(QuotaHoverRow, {
       key: account.route,
       route: account.route,
+      label: account.title || account.name || group.agent.name || "",
       supportsQuota,
       initialQuota: account.isGlobal ? group.agent.quota ?? null : profile?.quota ?? null,
       quota: supportsQuota ? quotas[account.route] ?? null : null,

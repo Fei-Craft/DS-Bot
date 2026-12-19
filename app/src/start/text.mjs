@@ -142,6 +142,7 @@ export const TEXT = {
     'foot.place.pathOnly': '数据放在 {path}',
     // status
     'status.track': '启动进度',
+    'status.skipToMain': '跳到主要内容',
     'status.phase.data': '准备数据文件夹',
     'status.phase.import': '复制以前的团队',
     'status.phase.engine': '启动本机引擎',
@@ -330,6 +331,7 @@ export const TEXT = {
     'foot.place.pathOnly': 'Data in {path}',
     // status
     'status.track': 'Start progress',
+    'status.skipToMain': 'Skip to main content',
     'status.phase.data': 'Prepare the data folder',
     'status.phase.import': 'Copy your old team',
     'status.phase.engine': 'Start the local engine',
@@ -517,6 +519,7 @@ export const TEXT = {
     'foot.place.pathOnly': '資料放在 {path}',
     // status
     'status.track': '啟動進度',
+    'status.skipToMain': '跳到主要內容',
     'status.phase.data': '準備資料夾',
     'status.phase.import': '複製以前的團隊',
     'status.phase.engine': '啟動本機引擎',
@@ -704,6 +707,7 @@ export const TEXT = {
     'foot.place.pathOnly': 'データの保存先：{path}',
     // status
     'status.track': '起動状況',
+    'status.skipToMain': 'メインコンテンツへスキップ',
     'status.phase.data': 'データフォルダを準備',
     'status.phase.import': '以前のチームをコピー',
     'status.phase.engine': 'ローカルエンジンを起動',
@@ -891,6 +895,7 @@ export const TEXT = {
     'foot.place.pathOnly': '데이터 위치: {path}',
     // status
     'status.track': '시작 진행률',
+    'status.skipToMain': '본문으로 건너뛰기',
     'status.phase.data': '데이터 폴더 준비',
     'status.phase.import': '이전 팀 복사',
     'status.phase.engine': '로컬 엔진 시작',
@@ -1078,6 +1083,7 @@ export const TEXT = {
     'foot.place.pathOnly': 'Datos en {path}',
     // status
     'status.track': 'Progreso de inicio',
+    'status.skipToMain': 'Ir al contenido principal',
     'status.phase.data': 'Preparar la carpeta de datos',
     'status.phase.import': 'Copiar tu equipo anterior',
     'status.phase.engine': 'Iniciar el motor local',
@@ -1265,6 +1271,7 @@ export const TEXT = {
     'foot.place.pathOnly': 'Données dans {path}',
     // status
     'status.track': 'Progression du démarrage',
+    'status.skipToMain': 'Aller au contenu principal',
     'status.phase.data': 'Préparer le dossier de données',
     'status.phase.import': 'Copier votre ancienne équipe',
     'status.phase.engine': 'Démarrer le moteur local',
@@ -1452,6 +1459,7 @@ export const TEXT = {
     'foot.place.pathOnly': 'Daten in {path}',
     // status
     'status.track': 'Startfortschritt',
+    'status.skipToMain': 'Zum Hauptinhalt springen',
     'status.phase.data': 'Datenordner vorbereiten',
     'status.phase.import': 'Altes Team kopieren',
     'status.phase.engine': 'Lokale Engine starten',

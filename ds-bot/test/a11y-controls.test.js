@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+import { makeStatefulReact } from './stateful-react.js'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+
+async function loadBundle(contents) {
+  const { outputFiles } = await build({
+    stdin: { contents, resolveDir: ROOT, loader: 'js' },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    write: false,
+  })
+  return outputFiles[0].text
+}
+
+function findAll(node, pred, out = []) {
+  if (!node) return out
+  if (Array.isArray(node)) {
+    for (const item of node) findAll(item, pred, out)
+    return out
+  }
+  if (typeof node === 'object' && 'type' in node) {
+    if (pred(node)) out.push(node)
+    if (node.props?.children) findAll(node.props.children, pred, out)
+    if (node.children) findAll(node.children, pred, out)
+  }
+  return out
+}
+
+function makeReactWithClone() {
+  const harness = makeStatefulReact()
+  let idSeq = 0
+  harness.React.useId = () => `a11y-id-${++idSeq}`
+  harness.React.isValidElement = node => Boolean(node && typeof node === 'object' && 'type' in node && 'props' in node)
+  harness.React.cloneElement = (el, extra) => ({ ...el, props: { ...el.props, ...extra } })
+  return harness
+}
+
+test('SettingRow auto-wires label IDs via useId without overwriting explicit aria-label', async () => {
+  const code = await loadBundle(`
+    export { SettingRow, Switch, Choice, InlineText } from './src/client/ui/controls.js'
+  `)
+  const harness = makeReactWithClone()
+  const mod = { exports: {} }
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: n => n } : {}),
+  })
+  const { SettingRow, Switch, Choice } = mod.exports
+  const h = harness.React.createElement
+
+  // 1. Single native input without aria-label gets aria-labelledby pointing to the label span id.
+  let tree = harness.render(h(SettingRow, { label: 'Proxy address' }, h('input', { type: 'text' })))
+  const inputLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const inputEl = findAll(tree, n => n.type === 'input')[0]
+  assert.ok(inputLabel?.props.id, 'label span gets a stable id')
+  assert.equal(inputEl.props['aria-labelledby'], inputLabel.props.id)
+
+  // 2. Single native button with visible text preserves Label in Name via "labelId ctrlId".
+  tree = harness.render(h(SettingRow, { label: 'Bot mode' }, h('button', { type: 'button' }, 'Switch')))
+  const btnLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const btnEl = findAll(tree, n => n.type === 'button')[0]
+  assert.ok(btnEl.props.id, 'button gets an id for compound aria-labelledby')
+  assert.equal(btnEl.props['aria-labelledby'], `${btnLabel.props.id} ${btnEl.props.id}`)
+
+  // 3. Explicit aria-label on a child is preserved and not overwritten.
+  tree = harness.render(h(SettingRow, { label: 'Bypass' }, h('input', { type: 'text', 'aria-label': 'Custom bypass' })))
+  const explicitInput = findAll(tree, n => n.type === 'input')[0]
+  assert.equal(explicitInput.props['aria-label'], 'Custom bypass')
+  assert.equal(explicitInput.props['aria-labelledby'], undefined)
+
+  // 4. Composite multi-child controls get role="group" + aria-labelledby on .bt-set-control.
+  tree = harness.render(h(SettingRow, { label: 'Default model' },
+    h('button', { type: 'button', 'aria-label': 'Model picker' }, 'DeepSeek'),
+    h('button', { type: 'button' }, 'Reset')))
+  const groupLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const ctrlWrap = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-set-control'))[0]
+  assert.equal(ctrlWrap.props.role, 'group')
+  assert.equal(ctrlWrap.props['aria-labelledby'], groupLabel.props.id)
+
+  // 5. Switch and Choice without explicit label prop inherit aria-labelledby from SettingRow.
+  tree = harness.render(h(SettingRow, { label: 'Enter sends' }, h(Switch, { on: true, onChange: () => {} })))
+  const swLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const swBtn = findAll(tree, n => n.props?.role === 'switch')[0]
+  assert.equal(swBtn.props['aria-labelledby'], swLabel.props.id)
+
+  tree = harness.render(h(SettingRow, { label: 'Enter while running' },
+    h(Choice, { value: 'queue', options: [['queue', 'Queue'], ['steer', 'Steer']], pick: () => {} })))
+  const chLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const segEl = findAll(tree, n => n.props?.role === 'group' && typeof n.props?.className === 'string' && n.props.className.includes('bt-seg'))[0]
+  assert.equal(segEl.props['aria-labelledby'], chLabel.props.id)
+
+  // 6. asLabel: true renders a native <label> element.
+  tree = harness.render(h(SettingRow, { label: 'Name', asLabel: true }, h('input', { type: 'text' })))
+  assert.equal(tree.type, 'label')
+  harness.unmount()
+})
+
+test('QuotaHoverRow exposes role="button" and aria-label when expandable', async () => {
+  const code = await loadBundle(`
+    export { QuotaHoverRow } from './src/client/quota-strip.js'
+  `)
+  const harness = makeReactWithClone()
+  const mod = { exports: {} }
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: n => n } : {}),
+  })
+  const { QuotaHoverRow } = mod.exports
+  const h = harness.React.createElement
+
+  const openable = harness.render(h(QuotaHoverRow, {
+    label: 'Codex CLI',
+    supportsQuota: false,
+    paths: ['/usr/local/bin/codex'],
+  }, h('div', { className: 'bt-la-row' }, 'Codex CLI')))
+  assert.equal(openable.props.role, 'button')
+  assert.equal(openable.props['aria-label'], 'Codex CLI')
+  assert.equal(openable.props.tabIndex, 0)
+  assert.equal(openable.props['aria-expanded'], 'false')
+
+  const disabled = harness.render(h(QuotaHoverRow, {
+    label: 'Codex CLI',
+    supportsQuota: false,
+    paths: ['/usr/local/bin/codex'],
+    disabled: true,
+  }, h('div', { className: 'bt-la-row' }, 'Codex CLI')))
+  assert.equal(disabled.props.role, undefined)
+  assert.equal(disabled.props['aria-label'], undefined)
+  assert.equal(disabled.props.tabIndex, undefined)
+  harness.unmount()
+})
+
+test('Cookie import PasteCard and PreviewCard inputs have explicit aria-label attributes', async () => {
+  const code = await loadBundle(`
+    export { ImportCard, PreviewCard } from './src/client/cookie-import-ui.js'
+  `)
+  const harness = makeReactWithClone()
+  const mod = { exports: {} }
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: n => n } : {}),
+  })
+  const { ImportCard, PreviewCard } = mod.exports
+  const h = harness.React.createElement
+
+  const pasteTree = harness.render(h(ImportCard, {
+    flow: { stage: 'paste', siteUrl: 'https://example.com' },
+    page: { url: 'https://example.com' },
+    busy: false,
+    onCancel: () => {},
+    onSubmitPaste: () => {},
+  }))
+  const textarea = findAll(pasteTree, n => n.type === 'textarea')[0]
+  const urlInput = findAll(pasteTree, n => n.type === 'input' && n.props?.className === 'bt-import-input')[0]
+  assert.ok(textarea?.props['aria-label'], 'cookie textarea has aria-label')
+  assert.ok(urlInput?.props['aria-label'], 'site URL input has aria-label')
+
+  const sites = Array.from({ length: 8 }, (_, i) => ({ site: `site${i}.example.com`, cookies: 2 }))
+  const previewTree = harness.render(h(PreviewCard, {
+    flow: { preview: { sites, notes: [], skipped: [], warnings: [] } },
+    page: { url: 'https://site0.example.com' },
+    busy: false,
+    onApply: () => {},
+    onCancel: () => {},
+  }))
+  const filterInput = findAll(previewTree, n => n.type === 'input' && n.props?.className === 'bt-import-search-in')[0]
+  assert.ok(filterInput?.props['aria-label'], 'site filter input has aria-label')
+  harness.unmount()
+})

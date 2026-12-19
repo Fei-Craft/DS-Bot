@@ -1062,6 +1062,8 @@ export const KO = {
   Change: '변경',
   'Can create and change Bots, and runs every group chat.': 'Bot을 생성·수정하고 모든 그룹 채팅을 관리할 수 있습니다.',
   Sidebar: '사이드바',
+  'Sidebar navigation': '사이드바 탐색',
+  'Skip to main content': '본문으로 건너뛰기',
   'Search still finds it.': '검색을 통해 계속 찾을 수 있습니다.',
   Manage: '관리',
 

@@ -2,7 +2,7 @@
 // `SettingSection`, `SettingCard`, `SettingRow`, `Choice`, `StatusAlert`, `EmptyState`,
 // `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
 // `Segmented` so business pages import all standard controls from one place.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { cloneElement, createElement as h, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CloseIcon, SearchIcon } from '../icons.js'
 import { t } from '../i18n.js'
 import { Segmented } from '../motion.js'
@@ -95,13 +95,14 @@ export function useStableBusyWidth(busy) {
   }
 }
 
-export function Switch({ on, label, disabled = false, className = '', onChange }) {
+export function Switch({ on, label, 'aria-labelledby': ariaLabelledby, disabled = false, className = '', onChange }) {
   return h('button', {
     type: 'button',
     role: 'switch',
     className: className ? `bt-switch ${className}` : 'bt-switch',
     'aria-checked': on,
     'aria-label': label,
+    'aria-labelledby': label ? undefined : ariaLabelledby,
     disabled,
     onClick: () => onChange(!on),
   }, h('span', { className: 'bt-switch-knob', 'aria-hidden': true }))
@@ -120,7 +121,7 @@ export function SwitchRow({ label, hint = null, on, disabled = false, onChange, 
 }
 
 // Settings save on blur or Enter, with no Save button; Escape restores the saved value.
-export function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
+export function InlineText({ label, 'aria-labelledby': ariaLabelledby, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
   const [draft, setDraft] = useState(null)
   const reverting = useRef(false)
   const field = useRef(null)
@@ -160,6 +161,7 @@ export function InlineText({ label, value, placeholder, required = false, maxLen
     required,
     disabled,
     'aria-label': label,
+    'aria-labelledby': label ? undefined : ariaLabelledby,
     spellCheck: false,
     onChange: event => { if (!disabled) setDraft(event.target.value) },
     onBlur: commit,
@@ -190,7 +192,67 @@ export function SettingCard({ title = null, children }) {
   return h(SettingSection, { title }, children)
 }
 
+const NATIVE_LABELED_CONTROLS = new Set(['input', 'textarea', 'select', 'button'])
+
+const isReactElement = node => (typeof isValidElement === 'function'
+  ? isValidElement(node)
+  : Boolean(node && typeof node === 'object' && 'type' in node && 'props' in node))
+
+const cloneWithProps = (el, extra) => (typeof cloneElement === 'function'
+  ? cloneElement(el, extra)
+  : { ...el, props: { ...el.props, ...extra } })
+
+function hasVisibleText(node) {
+  if (typeof node === 'string') return node.trim().length > 0
+  if (typeof node === 'number') return true
+  if (Array.isArray(node)) return node.some(hasVisibleText)
+  if (isReactElement(node)) return hasVisibleText(node.props?.children)
+  return false
+}
+
+function wireSettingControl(children, labelId) {
+  if (!children) return { content: children, groupProps: null }
+  const list = Array.isArray(children) ? children : [children]
+  const validIndexes = []
+  for (let i = 0; i < list.length; i += 1) {
+    if (isReactElement(list[i])) validIndexes.push(i)
+  }
+  if (validIndexes.length === 0) return { content: children, groupProps: null }
+  if (validIndexes.length > 1) {
+    return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
+  }
+  const idx = validIndexes[0]
+  const child = list[idx]
+  const props = child.props ?? {}
+  if (props['aria-label'] || props['aria-labelledby'] || props.label) {
+    return { content: children, groupProps: null }
+  }
+  if (typeof child.type === 'string') {
+    if (!NATIVE_LABELED_CONTROLS.has(child.type) && !props.role) {
+      return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
+    }
+    let extra
+    if (child.type === 'button' && hasVisibleText(props.children ?? child.children)) {
+      const ctrlId = props.id ?? `${labelId}-ctrl`
+      extra = { id: ctrlId, 'aria-labelledby': `${labelId} ${ctrlId}` }
+    } else {
+      extra = { 'aria-labelledby': labelId }
+    }
+    const next = cloneWithProps(child, extra)
+    if (!Array.isArray(children)) return { content: next, groupProps: null }
+    const copy = list.slice()
+    copy[idx] = next
+    return { content: copy, groupProps: null }
+  }
+  const next = cloneWithProps(child, { 'aria-labelledby': labelId })
+  if (!Array.isArray(children)) return { content: next, groupProps: null }
+  const copy = list.slice()
+  copy[idx] = next
+  return { content: copy, groupProps: null }
+}
+
 export function SettingRow({ label, hint = null, stack = false, asLabel = false, className = '', tour = null, settingId = null, children = null }) {
+  const labelId = useId()
   if (asLabel) {
     return h('label', {
       className: [stack ? 'bt-set-row bt-bs-row bt-bs-stack' : 'bt-set-row bt-bs-row', className].filter(Boolean).join(' '),
@@ -198,23 +260,24 @@ export function SettingRow({ label, hint = null, stack = false, asLabel = false,
       'data-setting': settingId || undefined,
     },
     h('span', { className: 'bt-set-copy' },
-      h('span', { className: 'bt-bs-label' }, label),
+      h('span', { id: labelId, className: 'bt-bs-label' }, label),
       hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
     children)
   }
+  const { content, groupProps } = wireSettingControl(children, labelId)
   return h('div', {
     className: [stack ? 'bt-set-row bt-bs-stack' : 'bt-set-row', className].filter(Boolean).join(' '),
     'data-tour': tour || undefined,
     'data-setting': settingId || undefined,
   },
   h('div', { className: 'bt-set-copy' },
-    h('span', null, label),
+    h('span', { id: labelId }, label),
     hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
-  children ? h('div', { className: 'bt-set-control' }, children) : null)
+  children ? h('div', { className: 'bt-set-control', ...groupProps }, content) : null)
 }
 
-export function Choice({ label, value, options, pick, className = 'bt-look-seg', translate = true, disabled = false }) {
-  return h(Segmented, { label, value, className }, options.map(([id, text]) => h('button', {
+export function Choice({ label, 'aria-labelledby': ariaLabelledby, value, options, pick, className = 'bt-look-seg', translate = true, disabled = false }) {
+  return h(Segmented, { label, 'aria-labelledby': ariaLabelledby, value, className }, options.map(([id, text]) => h('button', {
     key: id,
     type: 'button',
     'aria-pressed': value === id,

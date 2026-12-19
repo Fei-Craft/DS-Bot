@@ -1045,6 +1045,8 @@ export const JA = {
   "Change": "変更",
   "Can create and change Bots, and runs every group chat.": "Bot の作成・変更ができ、すべてのグループチャットを管理します。",
   "Sidebar": "サイドバー",
+  "Sidebar navigation": "サイドバーナビゲーション",
+  "Skip to main content": "メインコンテンツへスキップ",
   "Search still finds it.": "非表示にしても検索からは見つけられます。",
   "Manage": "管理",
   "Library": "ライブラリ",
