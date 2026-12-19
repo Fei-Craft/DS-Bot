@@ -53,6 +53,8 @@ export function ClassicGoalIslandPod({ sessionId, goal, disabled = false, action
       h('span', { className: 'bt-cgoal-island-obj' }, goal.objective)),
     meta: roundText || null,
     expandable: false,
+    live: goal.phase === 'blocked' ? 'assertive' : 'polite',
+    announcement: [phaseLabel, goal.objective, roundText].filter(Boolean).join(' · '),
     barClassName: 'bt-cgoal-island-bar',
     barAttrs: {
       'data-classic-goal-island': '',

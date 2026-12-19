@@ -1383,6 +1383,7 @@ export const DE = {
   '{count} images': '{count} Bilder',
   'Replies from': 'Antworten von',
   'Reply from': 'Antwort von',
+  'New reply from {name}': 'Neue Antwort von {name}',
   'Message from': 'Nachricht von',
   'Stopped by': 'Gestoppt von',
   '{count} messages with': '{count} Nachrichten mit',

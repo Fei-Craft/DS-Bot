@@ -7,8 +7,11 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      export { HeaderPill } from './src/client/header.js'
+      export { ConnectionIslandPod, HeaderPill } from './src/client/header.js'
       export { TodoIslandPod, hasActiveTodos } from './src/client/todo-island.js'
+      export { ComputerIslandPod } from './src/client/computer.js'
+      export { LearningIslandPod } from './src/client/learning-card.js'
+      export { MemberWorkIslandPod } from './src/client/member-status.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
@@ -323,4 +326,104 @@ test('HeaderPill member-work pod expands/collapses cleanly, yields immediately t
   assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('bt-mw-island-panel')).length, 0)
   const singleBar = findAll(tree, n => String(n.props?.className ?? '').includes('bt-mw-island-bar'))[0]
   assert.equal(singleBar.props['aria-expanded'], undefined)
+})
+
+test('all ds-bot IslandPod callers emit polite or assertive live announcements via IslandPod', () => {
+  const {
+    exports: { ConnectionIslandPod, ComputerIslandPod, LearningIslandPod, MemberWorkIslandPod, TodoIslandPod },
+    expand,
+    findAll,
+    textOf,
+  } = createRenderer()
+  const roster = {
+    byId: { a: { id: 'a', name: 'Alpha' }, b: { id: 'b', name: 'Beta' } },
+    roomsById: { r1: { id: 'r1', name: 'Design', members: ['a', 'b'] } },
+  }
+
+  // 1. ConnectionIslandPod: polite while reconnecting, assertive on error, without role on bar div.
+  const connWarn = expand({ type: ConnectionIslandPod, props: { status: 'reconnecting' }, children: [] })
+  const connWarnBar = findAll(connWarn, n => String(n.props?.className ?? '').includes('bt-island-pod-bar'))[0]
+  assert.equal(connWarnBar.props.role, undefined)
+  assert.equal(connWarnBar.props['aria-live'], undefined)
+  const connWarnLive = findAll(connWarn, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(connWarnLive.props.role, 'status')
+  assert.equal(connWarnLive.props['aria-live'], 'polite')
+  assert.equal(textOf(connWarnLive), 'Reconnecting…')
+
+  const connErr = expand({ type: ConnectionIslandPod, props: { status: 'error', onReconnect: () => {} }, children: [] })
+  const connErrLive = findAll(connErr, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(connErrLive.props.role, 'alert')
+  assert.equal(connErrLive.props['aria-live'], 'assertive')
+  assert.equal(textOf(connErrLive), 'Live updates paused: message too large')
+
+  // 2. ComputerIslandPod: polite status announcement.
+  const compTree = expand({
+    type: ComputerIslandPod,
+    props: {
+      useComputer: hook({ leases: [{ botId: 'a', kind: 'app', appName: 'Safari' }], bots: {} }),
+      useRoster: hook(roster),
+      actions: {},
+      open: false,
+      onToggle: () => {},
+    },
+    children: [],
+  })
+  const compLive = findAll(compTree, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(compLive.props.role, 'status')
+  assert.equal(compLive.props['aria-live'], 'polite')
+  assert.match(textOf(compLive), /Alpha · Safari/)
+
+  // 3. LearningIslandPod: polite status announcement with count.
+  const learnTree = expand({
+    type: LearningIslandPod,
+    props: {
+      proposals: [{ id: 'p1', kind: 'skill', action: 'add', name: 'helper', content: 'x' }],
+      open: false,
+      onToggle: () => {},
+      actions: {},
+    },
+    children: [],
+  })
+  const learnLive = findAll(learnTree, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(learnLive.props.role, 'status')
+  assert.equal(learnLive.props['aria-live'], 'polite')
+  assert.equal(textOf(learnLive), 'Awaiting approval · 1')
+
+  // 4. MemberWorkIslandPod: polite status announcement matching model.ariaLabel.
+  const mwTree = expand({
+    type: MemberWorkIslandPod,
+    props: {
+      sessionId: 'r1',
+      roster,
+      roomWork: [{ botId: 'a', since: 1, tool: 'write' }],
+      roomApprovalsRaw: [],
+      roomComputerAsksRaw: [],
+      open: false,
+      onToggle: () => {},
+      actions: {},
+    },
+    children: [],
+  })
+  const mwLive = findAll(mwTree, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(mwLive.props.role, 'status')
+  assert.equal(mwLive.props['aria-live'], 'polite')
+  assert.match(textOf(mwLive), /Alpha/)
+
+  // 5. TodoIslandPod: polite status announcement with progress ratio.
+  const todoTree = expand({
+    type: TodoIslandPod,
+    props: {
+      todos: [
+        { content: 'Done task', status: 'completed' },
+        { content: 'Active task', status: 'in_progress' },
+      ],
+      open: false,
+      onToggle: () => {},
+    },
+    children: [],
+  })
+  const todoLive = findAll(todoTree, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(todoLive.props.role, 'status')
+  assert.equal(todoLive.props['aria-live'], 'polite')
+  assert.equal(textOf(todoLive), 'Active task (1/2)')
 })

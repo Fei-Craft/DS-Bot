@@ -12,20 +12,30 @@ import { t } from '../i18n.js'
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
 // Measures its real scrollWidth so the capsule's SPRING_STRETCH runs between true widths.
-export function IslandNotice({ shown, icon = null, label, className = '' }) {
+export function IslandNotice({ shown, icon = null, label, live = 'polite', className = '' }) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
     if (shown) setWidth(inner.current?.scrollWidth ?? 0)
   }, [label, shown])
-  return h('span', {
-    className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
-    'aria-hidden': true,
-    style: { '--bt-mem-w': `${width}px` },
-  },
-  h('span', { className: 'bt-pill-mem-in', ref: inner },
-    icon ? h('span', { className: 'bt-pill-mem-ico' }, icon) : null,
-    label))
+  const liveRole = live === 'assertive' ? 'alert' : live === 'polite' ? 'status' : undefined
+  return h(Fragment, null,
+    h('span', {
+      className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
+      'aria-hidden': shown ? undefined : true,
+      style: { '--bt-mem-w': `${width}px` },
+    },
+    h('span', { className: 'bt-pill-mem-in', ref: inner },
+      icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
+      label)),
+    liveRole
+      ? h('span', {
+        className: 'bt-sr',
+        role: liveRole,
+        'aria-live': live,
+        'aria-atomic': 'true',
+      }, shown ? label : '')
+      : null)
 }
 
 const ISLAND_EXIT_MS = 230
@@ -103,6 +113,8 @@ export function IslandPod({
   open = false,
   expandable = true,
   onClick = null,
+  live = 'off',
+  announcement = null,
   className = '',
   barClassName = '',
   barAttrs = null,
@@ -129,8 +141,23 @@ export function IslandPod({
         ...barAttrs,
       }, ...content)
     : h('div', { className: barClasses, ...barAttrs }, ...content)
+  const liveRole = live === 'assertive' ? 'alert' : live === 'polite' ? 'status' : undefined
+  const liveText = announcement !== null && announcement !== undefined
+    ? String(announcement)
+    : typeof label === 'string' || typeof label === 'number'
+      ? String(label)
+      : ''
+  // Keep status/alert live region outside interactive <button> so native button role stays intact.
+  const liveRegion = liveRole
+    ? h('span', {
+        className: 'bt-sr',
+        role: liveRole,
+        'aria-live': live,
+        'aria-atomic': 'true',
+      }, liveText)
+    : null
   const panelSlot = useIslandExit(open, panel)
-  return h(Fragment, null, bar, panelSlot)
+  return h(Fragment, null, bar, liveRegion, panelSlot)
 }
 
 // Standardized expanded panel body inside DynamicIsland.
@@ -218,17 +245,26 @@ export function DynamicIsland({
 }) {
   const island = useRef(null)
   const leaveTimer = useRef(null)
+  const blurTimer = useRef(null)
   const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
   const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
-  const compact = hoverReveal && hasPods && !anyOpen && !hovered
+  const revealed = hovered || focused
+  const compact = hoverReveal && hasPods && !anyOpen && !revealed
   const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
-  useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current) }, [])
+  useEffect(() => () => {
+    if (leaveTimer.current) clearTimeout(leaveTimer.current)
+    if (blurTimer.current) clearTimeout(blurTimer.current)
+  }, [])
   useEffect(() => {
-    if (!hoverReveal || !hasPods) setHovered(false)
+    if (!hoverReveal || !hasPods) {
+      setHovered(false)
+      setFocused(false)
+    }
   }, [hoverReveal, hasPods])
 
   const onEnter = hoverReveal ? () => {
@@ -239,8 +275,40 @@ export function DynamicIsland({
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
     leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
   } : undefined
+  const onFocus = hoverReveal ? () => {
+    if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+    if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+    setFocused(true)
+  } : undefined
+  const onBlur = hoverReveal ? (event) => {
+    const next = event?.relatedTarget
+    if (next && island.current?.contains?.(next)) {
+      if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+      return
+    }
+    if (blurTimer.current) clearTimeout(blurTimer.current)
+    // Match leaveTimer delay so older WebKit builds where relatedTarget is null
+    // during clicks on non-focusable descendants do not collapse prematurely.
+    blurTimer.current = setTimeout(() => {
+      blurTimer.current = null
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (active && island.current?.contains?.(active)) return
+      setFocused(false)
+    }, 180)
+  } : undefined
 
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
+  const dismissHoverReveal = () => {
+    if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+    if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+    setHovered(false)
+    setFocused(false)
+  }
+  const handleDismiss = () => {
+    if ((anyOpen || dismissible) && typeof onClose === 'function') onClose()
+    if (hoverReveal) dismissHoverReveal()
+  }
+  const canDismiss = ((anyOpen || dismissible) && typeof onClose === 'function')
+    || (hoverReveal && hasPods && revealed)
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
 
   return h('div', {
@@ -251,9 +319,11 @@ export function DynamicIsland({
     'data-no-pill': hasTop ? undefined : '',
     onMouseEnter: onEnter,
     onMouseLeave: onLeave,
+    onFocus,
+    onBlur,
     ...dataAttrs,
   },
-  canDismiss ? h(IslandDismiss, { island, close: onClose }) : null,
+  canDismiss ? h(IslandDismiss, { island, close: handleDismiss }) : null,
   hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null,
   compact || !hasPods
     ? null

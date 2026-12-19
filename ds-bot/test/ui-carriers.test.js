@@ -346,3 +346,169 @@ test('controls.js primitives (Switch, SettingSection, SettingRow, StatusAlert, S
   const alert = render(ui.StatusAlert, { error: 'Offline' })
   assert.equal(findAll(alert, n => n.props?.role === 'alert').length, 1)
 })
+
+test('IslandPod exposes polite/assertive sibling live regions without overriding interactive button role', () => {
+  const { ui, render } = loadUi()
+
+  // Default live="off" renders no .bt-sr live region.
+  const offTree = render(ui.IslandPod, { label: 'Quiet pod', onClick: () => {} })
+  assert.equal(findAll(offTree, n => n.props?.className === 'bt-sr').length, 0)
+
+  // Interactive polite pod keeps native <button> without role="status" on the button itself.
+  const politeTree = render(ui.IslandPod, {
+    label: 'Tasks',
+    count: '1/3',
+    onClick: () => {},
+    live: 'polite',
+    announcement: 'Tasks (1/3)',
+  })
+  const btn = findAll(politeTree, n => n.type === 'button')[0]
+  assert.ok(btn, 'interactive IslandPod renders native button')
+  assert.equal(btn.props.role, undefined, 'native button must not be overridden with role="status"')
+  assert.equal(btn.props['aria-live'], undefined)
+  const statusNode = findAll(politeTree, n => n.props?.className === 'bt-sr')[0]
+  assert.ok(statusNode, 'polite IslandPod mounts sibling .bt-sr live region')
+  assert.equal(statusNode.props.role, 'status')
+  assert.equal(statusNode.props['aria-live'], 'polite')
+  assert.equal(statusNode.props['aria-atomic'], 'true')
+  assert.equal(textOf(statusNode), 'Tasks (1/3)')
+
+  // Non-interactive assertive pod renders role="alert" and falls back to label when announcement is omitted.
+  const alertTree = render(ui.IslandPod, {
+    label: 'Live updates paused: message too large',
+    expandable: false,
+    live: 'assertive',
+  })
+  const alertNode = findAll(alertTree, n => n.props?.className === 'bt-sr')[0]
+  assert.ok(alertNode)
+  assert.equal(alertNode.props.role, 'alert')
+  assert.equal(alertNode.props['aria-live'], 'assertive')
+  assert.equal(alertNode.props['aria-atomic'], 'true')
+  assert.equal(textOf(alertNode), 'Live updates paused: message too large')
+})
+
+test('IslandNotice pre-mounts a polite status node, un-hides when shown, and hides decorative icons', () => {
+  const { ui, h, render } = loadUi()
+
+  const hidden = render(ui.IslandNotice, { shown: false, icon: h('svg'), label: 'Memory updated' })
+  const hiddenPill = findAll(hidden, n => String(n.props?.className ?? '').includes('bt-pill-mem'))[0]
+  assert.equal(hiddenPill.props['aria-hidden'], true)
+  const hiddenLive = findAll(hidden, n => n.props?.className === 'bt-sr')[0]
+  assert.ok(hiddenLive, 'IslandNotice pre-mounts live region while hidden')
+  assert.equal(hiddenLive.props.role, 'status')
+  assert.equal(hiddenLive.props['aria-live'], 'polite')
+  assert.equal(hiddenLive.props['aria-atomic'], 'true')
+  assert.equal(textOf(hiddenLive), '')
+
+  const visible = render(ui.IslandNotice, { shown: true, icon: h('svg'), label: 'Memory updated' })
+  const visiblePill = findAll(visible, n => String(n.props?.className ?? '').includes('bt-pill-mem'))[0]
+  assert.equal(visiblePill.props['aria-hidden'], undefined, 'shown notice container is not aria-hidden')
+  const iconWrap = findAll(visible, n => n.props?.className === 'bt-pill-mem-ico')[0]
+  assert.equal(iconWrap.props['aria-hidden'], true, 'decorative notice icon stays aria-hidden')
+  const visibleLive = findAll(visible, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(textOf(visibleLive), 'Memory updated')
+
+  const quiet = render(ui.IslandNotice, { shown: true, label: 'Silent', live: 'off' })
+  assert.equal(findAll(quiet, n => n.props?.className === 'bt-sr').length, 0)
+})
+
+test('DynamicIsland hoverReveal expands on focus, stays open while focus remains inside, and collapses on blur or Escape', () => {
+  const docListeners = new Map()
+  const fakeDoc = {
+    activeElement: null,
+    body: null,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const winListeners = new Map()
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set())
+      winListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  const timers = new Map()
+  let nextTimerId = 1
+  const { ui, h, render } = loadUi({ document: fakeDoc, window: fakeWin })
+  const props = {
+    hoverReveal: true,
+    pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+    compactBadge: h('span', { className: 'bt-island-chip' }, '2'),
+    pods: [{ id: 't1', node: h(ui.IslandPod, { label: 'Background task', onClick: () => {} }) }],
+  }
+  const insideNode = { id: 'inside' }
+  const outsideNode = { id: 'outside' }
+  const fakeIslandEl = {
+    contains: node => node === insideNode,
+    getAnimations: () => [],
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    style: {},
+    dataset: {},
+  }
+
+  try {
+    globalThis.setTimeout = (cb) => {
+      const id = nextTimerId++
+      timers.set(id, cb)
+      return id
+    }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. Starts compact before focus or hover.
+    let tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], true)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 0)
+    tree.props.ref.current = fakeIslandEl
+
+    // 2. Keyboard focus expands hoverReveal pods.
+    tree.props.onFocus()
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], undefined)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-goal-pod').length, 1)
+
+    // 3. Blurring to a descendant inside the island keeps pods open.
+    tree.props.onBlur({ relatedTarget: insideNode })
+    assert.equal(timers.size, 0)
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], undefined)
+
+    // 4. WebKit null relatedTarget while activeElement is still inside keeps pods open after timer.
+    fakeDoc.activeElement = insideNode
+    tree.props.onBlur({ relatedTarget: null })
+    assert.equal(timers.size, 1)
+    for (const cb of [...timers.values()]) cb()
+    timers.clear()
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], undefined)
+
+    // 5. Blurring outside the island collapses after timer.
+    fakeDoc.activeElement = outsideNode
+    tree.props.onBlur({ relatedTarget: outsideNode })
+    assert.equal(timers.size, 1)
+    for (const cb of [...timers.values()]) cb()
+    timers.clear()
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], true)
+
+    // 6. Re-focusing and pressing Escape collapses hoverReveal pods via IslandDismiss.
+    tree.props.onFocus()
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], undefined)
+    const keydownHandlers = [...(winListeners.get('keydown') ?? []), ...(docListeners.get('keydown') ?? [])]
+    assert.ok(keydownHandlers.length > 0, 'Escape listener mounted while hoverReveal is expanded')
+    for (const fn of keydownHandlers) {
+      fn({ key: 'Escape', defaultPrevented: false, isComposing: false, preventDefault() {}, stopPropagation() {} })
+    }
+    tree = render(ui.DynamicIsland, props)
+    assert.equal(tree.props['data-compact'], true, 'Escape collapses hoverReveal pods')
+  } finally {
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})

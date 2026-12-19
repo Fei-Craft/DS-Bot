@@ -1372,6 +1372,7 @@ export const FR = {
   "{count} images": "{count} images",
   "Replies from": "Réponses de",
   "Reply from": "Réponse de",
+  "New reply from {name}": "Nouvelle réponse de {name}",
   "Message from": "Message de",
   "Stopped by": "Arrêté par",
   "{count} messages with": "{count} messages avec",
