@@ -277,16 +277,7 @@ async function connectProxySocket(candidate, proxyAddresses, timeoutMs) {
   return connectTlsOverSocket(rawSocket, candidate.host, remainingMs)
 }
 
-const CONNECT_POLICY_REJECT_STATUSES = new Set([403, 405, 501])
 const DNS_NOT_FOUND_CODES = new Set(['ENOTFOUND', 'EAI_NONAME', 'ENODATA'])
-
-function buildPinnedHttpTargetHref(target, pinnedIp, targetPort) {
-  const defaultPort = target.protocol === 'https:' ? 443 : 80
-  const authority = targetPort === defaultPort
-    ? formatHost(pinnedIp)
-    : `${formatHost(pinnedIp)}:${String(targetPort)}`
-  return `${target.protocol}//${authority}${target.pathname}${target.search}`
-}
 
 // Validate target host before opening any connection to an upstream proxy:
 // - Rejects literal or locally DNS-resolved metadata targets (and loopback targets when
@@ -550,45 +541,39 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
   const resolvedProxyAddresses = proxyAddresses
     ?? await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort })
   let lastError
-  let firstPolicyRefusedStatus
-  let firstPolicyRefusedTarget
   for (let i = 0; i < targetHosts.length; i += 1) {
     const dialTargetHost = targetHosts[i]
-    const remainingTotal = deadline - Date.now()
-    if (remainingTotal <= 0) {
+    const setupRemainingMs = deadline - Date.now()
+    if (setupRemainingMs <= 0) {
       lastError ??= new Error('Connection timed out')
       break
     }
-    const remainingAttempts = targetHosts.length - i
-    const attemptTimeoutMs = remainingAttempts > 1
-      ? Math.max(1, Math.floor(remainingTotal / remainingAttempts))
-      : remainingTotal
-    const attemptDeadline = Date.now() + attemptTimeoutMs
-    // Proxy TCP/TLS failure means the upstream proxy itself is unreachable; fail candidate immediately.
-    const socket = await connectProxySocket(candidate, resolvedProxyAddresses, attemptTimeoutMs)
+    // Budget proxy TCP/TLS setup against the full remaining candidate deadline so
+    // multi-address DNS records never cut proxy connection setup short; proxy TCP/TLS
+    // failure means the upstream proxy itself is unreachable and ends this candidate.
+    const socket = await connectProxySocket(candidate, resolvedProxyAddresses, setupRemainingMs)
     try {
+      const destRemainingTotal = deadline - Date.now()
+      if (destRemainingTotal <= 0) throw new Error('Upstream proxy CONNECT timed out')
+      const remainingAttempts = targetHosts.length - i
+      const headerTimeoutMs = remainingAttempts > 1
+        ? Math.max(1, Math.floor(destRemainingTotal / remainingAttempts))
+        : destRemainingTotal
       const authority = `${formatHost(dialTargetHost)}:${String(targetPort)}`
       const lines = [`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`]
       const auth = basicAuthHeader(candidate.username, candidate.password)
       if (auth) lines.push(`Proxy-Authorization: ${auth}`)
       lines.push('Proxy-Connection: Keep-Alive', '', '')
       socket.write(lines.join('\r\n'))
-      const headerTimeoutMs = attemptDeadline - Date.now()
-      if (headerTimeoutMs <= 0) throw new Error('Upstream proxy CONNECT timed out')
       const { headerText } = await readHeaderBlock(socket, headerTimeoutMs)
       const statusLine = headerText.split('\r\n')[0] ?? ''
       const match = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/u)
       const status = match ? Number(match[1]) : 0
       if (status < 200 || status >= 300) {
-        const rejectError = Object.assign(
+        throw Object.assign(
           new Error(`Upstream proxy rejected CONNECT with HTTP ${String(status)}`),
-          { proxyConnectStatus: status, proxyConnectTarget: dialTargetHost },
+          { proxyConnectStatus: status },
         )
-        if (status === 403 && firstPolicyRefusedStatus === undefined) {
-          firstPolicyRefusedStatus = status
-          firstPolicyRefusedTarget = dialTargetHost
-        }
-        throw rejectError
       }
       return { socket }
     } catch (error) {
@@ -598,10 +583,6 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
       }
       lastError = error
     }
-  }
-  if (lastError && firstPolicyRefusedStatus !== undefined && !CONNECT_POLICY_REJECT_STATUSES.has(lastError.proxyConnectStatus)) {
-    lastError.proxyConnectStatus = firstPolicyRefusedStatus
-    lastError.proxyConnectTarget = firstPolicyRefusedTarget
   }
   throw lastError ?? new Error('Connection timed out')
 }
@@ -623,27 +604,25 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
     const dialTargetHost = targetHosts[i]
-    const remainingTotal = deadline - Date.now()
-    if (remainingTotal <= 0) {
+    const setupRemainingMs = deadline - Date.now()
+    if (setupRemainingMs <= 0) {
       lastError ??= new Error('Connection timed out')
       break
     }
-    const remainingAttempts = targetHosts.length - i
-    const attemptTimeoutMs = remainingAttempts > 1
-      ? Math.max(1, Math.floor(remainingTotal / remainingAttempts))
-      : remainingTotal
-    const attemptDeadline = Date.now() + attemptTimeoutMs
-    const socket = await connectProxySocket(candidate, proxyAddresses, attemptTimeoutMs)
+    // Budget proxy connect + SOCKS5 greeting/auth against the full remaining candidate
+    // deadline so multi-address DNS never cuts proxy setup short; failures before auth
+    // completes are terminal for this candidate.
+    const socket = await connectProxySocket(candidate, proxyAddresses, setupRemainingMs)
     let authCompleted = false
     try {
-      const readBudget = () => {
-        const left = attemptDeadline - Date.now()
+      const setupBudget = () => {
+        const left = deadline - Date.now()
         if (left <= 0) throw new Error('Proxy handshake timed out')
         return left
       }
       const hasAuth = Boolean(candidate.username || candidate.password)
       socket.write(hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]))
-      const greeting = await readExact(socket, 2, readBudget())
+      const greeting = await readExact(socket, 2, setupBudget())
       if (greeting[0] !== 0x05) throw new Error('Invalid SOCKS5 greeting version')
       const method = greeting[1]
       if (method === 0x02) {
@@ -652,12 +631,26 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
         const passBuf = Buffer.from(candidate.password, 'utf8')
         if (userBuf.length > 255 || passBuf.length > 255) throw new Error('SOCKS5 credentials exceed 255 bytes')
         socket.write(Buffer.concat([Buffer.from([0x01, userBuf.length]), userBuf, Buffer.from([passBuf.length]), passBuf]))
-        const authReply = await readExact(socket, 2, readBudget())
+        const authReply = await readExact(socket, 2, setupBudget())
         if (authReply[0] !== 0x01 || authReply[1] !== 0x00) throw new Error('SOCKS5 authentication failed')
       } else if (method !== 0x00) {
         throw new Error(`SOCKS5 proxy selected unsupported auth method ${String(method)}`)
       }
       authCompleted = true
+
+      // Slice only the time remaining AFTER proxy setup among remaining destination attempts.
+      const destRemainingTotal = deadline - Date.now()
+      if (destRemainingTotal <= 0) throw new Error('Proxy handshake timed out')
+      const remainingAttempts = targetHosts.length - i
+      const destSliceMs = remainingAttempts > 1
+        ? Math.max(1, Math.floor(destRemainingTotal / remainingAttempts))
+        : destRemainingTotal
+      const destDeadline = Date.now() + destSliceMs
+      const destBudget = () => {
+        const left = destDeadline - Date.now()
+        if (left <= 0) throw new Error('Proxy handshake timed out')
+        return left
+      }
       const bareHost = stripBrackets(dialTargetHost)
       const ipKind = isIP(bareHost)
       let addrPart
@@ -674,7 +667,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
       portBuf.writeUInt16BE(targetPort, 0)
       socket.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), addrPart, portBuf]))
 
-      const headReply = await readExact(socket, 4, readBudget())
+      const headReply = await readExact(socket, 4, destBudget())
       if (headReply[0] !== 0x05 || headReply[1] !== 0x00) {
         throw new Error(`SOCKS5 CONNECT failed with code ${String(headReply[1])}`)
       }
@@ -683,12 +676,12 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
       if (atyp === 0x01) remaining = 4 + 2
       else if (atyp === 0x04) remaining = 16 + 2
       else if (atyp === 0x03) {
-        const lenReply = await readExact(socket, 1, readBudget())
+        const lenReply = await readExact(socket, 1, destBudget())
         remaining = lenReply[0] + 2
       } else {
         throw new Error(`Unsupported SOCKS5 address type ${String(atyp)}`)
       }
-      await readExact(socket, remaining, readBudget())
+      await readExact(socket, remaining, destBudget())
       return { socket }
     } catch (error) {
       socket.destroy()
@@ -725,25 +718,26 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
     const dialTargetHost = targetHosts[i]
-    const remainingTotal = deadline - Date.now()
-    if (remainingTotal <= 0) {
+    const setupRemainingMs = deadline - Date.now()
+    if (setupRemainingMs <= 0) {
       lastError ??= new Error('Connection timed out')
       break
     }
-    const remainingAttempts = targetHosts.length - i
-    const attemptTimeoutMs = remainingAttempts > 1
-      ? Math.max(1, Math.floor(remainingTotal / remainingAttempts))
-      : remainingTotal
-    const attemptDeadline = Date.now() + attemptTimeoutMs
-    const socket = await connectProxySocket(candidate, proxyAddresses, attemptTimeoutMs)
+    // Budget proxy connect against the full remaining candidate deadline; slice only the
+    // destination-specific SOCKS4 reply timeout across remaining IPv4 targets.
+    const socket = await connectProxySocket(candidate, proxyAddresses, setupRemainingMs)
     try {
+      const destRemainingTotal = deadline - Date.now()
+      if (destRemainingTotal <= 0) throw new Error('Proxy handshake timed out')
+      const remainingAttempts = targetHosts.length - i
+      const replyTimeoutMs = remainingAttempts > 1
+        ? Math.max(1, Math.floor(destRemainingTotal / remainingAttempts))
+        : destRemainingTotal
       const payload = useSocks4a
         // SOCKS4a remote DNS resolution (after local metadata/loopback check passed).
         ? Buffer.concat([Buffer.from([0x04, 0x01]), portBuf, Buffer.from([0x00, 0x00, 0x00, 0x01]), userBuf, Buffer.from([0x00]), Buffer.from(dialTargetHost, 'utf8'), Buffer.from([0x00])])
         : Buffer.concat([Buffer.from([0x04, 0x01]), portBuf, Buffer.from(dialTargetHost.split('.').map(Number)), userBuf, Buffer.from([0x00])])
       socket.write(payload)
-      const replyTimeoutMs = attemptDeadline - Date.now()
-      if (replyTimeoutMs <= 0) throw new Error('Proxy handshake timed out')
       const reply = await readExact(socket, 8, replyTimeoutMs)
       if (reply[0] !== 0x00 || reply[1] !== 0x5a) throw new Error(`SOCKS4 CONNECT failed with code ${String(reply[1])}`)
       return { socket }
@@ -1424,42 +1418,36 @@ export async function createProxyBridge({
             if (remainingProxyMs <= 0) throw new Error('Connection timed out')
             const proxyAddresses = await resolveProxyAddresses(candidate, remainingProxyMs, dnsLookup, { bridgePort })
             if (closed || aborted || res.destroyed) return
-            let pinnedForwardIp = null
             if (!resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
-              // Pin locally-resolved hostnames via IP-pinned CONNECT first so the upstream
-              // HTTP/HTTPS proxy cannot re-resolve DNS into a cloud metadata or blocked
-              // loopback address while preserving the original Host header for virtual hosting.
-              // If the upstream forward proxy forbids CONNECT by policy (e.g. Squid denying
-              // CONNECT on port 80 with 403/405/501), fall back to absolute-form HTTP
-              // forwarding with the verified numeric IP URI (never the unverified hostname)
-              // while keeping the original Host header.
-              try {
-                const connectBudgetMs = candidateDeadline - Date.now()
-                if (connectBudgetMs <= 0) throw new Error('Connection timed out')
-                const { socket } = await dialHttpConnect(candidate, rawTargetHost, targetPort, connectBudgetMs, dnsLookup, {
-                  ...dialOptions,
-                  resolvedTarget,
-                  proxyAddresses,
-                })
-                if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
-                upstreamSocket = trackSocket(socket)
-                assertPreHandoffHealthy(socket)
-                upstreamReq = transport.request({
-                  host: targetHost,
-                  port: targetPort,
-                  method: req.method,
-                  path: `${target.pathname}${target.search}`,
-                  headers,
-                  createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
-                })
-                break
-              } catch (connectError) {
-                if (closed || aborted || res.destroyed) return
-                if (!CONNECT_POLICY_REJECT_STATUSES.has(connectError?.proxyConnectStatus)) {
-                  throw connectError
-                }
-                pinnedForwardIp = connectError.proxyConnectTarget ?? resolvedTarget.pinnedHost
-              }
+              // Pin locally-resolved hostnames via IP-pinned CONNECT so the upstream HTTP/HTTPS
+              // proxy cannot re-resolve DNS into a cloud metadata or blocked loopback address
+              // while preserving the original Host header for virtual hosting.
+              // Intentionally do NOT fall back to absolute-form HTTP for hostnames when CONNECT
+              // is refused: RFC 9112 §3.2.2 requires forward proxies to overwrite Host from the
+              // absolute-URI authority, so an IP-authority URI would silently misroute virtual
+              // hosts (and an unpinned hostname URI would reopen DNS rebinding SSRF). Matches
+              // `ds-bot/src/host/browser/proxy.js`'s IP-pinned CONNECT contract: refusal fails
+              // this candidate cleanly for candidate fallback or 502, while literal-IP targets
+              // keep absolute-form HTTP below.
+              const connectBudgetMs = candidateDeadline - Date.now()
+              if (connectBudgetMs <= 0) throw new Error('Connection timed out')
+              const { socket } = await dialHttpConnect(candidate, rawTargetHost, targetPort, connectBudgetMs, dnsLookup, {
+                ...dialOptions,
+                resolvedTarget,
+                proxyAddresses,
+              })
+              if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
+              upstreamSocket = trackSocket(socket)
+              assertPreHandoffHealthy(socket)
+              upstreamReq = transport.request({
+                host: targetHost,
+                port: targetPort,
+                method: req.method,
+                path: `${target.pathname}${target.search}`,
+                headers,
+                createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
+              })
+              break
             }
             const forwardBudgetMs = candidateDeadline - Date.now()
             if (forwardBudgetMs <= 0) throw new Error('Connection timed out')
@@ -1470,14 +1458,11 @@ export async function createProxyBridge({
             assertPreHandoffHealthy(socket)
             const proxyTransport = useTls ? https : http
             const proxyAuth = basicAuthHeader(candidate.username, candidate.password)
-            const forwardPath = pinnedForwardIp
-              ? buildPinnedHttpTargetHref(target, pinnedForwardIp, targetPort)
-              : target.href
             upstreamReq = proxyTransport.request({
               host: candidate.host,
               port: candidate.port,
               method: req.method,
-              path: forwardPath,
+              path: target.href,
               headers: proxyAuth ? { ...headers, 'proxy-authorization': proxyAuth } : headers,
               createConnection: () => socket,
             })
