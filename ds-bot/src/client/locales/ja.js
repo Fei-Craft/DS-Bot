@@ -1176,7 +1176,6 @@ export const JA = {
   "Launch at login": "ログイン時に起動",
   "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "サインイン時に DS Bot を自動起動し、再起動後も Bot をオンラインに保ちます。",
   "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
-  "Not supported on this platform.": "このプラットフォームではサポートされていません。",
   "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
   "Enter sends message": "Enter キーでメッセージを送信",
   "Bring up related memory": "関連するメモリを自動的に参照",

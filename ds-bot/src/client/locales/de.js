@@ -1171,7 +1171,6 @@ export const DE = {
   'Launch at login': 'Bei Anmeldung starten',
   'Start DS Bot automatically when you sign in so Bots stay online after a reboot.': 'Startet DS Bot automatisch bei der Anmeldung, damit Bots nach einem Neustart online bleiben.',
   'Available in the installed desktop app.': 'In der installierten Desktop-App verfügbar.',
-  'Not supported on this platform.': 'Auf dieser Plattform nicht unterstützt.',
   'Could not update launch at login. Try again.': 'Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.',
   'Enter sends message': 'Enter sendet Nachricht',
   'Bring up related memory': 'Verwandte Erinnerungen automatisch einbeziehen',
