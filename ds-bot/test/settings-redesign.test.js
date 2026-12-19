@@ -2366,6 +2366,102 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
   })
 })
 
+test('SettingsDialog opens connector detail as a clean depth-1 subpage without sibling sections', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, dep => (
+      dep === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : dep === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const nav = []
+    const roster = {
+      ...baseRoster,
+      connectors: {
+        connectors: [{
+          id: 'github', name: 'GitHub', category: 'dev',
+          about: 'Repositories, issues, and pull requests',
+          state: 'ready', account: 'Fei2411', readOnly: false, tools: 4, offFor: [],
+        }],
+        mail: { accounts: [] },
+      },
+      im: { connections: [], platforms: ['telegram', 'wechat'] },
+    }
+    const actions = {
+      openSettings: (page, id) => nav.push([page, id ?? null]),
+      closeSettings: () => {},
+      connectorSet: () => Promise.resolve(),
+      connectorDisconnect: () => Promise.resolve(),
+    }
+    try {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: 'app:github', roster, actions, useUpdate: sel => sel({}),
+      }))
+      const h2 = findAll(tree, n => n.type === 'h2')[0]
+      assert.equal(textOf(h2), 'GitHub')
+      const backBtn = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back to Connectors')[0]
+      assert.ok(backBtn, 'Back to Connectors button rendered in Settings header')
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-settings-anchors').length, 0, 'anchor bar hidden in connector detail')
+      assert.equal(findAll(tree, n => n.props?.['data-part'] === 'plugins').length, 0, 'Plugins section must not bleed above connector detail')
+      assert.equal(findAll(tree, n => n.props?.['data-part'] === 'im').length, 0, 'IM section must not bleed below connector detail')
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-conn-hero').length, 1, 'connector detail hero rendered')
+      backBtn.props.onClick()
+      assert.deepEqual(nav.at(-1), ['connectors', null])
+
+      // Removing a custom connector while viewing its route falls back cleanly to the Extensions domain.
+      const missingTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: 'app:removed-custom', roster, actions, useUpdate: sel => sel({}),
+      }))
+      assert.equal(findAll(missingTree, n => n.props?.['data-part'] === 'connectors').length, 1)
+
+      // Scroll position is saved when leaving the Connectors catalog for a depth-1 detail page and restored on return.
+      const scrollCalls = []
+      const scrollEl = {
+        scrollTop: 280,
+        clientHeight: 500,
+        scrollHeight: 1600,
+        getBoundingClientRect: () => ({ top: 0 }),
+        querySelector: sel => (sel === '[data-part="connectors"]' ? { getBoundingClientRect: () => ({ top: 0 }) } : null),
+        querySelectorAll: () => [{ dataset: { part: 'connectors' }, getBoundingClientRect: () => ({ top: 0 }) }],
+        scrollTo: opts => scrollCalls.push(opts.top),
+      }
+      const catalogTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: null, roster, actions, useUpdate: sel => sel({}),
+      }))
+      const scrollNode = findAll(catalogTree, n => String(n.props?.className ?? '').includes('bt-settings-scroll'))[0]
+      if (scrollNode?.props?.ref) scrollNode.props.ref.current = scrollEl
+      const appsRoot = findAll(catalogTree, n => n.props?.className === 'bt-apps')[0]
+      if (appsRoot?.props?.ref) appsRoot.props.ref.current = { closest: sel => (sel === '.bt-settings-scroll' ? scrollEl : null) }
+      const ghTile = findAll(catalogTree, n => n.type === 'button' && n.props?.className === 'bt-app-main' && textOf(n).includes('GitHub'))[0]
+      assert.ok(ghTile)
+      ghTile.props.onClick()
+      assert.deepEqual(nav.at(-1), ['connectors', 'app:github'])
+      const detailTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: 'app:github', roster, actions, useUpdate: sel => sel({}),
+      }))
+      // Clicking / scrolling inside the detail page must NOT clear the saved catalog scrollTop.
+      const detailScroll = findAll(detailTree, n => String(n.props?.className ?? '').includes('bt-settings-scroll'))[0]
+      detailScroll?.props?.onPointerDownCapture?.()
+      detailScroll?.props?.onWheel?.()
+      const returnedTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: null, roster, actions, useUpdate: sel => sel({}),
+      }))
+      const retScrollNode = findAll(returnedTree, n => String(n.props?.className ?? '').includes('bt-settings-scroll'))[0]
+      if (retScrollNode?.props?.ref) retScrollNode.props.ref.current = scrollEl
+      await new Promise(resolve => setTimeout(resolve, 460))
+      assert.equal(scrollCalls.at(-1), 280, 'returning from connector detail restores saved catalog scrollTop even after interacting inside detail')
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
 test('the look shared by settings pages leaves the Usage page as it is', async () => {
   const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
   assert.doesNotMatch(SETTINGS_LOOK_CSS, /\.bt-us[-\s{.>]/)
