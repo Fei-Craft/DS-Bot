@@ -706,9 +706,10 @@ test('a group chat header mounts the approval bar in the top island and answers 
     return btnText(node.children ?? node.props?.children)
   }
   const btns = findAll(panels[0], node => node.type === 'button')
-  const byLabel = text => btns.find(btn => btnText(btn) === text)
-  byLabel('Allow once').props.onClick()
-  byLabel('This time').props.onClick()
+  const allowOnceBtns = btns.filter(btn => btnText(btn) === 'Allow once')
+  assert.equal(allowOnceBtns.length, 2)
+  allowOnceBtns[0].props.onClick()
+  allowOnceBtns[1].props.onClick()
   assert.deepEqual(calls, [
     ['answerApproval', 'ap1', 'allow'],
     ['computerAppAnswer', 'ca1', 'once'],
