@@ -364,7 +364,10 @@ export function install(rt) {
   }
   const recordTurn = (id, turn) => {
     if (typeof turn === 'number' && Number.isInteger(turn) && turn >= 1) {
-      latestTurns.set(id, Math.max(latestTurns.get(id) ?? 0, turn))
+      const prev = latestTurns.get(id) ?? 0
+      const next = Math.max(prev, turn)
+      latestTurns.set(id, next)
+      if (next !== prev) rt.bumpLive?.('botTails')
     }
   }
   /** @type {Map<string, {sessionId:string, resolve:(text:string|null)=>void, fail:(failure:any)=>void, touch:()=>void, approval:()=>void}>} member turn waiters keyed by exchange id */
@@ -1682,6 +1685,7 @@ export function install(rt) {
     if (value === undefined) delete next[id]
     else next[id] = value
     activity = next
+    rt.bumpLive?.('activity', 'work')
   }
   // Active pre-turn preparation per session (e.g. cold MCP tool startup before
   // message injection). Reference-counted so concurrent waiters keep status visible
@@ -1699,7 +1703,7 @@ export function install(rt) {
       changed = true
     }
     entry.count += 1
-    if (changed) rt.notifyLive?.()
+    if (changed) rt.notifyLive?.('work', 'activity')
     let done = false
     return () => {
       if (done) return
@@ -1707,7 +1711,7 @@ export function install(rt) {
       entry.count -= 1
       if (entry.count <= 0 && preparing.get(sessionId) === entry) {
         preparing.delete(sessionId)
-        rt.notifyLive?.()
+        rt.notifyLive?.('work', 'activity')
       }
     }
   }
@@ -1930,7 +1934,7 @@ export function install(rt) {
       if (preparing.delete(id)) clearedPreparing = true
       setActivity(id, undefined)
     }
-    if (clearedPreparing) rt.notifyLive?.()
+    if (clearedPreparing) rt.notifyLive?.('work', 'activity')
     // Stop all non-terminal SQLite works owned by this deleted Bot so parent callers wake immediately.
     const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const ownedExecutions = []
@@ -4306,13 +4310,13 @@ export function install(rt) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const entry = live.get(sessionId)
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
-    latestTurns.delete(sessionId)
+    if (latestTurns.delete(sessionId)) rt.bumpLive?.('botTails')
     dropLostUserPrompt(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
     roomJobTurns.delete(sessionId)
-    if (preparing.delete(sessionId)) rt.notifyLive?.()
+    if (preparing.delete(sessionId)) rt.notifyLive?.('work', 'activity')
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     clearRunawayGuard(sessionId)
   }

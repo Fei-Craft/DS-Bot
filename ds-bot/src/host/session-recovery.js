@@ -199,6 +199,7 @@ export function install(rt) {
           guidance,
         )
       }
+      if (changed) rt.bumpLive?.('corruptSessions')
       if (publish && changed) rt.publishLocalFeed?.('live', {})
       return record
     })()
@@ -278,6 +279,7 @@ export function install(rt) {
     bumpGeneration(sessionId)
     inFlight.delete(sessionId)
     if (quarantined.delete(sessionId)) {
+      rt.bumpLive?.('corruptSessions')
       rt.publishLocalFeed?.('live', {})
     }
   }

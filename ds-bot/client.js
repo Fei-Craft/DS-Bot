@@ -33768,6 +33768,7 @@ var LIVE_ROSTER_FIELDS = [
   { key: "releaseNotes", mode: "json", fallback: null },
   { key: "corruptSessions", mode: "json", fallback: {} }
 ];
+var LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map((field) => [field.key, field]));
 function diffLiveRosterFields(value, base) {
   const next = {};
   for (const field of LIVE_ROSTER_FIELDS) {
@@ -33779,6 +33780,23 @@ function diffLiveRosterFields(value, base) {
       if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming);
     } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
       next[field.key] = incoming;
+    }
+  }
+  return next;
+}
+function mergeLiveRosterDelta(value, base) {
+  const next = {};
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key);
+    if (field === void 0) continue;
+    const incoming = value[key];
+    if (incoming === void 0) continue;
+    if (field.mode === "nullable") {
+      if ((incoming ?? null) !== (base[key] ?? null)) next[key] = incoming;
+    } else if (field.mode === "boolean") {
+      if (Boolean(incoming) !== Boolean(base[key])) next[key] = Boolean(incoming);
+    } else {
+      next[key] = incoming;
     }
   }
   return next;
@@ -33815,6 +33833,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let appliedLiveVersions = {};
   const pull = async () => {
     const order = ++pulls;
     const known = roster.getSnapshot();
@@ -33823,15 +33842,23 @@ function createTeamPull({
       since,
       models: known.modelsKey ?? "",
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: "ref"
     });
     if (order < applied) return false;
     applied = order;
     const prevLiveKey = appliedRosterLiveKey;
-    const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
+    const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
     if (value.liveKey !== void 0) liveKey = value.liveKey;
-    if (!liveSame) {
+    if (isDelta) {
+      if (value.activity !== void 0) activity.set(value.activity);
+      if (value.work !== void 0) work.set(value.work);
+      if (value.computerLive !== void 0) computer.set(value.computerLive);
+      if (value.memoryNews !== void 0) store.noteMemoryNews(value.memoryNews);
+      onLiveValue?.(value);
+    } else if (!liveSame) {
       if (value.activity !== void 0 && !deepEqual(value.activity, activity.getSnapshot())) {
         activity.set(value.activity);
       }
@@ -33845,10 +33872,18 @@ function createTeamPull({
       onLiveValue?.(value);
     }
     const current2 = roster.getSnapshot();
-    const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
+    const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+    const rosterLiveSame = !isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
     if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
-      if (!rosterLiveSame) {
+      if (isDelta) {
+        if (current2.ready) {
+          const changed = mergeLiveRosterDelta(value, current2);
+          if (Object.keys(changed).length > 0) roster.set({ ...current2, ...changed });
+          if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
+          if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+        }
+      } else if (!rosterLiveSame) {
         const changed = diffLiveRosterFields(value, current2);
         if (Object.keys(changed).length > 0 && current2.ready) roster.set({ ...current2, ...changed });
         if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
@@ -33862,11 +33897,18 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest);
+      if (isDelta) {
+        const changed = mergeLiveRosterDelta(value, latest);
         if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed });
+        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
         if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      } else {
+        const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+        if (!latestRosterLiveSame) {
+          const changed = diffLiveRosterFields(value, latest);
+          if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed });
+          if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+        }
       }
       return liveChanged;
     }
@@ -33874,10 +33916,22 @@ function createTeamPull({
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
     }
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections;
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
+    const nextState = { ...hydrated, sections };
+    if (nextState.models === void 0 && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models;
+    }
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === void 0 && latest[field.key] !== void 0) {
+          nextState[field.key] = latest[field.key];
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
     roster.set(indexed);
+    if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
     if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
     persistPrefs(indexed.prefs, storage);
     onHydrated?.(indexed, latest);
@@ -33888,6 +33942,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    appliedLiveVersions = {};
   };
   return { pull, reset, avatarRefs };
 }
@@ -84321,7 +84376,60 @@ function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react69.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
-  const roster = useRoster((value) => value);
+  const rosterReady = useRoster((value) => value.ready);
+  const rosterReadOnly = useRoster((value) => value.readOnly);
+  const rosterMainBotId = useRoster((value) => value.mainBotId);
+  const rosterMainBotIds = useRoster((value) => value.mainBotIds);
+  const rosterBots = useRoster((value) => value.bots);
+  const rosterRooms = useRoster((value) => value.rooms);
+  const rosterAgents = useRoster((value) => value.agents);
+  const rosterSections = useRoster((value) => value.sections);
+  const rosterById = useRoster((value) => value.byId);
+  const rosterRoomsById = useRoster((value) => value.roomsById);
+  const rosterAgentsById = useRoster((value) => value.agentsById);
+  const rosterAgentOf = useRoster((value) => value.agentOf);
+  const rosterExchangeTurns = useRoster((value) => value.exchangeTurns);
+  const rosterSecretRequests = useRoster((value) => value.secretRequests);
+  const rosterInbox = useRoster((value) => value.inbox);
+  const rosterBotTails = useRoster((value) => value.botTails);
+  const rosterCloudAuth = useRoster((value) => value.cloudAuth);
+  const roster = (0, import_react69.useMemo)(() => ({
+    ready: rosterReady,
+    readOnly: rosterReadOnly,
+    mainBotId: rosterMainBotId,
+    mainBotIds: rosterMainBotIds,
+    bots: rosterBots,
+    rooms: rosterRooms,
+    agents: rosterAgents,
+    sections: rosterSections,
+    byId: rosterById,
+    roomsById: rosterRoomsById,
+    agentsById: rosterAgentsById,
+    agentOf: rosterAgentOf,
+    exchangeTurns: rosterExchangeTurns,
+    secretRequests: rosterSecretRequests,
+    inbox: rosterInbox,
+    botTails: rosterBotTails,
+    cloudAuth: rosterCloudAuth
+  }), [
+    rosterReady,
+    rosterReadOnly,
+    rosterMainBotId,
+    rosterMainBotIds,
+    rosterBots,
+    rosterRooms,
+    rosterAgents,
+    rosterSections,
+    rosterById,
+    rosterRoomsById,
+    rosterAgentsById,
+    rosterAgentOf,
+    rosterExchangeTurns,
+    rosterSecretRequests,
+    rosterInbox,
+    rosterBotTails,
+    rosterCloudAuth
+  ]);
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
@@ -126281,7 +126389,9 @@ function apply(ctx) {
     call,
     store,
     foldWrites,
-    onLiveValue: (value) => sessionQueues.set(value.sessionQueues),
+    onLiveValue: (value) => {
+      if (value.sessionQueues !== void 0) sessionQueues.set(value.sessionQueues);
+    },
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts);
     },
