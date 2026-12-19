@@ -465,7 +465,8 @@ export const ZH = {
   'Bot mode': 'Bot 模式',
   'Switch': '切换',
   'Back to DS Bot': '返回 DS Bot',
-  '{model} is not available anymore. Pick another model for me.': '{model} 已经不可用了。给我换一个模型吧。',
+  '{model} is not listed. Pick another model for me.': '列表中没有 {model}。给我换一个模型吧。',
+  '{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.': '列表中没有 {model}。这个 Bot 上次记录的模型是 {target}，该服务商可能单独计费。',
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": '你好，我是 {name}。我还没有可用的模型。你想怎么配置？',
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": '你好，我是 {name}。先给我选一个模型吧，以后可以在我的详情里换。',
   "Hi, I'm {name}. I need a {provider} API key before I can start.": '你好，我是 {name}。开始之前，我需要一个 {provider} API key。',
@@ -495,6 +496,7 @@ export const ZH = {
   'Save anyway': '仍要保存',
   'The endpoint lists no models.': '这个接口没有列出模型。',
   '{name} will switch to {model} on its next turn.': '{name} 下一轮会改用 {model}。',
+  '{name} may switch to {model} on its next turn. This provider may bill separately.': '{name} 下一轮可能改用 {model}，该服务商可能单独计费。',
   '{name} has no model to fall back to; its next turn will fail.': '{name} 没有可回落的模型，下一轮会失败。',
   'Local agent, not affected: {names}': '本地 Agent，不受影响：{names}',
   // What a Bot runs on

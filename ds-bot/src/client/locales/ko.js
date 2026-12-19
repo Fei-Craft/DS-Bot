@@ -604,7 +604,8 @@ export const KO = {
   'Bot mode': 'Bot 모드',
   'Switch': '전환',
   'Back to DS Bot': 'DS Bot로 돌아가기',
-  '{model} is not available anymore. Pick another model for me.': '{model} 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요.',
+  '{model} is not listed. Pick another model for me.': '{model} 모델이 목록에 없습니다. 다른 모델을 선택해 주세요.',
+  '{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.': '{model} 모델이 목록에 없습니다. 이 봇에 마지막으로 기록된 모델은 {target}입니다. 해당 제공업체에서 별도로 요금을 청구할 수 있습니다.',
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": '안녕하세요, {name}입니다. 아직 사용할 모델이 없습니다. 어떻게 설정할까요?',
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": '안녕하세요, {name}입니다. 먼저 사용할 모델을 선택해 주세요. 나중에 상세 정보에서 변경할 수 있습니다.',
   "Hi, I'm {name}. I need a {provider} API key before I can start.": '안녕하세요, {name}입니다. 시작하려면 {provider} API 키가 필요합니다.',
@@ -634,6 +635,7 @@ export const KO = {
   'Save anyway': '그래도 저장',
   'The endpoint lists no models.': '이 엔드포인트가 모델을 반환하지 않았습니다.',
   '{name} will switch to {model} on its next turn.': '{name}은(는) 다음 턴에 {model}(으)로 전환됩니다.',
+  '{name} may switch to {model} on its next turn. This provider may bill separately.': '{name}은(는) 다음 턴에 {model}(으)로 전환할 수 있습니다. 해당 제공업체에서 별도로 요금을 청구할 수 있습니다.',
   '{name} has no model to fall back to; its next turn will fail.': '{name}은(는) 대체할 모델이 없어 다음 턴이 실패합니다.',
   'Local agent, not affected: {names}': '로컬 에이전트, 영향 없음: {names}',
   // What a Bot runs on
