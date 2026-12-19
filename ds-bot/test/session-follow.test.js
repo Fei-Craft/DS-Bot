@@ -913,18 +913,6 @@ test('session-page reads an earlier page through the channel', async (t) => {
   assert.equal((await call('session-nope', {})).error.code, 'bot/not-found')
 })
 
-// Keep the event loop ref'd while awaiting mock streams driven only by an unref'd
-// openingTimer so Node 22's test runner does not drain before the timeout fires.
-const awaitWithRef = (promise, label, timeoutMs = 5_000) => {
-  let timer
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), timeoutMs)
-    }),
-  ]).finally(() => clearTimeout(timer))
-}
-
 test('session follow emits retryable bot/unavailable error when opening snapshot stalls past timeout', async (t) => {
   let followSignalAborted = false
   const { open, stop } = start({
@@ -945,7 +933,7 @@ test('session follow emits retryable bot/unavailable error when opening snapshot
   t.after(stop)
   const response = await open('id=m1')
   assert.equal(response.status, 200)
-  const received = await awaitWithRef(events(response), 'opening snapshot timeout error')
+  const received = await events(response)
   assert.equal(followSignalAborted, true, 'opening snapshot timeout must abort underlying follow signal')
   assert.equal(received.length, 1)
   assert.equal(received[0].event, 'error')
@@ -969,7 +957,7 @@ test('session follow bounds reconnect gapBefore paging under the opening snapsho
   t.after(stop)
   const response = await open('id=m1&after=1')
   assert.equal(response.status, 200)
-  const received = await awaitWithRef(events(response), 'reconnect gapBefore opening timeout error')
+  const received = await events(response)
   assert.equal(pageSignalAborted, true, 'stalled gapBefore paging must abort when opening timeout expires')
   assert.equal(received.length, 1)
   assert.equal(received[0].event, 'error')

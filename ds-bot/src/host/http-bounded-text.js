@@ -64,7 +64,10 @@ export async function readBoundedText(
         if (onOverflow === 'null') return null
         if (onOverflow === 'truncate') {
           const remaining = maxBytes - total
-          if (remaining > 0) text += decoder.decode(chunk.subarray(0, remaining), { stream: false })
+          if (remaining > 0) {
+            text += decoder.decode(chunk.subarray(0, remaining), { stream: false })
+            return text
+          }
           break
         }
         throw overflowError()
