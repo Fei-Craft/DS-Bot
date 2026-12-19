@@ -50773,7 +50773,9 @@ var MENU_EXIT_MS2 = 120;
 function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false;
   const active = typeof document === "undefined" ? null : document.activeElement;
-  if (!event.shiftKey && active && menuEl?.contains?.(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+  const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)));
+  const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)));
+  if (!event.shiftKey && inMenu && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
     const first = menuEl.querySelector?.(MENU_ITEM_SELECTOR);
     if (first) {
       event.preventDefault();
@@ -50782,7 +50784,7 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
       return true;
     }
   }
-  restoreFocus(triggerEl);
+  if (inMenu || inTrigger) restoreFocus(triggerEl);
   onDismiss();
   return true;
 }
@@ -89195,7 +89197,7 @@ function ImportHeader({ title, subtitle, mark: mark2, onBack, onClose, busy }) {
     }, (0, import_react80.createElement)(CloseIcon)) : null
   );
 }
-function ImportMenu({ sources, lastSourceId, loading, busy, canPaste, inline = false, onFile, onPaste, onSource, onClose }) {
+function ImportMenu({ sources, lastSourceId, loading, busy, canPaste, inline = false, triggerRef = null, onFile, onPaste, onSource, onClose }) {
   const menuRef = (0, import_react80.useRef)(null);
   useEscape(() => {
     if (!busy) onClose?.();
@@ -89205,13 +89207,13 @@ function ImportMenu({ sources, lastSourceId, loading, busy, canPaste, inline = f
   }, !inline && typeof onClose === "function");
   (0, import_react80.useEffect)(() => {
     const onKey = (event) => {
-      stepMenuFocus(menuRef.current, event);
+      stepMenuFocus(menuRef.current, event, triggerRef?.current ?? menuRef.current);
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [triggerRef]);
   return (0, import_react80.createElement)(
     "div",
     {
@@ -120181,8 +120183,11 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     };
     const onTab = (event) => {
       if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      const inMenu = Boolean(active && (active === ref.current || ref.current?.contains?.(active) || active === sub2.subRef.current || sub2.subRef.current?.contains?.(active) || active.closest?.(".bt-menu")));
+      const inTrigger = Boolean(active && trigger.current && (active === trigger.current || trigger.current.contains?.(active)));
       if (!isSpecial) sub2.closeNow(false);
-      restoreFocus(trigger.current);
+      if (inMenu || inTrigger) restoreFocus(trigger.current);
       actions.closeMenu();
     };
     window.addEventListener("mousedown", onDown);
@@ -123831,6 +123836,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const frame3 = (0, import_react146.useRef)(null);
   const viewportRef = (0, import_react146.useRef)(null);
   const input = (0, import_react146.useRef)(null);
+  const importBtnRef = (0, import_react146.useRef)(null);
   const importBoxRef = (0, import_react146.useRef)(null);
   const pickedInputRef = (0, import_react146.useRef)(null);
   const pickTokenRef = (0, import_react146.useRef)(0);
@@ -124235,6 +124241,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         onClick: () => actions.browserNewTab(browserId)
       }, (0, import_react146.createElement)(PlusTabIcon)),
       imports ? (0, import_react146.createElement)("button", {
+        ref: importBtnRef,
         type: "button",
         className: "bt-icon-btn bt-import-btn",
         "aria-label": t("Import cookies"),
@@ -124480,6 +124487,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
             loading: loadingSources,
             busy,
             canPaste: Boolean(imports?.paste),
+            triggerRef: importBtnRef,
             onFile: pickFile,
             onPaste: openPaste,
             onSource: pickSource,

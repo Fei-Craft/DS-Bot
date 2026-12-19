@@ -524,6 +524,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   const frame = useRef(null)
   const viewportRef = useRef(null)
   const input = useRef(null)
+  const importBtnRef = useRef(null)
   const importBoxRef = useRef(null)
   const pickedInputRef = useRef(null)
   const pickTokenRef = useRef(0)
@@ -893,6 +894,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
         onClick: () => actions.browserNewTab(browserId),
       }, h(PlusTabIcon)),
       imports ? h('button', {
+        ref: importBtnRef,
         type: 'button', className: 'bt-icon-btn bt-import-btn', 'aria-label': t('Import cookies'), title: t('Import cookies'),
         'aria-expanded': flow !== null, 'data-open': flow !== null || undefined, disabled: busy,
         onClick: () => { if (flow !== null) cancelImport(); else openImport() },
@@ -1052,6 +1054,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
               loading: loadingSources,
               busy,
               canPaste: Boolean(imports?.paste),
+              triggerRef: importBtnRef,
               onFile: pickFile,
               onPaste: openPaste,
               onSource: pickSource,

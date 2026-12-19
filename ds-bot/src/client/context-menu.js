@@ -256,8 +256,15 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     }
     const onTab = (event) => {
       if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      const active = typeof document === 'undefined' ? null : document.activeElement
+      const inMenu = Boolean(active && (
+        active === ref.current || ref.current?.contains?.(active)
+        || active === sub.subRef.current || sub.subRef.current?.contains?.(active)
+        || active.closest?.('.bt-menu')
+      ))
+      const inTrigger = Boolean(active && trigger.current && (active === trigger.current || trigger.current.contains?.(active)))
       if (!isSpecial) sub.closeNow(false)
-      restoreFocus(trigger.current)
+      if (inMenu || inTrigger) restoreFocus(trigger.current)
       actions.closeMenu()
     }
     window.addEventListener('mousedown', onDown)

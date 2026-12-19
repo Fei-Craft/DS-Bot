@@ -19,7 +19,9 @@ export const MENU_EXIT_MS = 120
 function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false
   const active = typeof document === 'undefined' ? null : document.activeElement
-  if (!event.shiftKey && active && menuEl?.contains?.(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+  const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)))
+  const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)))
+  if (!event.shiftKey && inMenu && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
     const first = menuEl.querySelector?.(MENU_ITEM_SELECTOR)
     if (first) {
       event.preventDefault()
@@ -28,7 +30,7 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
       return true
     }
   }
-  restoreFocus(triggerEl)
+  if (inMenu || inTrigger) restoreFocus(triggerEl)
   onDismiss()
   return true
 }

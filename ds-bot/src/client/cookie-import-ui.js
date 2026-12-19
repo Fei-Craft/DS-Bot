@@ -279,15 +279,17 @@ function ImportHeader({ title, subtitle, mark, onBack, onClose, busy }) {
 }
 
 // The source picker: installed browser profiles first (most-recent pinned), then file & paste.
-export function ImportMenu({ sources, lastSourceId, loading, busy, canPaste, inline = false, onFile, onPaste, onSource, onClose }) {
+export function ImportMenu({ sources, lastSourceId, loading, busy, canPaste, inline = false, triggerRef = null, onFile, onPaste, onSource, onClose }) {
   const menuRef = useRef(null)
   useEscape(() => { if (!busy) onClose?.() }, !inline && typeof onClose === 'function')
   useCloseLayer(() => { if (!busy) onClose?.() }, !inline && typeof onClose === 'function')
   useEffect(() => {
-    const onKey = (event) => { stepMenuFocus(menuRef.current, event) }
+    const onKey = (event) => {
+      stepMenuFocus(menuRef.current, event, triggerRef?.current ?? menuRef.current)
+    }
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('keydown', onKey) }
-  }, [])
+  }, [triggerRef])
   return h('div', {
     ref: menuRef,
     className: `bt-import-stage bt-import-menu${inline ? ' bt-import-inline' : ''}`,

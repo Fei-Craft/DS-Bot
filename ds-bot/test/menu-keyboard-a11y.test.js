@@ -6,6 +6,7 @@ const code = await loadClientBundle(`
   export { MENU_ITEM_SELECTOR, focusFirstMenuItem, restoreFocus, stepMenuFocus } from './src/client/motion.js'
   export { PopoverMenu, useAnchoredMenu, useInlineMenu } from './src/client/ui/popover.js'
   export { ContextMenu } from './src/client/context-menu.js'
+  export { ImportMenu } from './src/client/cookie-import-ui.js'
 `)
 
 function makeFakeElement({
@@ -147,7 +148,7 @@ function loadHarness() {
   fn(
     mod,
     mod.exports,
-    id => (id === 'react-dom' ? ReactDOM : fake.React),
+    id => (id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : fake.React),
     doc,
     win,
     FakeElement,
@@ -471,4 +472,129 @@ test('useAnchoredMenu Tab listener runs in bubble phase so document capture focu
   assert.equal(api.isOpen, true, 'menu must stay open when a document capture focus trap handles Tab')
   assert.equal(doc.activeElement, secondItem)
   assert.deepEqual(dismissed, [])
+})
+
+test('useAnchoredMenu and ContextMenu do not pull focus back to trigger on Tab when focus is already outside menu and trigger', () => {
+  const { exports: { useAnchoredMenu, ContextMenu }, render, doc, win } = loadHarness()
+  const triggerEl = makeFakeElement({ tagName: 'BUTTON', doc })
+  const outsideInput = makeFakeElement({ tagName: 'INPUT', doc })
+  const firstItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
+  const menuEl = makeFakeElement({ tagName: 'DIV', role: 'menu', doc, children: [firstItem] })
+
+  const dismissed = []
+  let api
+  function Host() {
+    api = useAnchoredMenu(200, 'right', reason => dismissed.push(reason))
+    api.button.current = triggerEl
+    api.menu.current = api.isOpen ? menuEl : null
+    return null
+  }
+
+  doc.activeElement = triggerEl
+  render(Host, {})
+  api.open()
+  render(Host, {})
+  render(Host, {})
+  assert.equal(api.isOpen, true)
+  assert.equal(doc.activeElement, firstItem)
+
+  // Focus moves outside menu and trigger without closing the menu; Tab dismisses without yanking focus back.
+  doc.activeElement = outsideInput
+  const prevTriggerFocus = triggerEl.focused
+  win.dispatch('keydown', makeKeyEvent('Tab'))
+  render(Host, {})
+  assert.equal(api.isOpen, false)
+  assert.deepEqual(dismissed, ['tab'])
+  assert.equal(doc.activeElement, outsideInput)
+  assert.equal(triggerEl.focused, prevTriggerFocus)
+
+  // Same guarantee for ContextMenu.
+  const bot = { id: 'b1', name: 'Writer', createdAt: 1 }
+  const roster = { bots: [bot], rooms: [], byId: { b1: bot }, roomsById: {}, mainBotIds: [], sections: [] }
+  let closed = 0
+  const actions = { closeMenu() { closed += 1 }, reportError() {}, setFlags() {}, markUnread() {} }
+  const useWork = selector => selector({ waiting: {} })
+
+  doc.activeElement = triggerEl
+  const tree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: true })
+  const menuNode = findAll(tree, n => n.props?.role === 'menu')[0]
+  menuNode.props.ref.current = menuEl
+  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: false })
+  assert.equal(doc.activeElement, firstItem)
+
+  doc.activeElement = outsideInput
+  const prevCtxTriggerFocus = triggerEl.focused
+  win.dispatch('keydown', makeKeyEvent('Tab'))
+  assert.equal(closed, 1)
+  assert.equal(doc.activeElement, outsideInput)
+  assert.equal(triggerEl.focused, prevCtxTriggerFocus)
+})
+
+test('ImportMenu scopes stepMenuFocus to menuRef or triggerRef so sibling inputs are never hijacked', () => {
+  const { exports: { ImportMenu }, render, doc, win } = loadHarness()
+  const outsideInput = makeFakeElement({ tagName: 'INPUT', doc })
+  const triggerBtn = makeFakeElement({ tagName: 'BUTTON', doc })
+  const firstItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
+  const secondItem = makeFakeElement({ tagName: 'BUTTON', role: 'menuitem', doc })
+  const menuDom = makeFakeElement({ tagName: 'DIV', role: 'menu', doc, children: [firstItem, secondItem] })
+
+  // Inline ImportMenu (no triggerRef): external input keeps ArrowDown/Home/End.
+  const inlineTree = render(ImportMenu, {
+    sources: [{ id: 'chrome', label: 'Chrome', kind: 'chrome' }],
+    lastSourceId: null,
+    loading: false,
+    busy: false,
+    canPaste: true,
+    inline: true,
+    onFile() {},
+    onPaste() {},
+    onSource() {},
+  })
+  const inlineMenuNode = findAll(inlineTree, n => n.props?.role === 'menu')[0]
+  inlineMenuNode.props.ref.current = menuDom
+
+  doc.activeElement = outsideInput
+  for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+    const ev = makeKeyEvent(key)
+    win.dispatch('keydown', ev)
+    assert.equal(ev.prevented, false, `inline ImportMenu must not hijack ${key} from sibling input`)
+    assert.equal(doc.activeElement, outsideInput)
+  }
+
+  // When focus is inside inline ImportMenu, ArrowDown steps through items.
+  doc.activeElement = firstItem
+  const stepEv = makeKeyEvent('ArrowDown')
+  win.dispatch('keydown', stepEv)
+  assert.equal(stepEv.prevented, true)
+  assert.equal(doc.activeElement, secondItem)
+
+  // Overlay ImportMenu with triggerRef: ArrowDown on trigger steps into menu, external input is still untouched.
+  const triggerRef = { current: triggerBtn }
+  const overlayTree = render(ImportMenu, {
+    sources: [{ id: 'chrome', label: 'Chrome', kind: 'chrome' }],
+    lastSourceId: null,
+    loading: false,
+    busy: false,
+    canPaste: true,
+    inline: false,
+    triggerRef,
+    onFile() {},
+    onPaste() {},
+    onSource() {},
+    onClose() {},
+  })
+  const overlayMenuNode = findAll(overlayTree, n => n.props?.role === 'menu')[0]
+  overlayMenuNode.props.ref.current = menuDom
+
+  doc.activeElement = outsideInput
+  const outsideEv = makeKeyEvent('ArrowDown')
+  win.dispatch('keydown', outsideEv)
+  assert.equal(outsideEv.prevented, false)
+  assert.equal(doc.activeElement, outsideInput)
+
+  doc.activeElement = triggerBtn
+  const triggerEv = makeKeyEvent('ArrowDown')
+  win.dispatch('keydown', triggerEv)
+  assert.equal(triggerEv.prevented, true)
+  assert.equal(doc.activeElement, firstItem)
 })
