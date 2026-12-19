@@ -270,9 +270,9 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false }) {
+export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false, latestFailure = false }) {
   if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot })
+    return h(GroupFailureEvent, { reply, bot, room, actions, latestFailure })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
@@ -432,6 +432,13 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       if (compacted[at].reply?.kind === 'paused') { lastPausedIndex = at; break }
     }
   }
+  const lastFailureByBot = new Map()
+  if (latestRound) {
+    for (let at = 0; at < compacted.length; at += 1) {
+      const reply = compacted[at].reply
+      if (reply?.kind === 'failed' && reply.botId) lastFailureByBot.set(reply.botId, at)
+    }
+  }
   const renderRelayEntry = (entry, at) => {
     const { reply, index } = entry
     const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? 'gray' }
@@ -439,7 +446,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       return h('div', { key: `goal-${index}`, className: 'bt-event', title: reply.text || undefined },
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex })
+    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex, latestFailure: at >= 0 && latestRound && lastFailureByBot.get(reply.botId) === at })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {

@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { currentPart, isHiddenTurn } from './text.js'
 import { CheckIcon, CopyIcon } from './icons.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
@@ -7,6 +7,8 @@ import { hostText, t } from './i18n.js'
 import { useRosterPick } from './memo.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
+import { newPartErrorCode, newPartErrorText, runGroupNewPart } from './new-part-model.js'
+import { Dialog } from './ui/dialog.js'
 
 export { isConsecutiveRecoverableCode }
 
@@ -126,6 +128,7 @@ export function fixesFor(code, { canSignIn, official, topUp, onAccount = false }
     case INPUT_CONTENT_BLOCKED:
     case TOOL_HISTORY_INVALID:
     case 'INVALID_REPLAY_STATE': return ['new-part']
+    case 'LOCAL_AGENT_ERROR': return ['new-part', 'force-new-part']
     case 'CONTEXT_WINDOW_EXCEEDED':
     case 'IMAGE_REQUEST_TOO_LARGE':
     case REQUEST_TOO_LARGE: return ['new-part', 'model']
@@ -146,6 +149,7 @@ const FIX_LABELS = {
   'use-account': () => t('Use a DeepSeek account instead'),
   'sign-in-again': () => t('Sign in again'),
   'new-part': code => code === INPUT_CONTENT_BLOCKED ? t('Start a clean part') : t('Start a new part'),
+  'force-new-part': () => t('Force a new part'),
   model: () => t('Pick another model'),
   'top-up': () => t('Top up ↗'),
 }
@@ -264,6 +268,8 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const [retry, setRetry] = useState('idle')
   const [switching, setSwitching] = useState('idle')
   const [error, setError] = useState('')
+  const [errorCode, setErrorCode] = useState('')
+  const [confirmingForce, setConfirmingForce] = useState(false)
   // A sign-in started here to leave a failing key route, with the model the Bot was on.
   const [joining, setJoining] = useState(null)
   const blocked = blockedForFailure(bot, data.code, sessionId)
@@ -315,17 +321,26 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const startNewPart = (options) => {
     setSwitching('busy')
     setError('')
+    setErrorCode('')
     const request = options === undefined ? actions.newPart(bot.id, sessionId) : actions.newPart(bot.id, sessionId, options)
     void Promise.resolve(request)
-      .then(() => setSwitching('sent'), (failure) => { setSwitching('idle'); setError(hostText(failure?.message ?? String(failure))) })
+      .then(() => setSwitching('sent'), (failure) => {
+        setSwitching('idle')
+        setError(newPartErrorText(failure))
+        setErrorCode(newPartErrorCode(failure))
+      })
   }
+  const manualNewPart = data.code === 'LOCAL_AGENT_ERROR'
   const runs = {
     key: keyHere ? () => setKeying(value => !value) : keyElsewhere,
     rekey: keyHere ? () => setKeying(value => !value) : keyElsewhere,
     'sign-in': viaAccount,
     'use-account': viaAccount,
     'sign-in-again': () => actions.signIn(),
-    'new-part': typeof actions.newPart === 'function' ? startNewPart : undefined,
+    'new-part': typeof actions.newPart === 'function'
+      ? () => startNewPart(manualNewPart ? { manual: true, clean: true } : undefined)
+      : undefined,
+    'force-new-part': typeof actions.newPart === 'function' ? () => setConfirmingForce(true) : undefined,
     model: actions.showDetails ? () => actions.showDetails(sessionId) : undefined,
     'model-settings': manageModels(actions),
   }
@@ -353,7 +368,19 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
       return h('a', { key: fix, className: `${className} bt-fail-link`, href: data.code === 'ACCOUNT_QUOTA' ? topUp : TOP_UP_URL, target: '_blank', rel: 'noopener noreferrer' }, FIX_LABELS[fix]())
     }
     if (fix === 'new-part') {
-      return h('button', { key: fix, type: 'button', className, disabled: switching !== 'idle', onClick: () => startNewPart() }, switching === 'idle' ? FIX_LABELS[fix](data.code) : t('Starting a new part…'))
+      return h('button', { key: fix, type: 'button', className, disabled: switching !== 'idle', onClick: () => startNewPart(manualNewPart ? { manual: true, clean: true } : undefined) }, switching === 'idle' ? FIX_LABELS[fix](data.code) : t('Starting a new part…'))
+    }
+    if (fix === 'force-new-part') {
+      return h('button', {
+        key: fix,
+        type: 'button',
+        className,
+        disabled: switching !== 'idle',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': confirmingForce,
+        'aria-label': t('Force a new part for {name}', { name: bot?.name ?? t('This Bot') }),
+        onClick: () => runs[fix]?.(),
+      }, switching === 'idle' ? FIX_LABELS[fix](data.code) : t('Starting a new part…'))
     }
     const toggles = keyHere && (fix === 'key' || fix === 'rekey')
     return h('button', { key: fix, type: 'button', className, 'aria-expanded': toggles ? keying : undefined, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn))
@@ -380,7 +407,26 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatedCount })) : null,
     h('div', { className: 'bt-fail-actions' }, row),
     keying && keyHere ? h(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
-    error ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
+    confirmingForce ? h(Dialog, {
+      variant: 'inline',
+      role: 'alertdialog',
+      label: t('Force a new part?'),
+      className: 'bt-confirm',
+      dismiss: 'none',
+    },
+    h('p', { className: 'bt-confirm-text' }, t('Force a new part for {name}? This stops the current turn and starts a clean part.', { name: bot?.name ?? t('This Bot') })),
+    h('div', { className: 'bt-confirm-row' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirmingForce(false) }, t('Cancel')),
+      h('button', {
+        type: 'button',
+        className: 'bt-confirm-go',
+        disabled: switching !== 'idle',
+        onClick: () => {
+          setConfirmingForce(false)
+          startNewPart({ manual: true, clean: true, force: true })
+        },
+      }, t('Stop and start a new part')))) : null,
+    error ? h('div', { className: 'bt-fail-error', role: 'alert', 'data-error-code': errorCode || undefined }, error) : null,
     h(TechnicalDetails, { facts }))
 }
 
@@ -431,9 +477,24 @@ function groupFailureHint(code) {
   }
 }
 
-export function GroupFailureEvent({ reply, bot }) {
+function groupFailureApplies({ room, bot, reply, latestFailure }) {
+  if (!latestFailure || !room || !bot) return false
+  if (!Array.isArray(room.members) || !room.members.includes(bot.id)) return false
+  const memberSessionId = room.memberSessions?.[bot.id]
+  if (typeof memberSessionId !== 'string' || memberSessionId === '') return false
+  const failure = bot.failures?.[memberSessionId]
+  if (!failure) return false
+  return reply.code === undefined || failure.code === undefined || failure.code === reply.code
+}
+
+export function GroupFailureEvent({ reply, bot, room, actions, latestFailure = false }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(null)
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState('')
+  const [errorCode, setErrorCode] = useState('')
+  const [done, setDone] = useState(false)
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
   const hint = groupFailureHint(reply.code)
   const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
@@ -451,6 +512,41 @@ export function GroupFailureEvent({ reply, bot }) {
     if (typeof writer !== 'function') return
     void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
+  const canRecover = !done
+    && groupFailureApplies({ room, bot, reply, latestFailure })
+    && typeof actions?.groupNewPart === 'function'
+  const start = (force) => {
+    if (!canRecover || busy !== null) return
+    setBusy(force ? 'force' : 'part')
+    setConfirming(false)
+    setError('')
+    setErrorCode('')
+    void Promise.resolve(runGroupNewPart({ room, actions, botIds: [bot.id], force }))
+      .then(() => setDone(true))
+      .catch((failure) => {
+        setError(newPartErrorText(failure))
+        setErrorCode(newPartErrorCode(failure))
+      })
+      .finally(() => setBusy(null))
+  }
+  const actionButton = (force) => {
+    const key = force ? 'force' : 'part'
+    return h('button', {
+      type: 'button',
+      className: 'dsb-tool-action',
+      disabled: busy !== null,
+      ...(force
+        ? { 'aria-haspopup': 'dialog', 'aria-expanded': confirming, 'aria-label': t('Force a new part for {name}', { name: bot.name }) }
+        : { 'aria-label': t('Start a new part for {name}', { name: bot.name }) }),
+      onClick: () => {
+        if (force) setConfirming(true)
+        else start(false)
+      },
+    }, busy === key ? t('Starting a new part…') : (force ? t('Force a new part') : t('Start a new part')))
+  }
+  const headerAction = canRecover
+    ? h('div', { className: 'bt-fail-row-actions' }, actionButton(false), actionButton(true))
+    : null
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
   const failBadges = [
     renderRepeatBadge(repeatCount, 'repeat'),
@@ -458,13 +554,14 @@ export function GroupFailureEvent({ reply, bot }) {
       ? h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))
       : null,
   ].filter(Boolean)
-  return h(DeepViewRow, {
+  const row = h(DeepViewRow, {
     className: 'bt-event bt-event-error bt-fail-row',
     headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
     isError: true,
     label: t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint }),
     summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
     summaryTitle: detail || undefined,
+    headerAction,
     badges: failBadges.length > 0 ? failBadges : null,
     hasBody: facts.length > 0,
     expanded: open,
@@ -474,6 +571,21 @@ export function GroupFailureEvent({ reply, bot }) {
   h('div', { className: 'bt-fail-row-details' },
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
     h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
+  if (!confirming && error === '') return row
+  return h(Fragment, null,
+    row,
+    confirming ? h(Dialog, {
+      variant: 'inline',
+      role: 'alertdialog',
+      label: t('Force a new part?'),
+      className: 'bt-confirm',
+      dismiss: 'none',
+    },
+    h('p', { className: 'bt-confirm-text' }, t('Force a new part for {name}? This stops the current turn and starts a clean part.', { name: bot.name })),
+    h('div', { className: 'bt-confirm-row' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirming(false) }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-confirm-go', disabled: busy !== null, onClick: () => start(true) }, t('Stop and start a new part')))) : null,
+    error !== '' ? h('div', { className: 'bt-fail-error', role: 'alert', 'data-error-code': errorCode || undefined }, error) : null)
 }
 
 export const TURN_ERROR_CSS = `
@@ -504,6 +616,11 @@ export const TURN_ERROR_CSS = `
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row .dsb-tool-head-row{flex-wrap:wrap}
+.bt-event.bt-fail-row .dsb-tool-head-action{flex-wrap:wrap;justify-content:flex-end}
+.bt-fail-row-actions{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.bt-event.bt-fail-row+.bt-fail-error{margin:4px 15px 0}
+.bt-event.bt-fail-row+.bt-ui-dialog+.bt-fail-error{margin-top:4px}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}

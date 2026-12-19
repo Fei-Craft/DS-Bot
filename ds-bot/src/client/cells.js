@@ -1317,7 +1317,7 @@ const stableEventOpen = (row, selfId, otherId, actions) => {
 // `useUi` gives a block its reactions and its Reply tool.
 // Each row component is individually memoized with stable keys and stable props so
 // appending a new group message (or prepending an earlier page) skips unchanged rows.
-function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }) {
+function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room, latestFailure = false }) {
   if (!row || typeof row !== 'object') return null
   const cardBoundary = (name, element) => wrapCellBoundary(element, {
     key,
@@ -1398,7 +1398,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+      return h(MemoRelayEvent, { key, reply, bot: speaker, room: room ?? roster?.roomsById?.[sessionId], sessionId, actions, locale, latestFailure })
     }
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
@@ -1533,6 +1533,17 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     }
     return claimed
   }, [rows, sessionId])
+  const room = roster?.roomsById?.[sessionId]
+  const lastFailureByBot = useMemo(() => {
+    const map = new Map()
+    const currentPart = room?.sessionId
+    rows.forEach((row, index) => {
+      if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) return
+      if (currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart) return
+      map.set(row.reply.botId, index)
+    })
+    return map
+  }, [rows, room?.sessionId])
   useEffect(() => {
     if (!clock || typeof actions?.noteTurnTime !== 'function') return
     rows.forEach((row, index) => {
@@ -1545,17 +1556,18 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let newShown = false
   let prevBotRun = null
   const seenKeys = new Map()
-  return rows.flatMap((row) => {
+  return rows.flatMap((row, rowIndex) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const baseKey = stableChatRowBaseKey(row)
     const count = seenKeys.get(baseKey) ?? 0
     seenKeys.set(baseKey, count + 1)
     const key = count === 0 ? baseKey : `${baseKey}#${count}`
+    const latestFailure = row.kind === 'relay' && lastFailureByBot.get(row.reply?.botId) === rowIndex
     // A part's first entry shows its time under the part's line, as a chat's first one does.
     if (row.kind === 'divider') {
       before = undefined
       prevBotRun = null
-      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })]
+      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room })]
     }
     const pause = clock && Number.isFinite(row.time) && (before === undefined || row.time - before >= SEPARATOR_GAP_MS)
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time
@@ -1568,7 +1580,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
     // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
     const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
+    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room, latestFailure })
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []

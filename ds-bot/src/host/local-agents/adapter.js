@@ -2614,6 +2614,22 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
+      if (llmError?.sessionRefused === true && live !== undefined && live.closeFailure === undefined) {
+        // Retire the dead session binding exactly once: drop the saved CLI session
+        // id first so even a crashed teardown can never resume the refused session,
+        // then close the live handle with MCP release so the engine unloads the ACP
+        // session and drops its retained state instead of keeping it warm for a
+        // reuse that can only fail again. The error itself still propagates
+        // unchanged so the turn reports the CLI's own refusal, and nothing replays
+        // the refused prompt on its own.
+        const refusedSessionId = live.sessionId
+        const recordable = this.deps.record?.(refusedSessionId) !== undefined
+        live.cliSessionId = undefined
+        live.handed = undefined
+        live.promptHash = undefined
+        if (recordable) this.deps.saveRecord?.(refusedSessionId, this.recordOf(live))
+        await this.closeLive(live, { releaseMcp: true }).catch(() => {})
+      }
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
@@ -4572,6 +4588,7 @@ function toLlmError(error, live) {
   if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
     llmError.providerRetryAfterMs = retryAfterMs
   }
+  if (error?.sessionRefused === true) llmError.sessionRefused = true
   return llmError
 }
 

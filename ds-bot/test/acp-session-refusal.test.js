@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { AcpEngine } from '../src/host/local-agents/acp.js'
+import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+
+function makeEngine({ caps = {} } = {}) {
+  const engine = new AcpEngine(
+    { name: 'test-acp' },
+    { name: 'test-acp', args: [] },
+    {
+      findExecutable: () => '/bin/false',
+      catalog: { listed: { modes: [], configOptions: [], models: [] }, writeEpoch: 0, invalidateEpoch: 0, configGeneration: 0 },
+    },
+  )
+  engine.caps = { close: true, mcpMode: 'none', ...caps }
+  return engine
+}
+
+function promptFixture(message, code = -32603) {
+  const calls = []
+  const peer = {
+    request: async (method, params) => {
+      calls.push({ method, sessionId: params?.sessionId })
+      throw Object.assign(new Error(message), { code })
+    },
+    notify: async () => {},
+  }
+  const engine = makeEngine()
+  engine.ensure = async () => peer
+  const events = []
+  const session = {
+    acpSessionId: 'cli-1',
+    dshSessionId: 'dsh-1',
+    dead: false,
+    running: false,
+    push: event => events.push(event),
+    drainQueue: () => [],
+  }
+  engine.sessions.set('dsh-1', session)
+  return { engine, session, events, calls }
+}
+
+test('prompt refusals retire only a session the CLI declared unusable', async () => {
+  const cases = [
+    ['Session already has an active Turn', true],
+    ['unknown session: cli-1', true],
+    ['session not found', true],
+    ['internal error: rate limit exceeded', false],
+    ['request timed out', false],
+  ]
+  for (const [message, retires] of cases) {
+    const { engine, session, events, calls } = promptFixture(message)
+    await engine.prompt(session, [{ type: 'text', text: 'hello' }], {})
+    assert.equal(calls.length, 1, `${message}: the refused prompt must not be replayed`)
+    assert.equal(events.length, 1, `${message}: the refusal must be delivered exactly once`)
+    assert.equal(events[0]?.type, 'error')
+    assert.equal(events[0]?.error?.sessionRefused === true, retires, message)
+    assert.equal(engine.isRefusedSession('cli-1'), retires, message)
+    assert.equal(session.dead, retires, message)
+    assert.equal(engine.sessions.get('dsh-1') === session, !retires, message)
+  }
+})
+
+test('tombstoned session id is blocked from resume and claim', async () => {
+  const engine = makeEngine()
+  const session = { acpSessionId: 'cli-1', dshSessionId: 'dsh-1', dead: false }
+  engine.sessions.set('dsh-1', session)
+  engine.retireRefusedSession(session)
+  assert.equal(session.dead, true)
+  assert.equal(engine.isRefusedSession('cli-1'), true)
+  assert.equal(engine.sessions.has('dsh-1'), false)
+
+  // retainedMcpEntry must refuse the tombstoned id.
+  assert.equal(engine.retainedMcpEntry('dsh-1', { cliSessionId: 'cli-1' }), undefined)
+  // claimRetainedMcp must refuse the tombstoned id.
+  assert.equal(await engine.claimRetainedMcp('dsh-1', { cliSessionId: 'cli-1' }), undefined)
+})
+
+test('retiring a refused session releases its retained MCP bridge', () => {
+  const engine = makeEngine()
+  const peer = {}
+  const closed = []
+  engine.retainedMcps.set('dsh-1', {
+    cliSessionId: 'cli-1',
+    peer,
+    mcp: { close: () => closed.push('closed') },
+  })
+  const session = { acpSessionId: 'cli-1', dshSessionId: 'dsh-1', _peer: peer, dead: false }
+  engine.sessions.set('dsh-1', session)
+  engine.retireRefusedSession(session)
+  assert.equal(engine.retainedMcps.size, 0)
+  assert.deepEqual(closed, ['closed'])
+})
+
+test('isolated workers share the refusal tombstone', () => {
+  const engine = makeEngine()
+  const isolated = engine.spawnIsolatedWorker(process.cwd())
+  engine.retireRefusedSession({ acpSessionId: 'cli-1', dshSessionId: 'dsh-1', dead: false })
+  assert.equal(isolated.isRefusedSession('cli-1'), true, 'an isolated worker sees the parent tombstone')
+  isolated.retireRefusedSession({ acpSessionId: 'cli-2', dshSessionId: 'dsh-2', dead: false })
+  assert.equal(engine.isRefusedSession('cli-2'), true, 'a refusal on the isolated worker stays on the parent')
+})
+
+test('a refusal carried in error.data retires the session', async () => {
+  const { engine, session, events } = promptFixture('Internal error', -32603)
+  session.dead = false
+  engine.sessions.set('dsh-1', session)
+  const peer = {
+    request: async () => {
+      throw Object.assign(new Error('Internal error'), {
+        code: -32603,
+        data: { message: 'Session already has an active Turn' },
+      })
+    },
+    notify: async () => {},
+  }
+  engine.ensure = async () => peer
+  const fresh = { acpSessionId: 'cli-data', dshSessionId: 'dsh-data', dead: false, running: false, push: event => events.push(event), drainQueue: () => [] }
+  engine.sessions.set('dsh-data', fresh)
+  await engine.prompt(fresh, [{ type: 'text', text: 'hello' }], {})
+  assert.equal(engine.isRefusedSession('cli-data'), true)
+  assert.equal(fresh.dead, true)
+})
+
+test('worker family shares the tombstone and never resumes the refused id', async () => {
+  const engine = makeEngine()
+  const worker = engine.spawnWorker()
+  engine.retireRefusedSession({ acpSessionId: 'cli-1', dshSessionId: 'dsh-1', dead: false })
+  assert.equal(worker.isRefusedSession('cli-1'), true)
+
+  // The sibling's own open path must consult the shared tombstone instead of
+  // sending `session/load` for the refused id.
+  const calls = []
+  const peer = {
+    request: async (method, params) => {
+      calls.push({ method, sessionId: params?.sessionId })
+      if (method === 'session/new') return { sessionId: 'acp-new', configOptions: [] }
+      return {}
+    },
+    notify: async () => {},
+  }
+  worker.ensure = async () => peer
+  worker.caps = { close: false, mcpMode: 'none' }
+  const opened = await worker.open('dsh-2', { cwd: process.cwd(), resumeId: 'cli-1' })
+  assert.equal(opened.acpSessionId, 'acp-new')
+  assert.equal(calls.some(call => call.method === 'session/load' && call.sessionId === 'cli-1'), false)
+})
+
+async function collectStream(stream) {
+  const chunks = []
+  try {
+    for await (const chunk of stream) chunks.push(chunk)
+    return { chunks }
+  } catch (error) {
+    return { chunks, error }
+  }
+}
+
+function makeAdapterHarness(t, { promptMessage = 'Session already has an active Turn', promptCode = -32603, caps = {} } = {}) {
+  const cwd = process.cwd()
+  const calls = { newSession: 0, prompts: [], loads: [] }
+  const peer = {
+    request: async (method, params) => {
+      if (method === 'session/new') {
+        calls.newSession += 1
+        return { sessionId: `acp-${calls.newSession}`, configOptions: [] }
+      }
+      if (method === 'session/load') {
+        calls.loads.push(params?.sessionId)
+        return { sessionId: params?.sessionId, configOptions: [] }
+      }
+      if (method === 'session/prompt') {
+        calls.prompts.push(params?.sessionId)
+        throw Object.assign(new Error(promptMessage), { code: promptCode })
+      }
+      return {}
+    },
+    notify: async () => {},
+  }
+  const engine = new AcpEngine('local-test', {
+    name: 'Test ACP', kind: 'acp', command: process.execPath,
+  }, { findExecutable: path => path })
+  engine.caps = { close: true, mcpMode: 'none', ...caps }
+  engine.ensure = async () => peer
+  t.after(() => engine.close())
+
+  const records = new Map()
+  const saved = []
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    findExecutable: path => path,
+    spawnEngine: () => engine,
+    customAgents: () => [{ id: 'test', name: 'Test ACP', command: 'x', args: [] }],
+    record: id => records.get(id),
+    saveRecord: (id, record) => {
+      records.set(id, record)
+      saved.push({ id, record: { ...record } })
+    },
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => cwd,
+    probeCwd: () => cwd,
+    toolsFor: () => [],
+  })
+  t.after(() => adapter.dispose())
+
+  const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }] })
+  const options = messages => ({
+    provider: 'local-acp-test',
+    model: 'default',
+    sessionId: 's-refused',
+    messages,
+    tools: [],
+    signal: AbortSignal.timeout(15_000),
+  })
+  return { engine, adapter, records, saved, calls, options, user }
+}
+
+test('adapter retires the CLI binding on an active-turn prompt refusal: error once, no replay, cleared record, fresh session next time', async (t) => {
+  const { engine, adapter, saved, calls, options, user } = makeAdapterHarness(t)
+
+  // First turn: the CLI refuses the prompt with an active-turn error.
+  const first = await collectStream(adapter.stream(options([user('m1', 'hello')])))
+  assert.ok(first.error !== undefined, 'the refusal must surface as a stream error')
+  assert.match(String(first.error?.message ?? ''), /active turn/i)
+
+  // The error is delivered exactly once: the drain threw it and nothing replayed
+  // the prompt on the same refused CLI session.
+  assert.equal(calls.prompts.length, 1, 'the refused prompt must not be replayed automatically')
+  assert.deepEqual(calls.prompts, ['acp-1'])
+
+  // The adapter dropped the saved CLI session id so a later turn can never resume
+  // the wedged binding.
+  const lastRecord = saved.filter(entry => entry.id === 's-refused').at(-1)?.record
+  assert.ok(lastRecord !== undefined, 'saveRecord must persist the cleared binding')
+  assert.equal(lastRecord.cliSessionId, undefined, 'cliSessionId must be cleared in the persisted record')
+
+  // The engine tombstoned the refused ACP session id.
+  assert.equal(engine.isRefusedSession('acp-1'), true)
+
+  // A later request for the same DS Bot session opens a brand-new CLI session
+  // instead of resuming the refused one.
+  const second = await collectStream(adapter.stream(options([user('m1', 'hello'), user('m2', 'again')])))
+  assert.equal(calls.newSession, 2, 'a fresh CLI session must be opened after the refusal')
+  assert.deepEqual(calls.prompts, ['acp-1', 'acp-2'], 'the second prompt must go to the fresh acp session, never the tombstoned one')
+  // The second prompt is refused as well in this fixture, and it too is delivered once.
+  assert.ok(second.error !== undefined)
+  assert.equal(engine.isRefusedSession('acp-2'), true)
+})
+
+test('adapter retires an unknown-session refusal the same way', async (t) => {
+  const { engine, adapter, saved, calls, options, user } = makeAdapterHarness(t, { promptMessage: 'unknown session: acp-1' })
+  const first = await collectStream(adapter.stream(options([user('m1', 'hello')])))
+  assert.ok(first.error !== undefined)
+  assert.match(String(first.error?.message ?? ''), /unknown session/i)
+  assert.equal(calls.prompts.length, 1)
+  assert.equal(engine.isRefusedSession('acp-1'), true)
+  assert.equal(saved.filter(entry => entry.id === 's-refused').at(-1)?.record?.cliSessionId, undefined)
+})
+
+test('a non-refusal JSON-RPC error keeps the saved CLI binding', async (t) => {
+  const { engine, adapter, saved, calls, options, user } = makeAdapterHarness(t, { promptMessage: 'internal error: rate limit exceeded' })
+  const first = await collectStream(adapter.stream(options([user('m1', 'hello')])))
+  assert.ok(first.error !== undefined)
+  assert.equal(engine.isRefusedSession('acp-1'), false, 'a rate-limit style refusal must not tombstone the session')
+  assert.equal(saved.filter(entry => entry.id === 's-refused').at(-1)?.record?.cliSessionId, 'acp-1')
+
+  // The next turn must stay on the same CLI session rather than opening a fresh one.
+  const second = await collectStream(adapter.stream(options([user('m1', 'hello'), user('m2', 'again')])))
+  assert.ok(second.error !== undefined)
+  assert.equal(calls.newSession, 1)
+  assert.deepEqual(calls.prompts, ['acp-1', 'acp-1'])
+})
+
+test('a tombstoned id is never resumed even without session/close and with a stale saved record', async (t) => {
+  const { engine, adapter, records, saved, calls, options, user } = makeAdapterHarness(t, { caps: { close: false } })
+  const first = await collectStream(adapter.stream(options([user('m1', 'hello')])))
+  assert.ok(first.error !== undefined)
+  assert.equal(engine.caps.close, false)
+  assert.equal(engine.isRefusedSession('acp-1'), true)
+
+  const record = saved.filter(entry => entry.id === 's-refused').at(-1)?.record
+  assert.equal(record?.cliSessionId, undefined, 'the refusal must clear the binding even when the CLI cannot close sessions')
+
+  // Simulate a crash or an external writer that still carries the refused id: the
+  // tombstone alone must keep the resume off the wire.
+  records.set('s-refused', { ...record, cliSessionId: 'acp-1' })
+  const second = await collectStream(adapter.stream(options([user('m1', 'hello'), user('m2', 'again')])))
+  assert.ok(second.error !== undefined)
+  assert.equal(calls.loads.includes('acp-1'), false, 'session/load must never carry a tombstoned id')
+  assert.equal(calls.newSession, 2)
+  assert.deepEqual(calls.prompts, ['acp-1', 'acp-2'])
+})

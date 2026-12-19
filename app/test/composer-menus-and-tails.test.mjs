@@ -397,16 +397,21 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   assert.deepEqual(plain(byChineseAlias.map(c => c.code)), ['/new-part'])
   const byChinesePhrase = buildComposerMenuItems({ mode: 'command', query: '新的一段', roster, sessionId: 'b1', actions })
   assert.deepEqual(plain(byChinesePhrase.map(c => c.code)), ['/new-part'])
-  await dmCmds.find(c => c.code === '/new-part').run()
+  const dmNewPart = dmCmds.find(c => c.code === '/new-part')
+  assert.equal(dmNewPart.kind, 'insert')
+  assert.equal(dmNewPart.insertText, '/new-part ')
+  assert.equal(dmNewPart.hint, undefined)
 
   const roomCmds = buildComposerMenuItems({ mode: 'command', query: '', roster, sessionId: 'r1', actions })
   assert.deepEqual(plain(roomCmds.map(c => c.code)), ['/scheduled-task', '/new-part', '/goal', '/details', '/shortcuts'])
   assert.equal(roomCmds.every(c => typeof c.subtitle === 'string' && c.subtitle.trim().length > 0), true)
   const roomNewPart = roomCmds.find(c => c.code === '/new-part')
+  assert.equal(roomNewPart.kind, 'insert')
+  assert.equal(roomNewPart.insertText, '/new-part ')
+  assert.equal(roomNewPart.hint, '@Bot')
   assert.match(roomNewPart.subtitle, /@Bot/)
   const roomByChinese = buildComposerMenuItems({ mode: 'command', query: '换段', roster, sessionId: 'r1', actions })
   assert.deepEqual(plain(roomByChinese.map(c => c.code)), ['/new-part'])
-  await roomNewPart.run()
   const agentRoster = { ...roster, agentOf: { 'a-s1': 'a1' } }
   const agentCmds = buildComposerMenuItems({
     mode: 'command',
@@ -421,9 +426,6 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   roomCmds.find(c => c.code === '/scheduled-task').run()
   roomCmds.find(c => c.code === '/shortcuts').run()
   assert.deepEqual(plain(ran), [
-    ['newPart', 'b1', 'b1', { manual: true, clean: true }],
-    ['groupNewPart', 'r1', null],
-    ['notice', 'Started a clean part for Chief, Writer', { tone: 'success' }],
     ['goal', 'r1'],
     ['settings', 'schedules', 'room:r1'],
     ['shortcuts'],
@@ -1211,19 +1213,24 @@ test('group chat composer intercepts /new-part @Bot and preserves draft on valid
     assert.match(textOf(tree), /Wait for Chief to finish before starting a new part/)
     assert.deepEqual(sent, [])
 
-    // 4. Selecting `/new-part` from the `/` menu with trailing `@Writer` after caret preserves args and targets only b2.
+    // 4. Selecting `/new-part` from the `/` menu with trailing `@Writer` after caret inserts editable text and targets only b2 on send.
     nextOutcome = { roomId: 'r1', explicit: true, switched: [{ botId: 'b2', name: 'Writer', sessionId: 'g-b2-next-2' }], alreadyClean: [], skipped: [] }
+    const groupCallsBeforeMenuPick = groupCalls.length
     composerInput(inst.render()).props.onChange({ target: { value: '/new @Writer', selectionStart: 4 } })
     tree = inst.render()
     const newPartOption = all(tree, n => n.props?.role === 'option' && /\/new-part/.test(textOf(n)))[0]
     assert.ok(newPartOption, 'slash menu must offer /new-part when caret is on /new before @Writer')
     newPartOption.props.onClick()
     await tick()
+    assert.equal(groupCalls.length, groupCallsBeforeMenuPick, 'menu pick must insert editable text, not execute')
+    assert.equal(composerInput(inst.render()).props.value, '/new-part @Writer')
+    composerSend(inst.render()).props.onClick()
+    await tick()
     await tick()
     assert.deepEqual(plain(groupCalls.at(-1)), ['r1', { botIds: ['b2'] }])
     assert.equal(composerInput(inst.render()).props.value, '')
 
-    // 5. Selecting `/new-part` from the `/` menu when all targets are busy preserves the draft and shows error.
+    // 5. Selecting `/new-part` from the `/` menu when all targets are busy preserves the inserted draft and shows error on send.
     nextOutcome = { roomId: 'r1', explicit: false, switched: [], alreadyClean: [], skipped: [{ botId: 'b1', name: 'Chief', reason: 'busy' }] }
     composerInput(inst.render()).props.onChange({ target: { value: '/new', selectionStart: 4 } })
     tree = inst.render()
@@ -1231,12 +1238,15 @@ test('group chat composer intercepts /new-part @Bot and preserves draft on valid
     assert.ok(menuOptionBusy)
     menuOptionBusy.props.onClick()
     await tick()
+    assert.equal(composerInput(inst.render()).props.value, '/new-part ')
+    composerSend(inst.render()).props.onClick()
+    await tick()
     await tick()
     tree = inst.render()
-    assert.equal(composerInput(tree).props.value, '/new', 'menu selection must preserve draft when all Bots are busy')
+    assert.equal(composerInput(tree).props.value, '/new-part ', 'menu selection must preserve the inserted draft when all Bots are busy')
     assert.match(textOf(tree), /Wait for Chief to finish before starting a new part/)
 
-    // 6. Selecting `/new-part` from the `/` menu while a file is attached refuses without calling host or clearing draft.
+    // 6. Selecting `/new-part` from the `/` menu while a file is attached inserts the editable text; send refuses without calling host or clearing draft.
     const callsBeforeAttach = groupCalls.length
     const fileInput = all(inst.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
     assert.ok(fileInput)
@@ -1247,10 +1257,13 @@ test('group chat composer intercepts /new-part @Bot and preserves draft on valid
     assert.ok(menuOptionAttach)
     menuOptionAttach.props.onClick()
     await tick()
+    assert.equal(composerInput(inst.render()).props.value, '/new-part ')
+    composerSend(inst.render()).props.onClick()
+    await tick()
     await tick()
     tree = inst.render()
     assert.equal(groupCalls.length, callsBeforeAttach, 'menu /new-part with attachment must not call groupNewPart')
-    assert.equal(composerInput(tree).props.value, '/new-part', 'draft must stay on attachment refusal from menu')
+    assert.equal(composerInput(tree).props.value, '/new-part ', 'draft must stay on attachment refusal from menu')
     assert.match(textOf(tree), /attachments/)
   } finally {
     inst.unmount()
