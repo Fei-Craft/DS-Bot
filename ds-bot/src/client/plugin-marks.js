@@ -71,7 +71,6 @@ const ModularPluginMark = () => svg(
   h('path', { d: 'M12 12v7.4M5.6 8.3 12 12l6.4-3.7', stroke: '#6366F1', strokeWidth: 1.4, strokeLinejoin: 'round' }),
 )
 
-export const ExtensionsClusterMark = ModularPluginMark
 
 const PLUGIN_MARKS = {
   'builtin:bot-browser': BotBrowserMark,
