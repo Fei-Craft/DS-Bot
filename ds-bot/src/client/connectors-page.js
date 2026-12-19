@@ -12,7 +12,7 @@ import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon, SearchIcon } fr
 import { hostText, t } from './i18n.js'
 
 const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
-const FEATURED = ['github', 'mail', 'notion', 'linear', 'figma', 'slack']
+const FEATURED = ['github', 'mail', 'notion', 'linear', 'slack', 'context7']
 const PREVIEW = 6
 
 const matches = (query, ...texts) => query === '' || texts.join(' ').toLowerCase().includes(query.toLowerCase())
@@ -43,6 +43,7 @@ function tileStatus(app) {
     if (app.pending) return t('Waiting for sign-in…')
     return cliSetupText(app.cli?.setup) ?? t('Connecting…')
   }
+  if ((app.state === 'off' || app.state === 'needs-sign-in') && app.auth?.allowlist && !app.auth.client?.id) return t('Remote MCP unavailable')
   if (app.state === 'needs-sign-in') return t('Sign in again')
   if (app.state === 'needs-client') return t('This service needs an app client ID')
   if (app.state === 'error') return t('Could not connect: {error}', { error: hostText(app.error ?? '') })
@@ -63,7 +64,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return undefined
     const auth = app.auth ?? {}
-    if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
+    if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.allowlist && !auth.client?.id) || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
     if (auth.kind === 'cli') {
       if (app.state === 'off' || app.mode === 'api' || app.mode === 'oauth') return onOpen()
       onSignIn()
@@ -79,6 +80,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   }
   const ready = app.state === 'ready'
   const off = app.state === 'off'
+  const allowlistBlocked = (off || app.state === 'needs-sign-in') && Boolean(app.auth?.allowlist && !app.auth.client?.id)
   const installingCli = app.state === 'connecting' && Boolean(app.cli?.setup) && !app.pending
   const status = error ? hostText(error) : tileStatus(app)
   const canRetry = app.state === 'error'
@@ -87,18 +89,21 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     ? t('Connecting…')
     : ready
       ? t('Connected')
-      : off
-        ? t('Connect')
-        : installingCli
-          ? t('Cancel')
-          : canRetry
-            ? t('Try again')
-            : app.state === 'needs-sign-in'
-              ? t('Sign in again')
-              : t('Open')
-  const actionDisabled = busy || (readOnly && (off || canRetry || canCliSignIn || installingCli))
+      : allowlistBlocked
+        ? t('Open')
+        : off
+          ? t('Connect')
+          : installingCli
+            ? t('Cancel')
+            : canRetry
+              ? t('Try again')
+              : app.state === 'needs-sign-in'
+                ? t('Sign in again')
+                : t('Open')
+  const actionDisabled = busy || (readOnly && ((off && !allowlistBlocked) || canRetry || canCliSignIn || installingCli))
   const press = () => {
     if (actionDisabled) return undefined
+    if (allowlistBlocked) return onOpen()
     if (off || canCliSignIn) return connect()
     if (installingCli) return void run(actions.connectorCancel(app.id))
     if (canRetry) {
@@ -225,7 +230,13 @@ export function ConnectorsPage({ roster, actions }) {
   const shown = view?.app ? apps.find(app => app.id === view.app) : null
   if (shown) {
     return h(Subview, { title: shown.name, onBack: back, rootRef },
-      h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail' }, h(ConnectorRow, { connector: shown, actions, readOnly, initialError: view.initialError ?? null })),
+      h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail' }, h(ConnectorRow, {
+        connector: shown,
+        actions,
+        readOnly,
+        initialError: view.initialError ?? null,
+        onUseLocal: ({ name, url }) => enterView({ kind: 'custom', name, url }),
+      })),
       shown.about && shown.state !== 'off' ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null)
   }
   if (view === 'connected') {
@@ -238,9 +249,18 @@ export function ConnectorsPage({ roster, actions }) {
         (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
         h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
   }
-  if (view === 'custom') {
+  if (view === 'custom' || view?.kind === 'custom') {
     return h(Subview, { title: t('Other MCP server'), onBack: back, rootRef }, banner,
-      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run, initialKind: 'url', onCancel: back, readOnly })))
+      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, {
+        key: `${view?.name ?? ''}:${view?.url ?? ''}`,
+        actions,
+        run,
+        initialKind: 'url',
+        initialName: view?.name ?? '',
+        initialUrl: view?.url ?? '',
+        onCancel: back,
+        readOnly,
+      })))
   }
 
   const inCategory = id => apps.filter(app => app.category === id)
@@ -326,8 +346,10 @@ export const CONNECTORS_PAGE_CSS = `
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
-.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:60px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0}
+.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
+.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
+.bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
+.bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:12px}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
