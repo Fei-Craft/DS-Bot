@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -618,6 +618,141 @@ describe('a copy that stopped', () => {
     assert.deepEqual(staged(to), [])
     assert.equal(Object.keys(readJson(join(to, 'bot', 'state.json')).bots).length, 0)
   })
+
+  async function importWithBusyTarget(t, folder, onRemove, signal) {
+    const { to, workspace } = newHome(mkdtempSync(join(root, 'busy-')))
+    const target = join(to, folder)
+    const busy = Object.assign(new Error('destination in use'), { code: 'EBUSY' })
+    const { rm } = disk.promises
+    let attempts = 0
+    t.mock.method(disk.promises, 'rm', async (path, options) => {
+      if (path === target) onRemove(++attempts, busy)
+      return rm(path, options)
+    })
+    const { importTeam: copy } = await import(`../src/import.mjs?busy=${encodeURIComponent(t.name)}`)
+    return { copy: () => copy({ from, to, workspace, signal }), to, busy, attempts: () => attempts }
+  }
+
+  for (const folder of ['bot', 'sessions/--team--/session-a']) {
+    test(`a busy import target is released before retry: ${folder}`, { skip: process.platform !== 'win32' }, async (t) => {
+      const target = await importWithBusyTarget(t, folder, (attempt, busy) => {
+        if (attempt === 1) throw busy
+      })
+      assert.equal((await target.copy()).sessions, 6)
+      assert.equal(target.attempts(), 2)
+    })
+  }
+
+  test('a busy import target returns the original error after seven attempts', { skip: process.platform !== 'win32' }, async (t) => {
+    const before = treeHash(from)
+    const target = await importWithBusyTarget(t, 'bot', (_attempt, busy) => { throw busy })
+    await assert.rejects(target.copy(), error => error === target.busy)
+    assert.equal(target.attempts(), 7)
+    assert.deepEqual(staged(target.to), [])
+    assert.equal(treeHash(from), before)
+  })
+
+  test('a busy import target can be cancelled during the retry delay', { skip: process.platform !== 'win32' }, async (t) => {
+    const before = treeHash(from)
+    const controller = new AbortController()
+    const target = await importWithBusyTarget(t, 'bot', (_attempt, busy) => {
+      setImmediate(() => controller.abort())
+      throw busy
+    }, controller.signal)
+    await assert.rejects(target.copy(), { name: 'AbortError' })
+    assert.equal(target.attempts(), 1)
+    assert.deepEqual(staged(target.to), [])
+    assert.equal(treeHash(from), before)
+  })
+
+  async function importWithBusyStage(t, to, onRemove) {
+    const { rm } = disk.promises
+    const busy = Object.assign(new Error('stage in use'), { code: 'EBUSY' })
+    t.mock.method(disk.promises, 'rm', async (path, options) => {
+      if (staged(to).some(name => path === join(to, name))) onRemove(options, busy)
+      return rm(path, options)
+    })
+    const { importTeam: copy } = await import(`../src/import.mjs?cleanup=${encodeURIComponent(t.name)}`)
+    return copy
+  }
+
+  test('stage cleanup retries after cancellation', { skip: process.platform !== 'win32' }, async (t) => {
+    const { to, workspace } = newHome(join(root, 'cancel-cleanup'))
+    const before = treeHash(from)
+    const controller = new AbortController()
+    let attempts = 0
+    const copy = await importWithBusyStage(t, to, (_options, busy) => {
+      if (++attempts === 1) throw busy
+    })
+    await assert.rejects(copy({ from, to, workspace, signal: controller.signal, onProgress: () => controller.abort() }), { name: 'AbortError' })
+    assert.equal(attempts, 2)
+    assert.deepEqual(staged(to), [])
+    assert.equal(treeHash(from), before)
+  })
+
+  test('stage cleanup gives up without masking the import error', { skip: process.platform !== 'win32' }, async (t) => {
+    const { to, workspace } = newHome(join(root, 'failed-cleanup'))
+    const before = treeHash(from)
+    const failure = new Error('rename failed')
+    t.mock.method(disk.promises, 'rename', async () => { throw failure })
+    const attempts = []
+    const copy = await importWithBusyStage(t, to, (options, busy) => {
+      attempts.push(options)
+      throw busy
+    })
+    await assert.rejects(copy({ from, to, workspace }), error => error === failure)
+    assert.equal(attempts.length, 7)
+    for (const options of attempts) assert.equal(Object.hasOwn(options, 'maxRetries'), false)
+    assert.equal(treeHash(from), before)
+    const left = staged(to)
+    assert.equal(left.length, 1)
+    rmSync(join(to, left[0]), { recursive: true, force: true })
+  })
+
+  for (const [folder, file, reader] of [
+    ['bot', 'memory/session-a.md', 'released'],
+    ['sessions/--team--/session-a', 'session.v4.jsonl.zstd', 'released'],
+    ['bot', 'memory/session-a.md', 'still open'],
+    ['bot', 'memory/session-a.md', 'open at cancellation'],
+  ]) {
+    test(`a staged import file is held open on Windows: ${folder}, ${reader}`, { skip: process.platform !== 'win32' }, async (t) => {
+      const { to, workspace } = newHome(join(root, `held-${reader}`, folder))
+      const before = treeHash(from)
+      const controller = new AbortController()
+      let fd, timer, heldAt
+      const close = () => {
+        if (fd !== undefined) closeSync(fd)
+        fd = undefined
+      }
+      t.after(() => { clearTimeout(timer); close() })
+
+      // The old destination is removed after copying finishes, immediately before the rename.
+      const { rm } = disk.promises
+      t.mock.method(disk.promises, 'rm', async (path, options) => {
+        await rm(path, options)
+        if (path !== join(to, folder)) return
+        fd = openSync(join(to, staged(to)[0], folder, file), 'r')
+        heldAt = performance.now()
+        if (reader === 'released') timer = setTimeout(close, 1500)
+        if (reader === 'open at cancellation') timer = setTimeout(() => controller.abort(), 50)
+      })
+      const { importTeam: copy } = await import(`../src/import.mjs?held=${folder}-${reader}`)
+      const copying = copy({ from, to, workspace, signal: controller.signal })
+      if (reader === 'released') {
+        await copying
+        assert.deepEqual(readFileSync(join(to, folder, file)), readFileSync(join(from, folder, file)))
+        assert.ok(existsSync(join(to, 'bot', 'imported.json')))
+      } else {
+        const error = reader === 'still open' ? { code: 'EPERM', syscall: 'rename' } : { name: 'AbortError' }
+        await assert.rejects(copying, error)
+        if (reader === 'still open') assert.ok(performance.now() - heldAt >= 1500, 'gave up while the reader was still open')
+        assert.equal(existsSync(join(to, 'bot', 'imported.json')), false)
+      }
+      assert.ok(heldAt !== undefined)
+      assert.deepEqual(staged(to), [])
+      assert.equal(treeHash(from), before)
+    })
+  }
 })
 
 describe('keys the data location has already', () => {

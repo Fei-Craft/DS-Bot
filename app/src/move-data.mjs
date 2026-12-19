@@ -2,12 +2,12 @@
 // one and takes its name only once it is whole, so a copy that stopped or failed leaves nothing
 // that looks like data. The old folder stays as it was.
 import { basename, dirname, join, resolve } from 'node:path'
-import { copyTree, disk, real, within } from './copy-tree.mjs'
+import { copyTree, disk, real, renameStage, within } from './copy-tree.mjs'
 
 export { copyReason } from './copy-tree.mjs'
 
 const { existsSync, readdirSync, statSync } = disk
-const { mkdir, rename, rm, rmdir, writeFile } = disk.promises
+const { mkdir, rm, rmdir, writeFile } = disk.promises
 
 // The engine's lock on the team belongs to the old folder; the first-run copy and its check
 // leave their temporary folders only when they were cut short.
@@ -44,7 +44,7 @@ export function moveProblem(places) {
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
 /**
- * Copy the data in `from` to `to`, an empty or new folder. The signal stops it between files.
+ * Copy the data in `from` to `to`, an empty or new folder. The signal stops it between files or rename attempts.
  * @param {string} from @param {string} to @param {AbortSignal} [signal]
  */
 export async function copyData(from, to, signal) {
@@ -63,9 +63,13 @@ export async function copyData(from, to, signal) {
     await copyTree(from, stage, { as: to, leave: path => LEFT_BEHIND.some(pattern => pattern.test(path)), signal })
     signal?.throwIfAborted()
     if (existsSync(to)) await rmdir(to)
-    await rename(stage, to)
+    await renameStage(stage, to, signal)
   } catch (error) {
-    await rm(stage, { recursive: true, force: true, maxRetries: 5 })
+    // A partial removal may have deleted the mark that lets the next move clean up.
+    await rm(stage, { recursive: true, force: true, maxRetries: 5 }).catch(async (failure) => {
+      console.error(failure)
+      await writeFile(join(stage, MARK), '').catch(() => {})
+    })
     throw error
   }
   // Only now: a staging folder cut short before its rename keeps the mark that lets it go.
