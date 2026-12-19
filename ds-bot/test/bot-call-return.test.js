@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { afterRound } from './relay-rows.js'
 import { fakeContext } from './fake-ctx.js'
-import { isAckLikeText, isPassSentinelText, isSilentTurnText, isWorkTool, shouldHideSilentText, SOURCE_KIND } from '../src/host/constants.js'
+import { isPassSentinelText, isSilentTurnText, isWorkTool, shouldHideSilentText, SOURCE_KIND } from '../src/host/constants.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND } from '../src/host/context-messages.js'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { isRelayContext, stripHeader } from '../src/client/text.js'
@@ -1079,18 +1079,9 @@ test('P0 #3: reload reconciliation keeps need_input work open instead of prematu
   assert.equal(agents.get('b')?.calls.length ?? 0, 0, 'Writer must NOT be resent silent notes or cancelled work on reload')
 })
 
-test('re-review fixes: linear-time isAckLikeText, no duplicate deferred ask_back/answer, mobile/backfill resumedPause skip, silent isRelayContext', async (t) => {
+test('re-review fixes: no duplicate deferred ask_back/answer, mobile/backfill resumedPause skip, silent isRelayContext', async (t) => {
   const { agentOf, emit, tool, stop } = await start()
   t.after(stop)
-
-  // 1) isAckLikeText is O(n) with zero ReDoS backtracking and accurate classification.
-  assert.equal(isAckLikeText('好，收工待命，没有待办。'), true)
-  assert.equal(isAckLikeText('ok, got it, thanks!'), true)
-  assert.equal(isAckLikeText('book a flight'), false)
-  assert.equal(isAckLikeText('我我我我'), false)
-  const started = performance.now()
-  assert.equal(isAckLikeText(`收到${'我'.repeat(120)}X`), false)
-  assert.ok(performance.now() - started < 50, 'isAckLikeText must finish in linear time without backtracking')
 
   // 2a) Mid-turn ask_back answered during the same turn must NOT re-deliver a duplicate deferred ask_back at turn/end.
   await tool('delegate_work', { to: 'Writer', goal: 'prepare release notes' }, 'a')

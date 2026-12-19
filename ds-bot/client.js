@@ -29743,17 +29743,6 @@ __export(index_exports, {
 module.exports = __toCommonJS(index_exports);
 
 // src/shared/failure-reason.js
-var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_BUSY",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
 var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
   "LOCAL_AGENT_MISSING",
   "LOCAL_AGENT_EXIT",
@@ -35646,13 +35635,6 @@ var EDGES = [
   [3, 7]
   // along z
 ];
-function meshDistance(sdf, options) {
-  const steps = meshSteps(sdf, options);
-  for (; ; ) {
-    const { done, value } = steps.next();
-    if (done) return value;
-  }
-}
 function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell = 0.05 } = {}) {
   const [lo, hi] = bounds;
   const nx = Math.ceil((hi[0] - lo[0]) / cell) + 1;
@@ -38190,9 +38172,6 @@ function getUnsentReloadRisk() {
     }
   }
   return { hasRisk: attachments || unpersistedText, attachments, unpersistedText };
-}
-function hasUnsentReloadRisk() {
-  return getUnsentReloadRisk().hasRisk;
 }
 function reloadRiskWarning(risk = getUnsentReloadRisk()) {
   if (risk.attachments && risk.unpersistedText) {
@@ -43406,38 +43385,6 @@ var jumps = /* @__PURE__ */ new WeakMap();
 function cancelJumpToMountedMessage(root) {
   jumps.get(root)?.();
 }
-function jumpToMountedMessage(root, target, currentSession, isCurrent) {
-  if (root !== null && typeof root === "object") cancelJumpToMountedMessage(root);
-  const started = Date.now();
-  let timer3 = 0;
-  let cancelled = false;
-  const cancel = () => {
-    if (cancelled) return;
-    cancelled = true;
-    clearTimeout(timer3);
-    if (root !== null && typeof root === "object" && jumps.get(root) === cancel) jumps.delete(root);
-  };
-  const finish = () => {
-    if (root !== null && typeof root === "object" && jumps.get(root) === cancel) jumps.delete(root);
-  };
-  const find = () => {
-    if (cancelled) return;
-    if (!isCurrent() || Date.now() - started >= 2e3) {
-      finish();
-      return;
-    }
-    const row = currentSession() === target.sessionId ? findMessageRow(root, target) : void 0;
-    if (row) {
-      highlightMessage(row);
-      finish();
-      return;
-    }
-    if (!cancelled) timer3 = setTimeout(find, 50);
-  };
-  if (root !== null && typeof root === "object") jumps.set(root, cancel);
-  timer3 = setTimeout(find, 0);
-  return cancel;
-}
 var PAGE_GAP_MS = 150;
 var earlierContinuationSeq = 0;
 var sessionSnapshot = (session) => typeof session?.getSnapshot === "function" ? session.getSnapshot() : session;
@@ -43543,6 +43490,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
         return;
       }
     }
+    if (cancelled || finished) return;
     const now3 = Date.now();
     if (now3 - started < settleMs) {
       timer3 = setTimeout(tick, 50);
@@ -46599,13 +46547,6 @@ function WaveIcon({ size = 16 }) {
     [[3, 7.5, 5], [6.5, 4.5, 11], [10, 2.5, 15], [13.5, 5.5, 9], [17, 8, 4]].map(([x, y, height]) => (0, import_react3.createElement)("rect", { key: x, x: x - 1, y, width: 2, height, rx: 1 }))
   );
 }
-function ShareIcon() {
-  return (0, import_react3.createElement)(
-    "svg",
-    { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-    (0, import_react3.createElement)("path", { d: "M10 12.5V3M6.5 6.5L10 3l3.5 3.5M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" })
-  );
-}
 function CloseIcon() {
   return (0, import_react3.createElement)("svg", { width: 16, height: 16, viewBox: "0 0 20 20", "aria-hidden": true }, (0, import_react3.createElement)("path", { d: "M5 5l10 10M15 5L5 15", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }));
 }
@@ -46737,7 +46678,6 @@ var SideIcon = lineIcon(["M4.5 4h11A1.5 1.5 0 0 1 17 5.5v6a1.5 1.5 0 0 1-1.5 1.5
 var GoalIcon = lineIcon(["M15.1 8.8A6.5 6.5 0 1 1 11.2 4.9", "M9 8a3 3 0 1 0 0 6 3 3 0 1 0 0-6", "M9 11l7.5-7.5", "M14.6 2.8v2.6h2.6"]);
 var ChatsIcon = lineIcon(["M3.5 5.5A1.5 1.5 0 0 1 5 4h7a1.5 1.5 0 0 1 1.5 1.5V10A1.5 1.5 0 0 1 12 11.5H8L5 14v-2.5A1.5 1.5 0 0 1 3.5 10z", "M13.5 7.5H15A1.5 1.5 0 0 1 16.5 9v4.5A1.5 1.5 0 0 1 15 15v2l-2.5-2h-3A1.5 1.5 0 0 1 8 13.5V13"]);
 var ApiIcon = lineIcon(["M7 6.5L3.5 10 7 13.5", "M13 6.5L16.5 10 13 13.5", "M11 4.5L9 15.5"]);
-var ImIcon = lineIcon(["M6.5 3.5h7A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15V5a1.5 1.5 0 0 1 1.5-1.5z", "M8 15.8h4", "M8 6.5h4A1 1 0 0 1 13 7.5v2a1 1 0 0 1-1 1h-2.5L8 12v-5.5A1 1 0 0 1 8 6.5z"]);
 var QueueIcon = lineIcon(["M4 6h12", "M4 10h12", "M4 14h8", "M14 12.5l2 1.5-2 1.5"]);
 var LayersIcon = lineIcon(["M10 3.5L3 7.25 10 11l7-3.75z", "M3 10.5L10 14.25l7-3.75", "M3 13.75L10 17.5l7-3.75"]);
 var BlocksIcon = lineIcon(["M3.5 3.5h5v5h-5z", "M3.5 11.5h5v5h-5z", "M11.5 11.5h5v5h-5z", "M14 3.5l2.5 2.5L14 8.5 11.5 6z"]);
@@ -51432,9 +51372,6 @@ function maskSpan(raw, kind) {
   if (kind === "private-key") return maskPrivateKeyBlock(raw);
   if (kind === "url-password") return maskAllCodePoints(raw);
   return maskPrefixedToken(raw);
-}
-function secretSpanKey(span) {
-  return `${span.start}:${span.raw}`;
 }
 function detectSecrets(text) {
   if (typeof text !== "string" || text.length < 10) return [];
@@ -62184,15 +62121,6 @@ function subscribeDocumentColorScheme(doc, listener) {
       store.cleanup = void 0;
     }
   };
-}
-function applyDvuiColorScheme(root, doc = root?.ownerDocument ?? (typeof document !== "undefined" ? document : void 0)) {
-  const scheme = readDocumentColorScheme(doc);
-  if (root && root.getAttribute?.("data-dvui-scheme") !== scheme) {
-    root.setAttribute?.("data-dvui-scheme", scheme);
-  }
-  const style = root?.style;
-  if (style && style.colorScheme !== scheme) style.colorScheme = scheme;
-  return scheme;
 }
 function serializeHostThemeDeclarations(doc, scopeElement) {
   if (!doc?.documentElement && !doc?.body) return "";
@@ -80084,13 +80012,6 @@ function tailCards(cards, turn, turns2) {
   if (!turn || !turnClosed(turn) || !turns2) return [];
   return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
 }
-function sessionCards(roster, sessionId) {
-  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
-  const bot = roster.byId?.[sessionId];
-  if (!bot) return [];
-  const cards = roster.btwCards?.[bot.id];
-  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
-}
 function partChain(bot) {
   return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
 }
@@ -83078,9 +82999,6 @@ function pickActivity({ tools, localNote, localAt = 0, streaming = false, stream
   const hostTool = localNote && (!streaming || tools.length > 0 || localNote.waiting === true && streamPaused) ? { ...localNote, at: localAt, source: "local" } : void 0;
   if (hostTool && (!chatTool || hostTool.at > (chatTool.at ?? 0))) return hostTool;
   return chatTool ? { ...chatTool, source: "tool" } : void 0;
-}
-function backgroundActivity() {
-  return null;
 }
 var freshInputAt = (_submissions, steeredAt) => typeof steeredAt === "number" && Number.isFinite(steeredAt) && steeredAt > 0 ? steeredAt : 0;
 var mountMissed = false;
@@ -87368,17 +87286,6 @@ function formatBindingCaps(binding, mac = isMacPlatform()) {
   caps.push(codeLabel(binding.code));
   return caps;
 }
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
-}
 function isCommandAvailable(def, {
   hasSurface = true,
   hasBrowser = true,
@@ -87754,9 +87661,6 @@ function resolveMouseShortcutEvent(event, {
     return { id: def.id, matchedId: def.id, bound: true, binding };
   }
   return { id: null, matchedId: null, bound: false, binding };
-}
-function matchMouseShortcutEvent(event, options = {}) {
-  return resolveMouseShortcutEvent(event, options).id;
 }
 function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
   if (!roster) return [];
@@ -114985,9 +114889,6 @@ function probeAppAccess(roster, computer, sessionId) {
   if (!bot) return false;
   return Object.values(computer?.asks ?? {}).some((item) => item && item.botId === bot.id && item.roomId === void 0);
 }
-function probeApproval(work, botId, sessionId, subagentSessionId = null) {
-  return foregroundApprovalsOf(work?.approvals, botId, sessionId, subagentSessionId).length > 0;
-}
 function probeClassicPlan(list, sessionId) {
   return Array.isArray(list) && list.some((q2) => q2?.sessionId === sessionId && q2?.kind === "plan-review");
 }
@@ -119345,7 +119246,6 @@ var STATUS_KEY2 = {
   failed: "Failed",
   stopped: "Stopped"
 };
-var isTerminalDelegation = (status) => TERMINAL_STATUSES.has(status);
 var delegationDurationText = (entry) => {
   if (!Number.isFinite(entry?.startedAt) || !Number.isFinite(entry?.finishedAt)) return null;
   return elapsedLabel(Math.max(1e3, entry.finishedAt - entry.startedAt));
@@ -119962,7 +119862,6 @@ function openerBeforeOpen({ panel, active }) {
 var import_react137 = require("react");
 var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
-var MERGE_MS = 400;
 function createFileSession(read) {
   const listeners6 = /* @__PURE__ */ new Set();
   let state = { status: "loading", text: null, revision: null, base: null, baseRevision: null, reviewed: false, error: null, truncated: false, updatedAt: 0 };

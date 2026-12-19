@@ -97,8 +97,6 @@ export const CATALOG = [
   { id: 'mail', name: 'Mailbox', category: 'mail', about: 'Read and send email over IMAP and SMTP', auth: { kind: 'none' } },
 ]
 
-export const CATEGORIES = ['dev', 'docs', 'work', 'design', 'data', 'commerce', 'search', 'mail']
-
 export const entryOf = id => CATALOG.find(entry => entry.id === id)
 
 // The secret names a connector's credentials live under. GitHub keeps its

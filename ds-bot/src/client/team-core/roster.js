@@ -3,12 +3,8 @@
 export {
   createSource,
   EMPTY_ROSTER,
-  isMainOf,
-  sectionCollapsed,
   indexRoster,
   isAgentSession,
-  heldCardKey,
-  countCards,
 } from '../sources.js'
 
 // A Bot id or a group chat id, or any part of either's chat, resolves to its current part.

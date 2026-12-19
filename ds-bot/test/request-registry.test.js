@@ -5,7 +5,6 @@ import {
   defineRequestKinds,
   makeTailContext,
   probeAppAccess,
-  probeApproval,
   probeBrowserHandoff,
   probeBtw,
   probeClassicPlan,
@@ -20,6 +19,7 @@ import {
   probeView,
   visibleKinds,
 } from '../src/client/request-registry.js'
+import { foregroundApprovalsOf } from '../src/client/approval-match.js'
 import { heldCardKey } from '../src/client/sources.js'
 
 test('defineRequestKinds validates schema, rejects duplicate kinds/orders, and sorts ascending', () => {
@@ -133,8 +133,8 @@ test('cold probes match active request state accurately across all request kinds
   assert.equal(probeComputerHandoff(roster, { holds: { b1: { callId: 'c2' } } }, 's1'), true)
   assert.equal(probeAppAccess(roster, { asks: { a1: { botId: 'b1' } } }, 's1'), true)
   assert.equal(probeAppAccess(roster, { asks: { a1: { botId: 'b1', roomId: 'r1' } } }, 's1'), false)
-  assert.equal(probeApproval({ approvals: [{ id: 'ap1', botId: 'b1', answerable: true }] }, 'b1', 's1'), true)
-  assert.equal(probeApproval({ approvals: [{ id: 'ap1', botId: 'b1', taskId: 't1', answerable: true }] }, 'b1', 's1'), false)
+  assert.equal(foregroundApprovalsOf([{ id: 'ap1', botId: 'b1', answerable: true }], 'b1', 's1').length > 0, true)
+  assert.equal(foregroundApprovalsOf([{ id: 'ap1', botId: 'b1', taskId: 't1', answerable: true }], 'b1', 's1').length > 0, false)
   assert.equal(probeClassicPlan([{ sessionId: 's1', kind: 'plan-review' }], 's1'), true)
   assert.equal(probeClassicPlan([{ sessionId: 's1', kind: 'question' }], 's1'), false)
   assert.equal(probeClassicQuestion([{ sessionId: 's1', kind: 'question' }], 's1'), true)

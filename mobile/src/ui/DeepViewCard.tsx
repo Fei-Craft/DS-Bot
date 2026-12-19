@@ -191,5 +191,3 @@ export function DeepViewMetaChip({ label, p }: { label: string; p: Palette }) {
 const stylesMeta = StyleSheet.create({
   chip: { alignSelf: 'flex-start', borderRadius: radius.tag, paddingHorizontal: 8, paddingVertical: 3, marginTop: 6 },
 })
-
-export const deepViewCardStylesForTest = styles as Record<string, StyleProp<ViewStyle>>

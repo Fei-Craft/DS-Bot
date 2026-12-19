@@ -24,7 +24,7 @@ import {
   startComputerBridge,
   teamActions,
 } from '../src/client/team-core/index.js'
-import { sectionFoldWrites } from '../src/client/team-actions.js'
+import { sectionFoldWrites } from '../src/client/team-core/actions.js'
 import { readRescuedForChat } from '../src/client/question-draft.js'
 import { legacyKeys, STORAGE } from '../src/client/storage.js'
 

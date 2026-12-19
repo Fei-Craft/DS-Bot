@@ -13,16 +13,7 @@ const EDGES = [
   [0, 4], [1, 5], [2, 6], [3, 7], // along z
 ]
 
-// `sdf(p)` → distance; `bounds` [[x0, y0, z0], [x1, y1, z1]]; `cell` the grid step.
-export function meshDistance(sdf, options) {
-  const steps = meshSteps(sdf, options)
-  for (;;) {
-    const { done, value } = steps.next()
-    if (done) return value
-  }
-}
-
-// The same work in slices: it yields about every STEP_MS (steps.js), so a page can
+// Meshes a signed distance in slices: it yields about every STEP_MS (steps.js), so a page can
 // mesh between frames without a long task. The generator's return value is the mesh.
 export function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell = 0.05 } = {}) {
   const [lo, hi] = bounds

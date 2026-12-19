@@ -182,16 +182,6 @@ export function subscribeDocumentColorScheme(doc, listener) {
   }
 }
 
-export function applyDvuiColorScheme(root, doc = root?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)) {
-  const scheme = readDocumentColorScheme(doc)
-  if (root && root.getAttribute?.('data-dvui-scheme') !== scheme) {
-    root.setAttribute?.('data-dvui-scheme', scheme)
-  }
-  const style = root?.style
-  if (style && style.colorScheme !== scheme) style.colorScheme = scheme
-  return scheme
-}
-
 export function serializeHostThemeDeclarations(doc, scopeElement) {
   if (!doc?.documentElement && !doc?.body) return ''
   const view = doc.defaultView
