@@ -276,3 +276,36 @@ test('FeedbackPage displays browserErrors immediately even while diagnostics are
     mounted.unmount()
   }
 })
+
+test('FeedbackPage ignores stale diagnostics responses and errors from superseded requests', async () => {
+  const deferred = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+  })
+  try {
+    const initial = mounted.draw()
+    assert.equal(deferred.length, 1)
+
+    // Trigger a newer diagnostics fetch (via Copy) while the initial fetch is still pending.
+    const copyBtn = findNodes(initial, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    assert.ok(copyBtn)
+    copyBtn.props.onClick()
+    assert.equal(deferred.length, 2)
+
+    // Resolve the newer request first.
+    deferred[1].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    const afterNewer = mounted.draw()
+    assert.match(nodeText(afterNewer), /No errors recorded\./)
+
+    // Reject the older superseded initial request; it must not overwrite the loaded state or show an error.
+    deferred[0].reject(new Error('Stale initial timeout'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterStale = mounted.draw()
+    const afterStaleText = nodeText(afterStale)
+    assert.doesNotMatch(afterStaleText, /Stale initial timeout/)
+    assert.match(afterStaleText, /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
+})

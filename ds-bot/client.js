@@ -86503,14 +86503,15 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   const [preview, setPreview] = (0, import_react74.useState)(false);
   const [note, setNote] = (0, import_react74.useState)("");
   const aliveRef = (0, import_react74.useRef)(true);
+  const latestRef = (0, import_react74.useRef)(0);
   (0, import_react74.useEffect)(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
     };
   }, []);
-  const fetchReport = () => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
-    if (aliveRef.current) {
+  const fetchReport = (ticket = ++latestRef.current) => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
+    if (aliveRef.current && ticket === latestRef.current) {
       setReport(next);
       setLoadError("");
       setLoading(false);
@@ -86519,10 +86520,11 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   });
   const load = () => fetchReport().then(() => void 0);
   const loadInitial = () => {
+    const ticket = ++latestRef.current;
     setLoading(true);
     setLoadError("");
-    return fetchReport().then(() => void 0).catch((failure) => {
-      if (aliveRef.current) {
+    return fetchReport(ticket).then(() => void 0).catch((failure) => {
+      if (aliveRef.current && ticket === latestRef.current) {
         setLoadError(hostText(failure?.message ?? String(failure)));
         setLoading(false);
       }

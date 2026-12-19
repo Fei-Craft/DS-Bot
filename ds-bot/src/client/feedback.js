@@ -68,13 +68,14 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   const [preview, setPreview] = useState(false)
   const [note, setNote] = useState('')
   const aliveRef = useRef(true)
+  const latestRef = useRef(0)
   useEffect(() => {
     aliveRef.current = true
     return () => { aliveRef.current = false }
   }, [])
   // Each action reads the report again, so it holds errors from the last few seconds.
-  const fetchReport = () => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
-    if (aliveRef.current) {
+  const fetchReport = (ticket = ++latestRef.current) => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
+    if (aliveRef.current && ticket === latestRef.current) {
       setReport(next)
       setLoadError('')
       setLoading(false)
@@ -83,12 +84,13 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   })
   const load = () => fetchReport().then(() => undefined)
   const loadInitial = () => {
+    const ticket = ++latestRef.current
     setLoading(true)
     setLoadError('')
-    return fetchReport()
+    return fetchReport(ticket)
       .then(() => undefined)
       .catch((failure) => {
-        if (aliveRef.current) {
+        if (aliveRef.current && ticket === latestRef.current) {
           setLoadError(hostText(failure?.message ?? String(failure)))
           setLoading(false)
         }
