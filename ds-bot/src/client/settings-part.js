@@ -84,7 +84,7 @@ function SecondsField({ label, value, save, disabled = false }) {
   return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 600, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
-export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, openExtensionSettings }) {
+export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, deviceSaves = 0, openExtensionSettings }) {
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const newBotDsh = NEW_BOT_ITEMS.filter(id => items.includes(id))
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
@@ -126,7 +126,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, openE
           }))
         : dshItem(dsh, 'composer-enter')),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
-    h(NetworkSection, { key: 'network' }),
+    h(NetworkSection, { key: `network:${deviceSaves}` }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode'), settingId: 'surface-mode' },
       h(SetRow, { label: t('Classic Agent mode') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch')))) : null,

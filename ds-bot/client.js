@@ -106466,7 +106466,7 @@ function SecondsField({ label, value, save, disabled = false }) {
     if (event.key === "Enter") event.target.blur();
   } });
 }
-function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, openExtensionSettings }) {
+function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0, openExtensionSettings }) {
   const items = (dsh?.items ?? []).map((row) => row.id).filter((id) => id !== "");
   const newBotDsh = NEW_BOT_ITEMS.filter((id) => items.includes(id));
   const basicDsh = BASIC_ITEMS.filter((id) => items.includes(id));
@@ -106534,7 +106534,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, openEx
       ) : dshItem(dsh, "composer-enter")
     ),
     (0, import_react108.createElement)(LocationsSection, { key: "places", actions, run: run2, readOnly }),
-    (0, import_react108.createElement)(NetworkSection, { key: "network" }),
+    (0, import_react108.createElement)(NetworkSection, { key: `network:${deviceSaves}` }),
     actions.setSurface && !inAgentMode ? (0, import_react108.createElement)(
       SettingSection,
       { key: "classic-mode", title: t("Mode"), settingId: "surface-mode" },
