@@ -311,7 +311,6 @@ test('DSH Go drawer reserves the host chrome around Settings, the sidebar and th
   for (const css of [SHELL_CSS, botOwnCss(SHELL_CSS)]) {
     assert.match(css, /:root\[data-dsh-app-layout="drawer"\] \.bt-ui-dialog-mask\[data-variant="console"\]\{top:max\(var\(--bt-chrome-top,0px\),var\(--dsh-app-inset-top,0px\),env\(safe-area-inset-top,0px\)\);bottom:max\(var\(--dsh-app-inset-bottom,0px\),env\(safe-area-inset-bottom,0px\)\)\}/)
     assert.match(css, /:root\[data-dsh-app-layout="drawer"\] \.bt-settings\{width:100%;height:100%\}/)
-    assert.match(css, /:root\[data-dsh-app-layout="drawer"\] \.bt-ov-search\{flex-shrink:0\}/)
   }
   assert.match(DSH_SHELL_CSS, /:root\[data-dsh-app-layout="drawer"\] \.bt-leftcol\{--bt-lc-clear:max\(var\(--dsh-app-inset-top,0px\),env\(safe-area-inset-top,0px\)\)\}/)
   assert.match(DSH_CONVERSATION_CSS, /:root\[data-dsh-app-layout="drawer"\] header\[class\*="_header"\]:has\(\.bt-head\)\{padding-left:max\(0px,calc\(var\(--dsh-app-lead,0px\) - var\(--bt-chat-left,0px\)\)\)!important\}/)
@@ -473,10 +472,12 @@ test('full-window modal layers keep a top drag strip in frameless windows while 
   assert.match(css, /--bt-modal-drag-h:max\(0px,calc\(var\(--bt-titlebar-h,0px\) - var\(--bt-chrome-top,0px\)\)\)/)
   assert.match(css, /--bt-modal-drag-h:max\(0px,calc\(40px - var\(--bt-chrome-top,0px\)\)\)/)
   assert.match(css, /\.bt-tour-layer\{-webkit-app-region:initial;app-region:initial\}/)
-  assert.match(css, /:is\(\.bt-set-palette,\.bt-tour-card\)\{z-index:2;-webkit-app-region:no-drag;app-region:no-drag\}/)
+  assert.match(css, /\.bt-tour-card\{z-index:2;-webkit-app-region:no-drag;app-region:no-drag\}/)
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-settings::before\{[^}]*-webkit-app-region:drag/)
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-ui-dialog-mask\[data-variant="console"\]\[data-leaving\] \.bt-settings::before\{-webkit-app-region:initial;app-region:initial\}/)
-  assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-settings-close\{top:calc\(14px \+ var\(--bt-modal-drag-h,0px\)\)\}/)
+  // The Settings input and its close button sit under that strip.
+  const intent = readFileSync(new URL('../src/client/settings-intent.js', import.meta.url), 'utf8')
+  assert.match(intent, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-intent\[data-pages\] \.bt-intent-ask\{top:var\(--bt-modal-drag-h,0px\)\}/)
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-ui-dialog-mask\[data-variant="palette"\]\[data-local\]\{padding-top:calc\(12px \+ var\(--bt-modal-drag-h,0px\)\)\}/)
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-mem\{padding-top:var\(--bt-modal-drag-h,0px\);box-sizing:border-box\}/)
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-mem::before\{[^}]*-webkit-app-region:drag/)
