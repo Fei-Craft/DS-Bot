@@ -187,7 +187,10 @@ export function install(rt) {
     return {
       ...entry,
       ...(ownerSessionId !== undefined && ownerSessionId !== entry.sessionId ? { ownerSessionId } : {}),
-      ...(worker ? { ownerSessionId: rt.chatOf(worker.botId), workerId: worker.id, workerTitle: worker.title } : {}),
+      ...(worker ? {
+        ownerSessionId: worker.roomId ? rt.roomOf(worker.roomId)?.sessions?.[worker.botId] : rt.chatOf(worker.botId),
+        workerId: worker.id, workerTitle: worker.title,
+      } : {}),
       ...(liveRoomId !== undefined ? { roomId: liveRoomId } : {}),
       ...(liveTask ? { taskId: liveTask.taskId, ...(liveTitle ? { taskTitle: liveTitle } : {}) } : {}),
       answerable: answer !== undefined,
@@ -434,6 +437,7 @@ export function install(rt) {
     if (worker) return {
       sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId: worker.botId,
       workerId: worker.id, workerRun: worker.runId, archived: worker.status !== 'running',
+      ...(worker.roomId ? { roomId: worker.roomId } : {}),
     }
     const group = rt.groupOwners.get(id)
     const taskOwner = rt.taskOwners?.get(id)

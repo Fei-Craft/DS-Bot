@@ -81,7 +81,7 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // each Bot session's own scope. `read_browser` only exists in the Desktop
 // profile, and `read_document` only while DeepSeek OCR is on, so the list
 // served to one session can be shorter.
-export const WORKER_TOOLS = ['worker_start', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report']
+export const WORKER_TOOLS = ['worker_start', 'worker_batch', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report']
 export const TEAM_TOOLS = [
   ...WORKER_TOOLS,
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',

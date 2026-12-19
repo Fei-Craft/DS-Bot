@@ -1252,6 +1252,8 @@ export interface HostRuntime {
   postRoomStep: any
   /** @owner src/host/groups.js */
   postToRoom: any
+  /** @owner src/host/groups.js */
+  postWorkerReceipt: any
   /** @owner src/host/store.js */
   preloadSegmentNotes: any
   /** @owner src/host/api/runs.js */

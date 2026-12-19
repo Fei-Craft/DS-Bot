@@ -45,14 +45,15 @@ async function measureWrite(check, writes, workDir, isProtectedData) {
     if (!bytes.equals(expected)) return
     const file = relative(root, target)
     const lines = args.content.split(/\r?\n/).filter(line => line.trim())
-    const count = check.metric === 'distinct_lines' ? new Set(lines).size : lines.length
-    return { file, count, metric: check.metric }
+    const distinct = new Set(lines).size
+    const count = check.metric === 'lines' ? lines.length : distinct
+    return { file, bytes: bytes.length, lines: lines.length, distinct, count, metric: check.metric ?? 'distinct_lines' }
   }
 }
 
 export async function workerReceipt(turn, candidate, redact, { check, workDir, answerOnly } = {}, isProtectedData) {
   const end = turn.at(-1)?.data?.reason
-  const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim() : ''
+  const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim().slice(0, 1200) : ''
   if (end?.kind !== 'completed') {
     if (end?.kind === 'error') return { status: 'failed', summary: clean(end.error?.code) || 'Worker failed' }
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
@@ -73,12 +74,20 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     const call = calls.get(e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId)
     const name = call?.name ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
     if (name === 'worker_report') continue
-    const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false)
+    const exit = msg?.details?.exitCode ?? e.data?.exitCode
+    const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false || (Number.isInteger(exit) && exit !== 0))
     if (ok && call?.name === 'write') writes.push(call)
-    results.push({ seq: e.seq, name, ok })
+    results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
   const trail = { tools: results.length, errors: failures.length, evidence: results }
+  // A single file produced by a write is directly observable without putting
+  // file formats, paths or counting instructions into the Router's schema.
+  if (!check && workDir && writes.length === 1 && results.length === 1 && candidate?.status === 'completed') {
+    const args = writes[0].arguments
+    const file = (typeof args === 'string' ? JSON.parse(args) : args)?.file_path
+    if (file) check = { file }
+  }
   if (check && candidate?.status !== 'needs_input' && candidate?.status !== 'failed') {
     const measured = await measureWrite(check, writes, workDir, isProtectedData).catch(() => undefined)
     if (!measured) return {
@@ -87,7 +96,7 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     const file = clean(measured.file)
     return {
       ...trail, status: failures.length || candidate?.status === 'partial' || clean(candidate?.gap) ? 'partial' : 'completed',
-      summary: `${file}: ${measured.count} ${measured.metric === 'distinct_lines' ? 'distinct non-empty lines' : 'non-empty lines'}.`,
+      summary: `${file}: ${measured.bytes} bytes, ${measured.lines} non-empty lines, ${measured.distinct} distinct non-empty lines.`,
       artifacts: file, measured: { ...measured, file }, reported: false,
       ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
     }
@@ -112,14 +121,28 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   }
 }
 
-export function workerEnvelope(w) {
+export function compactResult(w) {
   const { summary, gap, verification, artifacts, tools, errors, reported } = w.report
   // The full receipt stays accessible through worker_inspect. Keep each field
   // independently so a long summary cannot crowd out a failure or an open issue.
-  const short = text => text && (text.length > 360 ? `${text.slice(0, 360)}... [worker_inspect]` : text)
-  return JSON.stringify({
-    worker_id: w.id, title: short(w.title), revision: w.revision, status: w.status,
-    summary: short(summary), gap: short(gap), artifacts: short(artifacts),
-    worker_check: short(verification), measured: w.report.measured, reported, tool_results: tools, tool_errors: errors,
-  })
+  const short = (text, budget = 150) => {
+    if (!text) return undefined
+    if (Buffer.byteLength(JSON.stringify(text)) <= budget) return text
+    let value = ''
+    let remaining = budget - 5
+    for (const ch of text) {
+      remaining -= Buffer.byteLength(JSON.stringify(ch)) - 2
+      if (remaining < 0) break
+      value += ch
+    }
+    return `${value}...`
+  }
+  return {
+    worker_id: w.id, title: short(w.title, 90), revision: w.revision, status: w.status,
+    summary: short(summary, 420), gap: short(gap, 180), artifacts: short(artifacts, 120),
+    worker_check: short(verification, 120), measured: w.report.measured && { ...w.report.measured, file: short(w.report.measured.file, 90) },
+    confidence: w.report.confidence, reported, tool_results: tools, tool_errors: errors,
+  }
 }
+
+export const workerEnvelope = w => JSON.stringify(compactResult(w))

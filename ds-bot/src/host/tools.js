@@ -2285,7 +2285,7 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
-    if (s.isTask && !s.preserveTaskPrefix) {
+    if (rt.workerOwners?.has(id) || (s.isTask && !s.preserveTaskPrefix)) {
       for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
     }
     return hidden
@@ -2517,6 +2517,7 @@ export function install(rt) {
 
   const isTaskGlobalMasked = (id) => {
     if (!rt.isBotSession(id)) return false
+    if (rt.workerOwners?.has(id)) return true
     const override = rt.toolScopeForTurn?.(id)
     if (override !== undefined) return override.isTask === true && !override.preserveTaskPrefix
     return rt.taskOwners?.has(id) === true && rt.taskOwners?.get(id)?.preservePrefix !== true

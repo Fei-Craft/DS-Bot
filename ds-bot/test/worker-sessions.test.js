@@ -11,6 +11,7 @@ import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { workerEnvelope, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
 
 const bot = { id: 'b', sessionId: 'dm', workMode: 'router', name: 'Tester', model: 'test/model', workerModel: 'local-acp-fake/default' }
@@ -34,6 +35,91 @@ function runtime(ctx, db, patch = {}) {
   return rt
 }
 
+test('team profiles and the Bot override select only configured executors', () => {
+  const coding = { id: 'coding', model: 'local-test/default' }
+  const config = normalizeWorkerConfig({ defaultModel: 'team/default', profiles: [coding] })
+  assert.equal(workerRoute({ model: bot.model }, config).model, config.defaultModel)
+  assert.equal(workerRoute(bot, config).model, bot.workerModel)
+  assert.equal(workerRoute(bot, config, { profile: coding.id }).model, coding.model)
+  assert.throws(() => workerRoute(bot, config, { model: 'other/route' }), /configured/)
+  assert.throws(() => workerRoute(bot, config, { profile: 'gone' }), /Unknown/)
+  assert.throws(() => normalizeWorkerConfig({ profiles: [coding, { ...coding, id: 'Coding' }] }), /Duplicate/)
+})
+
+test('a waiting sibling survives restart, a late result cannot wake twice, and an ordinary follow-up is not another batch', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-batch-'))
+  let db = openCoordinationDb({ home: dir.path })
+  const ctx = new Context()
+  try {
+    const tasks = [{ ...brief, title: 'A' }, { ...brief, title: 'B' }]
+    const { workers: [first, second] } = db.workers.acceptBatch(tasks, 'batch-1')
+    assert.equal(db.workers.acceptBatch(tasks, 'batch-1').created, false)
+    const waiting = db.workers.settle(first, { status: 'needs_input', summary: 'Which one?' }, () => {})
+    db.workers.settle(second, done, assert.fail)
+    const follow = db.workers.amend(waiting, 'B', 'answer').worker
+    const revision = db.workers.change(follow, ['queued'], { status: 'running', sessionId: 'ws' })
+    db.close()
+    db = openCoordinationDb({ home: dir.path })
+    const rt = runtime(ctx, db, { readSessionEvidence: async () => ({ status: 'ok', events: [
+      { type: 'user/message', data: { source: { idempotencyKey: revision.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Selected B' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ] }) })
+    await rt.recoverWorkers()
+    await rt.recoverWorkers()
+    const inbox = db.listInbox('fg:b', { includeNotes: true })
+    assert.equal(inbox.length, 1)
+    assert.equal(inbox[0].kind, 'result')
+    assert.match(inbox[0].payload.renderedText, /Selected B/)
+    assert.match(inbox[0].payload.renderedText, /Drafted/)
+    assert.equal(db.peekReady().length, 1)
+    assert.equal(db.workers.settle(revision, done, assert.fail), undefined)
+    const next = db.workers.amend(db.workers.get(first.id), 'Check', 'later').worker
+    assert.equal(next.delivery, 'direct')
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('a group receipt can only be inspected and answered in the originating room; recovery never sends it to the DM', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  const posts = []
+  try {
+    const room = { id: 'r', members: [bot.id] }
+    const rt = runtime(ctx, db, {
+      groupOwners: new Map([['group', { roomId: room.id, botId: bot.id }]]),
+      roomOf: id => id === room.id ? room : undefined,
+      postWorkerReceipt: async (target, sender, runId) => posts.push([target.id, sender.id, runId]),
+    })
+    const { worker } = db.workers.accept({ ...brief, roomId: room.id }, 'group-call')
+    db.workers.settle(worker, done, assert.fail)
+    assert.equal(rt.isRouterPrimarySession('group'), true)
+    assert.equal(rt.workerToolAllowed('group', 'worker_batch'), false)
+    assert.throws(() => rt.sendWorker(bot.id, worker.id, 'private note'), /Unknown Worker/)
+    await assert.rejects(() => rt.stopWorker(bot.id, worker.id, 'other'), /Unknown Worker/)
+    await assert.rejects(() => rt.inspectWorker(bot.id, worker.id), /Unknown Worker/)
+    assert.deepEqual(await rt.inspectWorker(bot.id, worker.id, room.id), [])
+    await rt.recoverWorkers()
+    await rt.recoverWorkers()
+    assert.deepEqual(posts, [[room.id, bot.id, worker.runId]])
+    assert.equal(db.getForegroundWork(bot.id), undefined)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('CJK receipts preserve a blocking question inside the byte budget', () => {
+  const large = '问题？'.repeat(800)
+  const envelope = workerEnvelope({ id: 'ws_a', title: large, status: 'needs_input', report: {
+    status: 'needs_input', summary: `Which input? ${large}`, verification: large, artifacts: large, gap: large,
+  } })
+  assert.ok(Buffer.byteLength(envelope) <= 1500)
+  assert.match(JSON.parse(envelope).summary, /^Which input\?/)
+})
+
 test('a count comes from the matching write and file, not the report, an old turn or a later overwrite', async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-count-'))
   const file = 'ids.txt'
@@ -55,6 +141,9 @@ test('a count comes from the matching write and file, not the report, an old tur
   assert.equal(report.status, 'completed')
   assert.equal(report.measured.count, 3)
   assert.doesNotMatch(workerEnvelope({ id: 'w1', report }), /999/)
+  const auto = await workerReceipt(workerTurn(events, 'first'), claim, s => s, { workDir: dir.path }, () => false)
+  assert.equal(auto.measured.distinct, 3)
+  assert.equal(auto.measured.lines, 4)
   assert.equal((await inspect('second')).status, 'needs_verification')
   assert.equal((await inspect('first', true)).status, 'needs_verification')
   writeFileSync(join(dir.path, file), '7\n9\n42\n6\n')
@@ -196,6 +285,9 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     assert.equal(accepted.status, 'queued')
     assert.equal((await start()).id, accepted.id)
     assert.equal(rt.workerToolAllowed('dm', 'bash'), false)
+    assert.equal(rt.workerToolAllowed('dm', 'create_bot'), true)
+    assert.equal(rt.workerToolAllowed('dm', 'request_secret'), true)
+    assert.equal(rt.workerToolAllowed('dm', 'list_secrets'), true)
     assert.equal(rt.workerToolAllowed('dm', 'run_code'), false)
     gate.resolve()
     for (let i = 0; i < 200 && !db.workers.get(accepted.id).report; i++) await delay(25)
@@ -203,6 +295,8 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     assert.equal(w.report?.summary, 'mode: ask; refused: 0', JSON.stringify(w.report))
     assert.equal(w.status, 'reported', 'a CLI reply without independent evidence is not verified completion')
     assert.equal(rt.workerToolAllowed(w.sessionId, 'worker_start'), false)
+    assert.equal(rt.workerToolAllowed(w.sessionId, 'request_secret'), false)
+    assert.equal(rt.workerToolAllowed(w.sessionId, 'worker_batch'), false)
     assert.equal(rt.workerToolAllowed(w.sessionId, 'worker_report'), true)
     assert.equal(rt.workerToolAllowed(w.sessionId, 'read_own_chat'), false)
     assert.equal(rt.workerToolAllowed('dm', 'worker_report'), false)
@@ -215,6 +309,17 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     const [note] = db.listInbox('fg:b', { includeNotes: true })
     assert.match(note.payload.renderedText, /mode: ask/)
     assert.doesNotMatch(note.payload.renderedText, /show-mode|agent_thought_chunk/)
+    rt.sendWorker(bot.id, w.id, 'show-mode', 'second', 1)
+    assert.equal(rt.sendWorker(bot.id, w.id, 'show-mode', 'second', 1).revision, 2)
+    assert.throws(() => rt.sendWorker(bot.id, w.id, 'show-mode', 'stale', 1), /Worker changed/)
+    for (let i = 0; i < 200 && !db.workers.get(w.id).report; i++) await delay(25)
+    const resumed = db.workers.get(w.id)
+    assert.equal(resumed.status, 'reported')
+    assert.equal(resumed.sessionId, w.sessionId)
+    const turns = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(turns.filter(c => c.method === 'session/prompt').map(c => c.params.sessionId),
+      [requests[0].params.sessionId, requests[0].params.sessionId])
+    assert.equal(turns.filter(c => c.method === 'session/new').length, 1)
   } finally {
     await adapter.dispose()
     await ctx.fiber.dispose()

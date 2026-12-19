@@ -138,6 +138,19 @@ function decide(body) {
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
   // Exercise the real Router and Worker scopes, including the negative tool boundary.
+  if (tools.has('worker_batch') && userText.includes('Synthesize one concise answer for the user from these Worker receipts.')) {
+    const count = userText.match(/"worker_id":"ws_/g)?.length ?? 0
+    return [text(`Combined ${count} Worker receipts.`)]
+  }
+  if (tools.has('worker_batch') && /^worker-demo batch$/m.test(userText)) {
+    return [tool('worker_batch', { tasks: [
+      { title: 'Check API', goal: 'worker-fixture fast', answer_only: true, profile: 'research' },
+      { title: 'Check CLI', goal: 'show-mode', profile: 'coding' },
+    ] })]
+  }
+  if (tools.has('worker_start') && userText.includes('worker-demo group')) {
+    return [tool('worker_start', { title: 'Group check', goal: 'worker-fixture fast', answer_only: true })]
+  }
   if (tools.has('worker_start') && /^worker-demo receipts$/m.test(userText)) {
     const transcript = messages.map(m => textOf(m.content)).join('\n')
     const counts = transcript.match(/3 distinct non-empty lines\./g)?.length ?? 0
@@ -150,7 +163,7 @@ function decide(body) {
     if (kind === 'fast') {
       const file = `ids-${randomUUID().slice(0, 8)}.txt`
       return [tool('worker_start', {
-        title: 'Check fast', goal: `worker-fixture write ${file}`, measure: 'distinct_lines', output_file: file,
+        title: 'Check fast', goal: `worker-fixture write ${file}`,
       })]
     }
     return [tool('worker_start', {
@@ -251,7 +264,7 @@ function decide(body) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
-    if (used?.name === 'worker_start') return [text(result.is_error ? `Dispatch failed: ${resultText}` : 'Worker accepted.')]
+    if (used?.name === 'worker_start' || used?.name === 'worker_batch') return [text(result.is_error ? `Dispatch failed: ${resultText}` : 'Worker accepted.')]
     if (used?.name === 'write' && tools.has('worker_report') && /^ids-[a-f0-9]{8}\.txt$/.test(used.input.file_path)) {
       return [tool('worker_report', { status: 'completed', summary: '999 rows.', verification: 'Counted 999 rows.' })]
     }

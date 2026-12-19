@@ -29,6 +29,7 @@ import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { inboxRoutes } from './inbox.js'
+import { normalizeWorkerConfig } from './worker-routing.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -559,7 +560,18 @@ export function install(rt) {
     const cleanParts = segments.filter(segment => segment.cleanPart === true).map(segment => segment.sessionId)
     return cleanParts.length > 0 ? { cleanParts } : {}
   }
-  const view = () => ({
+  const view = () => {
+    const byBot = new Map()
+    const byRoom = new Map()
+    for (const w of rt.publicWorkersOf?.() ?? []) {
+      const index = w.roomId ? byRoom : byBot
+      const owner = w.roomId ?? w.botId
+      if (!index.has(owner)) index.set(owner, [])
+      index.get(owner).push(w)
+    }
+    return rosterView(byBot, byRoom)
+  }
+  const rosterView = (byBot, byRoom) => ({
     revision: state.revision,
     workspaceId: state.workspaceId ?? null,
     // `mainBotId` is the first Main Bot, which the sidebar shows as its tile.
@@ -571,7 +583,7 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
-      const workers = rt.publicWorkersOf?.(bot.id)
+      const workers = byBot.get(bot.id)
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
@@ -588,12 +600,13 @@ export function install(rt) {
     // for usage.
     rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, ...room }) => {
       const archived = [...Object.values(segments ?? {}).flat(), ...(ownParts ?? [])]
+      const workers = (byRoom.get(room.id) ?? []).filter(w => room.members.includes(w.botId))
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
       const memberSessions = Object.fromEntries(room.members.filter(id => typeof sessions?.[id] === 'string').map(id => [id, sessions[id]]))
       const raw = (log ?? []).filter(line => line.kind === undefined).at(-1)
       const last = raw === undefined ? undefined : rt.projectRoomLine(room, raw)
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
-      return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
+      return { ...room, ...(workers.length ? { workers } : {}), sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
@@ -796,20 +809,20 @@ export function install(rt) {
       readOnly: true,
       handler: async ({ body }) => {
         await rt.load()
-        return rt.inspectWorker(body.botId, body.workerId)
+        return rt.inspectWorker(body.botId, body.workerId, body.roomId)
       },
     },
     'worker-send': {
       handler: async ({ body }) => {
         await rt.load()
-        const key = body.requestId && JSON.stringify(['user', body.botId, body.workerId, body.requestId])
-        return rt.sendWorker(body.botId, body.workerId, body.message, key, body.revision)
+        const key = body.requestId && JSON.stringify(['user', body.botId, body.roomId, body.workerId, body.requestId])
+        return rt.sendWorker(body.botId, body.workerId, body.message, key, body.revision, undefined, body.roomId)
       },
     },
     'worker-stop': {
       handler: async ({ body }) => {
         await rt.load()
-        return rt.stopWorker(body.botId, body.workerId)
+        return rt.stopWorker(body.botId, body.workerId, body.roomId, body.revision)
       },
     },
   })
@@ -1079,6 +1092,15 @@ export function install(rt) {
       rt.cancelApprovalReviews?.({})
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
+    }
+    if (body.workerConfig !== undefined) {
+      try {
+        const config = normalizeWorkerConfig(body.workerConfig)
+        if (config) state.prefs.workerConfig = config
+        else delete state.prefs.workerConfig
+      } catch (error) {
+        throw invalid(error.message)
+      }
     }
     rt.appearancePrefs(body)
     return { secretShellModeChanged, secretProvidersChanged }

@@ -25,7 +25,11 @@ export function install(rt) {
     return { options: choices, defaultPreset }
   }
 
-  const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  // A cold Worker will apply the current preset at launch. Do not load its
+  // entire history just because the team changed a permission.
+  const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id
+    && w.status !== 'retired' && (['starting', 'running', 'stopping'].includes(w.status) || rt.hasWarmLocalAgentSession?.(w.sessionId)))
   const stagedSessions = new WeakMap()
 
   // `name` may be a function: it is read once the agent resolves, so a change asked
@@ -90,10 +94,11 @@ export function install(rt) {
     // preset must reach those live Sessions too, or the user would think it applied.
     // Group tasks follow their group's permission below (inheriting bot.permission if unset).
     const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId),
-      ...[...rt.workerOwners?.values() ?? []].filter(w => w.botId === bot.id && ['starting', 'running', 'stopping'].includes(w.status)).map(w => w.sessionId)]
+      ...workersOf(bot).filter(w => !w.roomId).map(w => w.sessionId)]
       .filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const groupSessions = () => [
       ...rt.groupSessionsOf(bot.id),
+      ...workersOf(bot).filter(w => w.roomId).map(w => w.sessionId),
       ...activeTasksOf(bot).filter(task => task.roomId !== undefined).map(task => task.sessionId),
     ].filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const cancelReviews = () => {
@@ -273,7 +278,7 @@ export function install(rt) {
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       const seq = requests.get(botId)?.seq
-      for (const task of activeTasksOf(bot)) {
+      for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
         if (roomRequests.get(room) !== request) break
         if (task.roomId !== room.id) continue
         const requested = wanted ?? bot.permission ?? service.catalog().defaultPreset
@@ -302,7 +307,7 @@ export function install(rt) {
     while (id !== undefined && seen.size < 16) {
       if (seen.has(id)) break
       seen.add(id)
-      const group = rt.groupOwners.get(id)
+      const group = rt.groupOwners.get(id) ?? rt.workerOwners?.get(id)
       const task = rt.taskOwners?.get(id)
       const bot = rt.botOf(group?.botId ?? task?.botId ?? rt.chatOwners?.get(id))
       if (bot) {
@@ -378,12 +383,12 @@ export function install(rt) {
 
   function directOwnerOf(id) {
     if (id === undefined) return undefined
-    const group = rt.groupOwners?.get(id)
+    const group = rt.groupOwners?.get(id) ?? rt.workerOwners?.get(id)
     const task = rt.taskOwners?.get(id)
     const past = rt.pastOwners?.get(id)
     const switching = rt.state?.switching?.[id]
     const roomId = group?.roomId ?? task?.roomId ?? past?.roomId ?? switching?.roomId
-    const botId = group?.botId ?? task?.botId ?? rt.workerOwners?.get(id)?.botId ?? rt.chatOwners?.get(id) ?? past?.botId ?? switching?.botId
+    const botId = group?.botId ?? task?.botId ?? rt.chatOwners?.get(id) ?? past?.botId ?? switching?.botId
     const room = roomId === undefined ? undefined : rt.roomOf?.(roomId)
     const bot = botId === undefined ? undefined : rt.botOf?.(botId)
     if (room !== undefined || bot !== undefined) return { room, bot }

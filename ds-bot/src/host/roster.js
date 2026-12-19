@@ -912,6 +912,8 @@ export function install(rt) {
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
     if ((patch.workMode !== undefined || patch.workerModel !== undefined) && actorId !== undefined) throw new Error('Only the user can configure Worker execution')
     if (patch.workMode !== undefined && !['direct', 'router'].includes(patch.workMode)) throw new Error('Unknown Bot work mode')
+    const changeMode = patch.workMode !== undefined && patch.workMode !== (bot.workMode ?? 'direct')
+    if (changeMode && patch.changeWorkMode !== true) throw new Error('Confirm the work mode change in Bot settings')
     if (patch.autoApprove !== undefined) throw new Error('Choose the review permission mode instead of autoApprove')
     if (patch.browserGrants !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can set what ${bot.name} may do in the browser`)
@@ -1013,6 +1015,17 @@ export function install(rt) {
       if (problem !== undefined) throw new Error(problem)
     }
     checkName()
+    if (changeMode) {
+      if (rt.publicWorkersOf?.(bot.id).some(w => !w.report || w.status === 'needs_input')) {
+        throw new Error('Finish or stop active Workers before changing work mode')
+      }
+      for (const sid of [...rt.groupSessionsOf(bot.id), rt.chatOf(bot.id)]) {
+        await rt.recoverNewPart(bot.id, sid, { manual: true, clean: true })
+        if (liveBot(id) !== bot) throw new Error('Bot changed during work mode switch')
+      }
+      checkAccess()
+      checkName()
+    }
     let renamedSession
     let permission
     let permissionRestarts
@@ -1131,7 +1144,9 @@ export function install(rt) {
       if (workerModel) bot.workerModel = workerModel
       else delete bot.workerModel
     }
-    if (patch.workMode !== undefined) rt.refreshToolScopeForSession?.(rt.chatOf(id))
+    if (changeMode) {
+      for (const sid of [rt.chatOf(id), ...rt.groupSessionsOf(id)]) rt.refreshToolScopeForSession?.(sid)
+    }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
@@ -1668,6 +1683,7 @@ export function install(rt) {
     // A member who leaves and comes back starts from a fresh look at the log.
     const noteCleanups = []
     for (const member of removed) {
+      if (rt.retireWorkers) noteCleanups.push(rt.retireWorkers(member, room.id))
       const bot = rt.botOf(member)
       if (bot?.blocked?.roomId === room.id) delete bot.blocked
       if (room.seen) delete room.seen[member]
@@ -1823,6 +1839,7 @@ export function install(rt) {
     await rt.forgetRoomReports?.(room).catch(error => rt.warn('ds-bot: settling reports of deleted group %s failed: %s', room.name, error))
     // Atomically stop all coordination works/calls/waits tied to this group and notify upstream.
     await stopCoordWorks({ roomId: room.id, reason: `Group "${room.name}" was deleted before it finished.`, by: 'roster:deleteRoom' })
+    for (const member of room.members) await rt.retireWorkers?.(member, room.id)
     await rt.stopRoomTasks?.(room.id, 'group deleted')
       .catch(error => rt.warn('ds-bot: stopping tasks of deleted group %s failed: %s', room.name, error))
     // Archive every Session of the group BEFORE anything is deleted from the state,

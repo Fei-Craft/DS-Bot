@@ -3917,6 +3917,18 @@ export function install(rt) {
       return isRoomIdentityCancelled(resolvedId, identity)
     },
     logRoom: (room, line) => say(room, line),
+    async postWorkerReceipt(room, bot, runId, text) {
+      const book = bookOf(room.id)
+      // A crash between the room write and outbox acknowledgement must not
+      // replay a visible reply. The ledger survives room.log window eviction.
+      if (rt.ledger.records(book).some(line => line.workerRun === runId)) return
+      const record = appendLine(room, {
+        who: bot.name, botId: bot.id, workerRun: runId, route: roomVisible(),
+        text: rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text,
+      })
+      await rt.ledger.written(book)
+      if (rt.roomOf(room.id) === room && room.members.includes(bot.id)) drawLine(room, record)
+    },
     roomsMatchingVault: mask => Object.values(rt.state.rooms).filter(room => {
       // The matches may occur only past the preview, in immutable attachment bytes.
       const matches = line => lineOverflow(line) !== undefined || maskRoomLine(line, value => redactDeep(value, mask)) !== line

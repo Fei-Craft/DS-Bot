@@ -926,7 +926,7 @@ export function openCoordinationDb({
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
         }
-        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_sessions'").get()) {
+        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_room_receipts'").get()) {
           schemaTransaction(() => conn.exec(WORKER_SCHEMA))
         }
         if (!inMemory && targetJournalMode === 'DELETE') {
