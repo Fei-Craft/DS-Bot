@@ -1680,11 +1680,14 @@ export function install(rt) {
     return endpoints[endpoint](body ?? {})
   }
 
+  const offSecretsChanged = rt.onSecretsChanged?.(() => { if (!stopped) void sync() })
+
   ctx.effect(() => {
     stopped = false
     void rt.load().then(() => rt.loadSecrets()).then(() => sync())
     return () => {
       stopped = true
+      offSecretsChanged?.()
       const released = [...pendings.values()].map(pending => {
         if (pending.timer !== undefined) clearTimeout(pending.timer)
         return closeListener(pending.listener)
@@ -1713,7 +1716,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    secretsChanged: () => { void sync() },
     connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
   })
 }
