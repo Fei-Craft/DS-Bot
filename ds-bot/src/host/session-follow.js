@@ -402,10 +402,6 @@ export function install(rt) {
     const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
       ? rawOpeningTimeout
       : OPENING_SNAPSHOT_TIMEOUT_MS
-    const followStop = new AbortController()
-    const onParentAbort = () => followStop.abort(signal?.reason)
-    if (signal?.aborted) followStop.abort(signal.reason)
-    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
     let openingTimedOut = false
     let openingTimer = null
     const clearOpeningTimer = () => {
@@ -414,10 +410,19 @@ export function install(rt) {
         openingTimer = null
       }
     }
+    const followStop = new AbortController()
+    const onParentAbort = () => {
+      clearOpeningTimer()
+      followStop.abort(signal?.reason)
+    }
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
     const stream = controller().follow(request, followStop.signal)
     const iterator = stream[Symbol.asyncIterator]()
     try {
       const openingPhase = await new Promise((resolve, reject) => {
+        // Keep the timer ref'd while the opening phase is pending so Node 22 does not exit
+        // the event loop prematurely if the underlying iterator stalls; cleared on settle/abort.
         openingTimer = setTimeout(() => {
           openingTimer = null
           openingTimedOut = true
@@ -425,7 +430,6 @@ export function install(rt) {
           followStop.abort(err)
           reject(err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
