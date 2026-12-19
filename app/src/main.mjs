@@ -67,6 +67,7 @@ const { rm } = disk.promises
 const IPC = {
   caption: 'ds-bot:caption-colors', nativeTheme: 'ds-bot:native-theme', fullscreen: 'ds-bot:fullscreen',
   dataLocation: 'ds-bot:data-location', moveData: 'ds-bot:move-data', teamWorkspace: 'ds-bot:team-workspace',
+  importStatus: 'ds-bot:import-status', importTeam: 'ds-bot:import-team',
   ready: 'ds-bot:ready', handoffReady: 'ds-bot:handoff-ready', motion: 'ds-bot:motion', effects: 'ds-bot:effects',
   card: 'ds-bot:app-card', cardShown: 'ds-bot:app-card-shown', cardAnswer: 'ds-bot:app-card-answer',
   browserAcquire: 'ds-bot:browser-acquire', browserRelease: 'ds-bot:browser-release', browserForget: 'ds-bot:browser-forget',
@@ -1462,6 +1463,14 @@ function handleIpc() {
     assertWindow(event)
     return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
   })
+  ipcMain.handle(IPC.importStatus, (event) => {
+    assertWindow(event)
+    return importStatusOf(fixed)
+  })
+  ipcMain.handle(IPC.importTeam, (event, workspace) => {
+    assertWindow(event)
+    return fixed ? false : importTeamFromSettings(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
+  })
   // ds-bot's Bot browsers: one webview per lease, in the storage of the Bot's key.
   ipcMain.handle(IPC.browserAcquire, (event, key) => {
     assertWindow(event)
@@ -1946,14 +1955,14 @@ const setProgress = (value) => { owner()?.setProgressBar(value) }
 // so that nothing of the check stays in the data: a newer DSH can write records that this one
 // refuses while the log format stays the same. The number of chats it cannot read; a check that
 // fails lets the copy go on unchecked. `onProgress` counts the chats copied for it.
-async function checkTeam(where, signal, onProgress) {
+async function checkTeam(where, signal, onProgress, from = importOffer?.from ?? userDshHome()) {
   // A run that was killed can leave its temporary check home behind.
   for (const name of readdirSync(where.dataDir).filter(entry => /^\.import-check-\d+$/u.test(entry))) {
     await rm(join(where.dataDir, name), { recursive: true, force: true }).catch((error) => { console.error(error) })
   }
   const home = join(where.dataDir, `.import-check-${String(Date.now())}`)
   try {
-    const found = findTeam(importOffer?.from ?? userDshHome())
+    const found = findTeam(from)
     const ids = found === undefined ? [] : await copySessions(found.from, found.team, home, signal, onProgress)
     if (ids.length === 0) return 0
     const list = join(home, 'check.json')
@@ -1978,14 +1987,116 @@ async function checkTeam(where, signal, onProgress) {
   }
 }
 
+let settingsAction = false
+
+function detectDshTeam() {
+  if (places?.dataDir === undefined) return undefined
+  try {
+    const from = userDshHome()
+    if (resolve(from) === resolve(places.dataDir)) return undefined
+    return findTeam(from)
+  } catch (error) {
+    console.error('DS Bot: could not inspect DeepSeek Harness team:', error)
+    return undefined
+  }
+}
+
+function importStatusOf(fixed) {
+  const found = detectDshTeam()
+  if (found === undefined) return { available: false, fixed }
+  return { available: true, from: found.from, bots: found.bots, rooms: found.rooms, fixed }
+}
+
 // The data moves as a copy while the Host is stopped, and the app starts again on the new
 // folder; after a failed copy it starts again on the old one. The old folder stays.
 async function moveData(workspace) {
-  if (copying !== undefined || stopping || mainWindow === undefined) return false
-  const to = await askMove(workspace)
+  if (settingsAction || copying !== undefined || stopping || mainWindow === undefined) return false
+  settingsAction = true
+  let to
+  try {
+    to = await askMove(workspace)
+  } finally {
+    settingsAction = false
+  }
   if (to === undefined) return false
   await runMove(to, workspace)
   return true
+}
+
+// Post-startup team import from Settings -> General -> Locations: asks in-window confirmation,
+// then hides the team window, stops the Host, runs ImportFlow on the start window with backup,
+// and relaunches into the imported (or untouched) team.
+async function importTeamFromSettings(workspace) {
+  if (settingsAction || copying !== undefined || stopping || mainWindow === undefined || places === undefined) return false
+  const initial = detectDshTeam()
+  if (initial === undefined) return false
+  settingsAction = true
+  let answer
+  try {
+    answer = await askInWindow({
+      message: tx('dialog.import.confirm'),
+      detail: tx('dialog.import.detail', { from: initial.from, dataDir: places.dataDir }),
+      buttons: [{ label: tx('btn.importRestart'), primary: true }, { label: tx('btn.cancel') }],
+      cancel: 1,
+    })
+  } finally {
+    settingsAction = false
+  }
+  if (answer !== 0 || stopping || copying !== undefined) return false
+  const offer = detectDshTeam()
+  if (offer === undefined) return false
+  await runImportFromSettings(offer, workspace)
+  return true
+}
+
+async function runImportFromSettings(offer, workspace) {
+  const signal = copyAbort.signal
+  const where = { dataDir: places.dataDir, workspace: workspace ?? places.workspace }
+  copying = (async () => {
+    void mainWindow?.loadURL('about:blank').catch(() => {})
+    mainWindow?.hide()
+    startWindow.open('moving')
+    await stopHost()
+    const relaunchSelf = () => {
+      relaunching = true
+      writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
+      app.relaunch()
+    }
+    const sizes = await teamSizes(offer.from, offer.team).catch((error) => { console.error(error); return { sessions: 0 } })
+    if (signal.aborted) return
+    const flow = new ImportFlow({
+      offer: { from: offer.from, bots: offer.bots, rooms: offer.rooms, names: botNames(offer.team), sessions: sizes.sessions, sizes, profiles: offer.profiles },
+      ask: (card, options) => askCard(card, { signal, ...options }),
+      show: (card) => { startWindow.card(card) },
+      room: () => ({ free: freeSpace(where.dataDir), drive: driveOf(where.dataDir) }),
+      inUse: () => teamInUse(offer.from),
+      until,
+      check: (checkSignal, onProgress) => checkTeam(where, checkSignal, onProgress, offer.from),
+      warmed: async () => {},
+      copy: options => importTeam({ from: offer.from, to: where.dataDir, workspace: where.workspace, dsh: getDshRuntimeVersion(), currentVersion: app.getVersion(), replace: true, ...options }),
+      reasonOf: copyReason,
+      progress: setProgress,
+      lang: lang(),
+      signal,
+    })
+    importFlow = flow
+    let result
+    try {
+      result = await startWindow.asking(flow.run())
+    } finally {
+      importFlow = undefined
+    }
+    if (signal.aborted) return
+    if (result.outcome === 'copied') {
+      startWindow.done('import')
+      const { summary } = result
+      console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}${summary.backup ? ` (backed up previous bot folder to ${summary.backup})` : ''}`)
+    }
+    relaunchSelf()
+  })()
+  await copying
+  copying = undefined
+  app.quit()
 }
 
 // 〔换个位置…〕 on a later start's place line (start-window §5): the same move, asked on the start

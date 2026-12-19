@@ -2327,6 +2327,11 @@ var init_zh = __esm({
       "Where Bots without a folder of their own work.": "没有单独设置文件夹的 Bot 在这里工作。",
       Locations: "位置",
       "Data location": "数据位置",
+      "DeepSeek Harness team": "DeepSeek Harness 团队",
+      "{count} Bot": "{count} 个 Bot",
+      "{count} group chat": "{count} 个群聊",
+      "{count} group chats": "{count} 个群聊",
+      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "在 {path} 找到 {bots}、{groups} · 会先备份当前团队并重启 DS Bot",
       "Change…": "更改…",
       "Each Bot's own folder": "各 Bot 自己的文件夹",
       "Choose a folder…": "选择文件夹…",
@@ -6462,6 +6467,11 @@ var init_ja = __esm({
       "Where Bots without a folder of their own work.": "個別の作業フォルダを持たない Bot が作業する場所です。",
       "Locations": "場所",
       "Data location": "データの保存場所",
+      "DeepSeek Harness team": "DeepSeek Harness チーム",
+      "{count} Bot": "{count} 体の Bot",
+      "{count} group chat": "{count} 件のグループチャット",
+      "{count} group chats": "{count} 件のグループチャット",
+      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{path} で {bots}、{groups} が見つかりました · 現在のチームをバックアップして DS Bot を再起動します",
       "Change…": "変更…",
       "Each Bot's own folder": "各 Bot の個別フォルダ",
       "Choose a folder…": "フォルダを選択…",
@@ -11152,6 +11162,11 @@ var init_ko = __esm({
       "Where Bots without a folder of their own work.": "개별 폴더가 지정되지 않은 Bot이 작업하는 공간입니다.",
       Locations: "위치",
       "Data location": "데이터 위치",
+      "DeepSeek Harness team": "DeepSeek Harness 팀",
+      "{count} Bot": "Bot {count}개",
+      "{count} group chat": "그룹 채팅 {count}개",
+      "{count} group chats": "그룹 채팅 {count}개",
+      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{path}에서 {bots}, {groups} 발견 · 현재 팀을 백업하고 DS Bot을 다시 시작합니다",
       "Change…": "변경…",
       "Each Bot's own folder": "각 Bot의 개별 폴더",
       "Choose a folder…": "폴더 선택…",
@@ -15845,6 +15860,11 @@ var init_es = __esm({
       "Where Bots without a folder of their own work.": "Donde trabajan los Bots que no tienen carpeta propia.",
       Locations: "Ubicaciones",
       "Data location": "Ubicación de datos",
+      "DeepSeek Harness team": "Equipo de DeepSeek Harness",
+      "{count} Bot": "{count} Bot",
+      "{count} group chat": "{count} chat grupal",
+      "{count} group chats": "{count} chats grupales",
+      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "Se encontraron {bots}, {groups} en {path} · Hace una copia de seguridad de tu equipo actual y reinicia DS Bot",
       "Change…": "Cambiar…",
       "Each Bot's own folder": "Carpeta propia de cada Bot",
       "Choose a folder…": "Elegir una carpeta…",
@@ -20496,6 +20516,11 @@ var init_fr = __esm({
       "Where Bots without a folder of their own work.": "Là où travaillent les Bots qui n’ont pas de dossier dédié.",
       "Locations": "Emplacements",
       "Data location": "Emplacement des données",
+      "DeepSeek Harness team": "Équipe DeepSeek Harness",
+      "{count} Bot": "{count} Bot",
+      "{count} group chat": "{count} groupe",
+      "{count} group chats": "{count} groupes",
+      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{bots}, {groups} trouvés dans {path} · Sauvegarde votre équipe actuelle et redémarre DS Bot",
       "Change…": "Modifier…",
       "Each Bot's own folder": "Dossier propre à chaque Bot",
       "Choose a folder…": "Choisir un dossier…",
@@ -25186,6 +25211,11 @@ var init_de = __esm({
       "Where Bots without a folder of their own work.": "Hier arbeiten Bots und Gruppen ohne eigenen Ordner.",
       Locations: "Speicherorte",
       "Data location": "Datenverzeichnis",
+      "DeepSeek Harness team": "DeepSeek Harness-Team",
+      "{count} Bot": "{count} Bot",
+      "{count} group chat": "{count} Gruppenchat",
+      "{count} group chats": "{count} Gruppenchats",
+      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{bots}, {groups} in {path} gefunden · Sichert dein aktuelles Team und startet DS Bot neu",
       "Change…": "Ändern…",
       "Each Bot's own folder": "Eigener Ordner jedes Bots",
       "Choose a folder…": "Ordner auswählen…",
@@ -106346,29 +106376,60 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const app = globalThis.dsBotApp;
   const [team, setTeam] = (0, import_react106.useState)(null);
   const [data, setData] = (0, import_react106.useState)(null);
+  const [importInfo, setImportInfo] = (0, import_react106.useState)(null);
   const [moving, setMoving] = (0, import_react106.useState)(false);
   const busy = (0, import_react106.useRef)(false);
   (0, import_react106.useEffect)(() => {
+    let active = true;
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return;
       setTeam(info?.team ?? null);
       if (app === void 0 && info?.data) setData({ path: info.data, fixed: true });
     }).catch(() => {
     });
-    if (app !== void 0) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {
-    });
+    if (app !== void 0) {
+      void Promise.resolve(app.dataLocation()).then((info) => {
+        if (active) setData(info);
+      }).catch(() => {
+      });
+      if (typeof app.importStatus === "function") {
+        void Promise.resolve(app.importStatus()).then((info) => {
+          if (active) setImportInfo(info);
+        }).catch(() => {
+        });
+      }
+    }
+    return () => {
+      active = false;
+    };
   }, []);
-  const pickTeam = (path2) => {
+  const runExclusive = (task) => {
     if (busy.current || readOnly) return void 0;
     busy.current = true;
     setMoving(true);
-    return run2(Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
-      setTeam(answer.team);
-      app?.teamWorkspaceChanged(answer.team);
-    }).finally(() => {
+    return run2(Promise.resolve(task()).finally(() => {
       busy.current = false;
       setMoving(false);
     }));
   };
+  const pickTeam = (path2) => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
+    setTeam(answer.team);
+    app?.teamWorkspaceChanged(answer.team);
+  }));
+  const moveData = () => {
+    if (typeof app?.moveData !== "function") return;
+    void runExclusive(() => app.moveData(team ?? void 0));
+  };
+  const importDisabled = moving || readOnly || Boolean(data?.fixed) || Boolean(importInfo?.fixed);
+  const startImport = () => {
+    if (importDisabled || typeof app?.importTeam !== "function") return;
+    void runExclusive(() => app.importTeam(team ?? void 0));
+  };
+  const importHint = importInfo?.available ? t("Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot", {
+    bots: t(importInfo.bots === 1 ? "{count} Bot" : "{count} Bots", { count: importInfo.bots ?? 0 }),
+    groups: t(importInfo.rooms === 1 ? "{count} group chat" : "{count} group chats", { count: importInfo.rooms ?? 0 }),
+    path: importInfo.from ?? ""
+  }) : null;
   return (0, import_react106.createElement)(
     SettingSection,
     { title: t("Locations"), className: "bt-set-places", tour: "locations", settingId: "locations" },
@@ -106380,10 +106441,13 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     data === null ? null : (0, import_react106.createElement)(
       SettingRow,
       { label: t("Data location"), hint: data.path, settingId: "data-location" },
-      data.fixed ? null : (0, import_react106.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: () => {
-        if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0));
-      } }, t("Change…"))
-    )
+      data.fixed ? null : (0, import_react106.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: moveData }, t("Change…"))
+    ),
+    app !== void 0 && importInfo?.available ? (0, import_react106.createElement)(
+      SettingRow,
+      { label: t("DeepSeek Harness team"), hint: importHint, settingId: "dsh-team-import" },
+      (0, import_react106.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: importDisabled, onClick: startImport }, t("Import…"))
+    ) : null
   );
 }
 var PROXY_OPTIONS = [

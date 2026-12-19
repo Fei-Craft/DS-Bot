@@ -1311,4 +1311,60 @@ describe('finding the team', () => {
       assert.ok(ids.includes(expected), `missing ${expected}`)
     }
   })
+
+  test('replace: true archives an existing bot directory before swapping the staged import into place', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's-dsh' } }, rooms: { r1: { id: 'r1', name: 'Room' } } }))
+    write(join(from, 'sessions', 'g', 's-dsh', 'notes.txt'), 'imported-chat')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'bot', 'custom.txt'), 'keep-in-backup')
+
+    // Default replace: false still refuses to overwrite an existing team.
+    await assert.rejects(() => importTeam({ from, to, workspace }), /already has a Bot team/)
+
+    const summary = await importTeam({ from, to, workspace, replace: true })
+    assert.equal(summary.bots, 1)
+    assert.equal(summary.rooms, 1)
+    assert.ok(typeof summary.backup === 'string' && existsSync(summary.backup), 'backup directory created')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.equal(readJson(join(summary.backup, 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(summary.backup, 'custom.txt'), 'utf8'), 'keep-in-backup')
+    assert.equal(readFileSync(join(from, 'bot', 'state.json'), 'utf8').includes('Imported'), true, 'source DSH untouched')
+  })
+
+  test('replace: true leaves existing bot data intact on abort and restores backup if final swap fails', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    // Aborted copy never touches target bot directory.
+    const abort = new AbortController()
+    abort.abort(new Error('cancelled'))
+    await assert.rejects(() => importTeam({ from, to, workspace, replace: true, signal: abort.signal }))
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+
+    // Failure during the second rename restores the backed-up bot directory.
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (src.includes('.import-') && dst === join(to, 'bot')) throw new Error('simulated swap failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithMock } = await import('../src/import.mjs?replace-rollback')
+    await assert.rejects(() => importWithMock({ from, to, workspace, replace: true }), /simulated swap failure/)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.deepEqual(staged(to), [])
+  })
 })

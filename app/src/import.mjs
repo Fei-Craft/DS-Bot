@@ -604,24 +604,36 @@ async function writeModelRows(to, rows) {
   await writeFile(file, dump([...kept, ...rows], { schema: entryListSchema }))
 }
 
+function uniqueBackupPath(to) {
+  const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
+  const base = join(to, `bot-backup-${stamp}`)
+  if (!existsSync(base)) return base
+  for (let i = 1; ; i += 1) {
+    const candidate = `${base}-${String(i)}`
+    if (!existsSync(candidate)) return candidate
+  }
+}
+
 /**
  * Copy the team of `from` into the data location `to`, which the Host has started on once,
  * so that DSH does not take the copied Sessions' folders for its own projects. The old team's
  * workspace files go into `workspace`, without replacing a file that is there, and the key
  * files only where the data location has none of the user's own. `leaveRegenerable` leaves the
  * REGENERABLE folders out of the workspace files, `skipWork` all of them; `onProgress` hears the
- * bytes copied so far as each file is about to be copied.
+ * bytes copied so far as each file is about to be copied. When `replace` is true, an existing
+ * `bot` directory in `to` is archived to a `bot-backup-*` folder before moving the staged import
+ * into place, and restored if the final swap fails.
  * Everything but the keys, the model settings and the workspace files is put together in a
  * folder beside the data and moved in at the end. A copy that stops or fails removes that
  * folder; one that was killed leaves it behind, and the next copy removes it.
  * @param {{ from: string, to: string, workspace: string, profile?: string, dsh?: string, currentVersion?: string, signal?: AbortSignal,
- *   leaveRegenerable?: boolean, skipWork?: boolean, onProgress?: (bytes: number) => void }} options
+ *   leaveRegenerable?: boolean, skipWork?: boolean, replace?: boolean, onProgress?: (bytes: number) => void }} options
  */
-export async function importTeam({ from, to, workspace, profile, dsh, currentVersion, signal, leaveRegenerable = false, skipWork = false, onProgress }) {
+export async function importTeam({ from, to, workspace, profile, dsh, currentVersion, signal, leaveRegenerable = false, skipWork = false, replace = false, onProgress }) {
   const found = findTeam(from)
   if (found === undefined) throw new Error(`There is no Bot team in ${from}`)
   const present = existsSync(join(to, 'bot', 'state.json')) ? readJson(join(to, 'bot', 'state.json')) : undefined
-  if (Object.keys(present?.bots ?? {}).length > 0) throw new Error(`${to} already has a Bot team`)
+  if (!replace && Object.keys(present?.bots ?? {}).length > 0) throw new Error(`${to} already has a Bot team`)
   for (const name of (existsSync(to) ? readdirSync(to) : []).filter(entry => /^\.import-\d+$/u.test(entry))) {
     await rm(join(to, name), { recursive: true, force: true })
   }
@@ -629,13 +641,13 @@ export async function importTeam({ from, to, workspace, profile, dsh, currentVer
   try {
     let bytes = 0
     const seen = (size) => { bytes += size; onProgress?.(bytes) }
-    return await copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen })
+    return await copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, replace, seen })
   } finally {
     await rm(stage, { recursive: true, force: true, maxRetries: 5 }).catch((error) => { console.error(error) })
   }
 }
 
-async function copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen }) {
+async function copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, replace, seen }) {
   const oldBot = join(from, 'bot')
   signal?.throwIfAborted()
   await cpSeen(oldBot, join(stage, 'bot'), { recursive: true, seen, filter: path => !LEFT_BEHIND.has(relative(oldBot, path).split(/[\\/]/u)[0]) })
@@ -679,16 +691,30 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   await moveSessionDirs(stage, to, sessions, signal)
   signal?.throwIfAborted()
   if (existsSync(join(stage, 'attachments'))) await cp(join(stage, 'attachments'), join(to, 'attachments'), { recursive: true, force: false })
+  const targetBot = join(to, 'bot')
+  const backupPath = replace && existsSync(targetBot) ? uniqueBackupPath(to) : undefined
   const summary = {
     from, at: new Date().toISOString(), ...(dsh ? { dsh } : {}),
     bots: found.bots, rooms: found.rooms, sessions: sessions.length, missingSessions: missing,
     keys, keptKeys, modelSettings: rows.length > 0 ? profile : null,
     ...(skipWork ? { workFiles: 'skipped' } : leaveRegenerable ? { workFiles: 'regenerable left out' } : {}),
+    ...(backupPath ? { backup: backupPath } : {}),
   }
   signal?.throwIfAborted()
   await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
-  // Until this rename the data has no Bot team, so a copy that stopped can run again.
-  await rm(join(to, 'bot'), { recursive: true, force: true })
-  await rename(join(stage, 'bot'), join(to, 'bot'))
+  // Until this rename the data has no new Bot team, so a copy that stopped can run again.
+  if (backupPath !== undefined) {
+    await rename(targetBot, backupPath)
+    try {
+      await rename(join(stage, 'bot'), targetBot)
+    } catch (error) {
+      // Restore the prior bot folder if moving the staged import into place fails.
+      await rename(backupPath, targetBot).catch((restoreError) => { console.error(restoreError) })
+      throw error
+    }
+  } else {
+    await rm(targetBot, { recursive: true, force: true })
+    await rename(join(stage, 'bot'), targetBot)
+  }
   return summary
 }
