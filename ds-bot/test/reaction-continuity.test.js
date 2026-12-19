@@ -71,6 +71,9 @@ const depsChanged = (prev, next) => {
 }
 const react = {
   Fragment: 'fragment',
+  Component: class {
+    constructor(props) { this.props = props }
+  },
   createContext: (initial) => {
     const ctx = { value: initial }
     ctx.Provider = ({ value, children }) => { ctx.value = value; return children }
@@ -114,12 +117,20 @@ const sandbox = {
   Intl,
   Date,
   TextEncoder,
+  AbortController,
+  MutationObserver: class {
+    observe() {}
+    disconnect() {}
+  },
   queueMicrotask,
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame() {},
   setTimeout: () => 0,
   clearTimeout() {},
   __testCall: async () => null,
   document: {
-    body: {},
+    body: { dataset: {} },
+    querySelector: () => null,
     addEventListener() {},
     removeEventListener() {},
   },
@@ -134,6 +145,7 @@ const sandbox = {
     if (name === 'react-dom') return { createPortal: node => node }
     if (name === '@deepseek-ai/dsh-client-ui-primitives') {
       return {
+        Modal: ({ open, children }) => open ? react.createElement('div', { role: 'dialog' }, children) : null,
         MarkdownText: ({ text }) => react.createElement('div', { className: 'md_markdown' }, text),
         writeClipboard: async () => true,
         fileExtension: name => /\.([^./\\]+)$/.exec(String(name ?? ''))?.[1] ?? '',
@@ -149,6 +161,7 @@ runInNewContext(bundle.outputFiles[0].text, sandbox)
 const {
   AssistantCell,
   ChatRows,
+  EarlierParts,
   TriggerCell,
   ToolCell,
   botReactionIdentity,
@@ -180,7 +193,10 @@ function mount(Component, initialProps) {
       const prev = current
       current = { slots: st.slots, index: 0 }
       try {
-        return expand(node.type(node.props), `${key}:fn`)
+        const output = node.type.prototype instanceof react.Component
+          ? new node.type(node.props).render()
+          : node.type(node.props)
+        return expand(output, `${key}:fn`)
       } finally {
         current = prev
       }
@@ -245,7 +261,7 @@ function buildRealDshAssistantNode(stepStartEvent, assistantMsgEvent) {
   return assistantDefinition.buildViewNode(ctx)
 }
 
-function makeEarlierPartsHost({ botId = 'b1', segments, currentSessionId, eventsByPart }) {
+function makeEarlierPartsHost({ botId = 'b1', segments, currentSessionId, eventsByPart, pageSize = Infinity }) {
   const bot = { id: botId, name: 'Chief', createdAt: 1, sessionId: currentSessionId, segments }
   const pastOwners = new Map(segments.map(seg => [seg.sessionId, { botId }]))
   const rt = {
@@ -254,10 +270,10 @@ function makeEarlierPartsHost({ botId = 'b1', segments, currentSessionId, events
       effect() {},
       get() {},
       sessionController: {
-        page: async ({ address }) => ({
-          records: (eventsByPart[address.sessionId] ?? []).map(event => ({ event })),
-          hasMore: false,
-        }),
+        page: async ({ address, beforeSeq }) => {
+          const events = (eventsByPart[address.sessionId] ?? []).filter(event => beforeSeq === undefined || event.seq < beforeSeq)
+          return { records: events.slice(-pageSize).map(event => ({ event })), hasMore: events.length > pageSize }
+        },
       },
     },
     config: {},
@@ -824,4 +840,145 @@ test('P1-3: plugin TriggerCell handoff mounts EarlierParts with useUi reactions,
   assert.ok(img, 'plugin earlier-part user image must load via image endpoint and render thumbnail')
   assert.match(img.props.src, /^data:image\/png;base64,/)
   assert.deepEqual(plain(imageCalls[0]), ['image', { sessionId: 'b1-part1', attachmentId: 'img-1', preview: true }])
+})
+
+for (const entry of ['plugin handoff', 'session-aware opener']) {
+  test(`#3544: ${entry} shows actionable files from earlier parts`, async (t) => {
+    const sessionId = 'dm-current'
+    const oldest = 'dm-oldest'
+    const previous = 'dm-previous'
+    const path = '/previous-workspace/report.md'
+    const bot = { id: 'b1', name: 'Chief', sessionId, parts: [oldest, previous], cleanParts: [previous] }
+    const roster = { bots: [bot], byId: { b1: bot, [sessionId]: bot }, roomsById: {}, closedCards: {}, exchangeTurns: {}, prefs: {} }
+    const delivery = (seq, files) => ({ type: 'deliverables/presented', seq, time: seq * 1000, data: { turn: 1, files } })
+    const host = makeEarlierPartsHost({
+      segments: [{ sessionId: oldest, endedAt: 4000 }, { sessionId: previous, startedAt: 4000, endedAt: 9000 }],
+      currentSessionId: sessionId,
+      eventsByPart: {
+        [oldest]: [delivery(2, [{ path: '/previous-workspace/old.md' }])],
+        [previous]: [
+          delivery(6, [{ path }]),
+          delivery(7, [{ path: ' ' }, null, { path }, { path, name: 'Copy of report.md' }]),
+        ],
+      },
+      pageSize: 1,
+    })
+    const requests = []
+    const opens = []
+    const downloads = []
+    const clicked = []
+    const notices = []
+    const actions = {
+      earlier: (sid, cursor, deliverables) => {
+        requests.push([sid, cursor, deliverables])
+        return host.earlierPage(sid, cursor, deliverables)
+      },
+      beginVisit() {},
+      endVisit() {},
+      clearLive() {},
+      notice: message => notices.push(message),
+    }
+    if (entry === 'session-aware opener') actions.openFile = target => opens.push(target)
+
+    const { __testCall, document, URL, Blob, atob } = sandbox
+    t.after(() => Object.assign(sandbox, { __testCall, document, URL, Blob, atob }))
+    sandbox.__testCall = async (endpoint, body) => {
+      assert.equal(endpoint, 'file-download')
+      downloads.push(plain(body))
+      if (body.index === 3) throw new Error('This file is no longer available')
+      return { mime: 'text/markdown', bytes: 'b2s=', name: 'report.md' }
+    }
+    sandbox.document = {
+      ...document,
+      body: { ...document.body, append() {} },
+      createElement: () => ({ click() { clicked.push(this.download) }, remove() {} }),
+    }
+    sandbox.URL = { createObjectURL: () => 'blob:test' }
+    sandbox.Blob = globalThis.Blob
+    sandbox.atob = globalThis.atob
+
+    const hook = snapshot => select => select(snapshot)
+    const props = {
+      sessionId, actions, useRoster: hook(roster), useSessions: hook({ byId: {} }),
+      useTurnClock: hook({}), useUi: hook({}), useSessionStatus: hook(new Map()),
+      useSession: hook({}), useActivity: hook({}), useLive: hook({}), roster,
+    }
+    const handoff = entry === 'plugin handoff'
+    const inst = mount(handoff ? TriggerCell : EarlierParts, {
+      ...props,
+      ...(handoff ? {
+        node: { key: 'handoff:1', data: { seq: 1, time: 9000, source: { kind: 'bot', handoff: true }, content: [] } },
+        openFile: () => assert.fail('the current workspace must not open an archived file'),
+      } : {}),
+    })
+    t.after(() => inst.unmount())
+    const button = (tree, label) => all(tree, n => n.type === 'button' && (n.props?.['aria-label'] === label || textOf(n).trim() === label))[0]
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    assert.equal(requests[0]?.[2], true, 'earlier history must request presented files')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.title === path).length, 2, 'both files with valid locators render')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.title === ' ').length, 0, 'blank paths stay out of history')
+
+    for (let i = 0; i < 2; i += 1) {
+      button(tree, 'Load earlier').props.onClick()
+      await tick()
+      tree = inst.render()
+    }
+    assert.deepEqual(plain(requests.slice(1)), [
+      [sessionId, { part: 1, beforeSeq: 7 }, true],
+      [sessionId, { part: 0 }, true],
+    ])
+    assert.ok(button(tree, 'Open old.md'))
+    assert.equal(all(tree, n => n.props?.['aria-label'] === 'Open report.md').length, 2, 'repeated presentations keep both rows')
+
+    const report = all(tree, n => n.props?.['aria-label'] === 'Open report.md').at(-1)
+    assert.ok(report, 'presented file is rendered as an actionable card')
+    report.props.onClick()
+    await tick()
+    if (!handoff) {
+      assert.equal(opens[0]?.path, path)
+      assert.equal(opens[0]?.sessionId, previous)
+      assert.deepEqual(downloads, [])
+      await opens[0].onUnavailable()
+    }
+    assert.deepEqual(downloads, [{ sessionId: previous, seq: 7, index: 2, offset: 0 }])
+    assert.deepEqual(clicked, ['report.md'])
+    if (handoff) {
+      button(tree, 'Open Copy of report.md').props.onClick()
+      await tick()
+      assert.deepEqual(downloads.at(-1), { sessionId: previous, seq: 7, index: 3, offset: 0 })
+      assert.deepEqual(notices, ['Could not save this file'])
+    }
+  })
+}
+
+test('group Earlier messages keep a group post’s file card once', async (t) => {
+  const sessionId = 'room-current'
+  const previous = 'room-previous'
+  const room = { id: 'r1', name: 'Group', members: ['b1'], sessionId, ownParts: [previous], cleanParts: [previous] }
+  const bot = { id: 'b1', name: 'Writer' }
+  const roster = { bots: [bot], byId: { b1: bot }, roomsById: { [sessionId]: room }, exchangeTurns: {}, closedCards: {}, prefs: {} }
+  const path = '/work/group-report.md'
+  const requests = []
+  const inst = mount(EarlierParts, {
+    sessionId, roster,
+    actions: {
+      beginVisit() {},
+      endVisit() {},
+      clearLive() {},
+      earlier: async (_sid, _cursor, deliverables) => {
+        requests.push(deliverables)
+        return {
+          partIndex: 0, cursor: null,
+          items: [{ kind: 'post', sessionId: previous, botId: 'b1', text: 'Group report', presented: [{ path, sessionId: 'member-session', seq: 3, index: 0 }] }],
+        }
+      },
+    },
+  })
+  t.after(() => inst.unmount())
+  inst.render()
+  await tick()
+  assert.deepEqual(requests, [false])
+  assert.equal(all(inst.render(), n => n.props?.['aria-label'] === 'Open group-report.md').length, 1)
 })
