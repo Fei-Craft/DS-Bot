@@ -44531,8 +44531,8 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-row-time{flex:none;margin-left:4px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;font-weight:400}
 .bt-row-preview-wait{color:var(--bt-warn);font-weight:500}
-.bt-unread{width:8px;height:8px;border-radius:50%;background:var(--bt-accent);flex:none;margin-right:2px;animation:bt-fade .13s cubic-bezier(.22,1,.36,1)}
-.bt-unread-wait{background:var(--bt-star)}
+.bt-unread{flex:none;margin-right:2px;animation:bt-fade .13s cubic-bezier(.22,1,.36,1)}
+.bt-unread-wait{color:var(--bt-warn)}
 /* Our own left column, portalled over the shell's collapsed sidebar. It reaches
    the window's top edge so the title band and the column share one fill (under
    Mica the app styles DSH's sidebar the same way, via --bt-leftcol-fill there);
@@ -44582,8 +44582,8 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-leftcol[data-folding]>.bt-side{flex:none;width:calc(var(--bt-lc-w) - 24px)}
 .bt-leftcol[data-left=rail][data-folding]>.bt-side{width:var(--bt-lc-w);margin-inline:auto}
-.bt-dot{position:absolute;top:4px;right:8px;width:8px;height:8px;border-radius:50%;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
-.bt-dot-wait{background:var(--bt-star)}
+.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
+.bt-dot-wait{color:var(--bt-warn)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
@@ -44937,9 +44937,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-item[aria-current=page]{background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow);color:var(--bt-ink);font-weight:600}
 .bt-settings-item[aria-current=page] .bt-settings-icon,.bt-settings-item[aria-current=page]>svg{color:var(--bt-accent)}
 .bt-settings-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-settings-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
-.bt-settings-dot[data-tone=warn]{background:var(--bt-warn)}
-.bt-settings-dot[data-tone=ok]{background:var(--bt-green)}
+.bt-settings-dot{flex:none}
 .bt-settings-nav>.bt-thumb{left:12px;right:12px;border-radius:10px;background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow)}
 .bt-settings-nav[data-glide] .bt-settings-item[aria-current=page]{background:transparent;box-shadow:none}
 .bt-settings-nav{overflow-y:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--bt-ink) 16%,transparent) transparent}
@@ -46762,832 +46760,6 @@ function OverviewIcon() {
   );
 }
 
-// src/client/ui/deep-view-row.js
-var import_react4 = require("react");
-var import_react_dom = require("react-dom");
-init_i18n();
-function DeepViewRow({
-  icon: icon4 = null,
-  label,
-  summary = null,
-  summaryTitle = void 0,
-  badges = null,
-  headerAction = null,
-  phase = void 0,
-  isError = false,
-  duration = null,
-  expanded = false,
-  onToggle = null,
-  hasBody = false,
-  showChevron = true,
-  collapsible = true,
-  tone = void 0,
-  className = "",
-  headClassName = "",
-  headTitle = void 0,
-  headDataAttrs = null,
-  dataAttrs = null,
-  children = null
-}) {
-  const running = phase === "preparing" || phase === "start";
-  const interactive = hasBody || typeof onToggle === "function";
-  const headContent = [
-    (0, import_react4.createElement)("span", { key: "dot", className: "dsb-tool-dot", "aria-hidden": true }),
-    icon4 ? (0, import_react4.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react4.createElement)(icon4) : icon4) : null,
-    (0, import_react4.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
-    summary ? (0, import_react4.createElement)("span", { key: "sum", className: "dsb-tool-summary", title: summaryTitle ?? (typeof summary === "string" ? summary : void 0) }, summary) : null,
-    (0, import_react4.createElement)(
-      "span",
-      { key: "meta", className: "dsb-tool-meta" },
-      badges,
-      running ? (0, import_react4.createElement)("span", { className: "dsb-tool-state" }, t("Running")) : isError && (!badges || Array.isArray(badges) && badges.length === 0) ? (0, import_react4.createElement)("span", { className: "dsb-tool-state" }, t("Error")) : duration ? (0, import_react4.createElement)("span", { className: "dsb-tool-time" }, duration) : null,
-      hasBody && showChevron ? (0, import_react4.createElement)("span", { className: "dsb-tool-chev", "aria-hidden": true }, (0, import_react4.createElement)(ChevronRightIcon)) : null
-    )
-  ];
-  const headButton = interactive ? (0, import_react4.createElement)("button", {
-    type: "button",
-    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
-    title: headTitle,
-    "aria-expanded": hasBody && collapsible ? expanded : void 0,
-    onClick: onToggle,
-    ...headDataAttrs
-  }, ...headContent) : (0, import_react4.createElement)("div", {
-    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
-    title: headTitle,
-    ...headDataAttrs
-  }, ...headContent);
-  return (0, import_react4.createElement)(
-    "div",
-    {
-      className: className ? `dsb-tool ${className}` : "dsb-tool",
-      "data-phase": phase,
-      "data-error": isError || void 0,
-      "data-open": expanded ? "" : void 0,
-      "data-tone": tone,
-      ...dataAttrs
-    },
-    headerAction ? (0, import_react4.createElement)(
-      "div",
-      { className: "dsb-tool-head-row" },
-      headButton,
-      (0, import_react4.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
-    ) : headButton,
-    expanded && hasBody ? (0, import_react4.createElement)("div", { className: "dsb-tool-body" }, children) : null
-  );
-}
-var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
-function DeepViewFileRows({
-  files = [],
-  collapseAt = 3,
-  onOpen = null,
-  actions = null,
-  renderImage = null,
-  variant = "list",
-  ariaLabel = void 0,
-  className = "",
-  moreCount = 0,
-  onMore = null
-}) {
-  const [expanded, setExpanded] = (0, import_react4.useState)(false);
-  const list = Array.isArray(files) ? files : [];
-  if (list.length === 0) return null;
-  if (variant === "chips") {
-    const shown = collapseAt > 0 && !expanded ? list.slice(0, collapseAt) : list;
-    const hiddenCount = moreCount > 0 ? moreCount : Math.max(0, list.length - shown.length);
-    return (0, import_react4.createElement)(
-      "div",
-      { className: ["bt-changes-files", className].filter(Boolean).join(" ") },
-      shown.map((file, index) => (0, import_react4.createElement)("button", {
-        key: file.key ?? `${file.index ?? index}:${file.path}`,
-        type: "button",
-        className: "bt-changes-file bt-changes-file-btn",
-        "data-bt-changes-file": file.path,
-        title: file.path,
-        onClick: () => onOpen?.(file, index)
-      }, file.name ?? file.path)),
-      hiddenCount > 0 ? (0, import_react4.createElement)("button", {
-        type: "button",
-        className: "bt-changes-file bt-changes-more bt-changes-file-btn",
-        onClick: () => typeof onMore === "function" ? onMore() : setExpanded(true)
-      }, t("and {count} more", { count: hiddenCount })) : null
-    );
-  }
-  const collapsible = Number.isFinite(collapseAt) && collapseAt > 0 && list.length > collapseAt;
-  const visibleFiles = collapsible && !expanded ? list.slice(0, collapseAt) : list;
-  return (0, import_react4.createElement)(
-    "div",
-    {
-      className: ["dsb-deliverables", className].filter(Boolean).join(" "),
-      role: ariaLabel ? "region" : void 0,
-      "aria-label": ariaLabel
-    },
-    visibleFiles.map((file, index) => {
-      const name = file.name || baseNameOf(file.path);
-      const key = file.key ?? `${file.path ?? name}:${index}`;
-      const rowActions = typeof actions === "function" ? (actions(file, index) ?? []).filter(Boolean) : [];
-      const canOpen = typeof onOpen === "function" && file.canOpen !== false;
-      const iconNode = file.icon ? file.icon : (0, import_react4.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react4.createElement)(FileIcon));
-      const card = (0, import_react4.createElement)(
-        "div",
-        { key, className: "dsb-deliverable" },
-        iconNode,
-        (0, import_react4.createElement)(
-          "span",
-          { className: "dsb-deliverable-text" },
-          canOpen ? (0, import_react4.createElement)("button", {
-            type: "button",
-            className: "dsb-deliverable-link",
-            title: file.path || name,
-            "aria-label": t("Open {name}", { name }),
-            onClick: () => onOpen(file, index)
-          }, name) : (0, import_react4.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
-          file.description ? (0, import_react4.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
-        ),
-        rowActions.length > 0 ? (0, import_react4.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react4.createElement)(import_react4.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react4.createElement)("button", {
-          key: act.key ?? actIdx,
-          type: "button",
-          className: "bt-icon-btn dsb-deliverable-act",
-          "data-deliverable-action": act.dataAction,
-          "aria-label": act.label,
-          title: act.title ?? act.label,
-          onClick: act.onClick
-        }, act.icon))) : null
-      );
-      return typeof renderImage === "function" && file.image === true ? renderImage(file, card, index) : card;
-    }),
-    collapsible ? (0, import_react4.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "dsb-deliverables-toggle",
-        "aria-expanded": expanded,
-        onClick: () => setExpanded((value) => !value)
-      },
-      (0, import_react4.createElement)("span", null, expanded ? t("Show fewer files") : t("Show all {count} files", { count: list.length })),
-      expanded ? (0, import_react4.createElement)(ChevronUpIcon) : (0, import_react4.createElement)(ChevronDownIcon)
-    ) : null
-  );
-}
-var DEFAULT_COLUMN_SELECTORS = Object.freeze({
-  center: "[data-bt-center], .dsb-chat",
-  flow: "[data-bt-flow]",
-  seat: "[data-bt-composer], .dsb-composer-root"
-});
-function findColumnCenter(anchor, selectors) {
-  if (!anchor || typeof anchor.closest !== "function") return null;
-  return anchor.closest(selectors.center) ?? null;
-}
-function findColumnFlow(center, selectors) {
-  if (!center || typeof center.querySelector !== "function") return null;
-  return center.querySelector(selectors.flow) ?? null;
-}
-function findComposerSeat(center, anchor, selectors) {
-  return center?.querySelector?.(selectors.seat) ?? anchor?.closest?.(selectors.seat) ?? null;
-}
-function movePreservingFocus(host, move) {
-  const doc = host?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
-  const active = doc?.activeElement ?? null;
-  const inside = Boolean(active && typeof host.contains === "function" && host.contains(active));
-  let selStart = null;
-  let selEnd = null;
-  let selDir = void 0;
-  if (inside && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number") {
-    selStart = active.selectionStart;
-    selEnd = active.selectionEnd;
-    selDir = active.selectionDirection;
-  }
-  move();
-  if (inside && doc?.activeElement !== active && typeof active.focus === "function") {
-    try {
-      active.focus({ preventScroll: true });
-    } catch {
-      active.focus();
-    }
-    if (selStart !== null && selEnd !== null && typeof active.setSelectionRange === "function") {
-      try {
-        active.setSelectionRange(selStart, selEnd, selDir);
-      } catch {
-      }
-    }
-  }
-}
-function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELECTORS, children }) {
-  const anchorRef = (0, import_react4.useRef)(null);
-  const hostRef = (0, import_react4.useRef)(null);
-  if (hostRef.current === null && typeof document !== "undefined" && typeof document.createElement === "function") {
-    const el = document.createElement("div");
-    el.className = "bt-tail-host";
-    el.style.display = "contents";
-    hostRef.current = el;
-  }
-  (0, import_react4.useLayoutEffect)(() => {
-    const host = hostRef.current;
-    const anchor = anchorRef.current;
-    if (!host || !anchor) return void 0;
-    const detach = () => {
-      if (typeof host.remove === "function") host.remove();
-      else host.parentNode?.removeChild?.(host);
-    };
-    const place = () => {
-      const center = findColumnCenter(anchor, selectors);
-      if (center === null) {
-        host.classList?.remove("bt-tail-blank-mode");
-        if (host.parentNode !== null) detach();
-        return;
-      }
-      const flow = findColumnFlow(center, selectors);
-      if (flow !== null) {
-        host.classList?.remove("bt-tail-blank-mode");
-        if (host.parentNode !== flow) {
-          movePreservingFocus(host, () => flow.appendChild(host));
-        }
-        return;
-      }
-      if (blank3 === true) {
-        const seat = findComposerSeat(center, anchor, selectors);
-        if (seat?.parentNode) {
-          host.classList?.add("bt-tail-blank-mode");
-          if (host.parentNode !== seat.parentNode || host.nextSibling !== seat) {
-            movePreservingFocus(host, () => seat.parentNode.insertBefore(host, seat));
-          }
-          return;
-        }
-      }
-      if (host.parentNode !== null) detach();
-    };
-    place();
-    if (typeof MutationObserver !== "function") {
-      return detach;
-    }
-    const target = findColumnCenter(anchor, selectors) ?? anchor.parentElement;
-    if (target === null) {
-      return detach;
-    }
-    const observer2 = new MutationObserver(() => {
-      const center = findColumnCenter(anchor, selectors);
-      const flowNow = findColumnFlow(center, selectors);
-      if (flowNow !== null && host.parentNode === flowNow) return;
-      if (flowNow === null && !blank3 && host.parentNode === null) return;
-      if (flowNow === null && blank3) {
-        const seat = findComposerSeat(center, anchor, selectors);
-        if (seat?.parentNode && host.parentNode === seat.parentNode && host.nextSibling === seat) return;
-      }
-      place();
-    });
-    observer2.observe(target, { childList: true, subtree: true });
-    return () => {
-      observer2.disconnect();
-      detach();
-    };
-  }, [blank3, selectors.center, selectors.flow, selectors.seat]);
-  return (0, import_react4.createElement)(
-    "span",
-    { ref: anchorRef, className: "bt-tail-anchor", hidden: true },
-    hostRef.current !== null ? (0, import_react_dom.createPortal)(children, hostRef.current) : children
-  );
-}
-
-// src/client/ui/deep-view.js
-var import_react5 = require("react");
-init_i18n();
-var ACTION_CLASS = {
-  primary: "bt-q-submit",
-  secondary: "bt-q-btn",
-  danger: "bt-q-btn bt-card-btn-danger"
-};
-function renderActionButton(item, index) {
-  if (!item) return null;
-  if (typeof item !== "object" || !("label" in item)) return item;
-  const cls = [ACTION_CLASS[item.variant ?? "secondary"] ?? "bt-q-btn", item.className].filter(Boolean).join(" ");
-  const content = !item.icon && !item.kbd ? [item.label] : [
-    item.icon ? item.icon : null,
-    (0, import_react5.createElement)("span", null, item.label),
-    item.kbd ? (0, import_react5.createElement)("kbd", { className: "bt-card-kbd", "aria-hidden": true }, item.kbd) : null
-  ];
-  return (0, import_react5.createElement)("button", {
-    key: item.key ?? index,
-    ref: item.ref,
-    type: item.type ?? "button",
-    className: cls,
-    style: item.style,
-    disabled: Boolean(item.disabled || item.busy),
-    "aria-busy": item.busy || void 0,
-    "aria-label": item.ariaLabel,
-    "aria-expanded": item.ariaExpanded,
-    title: item.title,
-    onClick: item.onClick
-  }, ...content);
-}
-function PendingFrame({
-  as = "section",
-  wide = false,
-  icon: icon4 = null,
-  dotTone = null,
-  title = null,
-  titleId: givenTitleId = null,
-  detail = null,
-  headMeta = null,
-  badge = null,
-  headerAction = null,
-  header = null,
-  onDismiss = null,
-  dismissLabel = "",
-  dismissTitle = "",
-  dismissDisabled = false,
-  error = "",
-  buttons = null,
-  footer = null,
-  hidden = false,
-  busy = false,
-  className = "",
-  headClassName = "",
-  footClassName = "",
-  role = "group",
-  ariaLabel = void 0,
-  ariaDescribedBy = void 0,
-  tabIndex = void 0,
-  cardRef = null,
-  dataAttrs = null,
-  onSubmit = void 0,
-  onFocus = void 0,
-  onBlur = void 0,
-  onFocusCapture = void 0,
-  onPointerDownCapture = void 0,
-  onKeyDown = void 0,
-  onKeyDownCapture = void 0,
-  onKeyUpCapture = void 0,
-  onCompositionStartCapture = void 0,
-  onCompositionEndCapture = void 0,
-  children = null
-}) {
-  const autoTitleId = (0, import_react5.useId)();
-  const titleId = givenTitleId ?? (title ? autoTitleId : void 0);
-  const cardClasses = ["bt-q", wide ? "bt-q-wide" : "", className].filter(Boolean).join(" ");
-  const shownIcon = icon4 ? (0, import_react5.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
-  const shownDot = !icon4 && dotTone ? (0, import_react5.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
-  const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
-  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react5.createElement)(
-    "div",
-    { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" },
-    buttons.map(renderActionButton)
-  ) : null;
-  return (0, import_react5.createElement)(
-    as,
-    {
-      ref: cardRef,
-      className: cardClasses,
-      role: as === "form" ? void 0 : role,
-      "aria-label": ariaLabel,
-      "aria-labelledby": ariaLabel ? void 0 : titleId,
-      "aria-describedby": ariaDescribedBy,
-      "aria-busy": busy || void 0,
-      tabIndex,
-      onSubmit,
-      onFocus,
-      onBlur,
-      onFocusCapture,
-      onPointerDownCapture,
-      onKeyDown,
-      onKeyDownCapture,
-      onKeyUpCapture,
-      onCompositionStartCapture,
-      onCompositionEndCapture,
-      style: hidden ? { display: "none" } : void 0,
-      ...dataAttrs
-    },
-    header !== null ? header : hasHead ? (0, import_react5.createElement)(
-      "div",
-      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
-      shownDot,
-      shownIcon,
-      (0, import_react5.createElement)(
-        "div",
-        { className: "bt-q-text" },
-        title ? (0, import_react5.createElement)("div", { className: "bt-q-title", id: titleId }, title) : null,
-        detail ? (0, import_react5.createElement)("div", { className: "bt-q-detail" }, detail) : null,
-        headMeta
-      ),
-      badge,
-      headerAction ? (0, import_react5.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null,
-      onDismiss ? (0, import_react5.createElement)("button", {
-        type: "button",
-        className: "bt-q-x",
-        "aria-label": dismissLabel || t("Dismiss"),
-        title: dismissTitle || dismissLabel || t("Dismiss"),
-        disabled: dismissDisabled,
-        onClick: onDismiss
-      }, (0, import_react5.createElement)(CloseIcon)) : null
-    ) : null,
-    children,
-    error ? (0, import_react5.createElement)("div", { className: "bt-q-error", role: "alert" }, error) : null,
-    footNode
-  );
-}
-function SettledFrame({
-  title = null,
-  detail = null,
-  headMeta = null,
-  icon: icon4 = null,
-  dotTone = null,
-  badge = null,
-  headerAction = null,
-  checked = false,
-  checkedLabel = "",
-  dismissed = false,
-  answered = false,
-  wide = false,
-  expandable = false,
-  open = false,
-  onToggle = null,
-  onCardClick = null,
-  cardRef = null,
-  bodyRef = null,
-  showBody = false,
-  leaving = false,
-  foldTop = 44,
-  className = "",
-  headClassName = "",
-  ariaLabel = void 0,
-  dataAttrs = null,
-  summary = null,
-  children = null
-}) {
-  const cardClasses = [
-    "bt-q",
-    "bt-q-settled",
-    wide ? "bt-q-wide" : "",
-    answered ? "bt-q-answered" : "",
-    dismissed ? "bt-q-dismissed" : "",
-    className
-  ].filter(Boolean).join(" ");
-  const statusTrailing = badge ?? (checked ? (0, import_react5.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react5.createElement)(CheckIcon)) : null);
-  const shownIcon = icon4 ? (0, import_react5.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
-  const shownDot = !icon4 && dotTone ? (0, import_react5.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
-  const onHeadKeyDown = (event) => {
-    if (!expandable || typeof onToggle !== "function") return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    if (event.target !== event.currentTarget && event.target?.closest?.("button, a, input, textarea, select")) return;
-    event.preventDefault();
-    onToggle(event);
-  };
-  const headContent = [
-    shownDot,
-    shownIcon,
-    (0, import_react5.createElement)(
-      "div",
-      { key: "text", className: "bt-q-text" },
-      title ? (0, import_react5.createElement)("div", { className: "bt-q-title" }, title) : null,
-      detail ? (0, import_react5.createElement)("div", { className: "bt-q-detail" }, detail) : null,
-      headMeta
-    ),
-    statusTrailing,
-    expandable ? (0, import_react5.createElement)("span", { key: "chev", className: "bt-q-chevron", "aria-hidden": true }, (0, import_react5.createElement)(ChevronDownIcon)) : null
-  ];
-  let head = null;
-  if (expandable) {
-    const foldHead = (0, import_react5.createElement)("div", {
-      role: "button",
-      tabIndex: 0,
-      className: ["bt-q-head", "bt-q-fold", headClassName].filter(Boolean).join(" "),
-      "aria-expanded": open,
-      title: open ? t("Show less") : t("Show more"),
-      onClick: onToggle,
-      onKeyDown: onHeadKeyDown
-    }, ...headContent);
-    head = headerAction ? (0, import_react5.createElement)("div", { className: "bt-q-head-row" }, foldHead, (0, import_react5.createElement)("div", { className: "bt-q-head-action" }, headerAction)) : foldHead;
-  } else if (shownDot || shownIcon || title || detail || headMeta || statusTrailing || headerAction) {
-    head = (0, import_react5.createElement)(
-      "div",
-      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
-      ...headContent,
-      headerAction ? (0, import_react5.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null
-    );
-  }
-  return (0, import_react5.createElement)(
-    "div",
-    {
-      ref: cardRef,
-      className: cardClasses,
-      role: "group",
-      "aria-label": ariaLabel ?? (typeof title === "string" ? title : void 0),
-      "data-open": open ? "" : void 0,
-      "data-folding": leaving ? "" : void 0,
-      "data-expandable": expandable ? "" : void 0,
-      onClick: expandable && !open ? onCardClick : void 0,
-      ...dataAttrs
-    },
-    head,
-    !open ? summary : null,
-    showBody ? (0, import_react5.createElement)("div", {
-      ref: bodyRef,
-      className: "bt-q-expand",
-      "data-leaving": leaving ? "" : void 0,
-      style: leaving ? { "--bt-fold-top": `${foldTop}px` } : void 0
-    }, children) : null
-  );
-}
-function DeepView(props) {
-  const { settled = false, children, ...rest } = props;
-  const kids = children === void 0 ? [] : Array.isArray(children) ? children : [children];
-  return (0, import_react5.createElement)(settled ? SettledFrame : PendingFrame, rest, ...kids);
-}
-var blueprintRenderer = null;
-var blueprintListeners = /* @__PURE__ */ new Set();
-function subscribeBlueprintRenderer(listener) {
-  blueprintListeners.add(listener);
-  return () => {
-    blueprintListeners.delete(listener);
-  };
-}
-function setBlueprintRenderer(renderer) {
-  if (blueprintRenderer === renderer) return;
-  blueprintRenderer = renderer;
-  for (const listener of blueprintListeners) listener();
-}
-function getBlueprintRenderer() {
-  return blueprintRenderer;
-}
-function BlueprintSlot(props) {
-  const renderer = (0, import_react5.useSyncExternalStore)(
-    subscribeBlueprintRenderer,
-    getBlueprintRenderer,
-    getBlueprintRenderer
-  );
-  if (renderer === null) {
-    return (0, import_react5.createElement)(DeepView, {
-      title: props?.title ?? null,
-      icon: props?.icon ?? null,
-      wide: props?.wide === true,
-      className: props?.className ?? ""
-    }, (0, import_react5.createElement)("div", { className: "bt-q-detail" }, t("This view could not be shown.")));
-  }
-  return (0, import_react5.createElement)(renderer, props);
-}
-function clipLongText(text, foldLines = 12, foldChars = 1200) {
-  if (typeof text !== "string" || text === "") return { shown: "", folded: false, lines: 0 };
-  const split2 = text.split("\n");
-  const tooLong = split2.length > foldLines || text.length > foldChars;
-  if (!tooLong) return { shown: text, folded: false, lines: split2.length };
-  let head = split2.slice(0, foldLines).join("\n");
-  if (head.length > foldChars) head = head.slice(0, foldChars);
-  return { shown: `${head}
-…`, folded: true, lines: split2.length };
-}
-var defaultCopyText = (text) => {
-  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-    return navigator.clipboard.writeText(text).then(() => true, () => false);
-  }
-  return Promise.resolve(false);
-};
-function DeepViewCode({
-  label = null,
-  text = "",
-  error = false,
-  ansi = false,
-  foldLines = 12,
-  foldChars = 1200,
-  copyable = true,
-  onCopy = null,
-  renderAnsi = null,
-  className = ""
-}) {
-  const [expanded, setExpanded] = (0, import_react5.useState)(false);
-  const [copied, setCopied] = (0, import_react5.useState)(false);
-  const ansiResult = (0, import_react5.useMemo)(() => {
-    if (!ansi || typeof renderAnsi !== "function") return null;
-    return renderAnsi(text, { expanded, foldLines, foldChars });
-  }, [ansi, renderAnsi, text, expanded, foldLines, foldChars]);
-  const clipped = (0, import_react5.useMemo)(
-    () => ansiResult ? { folded: ansiResult.folded, lines: ansiResult.lines, shown: "" } : clipLongText(text, foldLines, foldChars),
-    [ansiResult, text, foldLines, foldChars]
-  );
-  const copyText = ansiResult?.plain ?? text;
-  const content = ansiResult ? ansiResult.content : expanded || !clipped.folded ? text : clipped.shown;
-  const copy2 = () => {
-    const runCopy = typeof onCopy === "function" ? onCopy(copyText) : defaultCopyText(copyText);
-    void Promise.resolve(runCopy).then((ok) => {
-      if (ok === false) return;
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1e3);
-    });
-  };
-  if (label === null && !copyable) {
-    return (0, import_react5.createElement)(
-      "pre",
-      { className: ["bt-approval-code", className].filter(Boolean).join(" "), "data-error": error || void 0 },
-      (0, import_react5.createElement)("code", null, content)
-    );
-  }
-  return (0, import_react5.createElement)(
-    "div",
-    { className: ["dsb-tool-sec", className].filter(Boolean).join(" "), "data-error": error || void 0 },
-    label !== null || copyable ? (0, import_react5.createElement)(
-      "div",
-      { className: "dsb-tool-sec-head" },
-      label !== null ? (0, import_react5.createElement)("span", { className: "dsb-tool-sec-label" }, label) : null,
-      copyable ? (0, import_react5.createElement)("button", {
-        type: "button",
-        className: "bt-mini dsb-tool-copy",
-        "aria-label": copied ? t("Copied") : t("Copy"),
-        title: copied ? t("Copied") : t("Copy"),
-        onClick: copy2
-      }, copied ? (0, import_react5.createElement)(CheckIcon) : (0, import_react5.createElement)(CopyIcon)) : null
-    ) : null,
-    (0, import_react5.createElement)("pre", { className: "dsb-tool-pre" }, (0, import_react5.createElement)("code", null, content)),
-    clipped.folded ? (0, import_react5.createElement)("button", {
-      type: "button",
-      className: "dsb-tool-fold",
-      "aria-expanded": expanded,
-      onClick: () => setExpanded((value) => !value)
-    }, expanded ? t("Show less") : t("Show all {count} lines", { count: clipped.lines })) : null
-  );
-}
-function DeepViewActions({ actions: items = [], start = null, className = "" }) {
-  const list = Array.isArray(items) ? items.filter(Boolean) : [];
-  if (list.length === 0 && !start) return null;
-  return (0, import_react5.createElement)(
-    "div",
-    { className: ["bt-q-foot", start ? "bt-q-foot-split" : "", className].filter(Boolean).join(" ") },
-    start ? (0, import_react5.createElement)("div", { className: "bt-q-foot-start" }, start) : null,
-    start ? (0, import_react5.createElement)("div", { className: "bt-q-foot-end" }, list.map(renderActionButton)) : list.map(renderActionButton)
-  );
-}
-var DEEP_VIEW_CSS = `
-.bt-q{--bt-q-py:14px;--bt-q-px:16px;margin:0;width:100%;max-width:var(--bt-chat-w,748px);display:flex;flex-direction:column;gap:12px;--bt-q-edge:color-mix(in srgb,var(--bt-ink) 10%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 8%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 5%,transparent);background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.04),inset 0 0 0 1px var(--bt-q-edge);border-radius:16px;padding:var(--bt-q-py) var(--bt-q-px);box-sizing:border-box;color:var(--bt-ink);font-family:var(--bt-font);animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
-body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 12%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 8%,transparent)}
-@keyframes bt-q-in{from{transform:translateY(10px) scale(.97)}}
-.bt-q-inline{display:flex;margin:4px 0 6px}
-.bt-q-inline>.bt-q{margin:0;max-width:min(550px,86%)}
-.bt-q-inline>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
-.bt-dialog-log .bt-q-inline{margin:8px 0 4px}
-.bt-q-hold{width:100%;display:flex}
-/* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
-.bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
-.bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
-.bt-q-settled{animation:none}
-.bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
-.bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-q-head-row>.bt-q-head{flex:1 1 auto}
-.bt-q-head-action{flex:none;display:inline-flex;align-items:center;gap:4px}
-.bt-q-text{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
-.bt-q-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
-.bt-q-detail{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
-:where(.bt-card-icon){flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:22px}
-:where(.bt-card-dot){flex:none;width:8px;height:8px;margin-top:5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
-:where(.bt-card-dot[data-tone=star]){background:var(--bt-star)}
-:where(.bt-card-dot[data-tone=warn]){background:var(--bt-warn)}
-:where(.bt-card-dot[data-tone=danger]){background:var(--bt-danger)}
-:where(.bt-card-dot[data-tone=green]){background:var(--bt-green)}
-.bt-q-x{position:relative;flex:none;width:20px;height:20px;border:0;padding:0;border-radius:6px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
-.bt-q-x::after{content:"";position:absolute;inset:-4px}
-.bt-q-x svg{width:14px;height:14px}
-.bt-q-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-q-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-q-error{margin:0;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger);font-size:12px;line-height:16px;overflow-wrap:anywhere}
-:where(.bt-card-kbd){display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-left:5px;border-radius:4px;background:color-mix(in srgb,currentColor 14%,transparent);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.8}
-.bt-q-submit,.bt-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease,${spring(SPRING_TAP, "scale")}}
-.bt-q-submit{background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-q-submit-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .16s ease-out backwards}
-@keyframes bt-q-submit-in{from{transform:translateX(8px) scale(.9)}}
-.bt-q-submit:hover:not(:disabled){opacity:.86}
-.bt-q-submit:disabled,.bt-q-btn:disabled{opacity:.4;cursor:default}
-.bt-q-btn{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
-.bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
-.bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-q-submit .bt-card-kbd{background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 44%,transparent);font-weight:600;opacity:1}
-.bt-q-submit:focus-visible,.bt-q-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-q-foot{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px}
-:where(.bt-q-foot>button){display:inline-flex;align-items:center;justify-content:center;gap:4px}
-.bt-q-check{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2);animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-q-settled .bt-q-check{animation:none}
-.bt-q-check svg{width:16px;height:16px}
-.bt-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:18px;box-sizing:border-box}
-.bt-q-badge[data-accent]{border-style:solid;border-color:color-mix(in srgb,var(--bt-accent) 28%,transparent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent);color:var(--bt-ink);font-weight:500}
-.bt-q.bt-q-settled{position:relative;--bt-q-py:12px;--bt-q-px:16px;gap:6px;padding:var(--bt-q-py) var(--bt-q-px);transition:box-shadow .15s ease,background-color .15s ease}
-.bt-q-answered .bt-q-title,.bt-q-dismissed .bt-q-title{color:var(--bt-ink-2)}
-.bt-q.bt-q-settled[data-expandable]:not([data-open]){cursor:pointer}
-.bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 18%,transparent)}
-body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
-.bt-q-fold{width:calc(100% + var(--bt-q-px) * 2);margin:calc(var(--bt-q-py) * -1) calc(var(--bt-q-px) * -1);padding:var(--bt-q-py) var(--bt-q-px);border:0;border-radius:16px;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;align-items:center;box-sizing:border-box;user-select:none;transition:background-color .12s ease}
-.bt-q-head-row>.bt-q-fold{width:auto;margin:0;padding:0;border-radius:10px}
-.bt-q-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-q.bt-q-settled[data-open]>.bt-q-fold{border-radius:16px 16px 0 0}
-.bt-q.bt-q-settled[data-open]>.bt-q-fold:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
-.bt-q-chevron{flex:none;width:20px;height:20px;border-radius:6px;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;transition:transform ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},color .12s ease}
-.bt-q.bt-q-settled:hover .bt-q-chevron{color:var(--bt-ink-2)}
-.bt-q.bt-q-settled[data-open] .bt-q-chevron{transform:rotate(180deg);color:var(--bt-ink-2)}
-.bt-q-settled .bt-q-title{font-size:14px;line-height:20px;font-weight:500}
-.bt-q.bt-q-settled>.bt-q-fold:has(+.bt-q-summary){padding-bottom:6px;margin-bottom:-6px;border-bottom:0;border-radius:16px 16px 0 0}
-.bt-q-summary{margin-top:0}
-.bt-q.bt-q-settled[data-folding]>.bt-q-summary{animation:bt-summary-in .14s ease-out .07s backwards}
-.bt-q-expand{display:flex;flex-direction:column;gap:10px;min-width:0;margin-top:6px;padding-top:10px;border-top:1px solid var(--bt-q-rule);animation:bt-expand-in .18s ease-out backwards}
-.bt-q-expand[data-leaving]{position:absolute;top:var(--bt-fold-top,44px);left:var(--bt-q-px,16px);right:var(--bt-q-px,16px);margin-top:0;z-index:1;border-top-color:transparent;pointer-events:none;animation:bt-expand-out .09s ease-out forwards}
-@keyframes bt-expand-in{from{opacity:0;transform:translateY(-4px)}}
-@keyframes bt-expand-out{to{opacity:0;transform:translateY(-4px)}}
-@keyframes bt-summary-in{from{opacity:0;transform:translateY(3px)}}
-.bt-q-kv-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:3px 8px;font-size:13px;line-height:18px;min-width:0}
-.bt-q-kv-key{flex:none;max-width:45%;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-q-kv-val{flex:1 1 auto;min-width:0;text-align:end;color:var(--bt-ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-tail{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0}
-.bt-tail:empty{display:none}
-.bt-tail>.bt-q-inline{margin:0}
-.bt-tail-host{display:contents}
-.bt-tail-blank-mode>.bt-tail{margin:auto auto 0;width:100%;max-width:var(--bt-chat-w,748px)}
-.bt-tail [data-leaving]{pointer-events:none;animation:bt-dock-out .15s ease-out forwards}
-@keyframes bt-dock-out{to{opacity:0;transform:translateY(6px) scale(.98)}}
-.bt-card-error-boundary{width:100%}
-.bt-card-error-min{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:13px;color:var(--bt-ink-2)}
-.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box}
-body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
-.dsb-tool[data-error]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent)}
-.dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
-.dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
-.dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
-.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
-.dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
-.dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}
-.dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.dsb-tool-head:disabled{cursor:default}
-.dsb-tool-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
-.dsb-tool[data-phase=preparing] .dsb-tool-dot,.dsb-tool[data-phase=start] .dsb-tool-dot{background:var(--bt-accent);animation:dsb-tool-pulse 1.3s ease-in-out infinite}
-.dsb-tool[data-error] .dsb-tool-dot{background:var(--bt-danger);animation:none}
-@keyframes dsb-tool-pulse{0%,100%{opacity:1}50%{opacity:.35}}
-.dsb-tool-icon{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2)}
-.dsb-tool-icon svg{width:14px;height:14px}
-.dsb-tool-name{flex:none;font-weight:500;color:var(--bt-ink);white-space:nowrap}
-.dsb-tool-summary{flex:1 1 auto;min-width:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsb-tool-meta{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:6px}
-.dsb-tool-state,.dsb-tool-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.dsb-tool-summary+.dsb-tool-state,.dsb-tool-summary+.dsb-tool-time{margin-left:0}
-.dsb-tool[data-error] .dsb-tool-state{color:var(--bt-danger)}
-.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
-.dsb-tool-name+.dsb-tool-chev{margin-left:auto}
-.dsb-tool-chev svg{width:13px;height:13px}
-.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg)}
-.dsb-tool-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 10px 10px;border-top:1px solid var(--bt-line)}
-.dsb-tool-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
-.dsb-tool-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.dsb-tool-sec-label{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
-.dsb-tool-sec[data-error] .dsb-tool-sec-label{color:var(--bt-danger)}
-.dsb-tool-copy{flex:none;min-width:28px;min-height:28px;padding:0;display:inline-grid;place-items:center}
-.dsb-tool-copy svg{width:13px;height:13px}
-.dsb-tool-pre{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4.5%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;box-sizing:border-box}
-.dsb-tool-sec[data-error] .dsb-tool-pre{background:var(--bt-danger-soft);color:var(--bt-ink)}
-.dsb-tool-fold{align-self:flex-start;min-height:28px;padding:4px 8px;border:0;border-radius:6px;background:none;color:var(--bt-accent);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
-.dsb-tool-fold:hover{background:var(--bt-hover)}
-.dsb-tool-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.dsb-tool-pill{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:20px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
-.dsb-tool-pill[data-tone=ok]{background:color-mix(in srgb,var(--bt-green) 13%,transparent);color:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
-.dsb-tool-pill[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
-.dsb-tool-pill[data-tone=danger]{background:var(--bt-danger-soft);color:var(--bt-danger)}
-.bt-fail-row{max-width:100%}
-.bt-fail-row .dsb-tool-head{flex-wrap:wrap;align-items:flex-start;padding:8px 10px}
-.bt-fail-row .dsb-tool-dot{margin-top:6px}
-.bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
-.bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
-.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
-.bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
-@media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
-@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
-`;
-
-// src/client/enter-key.js
-var sendsOnEnter = (prefs) => prefs?.enterToSend !== false;
-var runningEnterMode = (prefs) => prefs?.runningEnter === "steer" ? "steer" : "queue";
-function submitModeForKey({ running, enterToSend, runningEnter = "queue", plainEnter, modEnter }) {
-  if (!plainEnter && !modEnter) return null;
-  if (!running) {
-    return (enterToSend ? plainEnter || modEnter : modEnter) ? "queue" : null;
-  }
-  const preferred = runningEnter === "steer" ? "steer" : "queue";
-  const opposite = preferred === "steer" ? "queue" : "steer";
-  if (enterToSend) {
-    if (plainEnter) return preferred;
-    if (modEnter) return opposite;
-    return null;
-  }
-  return modEnter ? preferred : null;
-}
-var isImeComposing = (event) => Boolean(
-  event?.isComposing || event?.nativeEvent?.isComposing || event?.keyCode === 229 || event?.nativeEvent?.keyCode === 229
-);
-function insertComposerNewline(event, inputActions) {
-  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || isImeComposing(event) || event.getModifierState?.("AltGraph")) return false;
-  const target = event.target;
-  if (typeof target?.tagName === "string" && target.tagName.toUpperCase() === "TEXTAREA") return false;
-  if (typeof target?.closest !== "function" || !target.closest("[data-bt-composer] [data-bt-composer-input]")) return false;
-  if (target.closest("[data-bt-composing]")) return false;
-  if (target.ownerDocument?.querySelector('[role="listbox"]')) return false;
-  if (typeof inputActions?.captureInsertion !== "function" || typeof inputActions?.insertText !== "function") return false;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  inputActions.insertText("\n", inputActions.captureInsertion());
-  return true;
-}
-
 // src/client/popup-ownership.js
 var owners = /* @__PURE__ */ new Map();
 function messagePopupRoot(anchor) {
@@ -47612,8 +46784,8 @@ function ownedPopups(roots) {
 }
 
 // src/client/overlay-hooks.js
-var import_react6 = require("react");
-var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react6.useLayoutEffect === "function" ? import_react6.useLayoutEffect : import_react6.useEffect;
+var import_react4 = require("react");
+var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react4.useLayoutEffect === "function" ? import_react4.useLayoutEffect : import_react4.useEffect;
 var inertLocks = /* @__PURE__ */ new WeakMap();
 function acquireInert(element) {
   if (!element || typeof element !== "object") return;
@@ -47695,7 +46867,7 @@ function hasHigherModalThan(container, doc) {
   return false;
 }
 function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
-  const trapActiveRef = (0, import_react6.useRef)(false);
+  const trapActiveRef = (0, import_react4.useRef)(false);
   useSafeLayoutEffect(() => {
     if (!active) return void 0;
     const container = containerRef?.current ?? null;
@@ -47917,9 +47089,9 @@ var detachEscapeListeners = () => {
   }
 };
 function useEscape(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react6.useRef)(onClose);
+  const ref = (0, import_react4.useRef)(onClose);
   ref.current = onClose;
-  (0, import_react6.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!active) return void 0;
     const layer = { ref, priority };
     if (escapeLayers.length === 0) attachEscapeListeners();
@@ -47945,9 +47117,9 @@ function closeTopCloseLayer() {
   return true;
 }
 function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react6.useRef)(onClose);
+  const ref = (0, import_react4.useRef)(onClose);
   ref.current = onClose;
-  (0, import_react6.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!active) return void 0;
     const layer = { ref, priority };
     closeLayers.push(layer);
@@ -47959,7 +47131,7 @@ function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
 }
 
 // src/client/ui/scroll-fade.js
-var import_react7 = require("react");
+var import_react5 = require("react");
 function measureScrollFade(el, axis = "y", threshold = 2) {
   if (!el) return "";
   if (axis === "x") {
@@ -47977,7 +47149,7 @@ function measureScrollFade(el, axis = "y", threshold = 2) {
   return top && bottom ? "both" : top ? "top" : bottom ? "bottom" : "";
 }
 function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey = null } = {}) {
-  (0, import_react7.useLayoutEffect)(() => {
+  (0, import_react5.useLayoutEffect)(() => {
     if (!active) return void 0;
     const el = ref?.current;
     if (!el) return void 0;
@@ -48021,8 +47193,8 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
 }
 
 // src/client/select-menu.js
-var import_react8 = require("react");
-var import_react_dom2 = require("react-dom");
+var import_react6 = require("react");
+var import_react_dom = require("react-dom");
 var MENU_EXIT_MS = 120;
 var TYPEAHEAD_RESET_MS = 500;
 var VIEW_MARGIN = 8;
@@ -48211,24 +47383,24 @@ function SelectMenu({
   onFocus
 }) {
   const resolvedAriaLabel = ariaLabel ?? label;
-  const listboxId = (0, import_react8.useId)();
-  const button = (0, import_react8.useRef)(null);
-  const menu = (0, import_react8.useRef)(null);
-  const list = (0, import_react8.useRef)(null);
-  const openIntent = (0, import_react8.useRef)(null);
-  const typeahead = (0, import_react8.useRef)({ query: "", at: 0 });
-  const [place, setPlace] = (0, import_react8.useState)(null);
+  const listboxId = (0, import_react6.useId)();
+  const button = (0, import_react6.useRef)(null);
+  const menu = (0, import_react6.useRef)(null);
+  const list = (0, import_react6.useRef)(null);
+  const openIntent = (0, import_react6.useRef)(null);
+  const typeahead = (0, import_react6.useRef)({ query: "", at: 0 });
+  const [place, setPlace] = (0, import_react6.useState)(null);
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS);
   const isOpen = place !== null;
   useScrollFade(list, { axis: "y", active: isOpen });
   const tick = useViewport(isOpen);
-  const [resizeTick, setResizeTick] = (0, import_react8.useState)(0);
-  const flat = (0, import_react8.useMemo)(() => flattenOptions(options), [options]);
+  const [resizeTick, setResizeTick] = (0, import_react6.useState)(0);
+  const flat = (0, import_react6.useMemo)(() => flattenOptions(options), [options]);
   const selected = flat.find((option) => Object.is(option.value, value));
   const isDisabled = disabled || flat.length === 0;
   const isPlaceholder = selected === void 0 && placeholder !== "";
   const displayLabel = selected ? selected.label : placeholder || (value !== void 0 && value !== null ? String(value) : "");
-  (0, import_react8.useLayoutEffect)(() => registerPopupOwner(button, menu), []);
+  (0, import_react6.useLayoutEffect)(() => registerPopupOwner(button, menu), []);
   const close = () => {
     openIntent.current = null;
     setPlace(null);
@@ -48238,14 +47410,14 @@ function SelectMenu({
     openIntent.current = intent;
     setPlace(measureSelectPlace(button.current, { variant, minMenuWidth }));
   };
-  (0, import_react8.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     if (isDisabled && isOpen) close();
   }, [isDisabled, isOpen]);
   useEscape(() => {
     close();
     button.current?.focus?.({ preventScroll: true });
   }, isOpen, { priority: ESCAPE_PRIORITY.SELECT_MENU });
-  (0, import_react8.useEffect)(() => {
+  (0, import_react6.useEffect)(() => {
     if (!isOpen || typeof window === "undefined") return void 0;
     const onResize2 = () => setResizeTick((count) => count + 1);
     const onDown = (event) => {
@@ -48315,7 +47487,7 @@ function SelectMenu({
       window.removeEventListener("keydown", onKey, true);
     };
   }, [isOpen]);
-  (0, import_react8.useLayoutEffect)(() => {
+  (0, import_react6.useLayoutEffect)(() => {
     if (!isOpen) return;
     const box = menu.current;
     const scroller = list.current ?? box;
@@ -48362,7 +47534,7 @@ function SelectMenu({
   };
   const renderOption = (option, key) => {
     const isSelected = Object.is(option.value, value);
-    return (0, import_react8.createElement)(
+    return (0, import_react6.createElement)(
       "button",
       {
         key,
@@ -48380,16 +47552,16 @@ function SelectMenu({
           }
         }
       },
-      (0, import_react8.createElement)("span", { className: "bt-menu-label" }, option.label),
-      (0, import_react8.createElement)("span", { className: "bt-sel-tick", "aria-hidden": true }, isSelected ? (0, import_react8.createElement)(CheckIcon) : null)
+      (0, import_react6.createElement)("span", { className: "bt-menu-label" }, option.label),
+      (0, import_react6.createElement)("span", { className: "bt-sel-tick", "aria-hidden": true }, isSelected ? (0, import_react6.createElement)(CheckIcon) : null)
     );
   };
   const menuContent = (options ?? []).map((entry, index) => {
     if (isGroup(entry)) {
-      return (0, import_react8.createElement)(
+      return (0, import_react6.createElement)(
         "div",
         { key: `g:${entry.group}:${index}`, role: "group", "aria-label": entry.group, className: "bt-sel-group-box" },
-        (0, import_react8.createElement)("div", { className: "bt-sel-group", "aria-hidden": true }, entry.group),
+        (0, import_react6.createElement)("div", { className: "bt-sel-group", "aria-hidden": true }, entry.group),
         entry.options.map((option, optIndex) => renderOption(option, `${String(option.value)}:${optIndex}`))
       );
     }
@@ -48398,10 +47570,10 @@ function SelectMenu({
   const triggerClass = className ? `bt-sel ${className}` : "bt-sel";
   const popupClass = `bt-menu bt-sel-menu${shownPlace?.bottom !== void 0 ? " bt-menu-up" : ""}${menuClassName ? ` ${menuClassName}` : ""}`;
   const portalTarget = typeof document === "undefined" ? null : document.body;
-  return (0, import_react8.createElement)(
-    import_react8.Fragment,
+  return (0, import_react6.createElement)(
+    import_react6.Fragment,
     null,
-    (0, import_react8.createElement)(
+    (0, import_react6.createElement)(
       "button",
       {
         ref: button,
@@ -48441,10 +47613,10 @@ function SelectMenu({
           }
         }
       },
-      (0, import_react8.createElement)("span", { className: "bt-sel-label" }, displayLabel),
-      (0, import_react8.createElement)("span", { className: "bt-sel-caret", "aria-hidden": true }, (0, import_react8.createElement)(ChevronDownIcon))
+      (0, import_react6.createElement)("span", { className: "bt-sel-label" }, displayLabel),
+      (0, import_react6.createElement)("span", { className: "bt-sel-caret", "aria-hidden": true }, (0, import_react6.createElement)(ChevronDownIcon))
     ),
-    shownPlace && portalTarget ? (0, import_react_dom2.createPortal)((0, import_react8.createElement)("div", {
+    shownPlace && portalTarget ? (0, import_react_dom.createPortal)((0, import_react6.createElement)("div", {
       ref: menu,
       id: listboxId,
       role: "listbox",
@@ -48455,12 +47627,12 @@ function SelectMenu({
       "data-compact": variant === "compact" ? "" : void 0,
       "data-leaving": leaving ? "" : void 0,
       style: shownPlace
-    }, (0, import_react8.createElement)("div", { ref: list, className: "bt-sel-list", role: "none" }, menuContent)), portalTarget) : null
+    }, (0, import_react6.createElement)("div", { ref: list, className: "bt-sel-list", role: "none" }, menuContent)), portalTarget) : null
   );
 }
 
 // src/client/ui/controls.js
-var import_react9 = require("react");
+var import_react7 = require("react");
 init_i18n();
 function splitMiddleEllipsis(raw, { kind = "auto", minLength = 12 } = {}) {
   const text = String(raw ?? "");
@@ -48501,24 +47673,24 @@ function MiddleEllipsis({ text, kind = "auto", minLength = 12, className = "", t
   const { head, tail } = splitMiddleEllipsis(raw, { kind, minLength });
   const cls = className ? `bt-mid-ellipsis ${className}` : "bt-mid-ellipsis";
   const resolvedTitle = title === null ? void 0 : title ?? raw;
-  if (tail === "") return (0, import_react9.createElement)("span", { className: cls, title: resolvedTitle }, raw);
-  return (0, import_react9.createElement)(
+  if (tail === "") return (0, import_react7.createElement)("span", { className: cls, title: resolvedTitle }, raw);
+  return (0, import_react7.createElement)(
     "span",
     { className: cls, title: resolvedTitle },
-    (0, import_react9.createElement)("span", { className: "bt-mid-head" }, head),
-    (0, import_react9.createElement)("span", { className: "bt-mid-tail" }, tail)
+    (0, import_react7.createElement)("span", { className: "bt-mid-head" }, head),
+    (0, import_react7.createElement)("span", { className: "bt-mid-tail" }, tail)
   );
 }
 function useStableBusyWidth(busy) {
-  const ref = (0, import_react9.useRef)(null);
-  const measured = (0, import_react9.useRef)(0);
+  const ref = (0, import_react7.useRef)(null);
+  const measured = (0, import_react7.useRef)(0);
   const readWidth = () => {
     const el = ref.current;
     if (!el) return 0;
     const w = el.getBoundingClientRect?.().width || el.offsetWidth || 0;
     return w > 0 ? Math.ceil(w) : 0;
   };
-  (0, import_react9.useLayoutEffect)(() => {
+  (0, import_react7.useLayoutEffect)(() => {
     if (!busy) {
       const w = readWidth();
       if (w > 0) measured.current = w;
@@ -48536,7 +47708,7 @@ function useStableBusyWidth(busy) {
   };
 }
 function Switch({ on: on2, label, disabled = false, className = "", onChange }) {
-  return (0, import_react9.createElement)("button", {
+  return (0, import_react7.createElement)("button", {
     type: "button",
     role: "switch",
     className: className ? `bt-switch ${className}` : "bt-switch",
@@ -48544,30 +47716,30 @@ function Switch({ on: on2, label, disabled = false, className = "", onChange }) 
     "aria-label": label,
     disabled,
     onClick: () => onChange(!on2)
-  }, (0, import_react9.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true }));
+  }, (0, import_react7.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true }));
 }
 function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, className = "", tour = null, settingId = null }) {
-  return (0, import_react9.createElement)(
+  return (0, import_react7.createElement)(
     "div",
     {
       className: className ? `bt-set-row bt-bs-row ${className}` : "bt-set-row bt-bs-row",
       "data-tour": tour || void 0,
       "data-setting": settingId || void 0
     },
-    (0, import_react9.createElement)(
+    (0, import_react7.createElement)(
       "span",
       { className: "bt-set-copy" },
-      (0, import_react9.createElement)("span", { className: "bt-bs-label" }, label),
-      hint ? (0, import_react9.createElement)("span", { className: "bt-set-hint" }, hint) : null
+      (0, import_react7.createElement)("span", { className: "bt-bs-label" }, label),
+      hint ? (0, import_react7.createElement)("span", { className: "bt-set-hint" }, hint) : null
     ),
-    (0, import_react9.createElement)(Switch, { on: on2, label, disabled, onChange })
+    (0, import_react7.createElement)(Switch, { on: on2, label, disabled, onChange })
   );
 }
 function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
-  const [draft, setDraft] = (0, import_react9.useState)(null);
-  const reverting = (0, import_react9.useRef)(false);
-  const field = (0, import_react9.useRef)(null);
-  (0, import_react9.useEffect)(() => {
+  const [draft, setDraft] = (0, import_react7.useState)(null);
+  const reverting = (0, import_react7.useRef)(false);
+  const field = (0, import_react7.useRef)(null);
+  (0, import_react7.useEffect)(() => {
     const node = field.current;
     if (!autoFocus || disabled || !node) return;
     node.focus();
@@ -48600,7 +47772,7 @@ function InlineText({ label, value, placeholder, required = false, maxLength, mu
       finish(outcome);
     }
   };
-  return (0, import_react9.createElement)(multiline ? "textarea" : "input", {
+  return (0, import_react7.createElement)(multiline ? "textarea" : "input", {
     ref: field,
     className: className ?? (multiline ? "bt-bs-input bt-bs-area" : "bt-bs-input"),
     value: draft ?? value ?? "",
@@ -48627,56 +47799,56 @@ function InlineText({ label, value, placeholder, required = false, maxLength, mu
   });
 }
 function SettingSection({ title = null, action = null, className = "", tour = null, settingId = null, children }) {
-  return (0, import_react9.createElement)(
+  return (0, import_react7.createElement)(
     "section",
     {
       className: className ? `bt-set-section ${className}` : "bt-set-section",
       "data-tour": tour || void 0,
       "data-setting": settingId || void 0
     },
-    action ? (0, import_react9.createElement)("div", { className: "bt-la-sec-head" }, title ? (0, import_react9.createElement)("h3", null, title) : null, action) : title ? (0, import_react9.createElement)("h3", null, title) : null,
-    (0, import_react9.createElement)("div", { className: "bt-set-card" }, children)
+    action ? (0, import_react7.createElement)("div", { className: "bt-la-sec-head" }, title ? (0, import_react7.createElement)("h3", null, title) : null, action) : title ? (0, import_react7.createElement)("h3", null, title) : null,
+    (0, import_react7.createElement)("div", { className: "bt-set-card" }, children)
   );
 }
 function SettingCard({ title = null, children }) {
-  return (0, import_react9.createElement)(SettingSection, { title }, children);
+  return (0, import_react7.createElement)(SettingSection, { title }, children);
 }
 function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, settingId = null, children = null }) {
   if (asLabel) {
-    return (0, import_react9.createElement)(
+    return (0, import_react7.createElement)(
       "label",
       {
         className: [stack ? "bt-set-row bt-bs-row bt-bs-stack" : "bt-set-row bt-bs-row", className].filter(Boolean).join(" "),
         "data-tour": tour || void 0,
         "data-setting": settingId || void 0
       },
-      (0, import_react9.createElement)(
+      (0, import_react7.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react9.createElement)("span", { className: "bt-bs-label" }, label),
-        hint ? (0, import_react9.createElement)("span", { className: "bt-set-hint" }, hint) : null
+        (0, import_react7.createElement)("span", { className: "bt-bs-label" }, label),
+        hint ? (0, import_react7.createElement)("span", { className: "bt-set-hint" }, hint) : null
       ),
       children
     );
   }
-  return (0, import_react9.createElement)(
+  return (0, import_react7.createElement)(
     "div",
     {
       className: [stack ? "bt-set-row bt-bs-stack" : "bt-set-row", className].filter(Boolean).join(" "),
       "data-tour": tour || void 0,
       "data-setting": settingId || void 0
     },
-    (0, import_react9.createElement)(
+    (0, import_react7.createElement)(
       "div",
       { className: "bt-set-copy" },
-      (0, import_react9.createElement)("span", null, label),
-      hint ? (0, import_react9.createElement)("span", { className: "bt-set-hint" }, hint) : null
+      (0, import_react7.createElement)("span", null, label),
+      hint ? (0, import_react7.createElement)("span", { className: "bt-set-hint" }, hint) : null
     ),
-    children ? (0, import_react9.createElement)("div", { className: "bt-set-control" }, children) : null
+    children ? (0, import_react7.createElement)("div", { className: "bt-set-control" }, children) : null
   );
 }
 function Choice({ label, value, options, pick: pick2, className = "bt-look-seg", translate = true, disabled = false }) {
-  return (0, import_react9.createElement)(Segmented, { label, value, className }, options.map(([id, text]) => (0, import_react9.createElement)("button", {
+  return (0, import_react7.createElement)(Segmented, { label, value, className }, options.map(([id, text]) => (0, import_react7.createElement)("button", {
     key: id,
     type: "button",
     "aria-pressed": value === id,
@@ -48688,20 +47860,75 @@ function Choice({ label, value, options, pick: pick2, className = "bt-look-seg",
 }
 function StatusAlert({ error = "", notice = "", className = "" }) {
   if (!error && !notice) return null;
-  return (0, import_react9.createElement)("div", {
+  return (0, import_react7.createElement)("div", {
     className: [error ? "bt-error" : "bt-set-hint", className].filter(Boolean).join(" "),
     role: error ? "alert" : "status"
   }, error || notice);
 }
+var STATUS_STATES = /* @__PURE__ */ new Set(["working", "alert", "error", "unread", "ok"]);
+function StatusGlyph({ state }) {
+  if (state === "working") {
+    return (0, import_react7.createElement)(
+      "svg",
+      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
+      (0, import_react7.createElement)("circle", { cx: 6, cy: 6, r: 4.5, stroke: "currentColor", strokeWidth: 1.4, opacity: 0.28 }),
+      (0, import_react7.createElement)("path", { d: "M6 1.5a4.5 4.5 0 0 1 4.5 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" }),
+      (0, import_react7.createElement)("path", { d: "M6 10.5a4.5 4.5 0 0 1-4.5-4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" })
+    );
+  }
+  if (state === "alert") {
+    return (0, import_react7.createElement)(
+      "svg",
+      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
+      (0, import_react7.createElement)("path", { d: "M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22z", stroke: "currentColor", strokeWidth: 1.35, strokeLinejoin: "round" }),
+      (0, import_react7.createElement)("path", { d: "M6 4.4v2.6", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round" }),
+      (0, import_react7.createElement)("circle", { cx: 6, cy: 8.7, r: 0.75, fill: "currentColor" })
+    );
+  }
+  if (state === "error") {
+    return (0, import_react7.createElement)(
+      "svg",
+      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
+      (0, import_react7.createElement)("circle", { cx: 6, cy: 6, r: 4.65, stroke: "currentColor", strokeWidth: 1.35 }),
+      (0, import_react7.createElement)("path", { d: "M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8", stroke: "currentColor", strokeWidth: 1.45, strokeLinecap: "round" })
+    );
+  }
+  if (state === "unread") {
+    return (0, import_react7.createElement)(
+      "svg",
+      { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
+      (0, import_react7.createElement)("circle", { cx: 6, cy: 6, r: 4.65, stroke: "currentColor", strokeWidth: 1.3 }),
+      (0, import_react7.createElement)("circle", { cx: 6, cy: 6, r: 2.25, fill: "currentColor" })
+    );
+  }
+  return (0, import_react7.createElement)(
+    "svg",
+    { viewBox: "0 0 12 12", fill: "none", "aria-hidden": true, focusable: "false" },
+    (0, import_react7.createElement)("circle", { cx: 6, cy: 6, r: 4.65, stroke: "currentColor", strokeWidth: 1.35 }),
+    (0, import_react7.createElement)("path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5", stroke: "currentColor", strokeWidth: 1.45, strokeLinecap: "round", strokeLinejoin: "round" })
+  );
+}
+function StatusIndicator({ state = "ok", size = "sm", label, decorative = false, className = "" }) {
+  const safeState = STATUS_STATES.has(state) ? state : "ok";
+  const safeSize = size === "md" ? "md" : "sm";
+  const isDecorative = decorative || !label;
+  return (0, import_react7.createElement)("span", {
+    className: className || "bt-status-ind",
+    "data-status-ind": "",
+    "data-state": safeState,
+    "data-size": safeSize,
+    ...isDecorative ? { "aria-hidden": true } : { role: "img", "aria-label": label }
+  }, (0, import_react7.createElement)(StatusGlyph, { state: safeState }));
+}
 function EmptyState({ children, className = "" }) {
-  return (0, import_react9.createElement)("div", { className: className ? `bt-empty ${className}` : "bt-empty" }, children);
+  return (0, import_react7.createElement)("div", { className: className ? `bt-empty ${className}` : "bt-empty" }, children);
 }
 function SearchInput({ value, onChange, placeholder = "", label = "", className = "", autoFocus = false }) {
-  return (0, import_react9.createElement)(
+  return (0, import_react7.createElement)(
     "div",
     { className: className ? `bt-ui-search ${className}` : "bt-ui-search" },
-    (0, import_react9.createElement)("span", { className: "bt-ui-search-ico", "aria-hidden": true }, (0, import_react9.createElement)(SearchIcon)),
-    (0, import_react9.createElement)("input", {
+    (0, import_react7.createElement)("span", { className: "bt-ui-search-ico", "aria-hidden": true }, (0, import_react7.createElement)(SearchIcon)),
+    (0, import_react7.createElement)("input", {
       type: "search",
       className: "bt-ui-search-input",
       value,
@@ -48711,12 +47938,12 @@ function SearchInput({ value, onChange, placeholder = "", label = "", className 
       spellCheck: false,
       onChange: (event) => onChange(event.target.value)
     }),
-    value ? (0, import_react9.createElement)("button", {
+    value ? (0, import_react7.createElement)("button", {
       type: "button",
       className: "bt-ui-search-clear",
       "aria-label": t("Clear"),
       onClick: () => onChange("")
-    }, (0, import_react9.createElement)(CloseIcon)) : null
+    }, (0, import_react7.createElement)(CloseIcon)) : null
   );
 }
 var CONTROLS_CSS = `
@@ -48730,7 +47957,852 @@ var CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
+:where([data-status-ind]){flex:none;display:inline-flex;align-items:center;justify-content:center;line-height:0;box-sizing:border-box;color:var(--bt-ink-2)}
+:where([data-status-ind][data-size=sm]){width:10px;height:10px}
+:where([data-status-ind][data-size=md]){width:12px;height:12px}
+:where([data-status-ind] svg){display:block;width:100%;height:100%;overflow:visible}
+:where([data-status-ind][data-state=working]),:where([data-status-ind][data-state=unread]){color:color-mix(in srgb,var(--bt-accent) 80%,var(--bt-ink))}
+:where(body[data-ds-dark-theme] [data-status-ind][data-state=working]),:where(body[data-ds-dark-theme] [data-status-ind][data-state=unread]){color:var(--bt-accent)}
+:where([data-status-ind][data-state=alert]){color:var(--bt-warn)}
+:where([data-status-ind][data-state=error]){color:var(--bt-danger)}
+:where([data-status-ind][data-state=ok]){color:color-mix(in srgb,var(--bt-green) 62%,var(--bt-ink))}
+:where(body[data-ds-dark-theme] [data-status-ind][data-state=ok]){color:var(--bt-green)}
+:where([data-status-ind][data-state=working] svg){animation:bt-status-spin 1.1s linear infinite}
+@keyframes bt-status-spin{to{transform:rotate(360deg)}}
+:where(body[data-bt-effects=off] [data-status-ind][data-state=working] svg){animation:none}
+@media (prefers-reduced-motion:reduce){:where([data-status-ind][data-state=working] svg){animation:none}}
 `;
+
+// src/client/ui/deep-view-row.js
+var import_react8 = require("react");
+var import_react_dom2 = require("react-dom");
+init_i18n();
+function DeepViewRow({
+  icon: icon4 = null,
+  label,
+  summary = null,
+  summaryTitle = void 0,
+  badges = null,
+  headerAction = null,
+  phase = void 0,
+  isError = false,
+  duration = null,
+  expanded = false,
+  onToggle = null,
+  hasBody = false,
+  showChevron = true,
+  collapsible = true,
+  tone = void 0,
+  className = "",
+  headClassName = "",
+  headTitle = void 0,
+  headDataAttrs = null,
+  dataAttrs = null,
+  children = null
+}) {
+  const running = phase === "preparing" || phase === "start";
+  const statusState = running ? "working" : isError ? "error" : "ok";
+  const interactive = hasBody || typeof onToggle === "function";
+  const headContent = [
+    (0, import_react8.createElement)(StatusIndicator, {
+      key: "dot",
+      state: statusState,
+      size: "sm",
+      className: "dsb-tool-dot",
+      decorative: running || isError,
+      label: running || isError ? void 0 : t("Completed")
+    }),
+    icon4 ? (0, import_react8.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react8.createElement)(icon4) : icon4) : null,
+    (0, import_react8.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
+    summary ? (0, import_react8.createElement)("span", { key: "sum", className: "dsb-tool-summary", title: summaryTitle ?? (typeof summary === "string" ? summary : void 0) }, summary) : null,
+    (0, import_react8.createElement)(
+      "span",
+      { key: "meta", className: "dsb-tool-meta" },
+      badges,
+      running ? (0, import_react8.createElement)("span", { className: "dsb-tool-state" }, t("Running")) : isError && (!badges || Array.isArray(badges) && badges.length === 0) ? (0, import_react8.createElement)("span", { className: "dsb-tool-state" }, t("Error")) : duration ? (0, import_react8.createElement)("span", { className: "dsb-tool-time" }, duration) : null,
+      hasBody && showChevron ? (0, import_react8.createElement)("span", { className: "dsb-tool-chev", "aria-hidden": true }, (0, import_react8.createElement)(ChevronRightIcon)) : null
+    )
+  ];
+  const headButton = interactive ? (0, import_react8.createElement)("button", {
+    type: "button",
+    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
+    title: headTitle,
+    "aria-expanded": hasBody && collapsible ? expanded : void 0,
+    onClick: onToggle,
+    ...headDataAttrs
+  }, ...headContent) : (0, import_react8.createElement)("div", {
+    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
+    title: headTitle,
+    ...headDataAttrs
+  }, ...headContent);
+  return (0, import_react8.createElement)(
+    "div",
+    {
+      className: className ? `dsb-tool ${className}` : "dsb-tool",
+      "data-phase": phase,
+      "data-error": isError || void 0,
+      "data-open": expanded ? "" : void 0,
+      "data-tone": tone,
+      ...dataAttrs
+    },
+    headerAction ? (0, import_react8.createElement)(
+      "div",
+      { className: "dsb-tool-head-row" },
+      headButton,
+      (0, import_react8.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
+    ) : headButton,
+    expanded && hasBody ? (0, import_react8.createElement)("div", { className: "dsb-tool-body" }, children) : null
+  );
+}
+var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
+function DeepViewFileRows({
+  files = [],
+  collapseAt = 3,
+  onOpen = null,
+  actions = null,
+  renderImage = null,
+  variant = "list",
+  ariaLabel = void 0,
+  className = "",
+  moreCount = 0,
+  onMore = null
+}) {
+  const [expanded, setExpanded] = (0, import_react8.useState)(false);
+  const list = Array.isArray(files) ? files : [];
+  if (list.length === 0) return null;
+  if (variant === "chips") {
+    const shown = collapseAt > 0 && !expanded ? list.slice(0, collapseAt) : list;
+    const hiddenCount = moreCount > 0 ? moreCount : Math.max(0, list.length - shown.length);
+    return (0, import_react8.createElement)(
+      "div",
+      { className: ["bt-changes-files", className].filter(Boolean).join(" ") },
+      shown.map((file, index) => (0, import_react8.createElement)("button", {
+        key: file.key ?? `${file.index ?? index}:${file.path}`,
+        type: "button",
+        className: "bt-changes-file bt-changes-file-btn",
+        "data-bt-changes-file": file.path,
+        title: file.path,
+        onClick: () => onOpen?.(file, index)
+      }, file.name ?? file.path)),
+      hiddenCount > 0 ? (0, import_react8.createElement)("button", {
+        type: "button",
+        className: "bt-changes-file bt-changes-more bt-changes-file-btn",
+        onClick: () => typeof onMore === "function" ? onMore() : setExpanded(true)
+      }, t("and {count} more", { count: hiddenCount })) : null
+    );
+  }
+  const collapsible = Number.isFinite(collapseAt) && collapseAt > 0 && list.length > collapseAt;
+  const visibleFiles = collapsible && !expanded ? list.slice(0, collapseAt) : list;
+  return (0, import_react8.createElement)(
+    "div",
+    {
+      className: ["dsb-deliverables", className].filter(Boolean).join(" "),
+      role: ariaLabel ? "region" : void 0,
+      "aria-label": ariaLabel
+    },
+    visibleFiles.map((file, index) => {
+      const name = file.name || baseNameOf(file.path);
+      const key = file.key ?? `${file.path ?? name}:${index}`;
+      const rowActions = typeof actions === "function" ? (actions(file, index) ?? []).filter(Boolean) : [];
+      const canOpen = typeof onOpen === "function" && file.canOpen !== false;
+      const iconNode = file.icon ? file.icon : (0, import_react8.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react8.createElement)(FileIcon));
+      const card = (0, import_react8.createElement)(
+        "div",
+        { key, className: "dsb-deliverable" },
+        iconNode,
+        (0, import_react8.createElement)(
+          "span",
+          { className: "dsb-deliverable-text" },
+          canOpen ? (0, import_react8.createElement)("button", {
+            type: "button",
+            className: "dsb-deliverable-link",
+            title: file.path || name,
+            "aria-label": t("Open {name}", { name }),
+            onClick: () => onOpen(file, index)
+          }, name) : (0, import_react8.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
+          file.description ? (0, import_react8.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
+        ),
+        rowActions.length > 0 ? (0, import_react8.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react8.createElement)(import_react8.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react8.createElement)("button", {
+          key: act.key ?? actIdx,
+          type: "button",
+          className: "bt-icon-btn dsb-deliverable-act",
+          "data-deliverable-action": act.dataAction,
+          "aria-label": act.label,
+          title: act.title ?? act.label,
+          onClick: act.onClick
+        }, act.icon))) : null
+      );
+      return typeof renderImage === "function" && file.image === true ? renderImage(file, card, index) : card;
+    }),
+    collapsible ? (0, import_react8.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "dsb-deliverables-toggle",
+        "aria-expanded": expanded,
+        onClick: () => setExpanded((value) => !value)
+      },
+      (0, import_react8.createElement)("span", null, expanded ? t("Show fewer files") : t("Show all {count} files", { count: list.length })),
+      expanded ? (0, import_react8.createElement)(ChevronUpIcon) : (0, import_react8.createElement)(ChevronDownIcon)
+    ) : null
+  );
+}
+var DEFAULT_COLUMN_SELECTORS = Object.freeze({
+  center: "[data-bt-center], .dsb-chat",
+  flow: "[data-bt-flow]",
+  seat: "[data-bt-composer], .dsb-composer-root"
+});
+function findColumnCenter(anchor, selectors) {
+  if (!anchor || typeof anchor.closest !== "function") return null;
+  return anchor.closest(selectors.center) ?? null;
+}
+function findColumnFlow(center, selectors) {
+  if (!center || typeof center.querySelector !== "function") return null;
+  return center.querySelector(selectors.flow) ?? null;
+}
+function findComposerSeat(center, anchor, selectors) {
+  return center?.querySelector?.(selectors.seat) ?? anchor?.closest?.(selectors.seat) ?? null;
+}
+function movePreservingFocus(host, move) {
+  const doc = host?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  const active = doc?.activeElement ?? null;
+  const inside = Boolean(active && typeof host.contains === "function" && host.contains(active));
+  let selStart = null;
+  let selEnd = null;
+  let selDir = void 0;
+  if (inside && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number") {
+    selStart = active.selectionStart;
+    selEnd = active.selectionEnd;
+    selDir = active.selectionDirection;
+  }
+  move();
+  if (inside && doc?.activeElement !== active && typeof active.focus === "function") {
+    try {
+      active.focus({ preventScroll: true });
+    } catch {
+      active.focus();
+    }
+    if (selStart !== null && selEnd !== null && typeof active.setSelectionRange === "function") {
+      try {
+        active.setSelectionRange(selStart, selEnd, selDir);
+      } catch {
+      }
+    }
+  }
+}
+function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELECTORS, children }) {
+  const anchorRef = (0, import_react8.useRef)(null);
+  const hostRef = (0, import_react8.useRef)(null);
+  if (hostRef.current === null && typeof document !== "undefined" && typeof document.createElement === "function") {
+    const el = document.createElement("div");
+    el.className = "bt-tail-host";
+    el.style.display = "contents";
+    hostRef.current = el;
+  }
+  (0, import_react8.useLayoutEffect)(() => {
+    const host = hostRef.current;
+    const anchor = anchorRef.current;
+    if (!host || !anchor) return void 0;
+    const detach = () => {
+      if (typeof host.remove === "function") host.remove();
+      else host.parentNode?.removeChild?.(host);
+    };
+    const place = () => {
+      const center = findColumnCenter(anchor, selectors);
+      if (center === null) {
+        host.classList?.remove("bt-tail-blank-mode");
+        if (host.parentNode !== null) detach();
+        return;
+      }
+      const flow = findColumnFlow(center, selectors);
+      if (flow !== null) {
+        host.classList?.remove("bt-tail-blank-mode");
+        if (host.parentNode !== flow) {
+          movePreservingFocus(host, () => flow.appendChild(host));
+        }
+        return;
+      }
+      if (blank3 === true) {
+        const seat = findComposerSeat(center, anchor, selectors);
+        if (seat?.parentNode) {
+          host.classList?.add("bt-tail-blank-mode");
+          if (host.parentNode !== seat.parentNode || host.nextSibling !== seat) {
+            movePreservingFocus(host, () => seat.parentNode.insertBefore(host, seat));
+          }
+          return;
+        }
+      }
+      if (host.parentNode !== null) detach();
+    };
+    place();
+    if (typeof MutationObserver !== "function") {
+      return detach;
+    }
+    const target = findColumnCenter(anchor, selectors) ?? anchor.parentElement;
+    if (target === null) {
+      return detach;
+    }
+    const observer2 = new MutationObserver(() => {
+      const center = findColumnCenter(anchor, selectors);
+      const flowNow = findColumnFlow(center, selectors);
+      if (flowNow !== null && host.parentNode === flowNow) return;
+      if (flowNow === null && !blank3 && host.parentNode === null) return;
+      if (flowNow === null && blank3) {
+        const seat = findComposerSeat(center, anchor, selectors);
+        if (seat?.parentNode && host.parentNode === seat.parentNode && host.nextSibling === seat) return;
+      }
+      place();
+    });
+    observer2.observe(target, { childList: true, subtree: true });
+    return () => {
+      observer2.disconnect();
+      detach();
+    };
+  }, [blank3, selectors.center, selectors.flow, selectors.seat]);
+  return (0, import_react8.createElement)(
+    "span",
+    { ref: anchorRef, className: "bt-tail-anchor", hidden: true },
+    hostRef.current !== null ? (0, import_react_dom2.createPortal)(children, hostRef.current) : children
+  );
+}
+
+// src/client/ui/deep-view.js
+var import_react9 = require("react");
+init_i18n();
+var ACTION_CLASS = {
+  primary: "bt-q-submit",
+  secondary: "bt-q-btn",
+  danger: "bt-q-btn bt-card-btn-danger"
+};
+function renderActionButton(item, index) {
+  if (!item) return null;
+  if (typeof item !== "object" || !("label" in item)) return item;
+  const cls = [ACTION_CLASS[item.variant ?? "secondary"] ?? "bt-q-btn", item.className].filter(Boolean).join(" ");
+  const content = !item.icon && !item.kbd ? [item.label] : [
+    item.icon ? item.icon : null,
+    (0, import_react9.createElement)("span", null, item.label),
+    item.kbd ? (0, import_react9.createElement)("kbd", { className: "bt-card-kbd", "aria-hidden": true }, item.kbd) : null
+  ];
+  return (0, import_react9.createElement)("button", {
+    key: item.key ?? index,
+    ref: item.ref,
+    type: item.type ?? "button",
+    className: cls,
+    style: item.style,
+    disabled: Boolean(item.disabled || item.busy),
+    "aria-busy": item.busy || void 0,
+    "aria-label": item.ariaLabel,
+    "aria-expanded": item.ariaExpanded,
+    title: item.title,
+    onClick: item.onClick
+  }, ...content);
+}
+function PendingFrame({
+  as = "section",
+  wide = false,
+  icon: icon4 = null,
+  dotTone = null,
+  title = null,
+  titleId: givenTitleId = null,
+  detail = null,
+  headMeta = null,
+  badge = null,
+  headerAction = null,
+  header = null,
+  onDismiss = null,
+  dismissLabel = "",
+  dismissTitle = "",
+  dismissDisabled = false,
+  error = "",
+  buttons = null,
+  footer = null,
+  hidden = false,
+  busy = false,
+  className = "",
+  headClassName = "",
+  footClassName = "",
+  role = "group",
+  ariaLabel = void 0,
+  ariaDescribedBy = void 0,
+  tabIndex = void 0,
+  cardRef = null,
+  dataAttrs = null,
+  onSubmit = void 0,
+  onFocus = void 0,
+  onBlur = void 0,
+  onFocusCapture = void 0,
+  onPointerDownCapture = void 0,
+  onKeyDown = void 0,
+  onKeyDownCapture = void 0,
+  onKeyUpCapture = void 0,
+  onCompositionStartCapture = void 0,
+  onCompositionEndCapture = void 0,
+  children = null
+}) {
+  const autoTitleId = (0, import_react9.useId)();
+  const titleId = givenTitleId ?? (title ? autoTitleId : void 0);
+  const cardClasses = ["bt-q", wide ? "bt-q-wide" : "", className].filter(Boolean).join(" ");
+  const shownIcon = icon4 ? (0, import_react9.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
+  const shownDot = !icon4 && dotTone ? (0, import_react9.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
+  const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
+  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react9.createElement)(
+    "div",
+    { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" },
+    buttons.map(renderActionButton)
+  ) : null;
+  return (0, import_react9.createElement)(
+    as,
+    {
+      ref: cardRef,
+      className: cardClasses,
+      role: as === "form" ? void 0 : role,
+      "aria-label": ariaLabel,
+      "aria-labelledby": ariaLabel ? void 0 : titleId,
+      "aria-describedby": ariaDescribedBy,
+      "aria-busy": busy || void 0,
+      tabIndex,
+      onSubmit,
+      onFocus,
+      onBlur,
+      onFocusCapture,
+      onPointerDownCapture,
+      onKeyDown,
+      onKeyDownCapture,
+      onKeyUpCapture,
+      onCompositionStartCapture,
+      onCompositionEndCapture,
+      style: hidden ? { display: "none" } : void 0,
+      ...dataAttrs
+    },
+    header !== null ? header : hasHead ? (0, import_react9.createElement)(
+      "div",
+      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
+      shownDot,
+      shownIcon,
+      (0, import_react9.createElement)(
+        "div",
+        { className: "bt-q-text" },
+        title ? (0, import_react9.createElement)("div", { className: "bt-q-title", id: titleId }, title) : null,
+        detail ? (0, import_react9.createElement)("div", { className: "bt-q-detail" }, detail) : null,
+        headMeta
+      ),
+      badge,
+      headerAction ? (0, import_react9.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null,
+      onDismiss ? (0, import_react9.createElement)("button", {
+        type: "button",
+        className: "bt-q-x",
+        "aria-label": dismissLabel || t("Dismiss"),
+        title: dismissTitle || dismissLabel || t("Dismiss"),
+        disabled: dismissDisabled,
+        onClick: onDismiss
+      }, (0, import_react9.createElement)(CloseIcon)) : null
+    ) : null,
+    children,
+    error ? (0, import_react9.createElement)("div", { className: "bt-q-error", role: "alert" }, error) : null,
+    footNode
+  );
+}
+function SettledFrame({
+  title = null,
+  detail = null,
+  headMeta = null,
+  icon: icon4 = null,
+  dotTone = null,
+  badge = null,
+  headerAction = null,
+  checked = false,
+  checkedLabel = "",
+  dismissed = false,
+  answered = false,
+  wide = false,
+  expandable = false,
+  open = false,
+  onToggle = null,
+  onCardClick = null,
+  cardRef = null,
+  bodyRef = null,
+  showBody = false,
+  leaving = false,
+  foldTop = 44,
+  className = "",
+  headClassName = "",
+  ariaLabel = void 0,
+  dataAttrs = null,
+  summary = null,
+  children = null
+}) {
+  const cardClasses = [
+    "bt-q",
+    "bt-q-settled",
+    wide ? "bt-q-wide" : "",
+    answered ? "bt-q-answered" : "",
+    dismissed ? "bt-q-dismissed" : "",
+    className
+  ].filter(Boolean).join(" ");
+  const statusTrailing = badge ?? (checked ? (0, import_react9.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react9.createElement)(CheckIcon)) : null);
+  const shownIcon = icon4 ? (0, import_react9.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
+  const shownDot = !icon4 && dotTone ? (0, import_react9.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
+  const onHeadKeyDown = (event) => {
+    if (!expandable || typeof onToggle !== "function") return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target !== event.currentTarget && event.target?.closest?.("button, a, input, textarea, select")) return;
+    event.preventDefault();
+    onToggle(event);
+  };
+  const headContent = [
+    shownDot,
+    shownIcon,
+    (0, import_react9.createElement)(
+      "div",
+      { key: "text", className: "bt-q-text" },
+      title ? (0, import_react9.createElement)("div", { className: "bt-q-title" }, title) : null,
+      detail ? (0, import_react9.createElement)("div", { className: "bt-q-detail" }, detail) : null,
+      headMeta
+    ),
+    statusTrailing,
+    expandable ? (0, import_react9.createElement)("span", { key: "chev", className: "bt-q-chevron", "aria-hidden": true }, (0, import_react9.createElement)(ChevronDownIcon)) : null
+  ];
+  let head = null;
+  if (expandable) {
+    const foldHead = (0, import_react9.createElement)("div", {
+      role: "button",
+      tabIndex: 0,
+      className: ["bt-q-head", "bt-q-fold", headClassName].filter(Boolean).join(" "),
+      "aria-expanded": open,
+      title: open ? t("Show less") : t("Show more"),
+      onClick: onToggle,
+      onKeyDown: onHeadKeyDown
+    }, ...headContent);
+    head = headerAction ? (0, import_react9.createElement)("div", { className: "bt-q-head-row" }, foldHead, (0, import_react9.createElement)("div", { className: "bt-q-head-action" }, headerAction)) : foldHead;
+  } else if (shownDot || shownIcon || title || detail || headMeta || statusTrailing || headerAction) {
+    head = (0, import_react9.createElement)(
+      "div",
+      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
+      ...headContent,
+      headerAction ? (0, import_react9.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null
+    );
+  }
+  return (0, import_react9.createElement)(
+    "div",
+    {
+      ref: cardRef,
+      className: cardClasses,
+      role: "group",
+      "aria-label": ariaLabel ?? (typeof title === "string" ? title : void 0),
+      "data-open": open ? "" : void 0,
+      "data-folding": leaving ? "" : void 0,
+      "data-expandable": expandable ? "" : void 0,
+      onClick: expandable && !open ? onCardClick : void 0,
+      ...dataAttrs
+    },
+    head,
+    !open ? summary : null,
+    showBody ? (0, import_react9.createElement)("div", {
+      ref: bodyRef,
+      className: "bt-q-expand",
+      "data-leaving": leaving ? "" : void 0,
+      style: leaving ? { "--bt-fold-top": `${foldTop}px` } : void 0
+    }, children) : null
+  );
+}
+function DeepView(props) {
+  const { settled = false, children, ...rest } = props;
+  const kids = children === void 0 ? [] : Array.isArray(children) ? children : [children];
+  return (0, import_react9.createElement)(settled ? SettledFrame : PendingFrame, rest, ...kids);
+}
+var blueprintRenderer = null;
+var blueprintListeners = /* @__PURE__ */ new Set();
+function subscribeBlueprintRenderer(listener) {
+  blueprintListeners.add(listener);
+  return () => {
+    blueprintListeners.delete(listener);
+  };
+}
+function setBlueprintRenderer(renderer) {
+  if (blueprintRenderer === renderer) return;
+  blueprintRenderer = renderer;
+  for (const listener of blueprintListeners) listener();
+}
+function getBlueprintRenderer() {
+  return blueprintRenderer;
+}
+function BlueprintSlot(props) {
+  const renderer = (0, import_react9.useSyncExternalStore)(
+    subscribeBlueprintRenderer,
+    getBlueprintRenderer,
+    getBlueprintRenderer
+  );
+  if (renderer === null) {
+    return (0, import_react9.createElement)(DeepView, {
+      title: props?.title ?? null,
+      icon: props?.icon ?? null,
+      wide: props?.wide === true,
+      className: props?.className ?? ""
+    }, (0, import_react9.createElement)("div", { className: "bt-q-detail" }, t("This view could not be shown.")));
+  }
+  return (0, import_react9.createElement)(renderer, props);
+}
+function clipLongText(text, foldLines = 12, foldChars = 1200) {
+  if (typeof text !== "string" || text === "") return { shown: "", folded: false, lines: 0 };
+  const split2 = text.split("\n");
+  const tooLong = split2.length > foldLines || text.length > foldChars;
+  if (!tooLong) return { shown: text, folded: false, lines: split2.length };
+  let head = split2.slice(0, foldLines).join("\n");
+  if (head.length > foldChars) head = head.slice(0, foldChars);
+  return { shown: `${head}
+…`, folded: true, lines: split2.length };
+}
+var defaultCopyText = (text) => {
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    return navigator.clipboard.writeText(text).then(() => true, () => false);
+  }
+  return Promise.resolve(false);
+};
+function DeepViewCode({
+  label = null,
+  text = "",
+  error = false,
+  ansi = false,
+  foldLines = 12,
+  foldChars = 1200,
+  copyable = true,
+  onCopy = null,
+  renderAnsi = null,
+  className = ""
+}) {
+  const [expanded, setExpanded] = (0, import_react9.useState)(false);
+  const [copied, setCopied] = (0, import_react9.useState)(false);
+  const ansiResult = (0, import_react9.useMemo)(() => {
+    if (!ansi || typeof renderAnsi !== "function") return null;
+    return renderAnsi(text, { expanded, foldLines, foldChars });
+  }, [ansi, renderAnsi, text, expanded, foldLines, foldChars]);
+  const clipped = (0, import_react9.useMemo)(
+    () => ansiResult ? { folded: ansiResult.folded, lines: ansiResult.lines, shown: "" } : clipLongText(text, foldLines, foldChars),
+    [ansiResult, text, foldLines, foldChars]
+  );
+  const copyText = ansiResult?.plain ?? text;
+  const content = ansiResult ? ansiResult.content : expanded || !clipped.folded ? text : clipped.shown;
+  const copy2 = () => {
+    const runCopy = typeof onCopy === "function" ? onCopy(copyText) : defaultCopyText(copyText);
+    void Promise.resolve(runCopy).then((ok) => {
+      if (ok === false) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1e3);
+    });
+  };
+  if (label === null && !copyable) {
+    return (0, import_react9.createElement)(
+      "pre",
+      { className: ["bt-approval-code", className].filter(Boolean).join(" "), "data-error": error || void 0 },
+      (0, import_react9.createElement)("code", null, content)
+    );
+  }
+  return (0, import_react9.createElement)(
+    "div",
+    { className: ["dsb-tool-sec", className].filter(Boolean).join(" "), "data-error": error || void 0 },
+    label !== null || copyable ? (0, import_react9.createElement)(
+      "div",
+      { className: "dsb-tool-sec-head" },
+      label !== null ? (0, import_react9.createElement)("span", { className: "dsb-tool-sec-label" }, label) : null,
+      copyable ? (0, import_react9.createElement)("button", {
+        type: "button",
+        className: "bt-mini dsb-tool-copy",
+        "aria-label": copied ? t("Copied") : t("Copy"),
+        title: copied ? t("Copied") : t("Copy"),
+        onClick: copy2
+      }, copied ? (0, import_react9.createElement)(CheckIcon) : (0, import_react9.createElement)(CopyIcon)) : null
+    ) : null,
+    (0, import_react9.createElement)("pre", { className: "dsb-tool-pre" }, (0, import_react9.createElement)("code", null, content)),
+    clipped.folded ? (0, import_react9.createElement)("button", {
+      type: "button",
+      className: "dsb-tool-fold",
+      "aria-expanded": expanded,
+      onClick: () => setExpanded((value) => !value)
+    }, expanded ? t("Show less") : t("Show all {count} lines", { count: clipped.lines })) : null
+  );
+}
+function DeepViewActions({ actions: items = [], start = null, className = "" }) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (list.length === 0 && !start) return null;
+  return (0, import_react9.createElement)(
+    "div",
+    { className: ["bt-q-foot", start ? "bt-q-foot-split" : "", className].filter(Boolean).join(" ") },
+    start ? (0, import_react9.createElement)("div", { className: "bt-q-foot-start" }, start) : null,
+    start ? (0, import_react9.createElement)("div", { className: "bt-q-foot-end" }, list.map(renderActionButton)) : list.map(renderActionButton)
+  );
+}
+var DEEP_VIEW_CSS = `
+.bt-q{--bt-q-py:14px;--bt-q-px:16px;margin:0;width:100%;max-width:var(--bt-chat-w,748px);display:flex;flex-direction:column;gap:12px;--bt-q-edge:color-mix(in srgb,var(--bt-ink) 10%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 8%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 5%,transparent);background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.04),inset 0 0 0 1px var(--bt-q-edge);border-radius:16px;padding:var(--bt-q-py) var(--bt-q-px);box-sizing:border-box;color:var(--bt-ink);font-family:var(--bt-font);animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
+body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 12%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 8%,transparent)}
+@keyframes bt-q-in{from{transform:translateY(10px) scale(.97)}}
+.bt-q-inline{display:flex;margin:4px 0 6px}
+.bt-q-inline>.bt-q{margin:0;max-width:min(550px,86%)}
+.bt-q-inline>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
+.bt-dialog-log .bt-q-inline{margin:8px 0 4px}
+.bt-q-hold{width:100%;display:flex}
+/* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
+.bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
+.bt-q-settled{animation:none}
+.bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
+.bt-q-head-row>.bt-q-head{flex:1 1 auto}
+.bt-q-head-action{flex:none;display:inline-flex;align-items:center;gap:4px}
+.bt-q-text{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
+.bt-q-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
+.bt-q-detail{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+:where(.bt-card-icon){flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:22px}
+:where(.bt-card-dot){flex:none;width:8px;height:8px;margin-top:5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
+:where(.bt-card-dot[data-tone=star]){background:var(--bt-star)}
+:where(.bt-card-dot[data-tone=warn]){background:var(--bt-warn)}
+:where(.bt-card-dot[data-tone=danger]){background:var(--bt-danger)}
+:where(.bt-card-dot[data-tone=green]){background:var(--bt-green)}
+.bt-q-x{position:relative;flex:none;width:20px;height:20px;border:0;padding:0;border-radius:6px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-q-x::after{content:"";position:absolute;inset:-4px}
+.bt-q-x svg{width:14px;height:14px}
+.bt-q-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-q-error{margin:0;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger);font-size:12px;line-height:16px;overflow-wrap:anywhere}
+:where(.bt-card-kbd){display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-left:5px;border-radius:4px;background:color-mix(in srgb,currentColor 14%,transparent);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.8}
+.bt-q-submit,.bt-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-q-submit{background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-q-submit-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .16s ease-out backwards}
+@keyframes bt-q-submit-in{from{transform:translateX(8px) scale(.9)}}
+.bt-q-submit:hover:not(:disabled){opacity:.86}
+.bt-q-submit:disabled,.bt-q-btn:disabled{opacity:.4;cursor:default}
+.bt-q-btn{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
+.bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
+.bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-q-submit .bt-card-kbd{background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 44%,transparent);font-weight:600;opacity:1}
+.bt-q-submit:focus-visible,.bt-q-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-q-foot{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px}
+:where(.bt-q-foot>button){display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.bt-q-check{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2);animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
+.bt-q-settled .bt-q-check{animation:none}
+.bt-q-check svg{width:16px;height:16px}
+.bt-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:18px;box-sizing:border-box}
+.bt-q-badge[data-accent]{border-style:solid;border-color:color-mix(in srgb,var(--bt-accent) 28%,transparent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent);color:var(--bt-ink);font-weight:500}
+.bt-q.bt-q-settled{position:relative;--bt-q-py:12px;--bt-q-px:16px;gap:6px;padding:var(--bt-q-py) var(--bt-q-px);transition:box-shadow .15s ease,background-color .15s ease}
+.bt-q-answered .bt-q-title,.bt-q-dismissed .bt-q-title{color:var(--bt-ink-2)}
+.bt-q.bt-q-settled[data-expandable]:not([data-open]){cursor:pointer}
+.bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 18%,transparent)}
+body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
+.bt-q-fold{width:calc(100% + var(--bt-q-px) * 2);margin:calc(var(--bt-q-py) * -1) calc(var(--bt-q-px) * -1);padding:var(--bt-q-py) var(--bt-q-px);border:0;border-radius:16px;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;align-items:center;box-sizing:border-box;user-select:none;transition:background-color .12s ease}
+.bt-q-head-row>.bt-q-fold{width:auto;margin:0;padding:0;border-radius:10px}
+.bt-q-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-q.bt-q-settled[data-open]>.bt-q-fold{border-radius:16px 16px 0 0}
+.bt-q.bt-q-settled[data-open]>.bt-q-fold:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-q-chevron{flex:none;width:20px;height:20px;border-radius:6px;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;transition:transform ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},color .12s ease}
+.bt-q.bt-q-settled:hover .bt-q-chevron{color:var(--bt-ink-2)}
+.bt-q.bt-q-settled[data-open] .bt-q-chevron{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-q-settled .bt-q-title{font-size:14px;line-height:20px;font-weight:500}
+.bt-q.bt-q-settled>.bt-q-fold:has(+.bt-q-summary){padding-bottom:6px;margin-bottom:-6px;border-bottom:0;border-radius:16px 16px 0 0}
+.bt-q-summary{margin-top:0}
+.bt-q.bt-q-settled[data-folding]>.bt-q-summary{animation:bt-summary-in .14s ease-out .07s backwards}
+.bt-q-expand{display:flex;flex-direction:column;gap:10px;min-width:0;margin-top:6px;padding-top:10px;border-top:1px solid var(--bt-q-rule);animation:bt-expand-in .18s ease-out backwards}
+.bt-q-expand[data-leaving]{position:absolute;top:var(--bt-fold-top,44px);left:var(--bt-q-px,16px);right:var(--bt-q-px,16px);margin-top:0;z-index:1;border-top-color:transparent;pointer-events:none;animation:bt-expand-out .09s ease-out forwards}
+@keyframes bt-expand-in{from{opacity:0;transform:translateY(-4px)}}
+@keyframes bt-expand-out{to{opacity:0;transform:translateY(-4px)}}
+@keyframes bt-summary-in{from{opacity:0;transform:translateY(3px)}}
+.bt-q-kv-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:3px 8px;font-size:13px;line-height:18px;min-width:0}
+.bt-q-kv-key{flex:none;max-width:45%;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-q-kv-val{flex:1 1 auto;min-width:0;text-align:end;color:var(--bt-ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-tail{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0}
+.bt-tail:empty{display:none}
+.bt-tail>.bt-q-inline{margin:0}
+.bt-tail-host{display:contents}
+.bt-tail-blank-mode>.bt-tail{margin:auto auto 0;width:100%;max-width:var(--bt-chat-w,748px)}
+.bt-tail [data-leaving]{pointer-events:none;animation:bt-dock-out .15s ease-out forwards}
+@keyframes bt-dock-out{to{opacity:0;transform:translateY(6px) scale(.98)}}
+.bt-card-error-boundary{width:100%}
+.bt-card-error-min{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:13px;color:var(--bt-ink-2)}
+.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box}
+body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
+.dsb-tool[data-error]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent)}
+.dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
+.dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
+.dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
+.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
+.dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
+.dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}
+.dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.dsb-tool-head:disabled{cursor:default}
+.dsb-tool-dot{flex:none}
+.dsb-tool-icon{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2)}
+.dsb-tool-icon svg{width:14px;height:14px}
+.dsb-tool-name{flex:none;font-weight:500;color:var(--bt-ink);white-space:nowrap}
+.dsb-tool-summary{flex:1 1 auto;min-width:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsb-tool-meta{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:6px}
+.dsb-tool-state,.dsb-tool-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dsb-tool-summary+.dsb-tool-state,.dsb-tool-summary+.dsb-tool-time{margin-left:0}
+.dsb-tool[data-error] .dsb-tool-state{color:var(--bt-danger)}
+.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
+.dsb-tool-name+.dsb-tool-chev{margin-left:auto}
+.dsb-tool-chev svg{width:13px;height:13px}
+.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg)}
+.dsb-tool-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 10px 10px;border-top:1px solid var(--bt-line)}
+.dsb-tool-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dsb-tool-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dsb-tool-sec-label{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
+.dsb-tool-sec[data-error] .dsb-tool-sec-label{color:var(--bt-danger)}
+.dsb-tool-copy{flex:none;min-width:28px;min-height:28px;padding:0;display:inline-grid;place-items:center}
+.dsb-tool-copy svg{width:13px;height:13px}
+.dsb-tool-pre{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4.5%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;box-sizing:border-box}
+.dsb-tool-sec[data-error] .dsb-tool-pre{background:var(--bt-danger-soft);color:var(--bt-ink)}
+.dsb-tool-fold{align-self:flex-start;min-height:28px;padding:4px 8px;border:0;border-radius:6px;background:none;color:var(--bt-accent);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
+.dsb-tool-fold:hover{background:var(--bt-hover)}
+.dsb-tool-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.dsb-tool-pill{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:20px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dsb-tool-pill[data-tone=ok]{background:color-mix(in srgb,var(--bt-green) 13%,transparent);color:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
+.dsb-tool-pill[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.dsb-tool-pill[data-tone=danger]{background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-fail-row{max-width:100%}
+.bt-fail-row .dsb-tool-head{flex-wrap:wrap;align-items:flex-start;padding:8px 10px}
+.bt-fail-row .dsb-tool-dot{margin-top:4px}
+.bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
+.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
+.bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+@media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
+@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
+`;
+
+// src/client/enter-key.js
+var sendsOnEnter = (prefs) => prefs?.enterToSend !== false;
+var runningEnterMode = (prefs) => prefs?.runningEnter === "steer" ? "steer" : "queue";
+function submitModeForKey({ running, enterToSend, runningEnter = "queue", plainEnter, modEnter }) {
+  if (!plainEnter && !modEnter) return null;
+  if (!running) {
+    return (enterToSend ? plainEnter || modEnter : modEnter) ? "queue" : null;
+  }
+  const preferred = runningEnter === "steer" ? "steer" : "queue";
+  const opposite = preferred === "steer" ? "queue" : "steer";
+  if (enterToSend) {
+    if (plainEnter) return preferred;
+    if (modEnter) return opposite;
+    return null;
+  }
+  return modEnter ? preferred : null;
+}
+var isImeComposing = (event) => Boolean(
+  event?.isComposing || event?.nativeEvent?.isComposing || event?.keyCode === 229 || event?.nativeEvent?.keyCode === 229
+);
+function insertComposerNewline(event, inputActions) {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || isImeComposing(event) || event.getModifierState?.("AltGraph")) return false;
+  const target = event.target;
+  if (typeof target?.tagName === "string" && target.tagName.toUpperCase() === "TEXTAREA") return false;
+  if (typeof target?.closest !== "function" || !target.closest("[data-bt-composer] [data-bt-composer-input]")) return false;
+  if (target.closest("[data-bt-composing]")) return false;
+  if (target.ownerDocument?.querySelector('[role="listbox"]')) return false;
+  if (typeof inputActions?.captureInsertion !== "function" || typeof inputActions?.insertText !== "function") return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  inputActions.insertText("\n", inputActions.captureInsertion());
+  return true;
+}
 
 // src/client/ui/deep-view-blocks.js
 var import_react10 = require("react");
@@ -83645,7 +83717,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
         onContextMenu
       },
       (0, import_react69.createElement)(BotAvatar, { bot, size: 60, state, main: true }),
-      alert && !active && state !== "alert" ? (0, import_react69.createElement)("span", { className: "bt-dot bt-dot-wait", "aria-hidden": true }) : null,
+      alert && !active && state !== "alert" ? (0, import_react69.createElement)(StatusIndicator, { state: "alert", size: "sm", decorative: true, className: "bt-dot bt-dot-wait" }) : null,
       (0, import_react69.createElement)("span", { className: "bt-tile-name" }, bot.name),
       bot.role ? (0, import_react69.createElement)("span", { className: "bt-chip" }, bot.role) : null
     ));
@@ -83680,7 +83752,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.role ? (0, import_react69.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react69.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
-    wide && alert && !active ? (0, import_react69.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react69.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
+    wide && alert && !active ? (0, import_react69.createElement)(StatusIndicator, { state: "alert", size: "sm", decorative: true, className: "bt-unread bt-unread-wait" }) : wide && unread && !active ? (0, import_react69.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-unread" }) : !wide && !active && (alert || unread) ? (0, import_react69.createElement)(StatusIndicator, { state: alert ? "alert" : "unread", size: "sm", decorative: true, className: alert ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
   );
 }, sameBotRow, "BotRow");
 var sameRoomRow = (a, b2) => a.room === b2.room && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useWork === b2.useWork && a.roster.byId === b2.roster.byId && a.roster.inbox === b2.roster.inbox;
@@ -83733,7 +83805,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, room2.name), pinned ? (0, import_react69.createElement)(PinMark) : null),
       approval ? (0, import_react69.createElement)("span", { className: "bt-row-preview bt-row-preview-wait" }, waitLine) : workingLine ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, workingLine) : preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
-    wide && approval && !active ? (0, import_react69.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (approval || unread) ? (0, import_react69.createElement)("span", { className: `bt-dot${approval ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
+    wide && approval && !active ? (0, import_react69.createElement)(StatusIndicator, { state: "alert", size: "sm", decorative: true, className: "bt-unread bt-unread-wait" }) : wide && unread && !active ? (0, import_react69.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-unread" }) : !wide && !active && (approval || unread) ? (0, import_react69.createElement)(StatusIndicator, { state: approval ? "alert" : "unread", size: "sm", decorative: true, className: approval ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
   );
 }, sameRoomRow, "RoomRow");
 var agentSessionTitle = (session) => session.title === "" ? t("New session") : session.title;
@@ -83862,7 +83934,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         (0, import_react69.createElement)("span", { className: "bt-row-name" }, "DSH Agent"),
         preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
       ) : null,
-      wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
+      wide && unread && !active ? (0, import_react69.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-unread" }) : !wide && unread && !active ? (0, import_react69.createElement)(StatusIndicator, { state: "unread", size: "sm", decorative: true, className: "bt-dot" }) : null
     ),
     // The rail has no Session list. Left in, its text is wider than the rail, so this wrapper
     // filled the rail and the 56px row sat at its left edge instead of the centre.
@@ -84024,6 +84096,8 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
     };
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map((bot) => bot.id) };
+      const statusLabel = statusKind === "alert" ? t("Needs your attention") : statusKind === "working" ? t("Working") : statusKind === "unread" ? t("Unread activity") : "";
+      const folderLabel = [section.name, statusLabel].filter(Boolean).join(", ");
       return (0, import_react69.createElement)(
         "div",
         tray,
@@ -84032,7 +84106,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
           {
             type: "button",
             className: "bt-rail-folder",
-            "aria-label": section.name,
+            "aria-label": folderLabel,
             "aria-expanded": false,
             title: `${section.name} (${visibleEntries.length})`,
             "aria-current": activeEntry ? "page" : void 0,
@@ -84040,7 +84114,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
             onContextMenu
           },
           botsInSec.length > 0 ? (0, import_react69.createElement)(RoomAvatar, { room: folderRoom, roster, size: 38 }) : (0, import_react69.createElement)(FolderIcon),
-          statusKind ? (0, import_react69.createElement)("span", { className: `bt-dot${statusKind === "alert" ? " bt-dot-wait" : ""}`, style: statusKind === "working" ? { background: "var(--bt-green)" } : void 0, "aria-hidden": true }) : null
+          statusKind ? (0, import_react69.createElement)(StatusIndicator, { state: statusKind, size: "sm", decorative: true, className: statusKind === "alert" ? "bt-dot bt-dot-wait" : "bt-dot" }) : null
         )
       );
     }
@@ -107413,10 +107487,10 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     }, t("Reload window")) : null
   ) : null;
   const groupStatus = (groupId) => {
-    if (groupId === "models" && (needsModel || keyMissing)) return (0, import_react106.createElement)("span", { className: "bt-settings-dot", "data-tone": "warn", role: "img", "aria-label": t("Needs your attention") });
-    if (groupId === "connect" && phoneConnected) return (0, import_react106.createElement)("span", { className: "bt-settings-dot", "data-tone": "ok", role: "img", "aria-label": t("Phone online") });
+    if (groupId === "models" && (needsModel || keyMissing)) return (0, import_react106.createElement)(StatusIndicator, { state: "alert", size: "md", label: t("Needs your attention"), className: "bt-settings-dot" });
+    if (groupId === "connect" && phoneConnected) return (0, import_react106.createElement)(StatusIndicator, { state: "ok", size: "md", label: t("Phone online"), className: "bt-settings-dot" });
     if (groupId === "team" && (roster.bots?.length ?? 0) > 0) return (0, import_react106.createElement)("span", { className: "bt-settings-count" }, roster.bots.length);
-    if (groupId === "plugins" && roster.plugins?.pendingRestart) return (0, import_react106.createElement)("span", { className: "bt-settings-dot", "data-tone": "warn", role: "img", "aria-label": t("Restart required") });
+    if (groupId === "plugins" && roster.plugins?.pendingRestart) return (0, import_react106.createElement)(StatusIndicator, { state: "alert", size: "md", label: t("Restart required"), className: "bt-settings-dot" });
     if (groupId === "about" && update.available) return (0, import_react106.createElement)("span", { className: "bt-settings-chip" }, t("Update"));
     return null;
   };

@@ -1,0 +1,234 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+import { BUILT_IN_THEMES, derivePaletteTokens } from '../src/shared/theme-palette.js'
+import { contrast } from '../src/shared/appearance.js'
+
+const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const ROOT = dirname(PLUGIN)
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: [
+      "export { StatusIndicator, CONTROLS_CSS } from './src/client/ui/controls.js'",
+      "export { StatusIndicator as IndexedStatusIndicator } from './src/client/ui/index.js'",
+      "export { DeepViewRow } from './src/client/ui/deep-view-row.js'",
+      "export { TeamSidebar } from './src/client/sidebar.js'",
+    ].join('\n'),
+    resolveDir: PLUGIN,
+  },
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  write: false,
+  logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+
+const react = {
+  Component: class {},
+  createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
+  useContext: ctx => ctx.value,
+  useCallback: fn => fn,
+  useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  Fragment: Symbol('Fragment'),
+  useEffect() {},
+  useLayoutEffect() {},
+  useState: initial => [initial, () => {}],
+  useMemo: make => make(),
+  useRef: current => ({ current }),
+  useId: () => 'id',
+}
+
+const mod = { exports: {} }
+runInNewContext(outputFiles[0].text, {
+  module: mod,
+  exports: mod.exports,
+  window: { innerWidth: 1280 },
+  document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null },
+  require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: child => child } : {}),
+})
+
+const { StatusIndicator, IndexedStatusIndicator, CONTROLS_CSS, DeepViewRow, TeamSidebar } = mod.exports
+
+const expand = (node) => {
+  if (Array.isArray(node)) return node.map(expand)
+  if (!node || typeof node !== 'object') return node
+  if (typeof node.type === 'function') return expand(node.type(node.props ?? {}))
+  return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
+}
+
+const walk = (node, match, out = []) => {
+  if (Array.isArray(node)) { node.forEach(child => walk(child, match, out)); return out }
+  if (!node || typeof node !== 'object') return out
+  if (match(node)) out.push(node)
+  walk(node.props?.children, match, out)
+  return out
+}
+
+const classes = node => String(node?.props?.className ?? '').split(/\s+/).filter(Boolean)
+
+const serializeSvg = (node) => {
+  if (!node || typeof node !== 'object') return ''
+  const { children = [], ...attrs } = node.props ?? {}
+  const keys = Object.keys(attrs).sort().map(k => `${k}=${JSON.stringify(attrs[k])}`).join(' ')
+  return `<${String(node.type)} ${keys}>${children.map(serializeSvg).join('')}</${String(node.type)}>`
+}
+
+test('StatusIndicator is exported from ui/index.js and renders a distinct SVG shape for every state', () => {
+  assert.equal(StatusIndicator, IndexedStatusIndicator)
+  const states = ['working', 'alert', 'error', 'unread', 'ok']
+  const shapes = new Set()
+  for (const state of states) {
+    const tree = expand(react.createElement(StatusIndicator, { state, size: 'md', label: `State ${state}` }))
+    assert.equal(tree.props['data-state'], state)
+    assert.equal(tree.props['data-size'], 'md')
+    assert.equal(tree.props.role, 'img')
+    assert.equal(tree.props['aria-label'], `State ${state}`)
+    assert.equal(tree.props['aria-hidden'], undefined)
+    const [svg] = walk(tree, node => node.type === 'svg')
+    assert.ok(svg, `Expected inline SVG for state=${state}`)
+    assert.equal(svg.props['aria-hidden'], true)
+    shapes.add(serializeSvg(svg))
+  }
+  assert.equal(shapes.size, states.length, 'Every StatusIndicator state must render a unique SVG shape')
+})
+
+test('StatusIndicator sets aria-hidden when decorative or unlabeled to avoid duplicate speech', () => {
+  const deco = expand(react.createElement(StatusIndicator, { state: 'alert', label: 'Ignored', decorative: true }))
+  assert.equal(deco.props['aria-hidden'], true)
+  assert.equal(deco.props.role, undefined)
+  assert.equal(deco.props['aria-label'], undefined)
+
+  const unlabeled = expand(react.createElement(StatusIndicator, { state: 'unread' }))
+  assert.equal(unlabeled.props['aria-hidden'], true)
+  assert.equal(unlabeled.props.role, undefined)
+  assert.equal(unlabeled.props['aria-label'], undefined)
+})
+
+test('DeepViewRow maps running, isError, and completed states to StatusIndicator glyphs', () => {
+  const runningTree = expand(react.createElement(DeepViewRow, { label: 'Read', phase: 'start' }))
+  const [runningInd] = walk(runningTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(runningInd.props['data-state'], 'working')
+  assert.equal(runningInd.props['aria-hidden'], true)
+
+  const errorTree = expand(react.createElement(DeepViewRow, { label: 'Bash', phase: 'end', isError: true }))
+  const [errorInd] = walk(errorTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(errorInd.props['data-state'], 'error')
+  assert.equal(errorInd.props['aria-hidden'], true)
+
+  const okTree = expand(react.createElement(DeepViewRow, { label: 'Read', phase: 'end', duration: '0.4s' }))
+  const [okInd] = walk(okTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(okInd.props['data-state'], 'ok')
+  assert.equal(okInd.props.role, 'img')
+  assert.equal(okInd.props['aria-label'], 'Completed')
+})
+
+test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {
+  const renderFolder = ({ statusMap = new Map(), inboxItems = [] }) => {
+    const bot = { id: 'coder', name: 'Coder', sectionId: 'ops', createdAt: 1 }
+    const roster = {
+      ready: true,
+      bots: [bot],
+      rooms: [],
+      agents: [],
+      sections: [{ id: 'ops', name: 'Ops', collapsed: true }],
+      byId: { coder: bot },
+      roomsById: {},
+      agentsById: {},
+      exchangeTurns: {},
+      questions: {},
+      views: {},
+      learning: {},
+      secretRequests: {},
+      connectorRequests: {},
+      mailRequests: {},
+      inbox: { count: inboxItems.length, counts: { decide: inboxItems.length, fix: 0, suggest: 0 }, items: inboxItems },
+    }
+    const actions = Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'saveSection', 'clearUnread', 'reportError'].map(name => [name, () => {}]))
+    const tree = expand(TeamSidebar({
+      actions,
+      useSidebarPref: () => 'rail',
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: {}, renameSection: null }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useBotCompletions: pick => pick({}),
+      useUpdate: () => ({}),
+      useSessionStatus: pick => pick(statusMap),
+      useSessionRetainInfo: (id, pick) => pick({}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+      useComputer: pick => pick({ asks: {}, holds: {} }),
+      useBrowserHolds: pick => pick({}),
+    }))
+    const [folder] = walk(tree, node => classes(node).includes('bt-rail-folder'))
+    const [ind] = walk(folder, node => node.props?.['data-status-ind'] !== undefined)
+    return { folder, ind }
+  }
+
+  const idle = renderFolder({})
+  assert.equal(idle.folder.props['aria-label'], 'Ops')
+  assert.equal(idle.ind, undefined)
+
+  const working = renderFolder({ statusMap: new Map([['coder', { running: true }]]) })
+  assert.equal(working.folder.props['aria-label'], 'Ops, Working')
+  assert.equal(working.ind.props['data-state'], 'working')
+  assert.equal(working.ind.props['aria-hidden'], true)
+
+  const unread = renderFolder({ statusMap: new Map([['coder', { pendingInteraction: {} }]]) })
+  assert.equal(unread.folder.props['aria-label'], 'Ops, Unread activity')
+  assert.equal(unread.ind.props['data-state'], 'unread')
+  assert.equal(unread.ind.props['aria-hidden'], true)
+
+  const alert = renderFolder({
+    inboxItems: [{ id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', botId: 'coder', at: Date.now() }],
+  })
+  assert.equal(alert.folder.props['aria-label'], 'Ops, Needs your attention')
+  assert.equal(alert.ind.props['data-state'], 'alert')
+  assert.equal(alert.ind.props['aria-hidden'], true)
+})
+
+test('app.css applies persistent default underlines to markdown and code URL links', () => {
+  const css = readFileSync(join(ROOT, 'app/ui/src/app.css'), 'utf8')
+  assert.match(css, /\.md_markdown a\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
+  assert.match(css, /\.md_markdown a\.dsb-code-url\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
+})
+
+test('CONTROLS_CSS honors prefers-reduced-motion and meets >=3:1 contrast across all 10 built-in theme modes', () => {
+  assert.match(CONTROLS_CSS, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\[data-status-ind\]\[data-state=working\] svg\)?\{animation:none\}/)
+
+  const hexToRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+  const rgbToHex = rgb => `#${rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
+  const mix = (c1, p1, c2) => {
+    const a = hexToRgb(c1)
+    const b = hexToRgb(c2)
+    return rgbToHex(a.map((v, i) => v * p1 + b[i] * (1 - p1)))
+  }
+
+  for (const [id, theme] of Object.entries(BUILT_IN_THEMES)) {
+    for (const modeName of ['light', 'dark']) {
+      const dark = modeName === 'dark'
+      const m = theme[modeName]
+      const tokens = derivePaletteTokens(m, dark)
+      const fgByState = {
+        working: dark ? tokens.accent : mix(tokens.accent, 0.8, tokens.ink),
+        unread: dark ? tokens.accent : mix(tokens.accent, 0.8, tokens.ink),
+        alert: tokens.warn,
+        error: dark ? '#ff6b72' : '#e02135',
+        ok: dark ? '#00c972' : mix('#00c972', 0.62, tokens.ink),
+      }
+      for (const [state, fg] of Object.entries(fgByState)) {
+        for (const surface of ['bg', 'sidebar', 'card']) {
+          const ratio = contrast(fg, m[surface])
+          assert.ok(ratio >= 3.0, `${id}/${modeName} ${state} on ${surface}: ${ratio.toFixed(2)} < 3.0`)
+        }
+      }
+    }
+  }
+})
