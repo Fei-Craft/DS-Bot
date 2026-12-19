@@ -2168,6 +2168,7 @@ export const DE = {
   'The Bot also works in these project folders.': 'Der Bot arbeitet auch in diesen Projektordnern.',
   'Could not update folders.': 'Ordner konnten nicht aktualisiert werden.',
   'Up to {count} extra folders.': 'Maximal {count} zusätzliche Ordner.',
+  'Deselect a folder to add another.': 'Wähle zuerst einen Ordner ab, um einen anderen hinzuzufügen.',
   Multiple: 'Mehrfach',
   'Workspace folders': 'Arbeitsbereich-Ordner',
   'Workspace folder: {folder}': 'Arbeitsbereich-Ordner: {folder}',

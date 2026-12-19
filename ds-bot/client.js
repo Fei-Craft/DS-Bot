@@ -2300,6 +2300,7 @@ var init_zh = __esm({
       "The Bot also works in these project folders.": "Bot 也会在这些项目文件夹里工作。",
       "Could not update folders.": "无法更新文件夹。",
       "Up to {count} extra folders.": "最多可添加 {count} 个额外文件夹。",
+      "Deselect a folder to add another.": "请先取消选择一个文件夹，再添加其他文件夹。",
       Multiple: "多选",
       "Workspace folders": "工作区文件夹",
       "Workspace folder: {folder}": "工作区文件夹：{folder}",
@@ -6434,6 +6435,7 @@ var init_ja = __esm({
       "The Bot also works in these project folders.": "Bot はこれらのプロジェクトフォルダでも作業します。",
       "Could not update folders.": "フォルダを更新できませんでした。",
       "Up to {count} extra folders.": "追加フォルダは最大 {count} 個までです。",
+      "Deselect a folder to add another.": "別のフォルダを追加するには、選択を1つ解除してください。",
       "Multiple": "複数選択",
       "Workspace folders": "ワークスペースフォルダ",
       "Workspace folder: {folder}": "ワークスペースフォルダ: {folder}",
@@ -11124,6 +11126,7 @@ var init_ko = __esm({
       "The Bot also works in these project folders.": "Bot이 이 프로젝트 폴더들에서도 함께 작업합니다.",
       "Could not update folders.": "폴더를 업데이트할 수 없습니다.",
       "Up to {count} extra folders.": "추가 폴더는 최대 {count}개까지 선택할 수 있습니다.",
+      "Deselect a folder to add another.": "다른 폴더를 추가하려면 폴더 하나를 선택 해제하세요.",
       Multiple: "다중 선택",
       "Workspace folders": "작업 공간 폴더",
       "Workspace folder: {folder}": "작업 공간 폴더: {folder}",
@@ -15817,6 +15820,7 @@ var init_es = __esm({
       "The Bot also works in these project folders.": "El Bot también trabaja en estas carpetas de proyecto.",
       "Could not update folders.": "No se pudieron actualizar las carpetas.",
       "Up to {count} extra folders.": "Hasta {count} carpetas adicionales.",
+      "Deselect a folder to add another.": "Desmarca una carpeta para añadir otra.",
       Multiple: "Múltiple",
       "Workspace folders": "Carpetas del espacio de trabajo",
       "Workspace folder: {folder}": "Carpeta del espacio de trabajo: {folder}",
@@ -20468,6 +20472,7 @@ var init_fr = __esm({
       "The Bot also works in these project folders.": "Le Bot travaille aussi dans ces dossiers de projet.",
       "Could not update folders.": "Impossible de mettre à jour les dossiers.",
       "Up to {count} extra folders.": "Jusqu’à {count} dossiers supplémentaires.",
+      "Deselect a folder to add another.": "Désélectionnez un dossier pour en ajouter un autre.",
       "Multiple": "Multiple",
       "Workspace folders": "Dossiers de l’espace de travail",
       "Workspace folder: {folder}": "Dossier de l’espace de travail : {folder}",
@@ -25158,6 +25163,7 @@ var init_de = __esm({
       "The Bot also works in these project folders.": "Der Bot arbeitet auch in diesen Projektordnern.",
       "Could not update folders.": "Ordner konnten nicht aktualisiert werden.",
       "Up to {count} extra folders.": "Maximal {count} zusätzliche Ordner.",
+      "Deselect a folder to add another.": "Wähle zuerst einen Ordner ab, um einen anderen hinzuzufügen.",
       Multiple: "Mehrfach",
       "Workspace folders": "Arbeitsbereich-Ordner",
       "Workspace folder: {folder}": "Arbeitsbereich-Ordner: {folder}",
@@ -71766,6 +71772,13 @@ function FolderMenu({
     ),
     (0, import_react47.createElement)("div", { className: "bt-menu-sep", role: "separator" })
   ) : null;
+  const limitNotice = atLimit ? (0, import_react47.createElement)(
+    "div",
+    { className: "bt-folder-limit", role: "status" },
+    t("Up to {count} extra folders.", { count: maxExtra }),
+    " ",
+    t("Deselect a folder to add another.")
+  ) : null;
   const defaultBlockedByLimit = multi && !defaultChecked && atLimit;
   const listView = (0, import_react47.createElement)(
     "div",
@@ -71824,7 +71837,7 @@ function FolderMenu({
       setTypedDraft(multi ? "" : menuSel.workDir || "");
       setView("type");
     } }, (0, import_react47.createElement)(PencilIcon), (0, import_react47.createElement)("span", { className: "bt-menu-label" }, multi ? t("Enter paths…") : t("Enter a path…"))),
-    atLimit ? (0, import_react47.createElement)("div", { className: "bt-folder-limit" }, t("Up to {count} extra folders.", { count: maxExtra })) : null
+    limitNotice
   );
   const typeView = (0, import_react47.createElement)(
     "div",
@@ -72003,7 +72016,7 @@ function FolderMenu({
     }),
     inside.length === 0 ? (0, import_react47.createElement)("div", { className: "bt-model-none" }, t("No folders inside.")) : null,
     listing.truncated ? (0, import_react47.createElement)("div", { className: "bt-folder-path bt-folder-here" }, t("Some folders are not shown.")) : null,
-    atLimit ? (0, import_react47.createElement)("div", { className: "bt-folder-limit" }, t("Up to {count} extra folders.", { count: maxExtra })) : null,
+    limitNotice,
     (0, import_react47.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
     multi ? (0, import_react47.createElement)(
       "div",
@@ -72192,7 +72205,9 @@ var FOLDER_CSS = `
 .bt-menu .bt-folder-use{justify-content:center;font-weight:500;color:var(--bt-accent)}
 .bt-menu .bt-folder-use:disabled{color:var(--bt-ink-3);cursor:default;background:none}
 .bt-menu .bt-folder-done{justify-content:center;color:var(--bt-ink-2);font-weight:500}
-.bt-folder-limit{padding:4px 8px 2px;font-size:11px;line-height:15px;color:var(--bt-ink-3)}
+.bt-folder-menu .bt-folder-view>button:disabled{cursor:default;color:var(--bt-ink-3);background:none;opacity:.6}
+.bt-folder-menu:has(.bt-folder-limit){scroll-padding-bottom:60px}
+.bt-folder-limit{position:sticky;bottom:-6px;padding:6px 8px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-2);background:var(--bt-card);border-top:1px solid var(--bt-line-2)}
 .bt-folder-browse-head{display:flex;align-items:center;justify-content:space-between;gap:4px}
 .bt-menu .bt-folder-browse-head>.bt-folder-back{flex:none;width:auto}
 .bt-folder-browse-tools{display:inline-flex;align-items:center;gap:4px;flex:none}
