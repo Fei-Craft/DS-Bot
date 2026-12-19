@@ -1050,6 +1050,7 @@ export function install(rt) {
     }
     if (claimant !== undefined) open.claimedBy = claimant
     else pendingOpens.delete(openId)
+    rt.bumpLive?.('sideAppOpens')
     return { consumed: true }
   }
 
@@ -1102,6 +1103,7 @@ export function install(rt) {
     sweepOpens()
     const openId = randomUUID()
     pendingOpens.set(openId, { openId, app, sessionId: id, descriptor, at: Date.now() })
+    rt.bumpLive?.('sideAppOpens')
     const name = app === 'canvas' ? 'Canvas' : 'Reader'
     return [
       JSON.stringify(descriptor),

@@ -669,6 +669,7 @@ export function install(rt) {
   }
   // The parsed body becomes the map. Only entries that name a key are kept.
   const fillSecrets = (parsed) => {
+    rt.bumpLive?.('secrets', 'secretStore')
     secrets.clear()
     groupTombstones = (Array.isArray(parsed.groupTombstones) ? parsed.groupTombstones : [])
       .filter(entry => SECRET_NAME.test(entry?.name ?? '') && typeof entry.purpose === 'string'

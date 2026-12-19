@@ -36,6 +36,8 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'corruptSessions', mode: 'json', fallback: {} },
 ]
 
+const LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map(field => [field.key, field]))
+
 export function diffLiveRosterFields(value, base) {
   const next = {}
   for (const field of LIVE_ROSTER_FIELDS) {
@@ -47,6 +49,26 @@ export function diffLiveRosterFields(value, base) {
       if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming)
     } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
       next[field.key] = incoming
+    }
+  }
+  return next
+}
+
+// Fast delta merge for versioned `liveDelta` payloads: touches only keys present
+// in `value` and skips `deepEqual` on unchanged `LIVE_ROSTER_FIELDS`.
+export function mergeLiveRosterDelta(value, base) {
+  const next = {}
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key)
+    if (field === undefined) continue
+    const incoming = value[key]
+    if (incoming === undefined) continue
+    if (field.mode === 'nullable') {
+      if ((incoming ?? null) !== (base[key] ?? null)) next[key] = incoming
+    } else if (field.mode === 'boolean') {
+      if (Boolean(incoming) !== Boolean(base[key])) next[key] = Boolean(incoming)
+    } else {
+      next[key] = incoming
     }
   }
   return next
@@ -85,6 +107,7 @@ export function createTeamPull({
   let avatarIncomplete = false
   let liveKey
   let appliedRosterLiveKey
+  let appliedLiveVersions = {}
 
   const pull = async () => {
     const order = ++pulls
@@ -94,6 +117,7 @@ export function createTeamPull({
       since,
       models: known.modelsKey ?? '',
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: 'ref',
     })
@@ -101,10 +125,17 @@ export function createTeamPull({
     applied = order
 
     const prevLiveKey = appliedRosterLiveKey
-    const liveSame = liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === 'object' && !Array.isArray(value.liveVersions)
+    const liveSame = !isDelta && liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
     if (value.liveKey !== undefined) liveKey = value.liveKey
 
-    if (!liveSame) {
+    if (isDelta) {
+      if (value.activity !== undefined) activity.set(value.activity)
+      if (value.work !== undefined) work.set(value.work)
+      if (value.computerLive !== undefined) computer.set(value.computerLive)
+      if (value.memoryNews !== undefined) store.noteMemoryNews(value.memoryNews)
+      onLiveValue?.(value)
+    } else if (!liveSame) {
       if (value.activity !== undefined && !deepEqual(value.activity, activity.getSnapshot())) {
         activity.set(value.activity)
       }
@@ -119,10 +150,18 @@ export function createTeamPull({
     }
 
     const current = roster.getSnapshot()
-    const liveChanged = value.liveKey !== undefined && value.liveKey !== prevLiveKey
-    const rosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0
+    const liveChanged = deltaHasChanges || (value.liveKey !== undefined && value.liveKey !== prevLiveKey)
+    const rosterLiveSame = !isDelta && appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
-      if (!rosterLiveSame) {
+      if (isDelta) {
+        if (current.ready) {
+          const changed = mergeLiveRosterDelta(value, current)
+          if (Object.keys(changed).length > 0) roster.set({ ...current, ...changed })
+          if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
+          if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+        }
+      } else if (!rosterLiveSame) {
         const changed = diffLiveRosterFields(value, current)
         if (Object.keys(changed).length > 0 && current.ready) roster.set({ ...current, ...changed })
         if (value.liveKey !== undefined && current.ready) appliedRosterLiveKey = value.liveKey
@@ -141,11 +180,18 @@ export function createTeamPull({
       || (hydrated.rooms ?? []).some(room => room?.avatar?.image !== latest.roomsById?.[room.id]?.avatar?.image)
     )
     if (sameState && !avatarsChanged) {
-      const latestRosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest)
+      if (isDelta) {
+        const changed = mergeLiveRosterDelta(value, latest)
         if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed })
+        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
         if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+      } else {
+        const latestRosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
+        if (!latestRosterLiveSame) {
+          const changed = diffLiveRosterFields(value, latest)
+          if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed })
+          if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+        }
       }
       return liveChanged
     }
@@ -156,11 +202,25 @@ export function createTeamPull({
     }
 
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null)
+    const nextState = { ...hydrated, sections }
+    // Preserve client model catalog when the host omitted unchanged `models` on a revision update.
+    if (nextState.models === undefined && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models
+    }
+    // Preserve unchanged live roster slices omitted from delta revision responses.
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === undefined && latest[field.key] !== undefined) {
+          nextState[field.key] = latest[field.key]
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null)
     const removed = collectRemovedChatIds(latest, indexed)
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed)
 
     roster.set(indexed)
+    if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
     if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
     persistPrefs(indexed.prefs, storage)
     onHydrated?.(indexed, latest)
@@ -172,6 +232,7 @@ export function createTeamPull({
     avatarIncomplete = false
     liveKey = undefined
     appliedRosterLiveKey = undefined
+    appliedLiveVersions = {}
   }
 
   return { pull, reset, avatarRefs }

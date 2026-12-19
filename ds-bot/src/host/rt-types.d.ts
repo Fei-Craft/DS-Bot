@@ -198,6 +198,8 @@ export interface HostRuntime {
   btwPartCards: any
   /** @owner src/host/btw.js */
   btwView: any
+  /** @owner src/host/live-versions.js */
+  bumpLive: any
   /** @owner src/host/store.js */
   cacheAffinityOf: any
   /** @owner src/host/models.js */
@@ -982,6 +984,8 @@ export interface HostRuntime {
   liveOf: any
   /** @owner src/host/turns.js */
   liveRoomActivityJobTurn: any
+  /** @owner src/host/live-versions.js */
+  liveVersions: any
   /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
   load: any
   /** @owner src/host/capabilities.js */

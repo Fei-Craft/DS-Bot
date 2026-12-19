@@ -812,7 +812,50 @@ export function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props
   const listRef = useRef(null)
   const onListScroll = useAutoHideScrollbar()
-  const roster = useRoster(value => value)
+  // Subscribe only to sidebar-relevant roster slices so unrelated live updates
+  // (secrets, connectors, plugins, imStatus, learning, speech, releaseNotes, etc.)
+  // never re-render TeamSidebar.
+  const rosterReady = useRoster(value => value.ready)
+  const rosterReadOnly = useRoster(value => value.readOnly)
+  const rosterMainBotId = useRoster(value => value.mainBotId)
+  const rosterMainBotIds = useRoster(value => value.mainBotIds)
+  const rosterBots = useRoster(value => value.bots)
+  const rosterRooms = useRoster(value => value.rooms)
+  const rosterAgents = useRoster(value => value.agents)
+  const rosterSections = useRoster(value => value.sections)
+  const rosterById = useRoster(value => value.byId)
+  const rosterRoomsById = useRoster(value => value.roomsById)
+  const rosterAgentsById = useRoster(value => value.agentsById)
+  const rosterAgentOf = useRoster(value => value.agentOf)
+  const rosterExchangeTurns = useRoster(value => value.exchangeTurns)
+  const rosterSecretRequests = useRoster(value => value.secretRequests)
+  const rosterInbox = useRoster(value => value.inbox)
+  const rosterBotTails = useRoster(value => value.botTails)
+  const rosterCloudAuth = useRoster(value => value.cloudAuth)
+  const roster = useMemo(() => ({
+    ready: rosterReady,
+    readOnly: rosterReadOnly,
+    mainBotId: rosterMainBotId,
+    mainBotIds: rosterMainBotIds,
+    bots: rosterBots,
+    rooms: rosterRooms,
+    agents: rosterAgents,
+    sections: rosterSections,
+    byId: rosterById,
+    roomsById: rosterRoomsById,
+    agentsById: rosterAgentsById,
+    agentOf: rosterAgentOf,
+    exchangeTurns: rosterExchangeTurns,
+    secretRequests: rosterSecretRequests,
+    inbox: rosterInbox,
+    botTails: rosterBotTails,
+    cloudAuth: rosterCloudAuth,
+  }), [
+    rosterReady, rosterReadOnly, rosterMainBotId, rosterMainBotIds,
+    rosterBots, rosterRooms, rosterAgents, rosterSections,
+    rosterById, rosterRoomsById, rosterAgentsById, rosterAgentOf,
+    rosterExchangeTurns, rosterSecretRequests, rosterInbox, rosterBotTails, rosterCloudAuth,
+  ])
   const markedUnread = useUi(value => value.unread)
   const leftDrawer = useUi(value => value.leftDrawer === true)
   const details = useUi(value => value.details ?? null)

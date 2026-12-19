@@ -625,6 +625,7 @@ export function install(rt, {
       // is only ever reported behind the flush that genuinely ran.
       syncDirRequiredSync(rt.home)
       unpersistedRevocations.clear()
+      rt.bumpLive?.('phone')
       return
     }
     try {
@@ -638,6 +639,7 @@ export function install(rt, {
     } catch (error) {
       rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
     }
+    rt.bumpLive?.('phone')
   }
   const effectiveMode = () => {
     if (PHONE_MODES.has(data.mode)) return data.mode
@@ -878,6 +880,7 @@ export function install(rt, {
       running?.stop(),
     ])).then(() => undefined, () => undefined)
     stopTail = next
+    rt.bumpLive?.('phone')
     return next
   }
 
@@ -897,10 +900,11 @@ export function install(rt, {
       readyCount = count
       if (count <= 0) clearStreamBuffers()
       reconcileFeed(joined)
+      rt.notifyLive?.('phone')
     },
     onStatus: () => {
       if (myGen !== runGen) return
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
     },
   })
 
@@ -908,7 +912,7 @@ export function install(rt, {
     if (!targetServer) {
       transportStatus = 'offline'
       transportError = 'Enter a custom Relay Server URL'
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
       return
     }
     const allowCloudToken = canSendCloudTokenToRelay(targetServer)
@@ -933,7 +937,7 @@ export function install(rt, {
       onAuthError: () => {
         if (myGen !== runGen) return
         authInfoCache.clear()
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       },
     })
     link.start()
@@ -956,26 +960,26 @@ export function install(rt, {
           transportStatus = 'offline'
           transportError = info?.error ?? 'Tailscale is not running on this computer'
           scheduleDirectRetry(myGen)
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
         if (ts.useServe) {
           if (!info.cliPath) {
             transportStatus = 'offline'
             transportError = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
           if (!info.dnsName) {
             transportStatus = 'offline'
             transportError = 'Tailscale MagicDNS is not enabled on this Tailnet'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
         } else if (!info.ip) {
           transportStatus = 'offline'
           transportError = 'No Tailscale IPv4 address detected on this computer'
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
 
@@ -1078,7 +1082,7 @@ export function install(rt, {
         directRetryDelayMs = 5_000
         transportStatus = 'online'
         transportError = undefined
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       } catch (error) {
         await bridge?.stop().catch(() => {})
         await direct?.stop().catch(() => {})
@@ -1088,7 +1092,7 @@ export function install(rt, {
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       }
     })
     stopTail = job.then(() => undefined, () => undefined)
@@ -1099,7 +1103,7 @@ export function install(rt, {
     if (ssh.managed && !ssh.target) {
       transportStatus = 'offline'
       transportError = 'Enter an SSH target (e.g. user@server) for the reverse tunnel'
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
       return
     }
     transportStatus = 'connecting'
@@ -1128,7 +1132,7 @@ export function install(rt, {
           directRetryDelayMs = 5_000
           transportStatus = 'online'
           transportError = undefined
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
 
@@ -1146,12 +1150,12 @@ export function install(rt, {
             if (status === 'online') directRetryDelayMs = 5_000
             transportStatus = status
             transportError = bridge.error
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
           },
         })
         sshBridge = bridge
         bridge.start()
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       } catch (error) {
         await bridge?.stop().catch(() => {})
         await direct?.stop().catch(() => {})
@@ -1161,7 +1165,7 @@ export function install(rt, {
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       }
     })
     stopTail = job.then(() => undefined, () => undefined)
@@ -1360,6 +1364,7 @@ export function install(rt, {
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
           void stop()
         }
+        rt.bumpLive?.('phone')
         break
       }
       case 'phone-test': {
@@ -1388,11 +1393,13 @@ export function install(rt, {
           ...(webSupported ? { browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }) } : {}),
           expiresAt,
         }
+        rt.bumpLive?.('phone')
         break
       }
       case 'phone-pair-cancel':
         registry.closePairing()
         pairing = null
+        rt.bumpLive?.('phone')
         break
       case 'phone-remove': {
         const id = String(body.id ?? '')
@@ -1428,6 +1435,7 @@ export function install(rt, {
           unpersistedRevocations.set(id, unpersistedRevocations.get(id) ?? snapshotBeforeRevoke)
         } finally {
           revokingWrite = false
+          rt.bumpLive?.('phone')
         }
         if (!removed && unpersistedRevocations.has(id)) {
           // Retry of a revocation whose first write failed: the device is

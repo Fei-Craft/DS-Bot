@@ -8905,7 +8905,7 @@ export function install(rt) {
           })
         }
       }
-      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.()
+      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.('botTails')
     } catch {
       if (fillingTails.get(sessionId) !== runToken) return
       pendingTailTurns.delete(sessionId)
@@ -9983,7 +9983,7 @@ export function install(rt) {
     }
 
     if (switched.length > 0) {
-      rt.notifyLive?.()
+      rt.notifyLive?.('work', 'activity', 'botTails')
       rt.reconcileScheduler?.({ reason: 'group_new_part' })
     }
     return { roomId: room.id, explicit, switched, alreadyClean, skipped }
