@@ -4,7 +4,9 @@ import { CheckIcon, CopyIcon } from './icons.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
+import { runDesktopAction } from './action-feedback.js'
 import { useRosterPick } from './memo.js'
+import { StatusAlert } from './ui/controls.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 
@@ -202,17 +204,34 @@ export function failureFacts(data, blocked) {
   return facts
 }
 
+async function copyFactsText(facts) {
+  const text = facts.map(([name, , value]) => `${name}: ${value}`).join('\n')
+  const writer = typeof navigator !== 'undefined' ? navigator.clipboard?.writeText : null
+  if (typeof writer !== 'function') return false
+  await writer.call(navigator.clipboard, text)
+  return true
+}
+
 export function TechnicalDetails({ facts }) {
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState('')
   if (facts.length === 0) return null
-  const copy = () => {
-    const text = facts.map(([name, , value]) => `${name}: ${value}`).join('\n')
-    void navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
+  const copy = async () => {
+    setCopyError('')
+    const result = await runDesktopAction(
+      () => copyFactsText(facts),
+      { where: 'copy', fallback: t('Copy failed'), onError: text => setCopyError(text) },
+    )
+    if (result.ok) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1000)
+    }
   }
   return h('details', { className: 'bt-fail-tech' },
     h('summary', null, t('Technical details')),
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
-    h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
+    h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: () => { void copy() } }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')),
+    copyError ? h(StatusAlert, { error: copyError, className: 'bt-fail-error' }) : null)
 }
 
 const FAILURE_ROSTER_FIELDS = ['byId', 'rooms', 'models', 'defaultModel', 'exchangeTurns']
@@ -434,6 +453,7 @@ function groupFailureHint(code) {
 export function GroupFailureEvent({ reply, bot }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState('')
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
   const hint = groupFailureHint(reply.code)
   const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
@@ -445,11 +465,16 @@ export function GroupFailureEvent({ reply, bot }) {
     message: reply.text,
   })
   const title = [reply.code, reply.status, isAuthLikeFailure(reply.code, reply.status) ? '' : reply.text].filter(Boolean).join(' · ') || undefined
-  const copy = () => {
-    const text = facts.map(([name, , value]) => `${name}: ${value}`).join('\n')
-    const writer = navigator.clipboard?.writeText
-    if (typeof writer !== 'function') return
-    void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
+  const copy = async () => {
+    setCopyError('')
+    const result = await runDesktopAction(
+      () => copyFactsText(facts),
+      { where: 'copy', fallback: t('Copy failed'), onError: text => setCopyError(text) },
+    )
+    if (result.ok) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1000)
+    }
   }
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
   const failBadges = [
@@ -473,7 +498,8 @@ export function GroupFailureEvent({ reply, bot }) {
   },
   h('div', { className: 'bt-fail-row-details' },
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
-    h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
+    h('button', { type: 'button', className: 'bt-fail-copy', onClick: () => { void copy() } }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')),
+    copyError ? h(StatusAlert, { error: copyError, className: 'bt-fail-error' }) : null))
 }
 
 export const TURN_ERROR_CSS = `

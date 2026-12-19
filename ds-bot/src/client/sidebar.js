@@ -16,6 +16,7 @@ import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
 import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
+import { runDesktopAction } from './action-feedback.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
@@ -1659,6 +1660,7 @@ function UpdateButton({ useUpdate, actions }) {
   const [box, setBox] = useState(null)
   const [error, setError] = useState('')
   const [dshError, setDshError] = useState('')
+  const [openingUpdates, setOpeningUpdates] = useState(false)
   const button = useRef(null)
   useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
   useEffect(() => {
@@ -1692,6 +1694,24 @@ function UpdateButton({ useUpdate, actions }) {
   const startDsh = () => {
     setDshError('')
     void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
+  }
+  const openUpdates = async () => {
+    if (openingUpdates) return
+    setOpeningUpdates(true)
+    setDshError('')
+    try {
+      await runDesktopAction(
+        () => actions.openAppUpdates(dsh.verified),
+        {
+          actions,
+          where: 'open-app-updates',
+          fallback: t('Something went wrong. Please check your network connection and try again.'),
+          onError: text => setDshError(text),
+        },
+      )
+    } finally {
+      setOpeningUpdates(false)
+    }
   }
   const label = phase === 'installing' ? t('Updating DS Bot…')
     : dshPhase === 'installing' ? t('Updating DSH…')
@@ -1731,7 +1751,7 @@ function UpdateButton({ useUpdate, actions }) {
         dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: dshMessage })) : null,
         h('div', { className: 'bt-update-actions' },
           dsh.kind === 'app' ? (dsh.available
-            ? h('button', { type: 'button', className: 'bt-update-go', onClick: () => void actions.openAppUpdates(dsh.verified).catch(() => {}) }, t('Open updates'))
+            ? h('button', { type: 'button', className: 'bt-update-go', disabled: openingUpdates, onClick: () => { void openUpdates() } }, t('Open updates'))
             : null)
             : !dsh.available && dshPhase === 'idle' ? null
               : dshPhase === 'installed' ? null

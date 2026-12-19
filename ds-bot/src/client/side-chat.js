@@ -2,6 +2,7 @@
 // starts one. A chat is a list of question/answer entries; a follow-up carries
 // the chat's earlier finished pairs to the model.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { runDesktopAction } from './action-feedback.js'
 import { call } from './api.js'
 import { keepDraftText, readDraftText } from './draft-keep.js'
 import { MarkdownText } from './dsh-primitives.js'
@@ -15,12 +16,27 @@ import {
 
 function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState('')
   const question = typeof entry.question === 'string' ? entry.question : ''
   const answer = typeof entry.answer === 'string' ? entry.answer : ''
-  const cancel = () => {
+  const cancel = async () => {
     if (cancelling || typeof actions?.cancelSide !== 'function') return
     setCancelling(true)
-    Promise.resolve(actions.cancelSide(chatId, entry.id)).catch(() => {}).finally(() => setCancelling(false))
+    setCancelError('')
+    try {
+      await runDesktopAction(
+        () => actions.cancelSide(chatId, entry.id),
+        {
+          actions,
+          where: 'side-cancel',
+          fallback: t('Something went wrong. Please check your network connection and try again.'),
+          falseAsError: false,
+          onError: text => setCancelError(text),
+        },
+      )
+    } finally {
+      setCancelling(false)
+    }
   }
   return h('div', { className: 'bt-side-pair', 'data-status': entry.status },
     h('div', { className: 'bt-side-qrow' }, h('div', { className: 'bt-side-q' }, question)),
@@ -29,8 +45,9 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
           h('span', { className: 'bt-shimmer' }, t('Answering…')),
           h('button', {
             type: 'button', className: 'bt-soft bt-soft-sm', disabled: cancelling,
-            title: t('Cancel this side question'), 'aria-label': t('Cancel this side question'), onClick: cancel,
-          }, t('Cancel')))
+            title: t('Cancel this side question'), 'aria-label': t('Cancel this side question'), onClick: () => { void cancel() },
+          }, t('Cancel')),
+          cancelError ? h('p', { className: 'bt-side-fail', role: 'alert' }, cancelError) : null)
       : h('div', { className: 'bt-side-a' },
           entry.status === 'cancelled' ? h('p', { className: 'bt-side-status' }, t('Cancelled')) : null,
           entry.status === 'failed' ? h('p', { className: 'bt-side-fail' }, failureText(entry)) : null,
