@@ -826,11 +826,11 @@ test('desktop Bot replies in earlier parts resolve Markdown images in the origin
     return { mime: 'image/png', bytes: 'AAAA' }
   }
   const sessionId = 'current-part'
-  const partSessionId = 'earlier-part'
-  const bot = { id: 'b1', name: 'Chief', sessionId, parts: [partSessionId] }
-  const roster = { bots: [bot], byId: { b1: bot, [sessionId]: bot }, rooms: [], roomsById: {}, prefs: {} }
   const log = { header: { cwd: '/repo' }, events: [], writing: null }
   for (const classic of [false, true]) {
+    const partSessionId = classic ? 'earlier-part-classic' : 'earlier-part-bot'
+    const bot = { id: 'b1', name: 'Chief', sessionId, parts: [partSessionId] }
+    const roster = { bots: [bot], byId: { b1: bot, [sessionId]: bot }, rooms: [], roomsById: {}, prefs: {} }
     requests.length = 0
     const view = mountDom(React.createElement(SessionTranscript, {
       log, sessionId, bot, roster, classic,

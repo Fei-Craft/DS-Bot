@@ -2340,6 +2340,10 @@ var init_zh = __esm({
       "Some folders are not shown.": "还有一些文件夹没有显示。",
       "Waiting for sign-in…": "等待登录…",
       "This service needs an app client ID": "该服务需要应用 Client ID",
+      "Remote MCP unavailable": "暂不支持远程连接",
+      "{name} remote MCP only allows approved clients.": "{name} 远程 MCP 目前仅对官方白名单客户端开放。",
+      "Use the desktop local MCP server instead:": "可改用桌面端本地 MCP 服务：",
+      "Add local server": "添加本地服务",
       "Paste the address you land on": "粘贴跳转后的地址",
       "Finish sign-in": "完成登录",
       "Open {host}": "打开 {host}",
@@ -6475,6 +6479,10 @@ var init_ja = __esm({
       "Some folders are not shown.": "一部のフォルダは表示されていません。",
       "Waiting for sign-in…": "サインインを待っています…",
       "This service needs an app client ID": "このサービスにはアプリの Client ID が必要です",
+      "Remote MCP unavailable": "リモート MCP は利用できません",
+      "{name} remote MCP only allows approved clients.": "{name} のリモート MCP は承認済みクライアントのみ許可しています。",
+      "Use the desktop local MCP server instead:": "代わりにデスクトップ版のローカル MCP サーバーを使用してください:",
+      "Add local server": "ローカルサーバーを追加",
       "Paste the address you land on": "リダイレクト先の URL を貼り付け",
       "Finish sign-in": "サインインを完了",
       "Open {host}": "{host} を開く",
@@ -11165,6 +11173,10 @@ var init_ko = __esm({
       "Some folders are not shown.": "일부 폴더가 표시되지 않았습니다.",
       "Waiting for sign-in…": "로그인 대기 중…",
       "This service needs an app client ID": "이 서비스는 앱 Client ID가 필요합니다",
+      "Remote MCP unavailable": "원격 MCP 사용 불가",
+      "{name} remote MCP only allows approved clients.": "{name} 원격 MCP는 승인된 클라이언트만 허용합니다.",
+      "Use the desktop local MCP server instead:": "대신 데스크톱 로컬 MCP 서버를 사용하세요:",
+      "Add local server": "로컬 서버 추가",
       "Paste the address you land on": "리디렉션된 주소 붙여넣기",
       "Finish sign-in": "로그인 완료",
       "Open {host}": "{host} 열기",
@@ -15858,6 +15870,10 @@ var init_es = __esm({
       "Some folders are not shown.": "Algunas carpetas no se muestran.",
       "Waiting for sign-in…": "Esperando inicio de sesión…",
       "This service needs an app client ID": "Este servicio necesita un Client ID de aplicación",
+      "Remote MCP unavailable": "MCP remoto no disponible",
+      "{name} remote MCP only allows approved clients.": "El servidor MCP remoto de {name} solo permite clientes aprobados.",
+      "Use the desktop local MCP server instead:": "Usa en su lugar el servidor MCP local de escritorio:",
+      "Add local server": "Añadir servidor local",
       "Paste the address you land on": "Pega la dirección a la que llegues",
       "Finish sign-in": "Finalizar inicio de sesión",
       "Open {host}": "Abrir {host}",
@@ -20509,6 +20525,10 @@ var init_fr = __esm({
       "Some folders are not shown.": "Certains dossiers ne sont pas affichés.",
       "Waiting for sign-in…": "En attente de connexion…",
       "This service needs an app client ID": "Ce service nécessite un Client ID d’application",
+      "Remote MCP unavailable": "MCP distant indisponible",
+      "{name} remote MCP only allows approved clients.": "Le MCP distant de {name} n’autorise que les clients approuvés.",
+      "Use the desktop local MCP server instead:": "Utilisez plutôt le serveur MCP local de l’application de bureau :",
+      "Add local server": "Ajouter le serveur local",
       "Paste the address you land on": "Collez l’adresse de redirection",
       "Finish sign-in": "Terminer la connexion",
       "Open {host}": "Ouvrir {host}",
@@ -25199,6 +25219,10 @@ var init_de = __esm({
       "Some folders are not shown.": "Einige Ordner werden nicht angezeigt.",
       "Waiting for sign-in…": "Wartet auf Anmeldung…",
       "This service needs an app client ID": "Dieser Dienst benötigt eine App-Client-ID",
+      "Remote MCP unavailable": "Remote-MCP nicht verfügbar",
+      "{name} remote MCP only allows approved clients.": "Der Remote-MCP-Server von {name} lässt nur freigegebene Clients zu.",
+      "Use the desktop local MCP server instead:": "Verwende stattdessen den lokalen Desktop-MCP-Server:",
+      "Add local server": "Lokalen Server hinzufügen",
       "Paste the address you land on": "Zieladresse nach der Weiterleitung einfügen",
       "Finish sign-in": "Anmeldung abschließen",
       "Open {host}": "{host} öffnen",
@@ -76140,6 +76164,7 @@ function statusText2(connector) {
     if (connector.pending) return t("Waiting for sign-in…");
     return cliSetupText(connector.cli?.setup) ?? t("Connecting…");
   }
+  if ((connector.state === "off" || connector.state === "needs-sign-in") && connector.auth?.allowlist && !connector.auth.client?.id) return t("Remote MCP unavailable");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
   if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
@@ -76272,6 +76297,43 @@ function ClientPanel({ connector, actions, run: run2 }) {
       (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
       (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: clientId.trim() === "", onClick: () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0)) }, t("Continue"))
     )
+  );
+}
+function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
+  const allowlist = connector.auth?.allowlist;
+  const localUrl = allowlist?.localUrl;
+  const docsUrl = allowlist?.docsUrl;
+  const copies = (0, import_react57.useSyncExternalStore)(watchCopies, () => localUrl ? codeCopies.get(localUrl) ?? 0 : 0);
+  return (0, import_react57.createElement)(
+    "div",
+    { className: "bt-connector-form" },
+    (0, import_react57.createElement)(
+      "div",
+      { className: "bt-connector-setup" },
+      (0, import_react57.createElement)("span", null, t("{name} remote MCP only allows approved clients.", { name: connector.name })),
+      localUrl ? (0, import_react57.createElement)(
+        "div",
+        null,
+        (0, import_react57.createElement)("span", null, t("Use the desktop local MCP server instead:")),
+        (0, import_react57.createElement)(
+          "div",
+          { className: "bt-connector-setup-uri" },
+          (0, import_react57.createElement)("code", { className: "bt-connector-uri" }, localUrl),
+          (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(localUrl) }, t("Copy")),
+          copies > 0 ? (0, import_react57.createElement)(
+            "span",
+            { className: "bt-connector-copied", role: "status" },
+            (0, import_react57.createElement)("span", { key: copies, className: "bt-connector-copied-text" }, (0, import_react57.createElement)(CheckIcon), t("Copied to clipboard"))
+          ) : null
+        )
+      ) : null
+    ),
+    docsUrl || localUrl && onUseLocal && !readOnly ? (0, import_react57.createElement)(
+      "div",
+      { className: "bt-connector-form-row" },
+      docsUrl ? (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(docsUrl) }, t("Official help")) : (0, import_react57.createElement)("span", { className: "bt-connector-wait" }),
+      localUrl && onUseLocal && !readOnly ? (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onUseLocal({ name: `${connector.name} Local`, url: localUrl }) }, t("Add local server")) : null
+    ) : null
   );
 }
 function TokenPanel({ connector, actions, run: run2, onDone }) {
@@ -76585,7 +76647,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
+function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
   const [form, setForm] = (0, import_react57.useState)(null);
   const [busy, setBusy] = (0, import_react57.useState)(false);
   const [error, setError] = (0, import_react57.useState)(initialError);
@@ -76612,6 +76674,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     }).finally(() => setBusy(false));
   };
   const on2 = connector.state !== "off" && connector.state !== "needs-client";
+  const allowlistBlocked = (connector.state === "off" || connector.state === "needs-sign-in") && Boolean(connector.auth?.allowlist && !connector.auth.client?.id);
   const pending = connector.pending;
   const installingCli = connector.state === "connecting" && Boolean(connector.cli?.setup) && !pending;
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
@@ -76624,7 +76687,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
   };
   const connect = () => {
-    if (readOnly) return void 0;
+    if (readOnly || allowlistBlocked) return void 0;
     if (connector.auth?.kind === "none") return void run2(actions.connectorConnect(connector.id, {}));
     if (connector.auth?.kind === "cli") return signIn();
     if (connector.auth?.kind === "key") return setForm("token");
@@ -76636,6 +76699,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
+  else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
@@ -76682,6 +76746,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
+    allowlistBlocked && !pending?.kind ? (0, import_react57.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
     !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react57.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
     !readOnly && form === "token" ? (0, import_react57.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
@@ -76953,10 +77018,10 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? (0, import_react57.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
-function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, readOnly = false }) {
+function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, readOnly = false }) {
   const [kind, setKind] = (0, import_react57.useState)(initialKind);
-  const [name, setName] = (0, import_react57.useState)("");
-  const [url, setUrl] = (0, import_react57.useState)("");
+  const [name, setName] = (0, import_react57.useState)(initialName);
+  const [url, setUrl] = (0, import_react57.useState)(initialUrl);
   const [oauth, setOauth] = (0, import_react57.useState)(false);
   const [command, setCommand] = (0, import_react57.useState)("");
   const [found, setFound] = (0, import_react57.useState)(null);
@@ -91192,7 +91257,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
 var import_react82 = require("react");
 init_i18n();
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
-var FEATURED = ["github", "mail", "notion", "linear", "figma", "slack"];
+var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
 var matches = (query, ...texts2) => query === "" || texts2.join(" ").toLowerCase().includes(query.toLowerCase());
 function useJustConnected(state) {
@@ -91217,6 +91282,7 @@ function tileStatus(app) {
     if (app.pending) return t("Waiting for sign-in…");
     return cliSetupText(app.cli?.setup) ?? t("Connecting…");
   }
+  if ((app.state === "off" || app.state === "needs-sign-in") && app.auth?.allowlist && !app.auth.client?.id) return t("Remote MCP unavailable");
   if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
@@ -91238,7 +91304,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return void 0;
     const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
+    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.allowlist && !auth.client?.id || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "cli") {
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
@@ -91257,14 +91323,16 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   };
   const ready = app.state === "ready";
   const off = app.state === "off";
+  const allowlistBlocked = (off || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
   const installingCli = app.state === "connecting" && Boolean(app.cli?.setup) && !app.pending;
   const status = error ? hostText(error) : tileStatus(app);
   const canRetry = app.state === "error";
   const canCliSignIn = app.state === "needs-sign-in" && app.auth?.kind === "cli";
-  const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
-  const actionDisabled = busy || readOnly && (off || canRetry || canCliSignIn || installingCli);
+  const label = busy ? t("Connecting…") : ready ? t("Connected") : allowlistBlocked ? t("Open") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
+  const actionDisabled = busy || readOnly && (off && !allowlistBlocked || canRetry || canCliSignIn || installingCli);
   const press = () => {
     if (actionDisabled) return void 0;
+    if (allowlistBlocked) return onOpen();
     if (off || canCliSignIn) return connect();
     if (installingCli) return void run2(actions.connectorCancel(app.id));
     if (canRetry) {
@@ -91428,7 +91496,13 @@ function ConnectorsPage({ roster, actions }) {
     return (0, import_react82.createElement)(
       Subview,
       { title: shown.name, onBack: back, rootRef },
-      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react82.createElement)(ConnectorRow, { connector: shown, actions, readOnly, initialError: view.initialError ?? null })),
+      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react82.createElement)(ConnectorRow, {
+        connector: shown,
+        actions,
+        readOnly,
+        initialError: view.initialError ?? null,
+        onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
+      })),
       shown.about && shown.state !== "off" ? (0, import_react82.createElement)("p", { className: "bt-app-about" }, t(shown.about)) : null
     );
   }
@@ -91449,12 +91523,21 @@ function ConnectorsPage({ roster, actions }) {
       )
     );
   }
-  if (view === "custom") {
+  if (view === "custom" || view?.kind === "custom") {
     return (0, import_react82.createElement)(
       Subview,
       { title: t("Other MCP server"), onBack: back, rootRef },
       banner,
-      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react82.createElement)(AddMenu, { actions, run: run2, initialKind: "url", onCancel: back, readOnly }))
+      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react82.createElement)(AddMenu, {
+        key: `${view?.name ?? ""}:${view?.url ?? ""}`,
+        actions,
+        run: run2,
+        initialKind: "url",
+        initialName: view?.name ?? "",
+        initialUrl: view?.url ?? "",
+        onCancel: back,
+        readOnly
+      }))
     );
   }
   const inCategory = (id) => apps.filter((app) => app.category === id);

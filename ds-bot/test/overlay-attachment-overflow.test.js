@@ -107,5 +107,5 @@ test('Web and desktop user attachment cards cap widths to 100% of their containe
   assert.match(dsbBtnRule, /\bmax-width\s*:\s*min\(240px,\s*100%\)/)
 
   const dsbImgRule = ruleBody(appCss, '.dsb-uimg')
-  assert.match(dsbImgRule, /\bmax-width\s*:\s*min\(240px,\s*100%\)/)
+  assert.match(dsbImgRule, /\bmax-width\s*:\s*100%(?:;|$)/)
 })
