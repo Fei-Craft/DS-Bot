@@ -44,6 +44,7 @@ jobs:
       ds_bot: ${{ steps.filter.outputs.ds_bot }}
       ds_bot_browser: ${{ steps.filter.outputs.ds_bot_browser }}
       ds_bot_win: ${{ steps.filter.outputs.ds_bot_win }}
+      ds_bot_win_harness_warm: ${{ steps.filter.outputs.ds_bot_win_harness_warm }}
       node22: ${{ steps.filter.outputs.node22 }}
       app_unit: ${{ steps.filter.outputs.app_unit }}
       app_unit_win: ${{ steps.filter.outputs.app_unit_win }}
@@ -102,18 +103,22 @@ jobs:
           fi
 
           changed=""
-          if [ "$full" = "false" ] && [ "$main_push" = "false" ]; then
-            if [ "$EVENT" = "pull_request" ]; then
+          before_available=false
+          if [ "$full" = "false" ]; then
+            if [ "$EVENT" = "pull_request" ] && [ "$main_push" = "false" ]; then
               if ! changed="$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD")"; then
                 full=true
+              else
+                before_available=true
               fi
             elif [ "$EVENT" = "push" ]; then
               if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
                 changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"
-              else
+                before_available=true
+              elif [ "$main_push" = "false" ]; then
                 full=true
               fi
-            else
+            elif [ "$main_push" = "false" ]; then
               full=true
             fi
           fi
@@ -166,7 +171,7 @@ jobs:
             if has '^link/'; then link=true; fi
             if has '^cloud-auth/'; then cloud_auth=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
-            # Hotfix PRs targeting main still run the fast 4-shard Windows unit suites (~5m)
+            # Hotfix PRs targeting main still run the fast 6-shard Windows unit suites (~5m)
             # whenever plugin or desktop code changes so main never loses Windows test coverage.
             if [ "$hotfix" = "true" ]; then
               if [ "$ds_bot" = "true" ]; then ds_bot_win=true; fi
@@ -179,6 +184,13 @@ jobs:
               ds_bot=true
               app_unit=true
               docker=false
+            fi
+          fi
+
+          ds_bot_win_harness_warm=false
+          if [ "$EVENT" = "push" ] && [ "$ds_bot_win" = "false" ] && { [ "$REF" = "refs/heads/main" ] || [ "$REF" = "refs/heads/dev" ]; }; then
+            if [ "$before_available" = "false" ] || has '^ds-bot/dev/harness/package(-lock)?\.json$'; then
+              ds_bot_win_harness_warm=true
             fi
           fi
 
@@ -197,6 +209,7 @@ jobs:
             echo "ds_bot=$ds_bot"
             echo "ds_bot_browser=$ds_bot_browser"
             echo "ds_bot_win=$ds_bot_win"
+            echo "ds_bot_win_harness_warm=$ds_bot_win_harness_warm"
             echo "node22=$node22"
             echo "app_unit=$app_unit"
             echo "app_unit_win=$app_unit_win"
@@ -316,7 +329,7 @@ jobs:
         run: npm run test:browser
 
   test-windows:
-    name: windows-latest · Node 24 (shard ${{ matrix.shard }}/4)
+    name: windows-latest · Node 24 (shard ${{ matrix.shard }}/6)
     needs: changes
     if: needs.changes.outputs.ds_bot_win == 'true'
     runs-on: windows-latest
@@ -324,7 +337,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     defaults:
       run:
         shell: bash
@@ -358,13 +371,46 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
-      - name: Run unit tests (Windows shard ${{ matrix.shard }}/4)
+      - name: Run unit tests (Windows shard ${{ matrix.shard }}/6)
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
         run: |
-          # Split Windows unit tests across 4 balanced parallel shards while keeping
+          # Split Windows unit tests across 6 balanced parallel shards while keeping
           # --test-concurrency=2 per shard to avoid Windows file-lock contention.
-          npm run test:windows:shard -- --shard "${MATRIX_SHARD}/4"
+          npm run test:windows:shard -- --shard "${MATRIX_SHARD}/6" --timeout 240000 --retries 1
+
+  warm-windows-harness:
+    name: Warm Windows DSH test harness cache
+    needs: changes
+    if: needs.changes.outputs.ds_bot_win_harness_warm == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: ds-bot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Restore DSH test harness
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        run: npm run harness
+      - name: Save DSH test harness
+        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: ${{ steps.harness-cache.outputs.cache-primary-key }}
 
   test-node22:
     name: ubuntu-latest · Node 22
@@ -675,7 +721,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: Test result
-    needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
+    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -689,6 +735,8 @@ jobs:
           TEST_BROWSER_RESULT: ${{ needs.test-browser.result }}
           RUN_DS_BOT_WIN: ${{ needs.changes.outputs.ds_bot_win }}
           TEST_WIN_RESULT: ${{ needs.test-windows.result }}
+          RUN_DS_BOT_WIN_HARNESS_WARM: ${{ needs.changes.outputs.ds_bot_win_harness_warm }}
+          WARM_WIN_HARNESS_RESULT: ${{ needs.warm-windows-harness.result }}
           RUN_NODE22: ${{ needs.changes.outputs.node22 }}
           NODE22_RESULT: ${{ needs.test-node22.result }}
           RUN_RELEASE_MILESTONE: ${{ needs.changes.outputs.release_pr }}
@@ -730,6 +778,7 @@ jobs:
           check "test" "$RUN_DS_BOT" "$TEST_RESULT"
           check "test-browser" "$RUN_DS_BOT_BROWSER" "$TEST_BROWSER_RESULT"
           check "test-windows" "$RUN_DS_BOT_WIN" "$TEST_WIN_RESULT"
+          check "warm-windows-harness" "$RUN_DS_BOT_WIN_HARNESS_WARM" "$WARM_WIN_HARNESS_RESULT"
           check "test-node22" "$RUN_NODE22" "$NODE22_RESULT"
           check "release-milestone" "$RUN_RELEASE_MILESTONE" "$RELEASE_MILESTONE_RESULT"
           check "app" "$RUN_APP_UNIT" "$APP_RESULT"

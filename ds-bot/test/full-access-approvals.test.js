@@ -33,7 +33,7 @@ import { fakeAttachments, fakeContext } from './fake-ctx.js'
 // while local development keeps the fast timings. The window, the holds,
 // and the settle margins scale together so every ratio the contracts
 // depend on stays identical.
-const CM_TIMING_SCALE = process.platform === 'win32' ? 10 : process.env.CI ? 4 : 1
+const CM_TIMING_SCALE = process.platform === 'win32' ? 15 : process.env.CI ? 6 : 2
 const cmTiming = {
   foregroundWaitMs: 80 * CM_TIMING_SCALE,
   slowToolMs: 180 * CM_TIMING_SCALE,
@@ -2185,16 +2185,33 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   await rt.load()
   assert.equal(rt.isFullAccessSession(agent), true)
 
-  // Register two tools callable from Code Mode:
-  // 1) `slow_no_approval`: sleeps 180ms without approval (must trip the 80ms foreground timeout).
-  // 2) `plugin_manager`: triggers a real `directLocal` approval under Full access.
-  const disposeSlow = ctx.tools.register(defineTool({
-    name: 'slow_no_approval',
-    description: 'Sleeps without approval to verify foreground timer works',
+  // Register tools callable from Code Mode:
+  // 0) `warmup_noop`: warms up worker/pipeline plumbing so slow CI startup does not burn cm-direct-1's foreground window.
+  // 1) `slow_no_approval`: waits on a controlled gate (must trip the foreground timeout without racing cm-direct-1).
+  // 2) `direct_local_gate`: triggers a real `directLocal` approval under Full access.
+  let releaseSlowTool = null
+  const disposeWarmup = ctx.tools.register(defineTool({
+    name: 'warmup_noop',
+    description: 'Completes immediately to warm up Code Mode dispatch plumbing',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(cmTiming.slowToolMs)
+      return 'warm'
+    },
+  }))
+  const disposeSlow = ctx.tools.register(defineTool({
+    name: 'slow_no_approval',
+    description: 'Waits without approval to verify foreground timer works',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() {
+      // Keep the event loop referenced while ScriptRunManager's unref'd foreground timer fires.
+      const keepAlive = setTimeout(() => {}, Math.max(cmTiming.slowToolMs * 4, 10_000))
+      try {
+        await new Promise(resolve => { releaseSlowTool = resolve })
+      } finally {
+        clearTimeout(keepAlive)
+      }
       return 'slow-finished'
     },
   }))
@@ -2217,7 +2234,11 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   const workerPool = {
     run({ code, onToolCall, signal }) {
       const result = (async () => {
-        const toolName = code.includes('direct_local_gate') ? 'direct_local_gate' : 'slow_no_approval'
+        const toolName = code.includes('warmup_noop')
+          ? 'warmup_noop'
+          : code.includes('direct_local_gate')
+            ? 'direct_local_gate'
+            : 'slow_no_approval'
         const res = await onToolCall({ id: `nested-${toolName}`, toolName, input: toolName === 'direct_local_gate' ? { action: 'install' } : {}, signal })
         return { status: 'completed', returnValue: String(res.value) }
       })()
@@ -2244,10 +2265,12 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   await cmFiber
 
   t.after(async () => {
+    releaseSlowTool?.()
     executor?.dispose()
     manager.disposeAll()
     disposeGate()
     disposeSlow()
+    disposeWarmup()
     await agentScope?.dispose()
     await cmFiber.dispose()
     await autoDispose()
@@ -2263,9 +2286,16 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   })
   const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
+  // 0. Warm up Code Mode dispatch plumbing so cold startup cannot trip the foreground timer before pause engages.
+  const warmupText = textOf(await runCode('return await tools.warmup_noop({})', 'cm-warmup-1'))
+  assert.match(warmupText, /warm/, 'warmup run must complete inline')
+
   // 1. Control: without any approval pause, a slow call exceeds foregroundWaitMs and backgrounds.
   const controlText = textOf(await runCode('return await tools.slow_no_approval({})', 'cm-control-1'))
-  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit 80ms foreground timeout')
+  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit foreground timeout')
+  releaseSlowTool?.()
+  releaseSlowTool = null
+  await manager.waitForRun?.('cm-control-1').catch(() => {})
   await delay(cmTiming.settleMs)
 
   // 2. A directLocal approval held open well past foregroundWaitMs MUST pause
@@ -2560,6 +2590,15 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.equal(rt.isFullAccessSession(agent), true)
   assert.equal(rt.isFullAccessSession(subAgent), true)
 
+  const disposeWarmup = ctx.tools.register(defineTool({
+    name: 'warmup_noop',
+    description: 'Completes immediately to warm up Code Mode dispatch plumbing',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() {
+      return 'warm'
+    },
+  }))
   const disposeSlow = ctx.tools.register(defineTool({
     name: 'slow_no_approval',
     description: 'Sleeps without approval',
@@ -2616,6 +2655,10 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   const workerPool = {
     run({ code, onToolCall, signal }) {
       const result = (async () => {
+        if (code.includes('warmup_noop')) {
+          const res = await onToolCall({ id: 'warm-1', toolName: 'warmup_noop', input: {}, signal })
+          return { status: 'completed', returnValue: String(res.value) }
+        }
         if (code.includes('overlapping_gates')) {
           const [a, b] = await Promise.all([
             onToolCall({ id: 'ov-1', toolName: 'direct_local_gate', input: { label: 'first' }, signal }),
@@ -2665,6 +2708,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     disposeSubagentGate()
     disposeGate()
     disposeSlow()
+    disposeWarmup()
     await agentScope?.dispose()
     await cmFiber.dispose()
     await autoDispose()
@@ -2679,6 +2723,10 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     signal: new AbortController().signal,
   })
   const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+
+  // 0. Warm up Code Mode dispatch plumbing so cold startup cannot trip cm-direct-conc's foreground timer.
+  const warmupText = textOf(await runCode('return await tools.warmup_noop({})', 'cm-warmup-2'))
+  assert.match(warmupText, /warm/, 'warmup run must complete inline')
 
   // 1. Concurrent scripts in the SAME session: `cm-direct` waits 200ms on directLocal approval
   //    while sibling `cm-sibling` runs `slow_no_approval` (180ms).

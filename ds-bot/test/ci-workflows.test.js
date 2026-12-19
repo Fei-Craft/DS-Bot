@@ -244,7 +244,8 @@ describe('CI workflow separation and path classification', () => {
     const winNextStep = pkgWf.jobs['app-package'].steps.find((s) => s.name === 'Build the next version')
     assert.equal(winNextStep?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL, '1')
 
-    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (4 shards), deduplicates harness cache saves,
+    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (6 shards), deduplicates harness cache saves,
+    // warms the Windows harness cache on push when harness manifests change,
     // separates browser & Windows jobs, keeps release-milestone gate, and does not couple label-dependent pr-guard into Test result.
     assert.deepEqual(testWf.jobs.test.strategy?.matrix?.shard, [1, 2, 3])
     assert.equal(testWf.jobs.test['runs-on'], 'ubuntu-latest')
@@ -257,11 +258,23 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(browserSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
     assert.ok(testWf.jobs['test-windows'])
     assert.equal(testWf.jobs['test-windows']['runs-on'], 'windows-latest')
-    assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4])
+    assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4, 5, 6])
     const winShardRun = testWf.jobs['test-windows'].steps.find((s) => String(s.run || '').includes('test:windows:shard'))
-    assert.match(String(winShardRun?.run || ''), /npm run test:windows:shard -- --shard/u)
+    assert.match(String(winShardRun?.run || ''), /npm run test:windows:shard -- --shard "\$\{MATRIX_SHARD\}\/6" --timeout 240000 --retries 1/u)
+    const winRestoreHarness = testWf.jobs['test-windows'].steps.find((s) => s.name === 'Restore DSH test harness')
     const winSaveHarness = testWf.jobs['test-windows'].steps.find((s) => s.name === 'Save DSH test harness')
     assert.match(String(winSaveHarness?.if || ''), /matrix\.shard == 1/u)
+    assert.ok(testWf.jobs['warm-windows-harness'], 'test.yml must define warm-windows-harness job')
+    assert.equal(testWf.jobs['warm-windows-harness']['runs-on'], 'windows-latest')
+    assert.equal(testWf.jobs['warm-windows-harness'].if, "needs.changes.outputs.ds_bot_win_harness_warm == 'true'")
+    const warmRestoreHarness = testWf.jobs['warm-windows-harness'].steps.find((s) => s.name === 'Restore DSH test harness')
+    assert.equal(
+      warmRestoreHarness?.with?.key,
+      winRestoreHarness?.with?.key,
+      'warm-windows-harness must restore/save the exact same cache key as test-windows',
+    )
+    const warmSaveHarness = testWf.jobs['warm-windows-harness'].steps.find((s) => s.name === 'Save DSH test harness')
+    assert.ok(warmSaveHarness, 'warm-windows-harness must save the DSH test harness cache on miss')
     assert.ok(testWf.jobs['release-milestone'])
     const milestoneRun = testWf.jobs['release-milestone'].steps.map((s) => s.run || '').join('\n')
     assert.match(milestoneRun, /scripts\/check-release-milestone\.mjs/u)
@@ -1051,7 +1064,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(testHotfix.release_pr, 'false')
       assert.equal(testHotfix.full, 'false')
       assert.equal(testHotfix.ds_bot, 'true')
-      assert.equal(testHotfix.ds_bot_win, 'true', 'hotfix PR to main changing ds-bot must run 4-shard Windows unit tests')
+      assert.equal(testHotfix.ds_bot_win, 'true', 'hotfix PR to main changing ds-bot must run 6-shard Windows unit tests')
       assert.equal(testHotfix.app_unit, 'true')
       assert.equal(testHotfix.app_unit_win, 'true', 'hotfix PR to main changing app/ds-bot must run Windows desktop unit tests')
 
@@ -1109,6 +1122,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.ds_bot, 'true')
     assert.equal(devTestPush.app_unit, 'true')
     assert.equal(devTestPush.ds_bot_win, 'false')
+    assert.equal(devTestPush.ds_bot_win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
     assert.equal(devTestPush.node22, 'false')
     assert.equal(devTestPush.docker, 'false')
@@ -1136,8 +1150,25 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.ds_bot, 'true')
     assert.equal(mainTestPush.ds_bot_browser, 'true')
     assert.equal(mainTestPush.ds_bot_win, 'false')
+    assert.equal(mainTestPush.ds_bot_win_harness_warm, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
     assert.equal(mainTestPush.docker, 'true')
+
+    // Push to dev or main touching ds-bot/dev/harness/package(-lock).json warms the Windows harness cache
+    // without running the full Windows shard matrix; PRs never trigger the cache-warm job.
+    for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
+      for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
+        const warmPush = runClassifier('test.yml', [file], {
+          EVENT: 'push',
+          REF: ref,
+          BASE_REF: '',
+        })
+        assert.equal(warmPush.ds_bot_win, 'false', `${ref} push touching ${file} must keep ds_bot_win=false`)
+        assert.equal(warmPush.ds_bot_win_harness_warm, 'true', `${ref} push touching ${file} must set ds_bot_win_harness_warm=true`)
+      }
+    }
+    const prHarnessChange = runClassifier('test.yml', ['ds-bot/dev/harness/package-lock.json'])
+    assert.equal(prHarnessChange.ds_bot_win_harness_warm, 'false', 'PRs must never trigger warm-windows-harness')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
       EVENT: 'push',
