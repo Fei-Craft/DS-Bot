@@ -3633,3 +3633,43 @@ test('list_connectors inspects peer Bot connector availability and enforces priv
   // Unknown Bot returns a clear message.
   assert.match(String(await listConnectors.execute({ bot: 'Nobody' }, { agent: { id: 'm1' } })), /No Bot named Nobody\. Team:/)
 })
+
+test('public#1217: allowlisted remote MCP (Figma) refuses DCR sign-in and directs users and Bots to the local server', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+
+  const view = rt.connectorsView()
+  const figma = view.connectors.find(c => c.id === 'figma')
+  assert.equal(figma.state, 'off')
+  assert.equal(figma.auth?.allowlist?.localUrl, 'http://127.0.0.1:3845/mcp')
+
+  await assert.rejects(
+    rt.connectorEndpoint('connector-connect', { id: 'figma' }),
+    /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/,
+  )
+  assert.equal(rt.connectorsInternals.statuses.get('figma'), undefined, 'allowlist guard fails before starting OAuth or needs-client')
+  assert.equal(rt.connectorsInternals.pendings.get('figma'), undefined)
+
+  const listConnectors = rt.teamTools.find(d => d.name === 'list_connectors')
+  const listed = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.match(listed, /Figma \(figma\)[^\n]*remote unavailable \(allowlist; use local MCP http:\/\/127\.0\.0\.1:3845\/mcp via Custom\)/)
+
+  const requestConnector = rt.teamTools.find(d => d.name === 'request_connector')
+  const asked = String(await requestConnector.execute({ id: 'figma', purpose: 'inspect mockups' }, { agent: { id: 'm1' } }))
+  assert.match(asked, /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/)
+  assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'no dead-end connector request card is created')
+
+  // Legacy stored Figma token that expired into needs-sign-in must also be blocked from
+  // request_connector / list_connectors re-auth loops instead of emitting an unusable card.
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'stale-figma-token', scope: [] })
+  await rt.loadSecrets()
+  rt.connectorsInternals.statuses.set('figma', { state: 'needs-sign-in', owner: 'refresh' })
+  const listedExpired = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.match(listedExpired, /Figma \(figma\)[^\n]*remote unavailable \(allowlist; use local MCP http:\/\/127\.0\.0\.1:3845\/mcp via Custom\)/)
+  const askedExpired = String(await requestConnector.execute({ id: 'figma', purpose: 'inspect mockups' }, { agent: { id: 'm1' } }))
+  assert.match(askedExpired, /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/)
+  assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'legacy needs-sign-in Figma must not emit a dead-end connector request card')
+})

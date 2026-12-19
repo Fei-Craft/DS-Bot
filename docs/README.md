@@ -41,6 +41,7 @@
 |---|---|
 | [AGENTS.md](../AGENTS.md) | AI 编程 Agent 操作手册：仓库地图、硬规则、架构/样式/i18n 门禁与各包测试命令 |
 | [参与开发（中文）](../CONTRIBUTING.zh.md) · [Contributing](../CONTRIBUTING.md) | 开发环境、各包测试命令、分支与 PR 协作规则、发版步骤 |
+| [插件开发指南（中文）](plugin-guide.zh.md) · [Plugin Developer Guide](plugin-guide.md) | 第三方插件开发指引：侧边栏 App（`sidebar.right.pane.tab`）、宿主 SDK（`ds-bot/plugin-sdk`）、主题、能力与连接器 |
 | [发版前真机检查](dev/release-checklist.md) | Windows / macOS / Linux / 插件版 / Android 发版前的真机验收清单 |
 | [更新日志](../CHANGELOG.md) | 各已发布版本的用户可见变更历史 |
 
