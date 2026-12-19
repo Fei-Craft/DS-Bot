@@ -1,8 +1,8 @@
 // Headless notification watcher & prefs store split out of notifications.js so cold start
 // never imports bot-settings.js (and Settings/Appearance/Model modules) just for `Switch`.
 import { useEffect, useRef, useState } from 'react'
-import { localeKey } from './i18n.js'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
+import { localeKey, t } from './i18n.js'
+import { NOTIFY_KEY, badgeOf, budgetNoticeText, noticeText, notificationRows, notifyKind, onBudgetAlert, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
 import { botRecentOrderKey, cachedTrayBotIcon, ensureTrayBotIcon, selectTrayBots, trayIconKey, trayLabels, workSummaryKey } from './tray-status.js'
 
 const EMPTY_OBJ = Object.freeze({})
@@ -71,12 +71,35 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       actionsRef.current?.closeMemory?.()
       actionsRef.current?.openSession?.(sessionId)
     })
-    const offSettings = shell?.onOpenSettings?.(() => { actionsRef.current?.openSettings?.('overview') })
+    const offSettings = shell?.onOpenSettings?.((page) => { actionsRef.current?.openSettings?.(typeof page === 'string' && page !== '' ? page : 'overview') })
     return () => {
       if (typeof offSession === 'function') offSession()
       if (typeof offSettings === 'function') offSettings()
     }
   }, [])
+
+  const lastBudgetDay = useRef(null)
+  const dispatchBudgetAlert = (alert) => {
+    if (!alert || typeof alert !== 'object') return
+    const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
+    if (!day || lastBudgetDay.current === day) return
+    if (current.enabled !== true) return
+    lastBudgetDay.current = day
+    const copy = budgetNoticeText(alert)
+    const shell = bridge()
+    if (typeof shell?.notify === 'function') {
+      void shellNotify({ settingsPage: 'usage', ...copy })
+      return
+    }
+    actionsRef.current?.notice?.(`${copy.title}: ${copy.body}`, {
+      action: { label: t('Usage'), run: () => actionsRef.current?.openSettings?.('usage') },
+    })
+  }
+
+  useEffect(() => onBudgetAlert(dispatchBudgetAlert), [])
+  useEffect(() => {
+    if (roster?.budgetAlert) dispatchBudgetAlert(roster.budgetAlert)
+  }, [roster?.budgetAlert])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined

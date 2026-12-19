@@ -19,6 +19,7 @@ import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { serviceOf } from './services.js'
 import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
+import { calculateTokenCost, resolveModelPricing } from '../shared/usage-pricing.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -277,6 +278,22 @@ function memoryLedger() {
       }
       return [...byKey.values()]
     },
+    groupsInSlotsByModel(startSlot, endSlot) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (slot < startSlot || slot >= endSlot) continue
+        const key = `${row.provider}\n${row.model}\n${slot}`
+        const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
     checkpoint() { return undefined },
     close() {},
   }
@@ -365,6 +382,7 @@ export function sqliteLedger(DatabaseSync, path) {
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const grouped = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots ORDER BY session, provider, model, kind, slot')
     const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
+    const groupedInSlotsByModel = db.prepare('SELECT provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY provider, model, slot')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
     const walPath = `${path}-wal`
@@ -436,6 +454,16 @@ export function sqliteLedger(DatabaseSync, path) {
       groupsInSlots: (startSlot, endSlot) => groupedInSlots.all(startSlot, endSlot).map(row => ({
         session: row.session,
         provider: row.provider,
+        input: Number(row.input) || 0,
+        cacheRead: Number(row.cacheRead) || 0,
+        cacheWrite: Number(row.cacheWrite) || 0,
+        output: Number(row.output) || 0,
+        calls: Number(row.calls) || 0,
+      })),
+      groupsInSlotsByModel: (startSlot, endSlot) => groupedInSlotsByModel.all(startSlot, endSlot).map(row => ({
+        provider: row.provider,
+        model: row.model,
+        slot: Number(row.slot),
         input: Number(row.input) || 0,
         cacheRead: Number(row.cacheRead) || 0,
         cacheWrite: Number(row.cacheWrite) || 0,
@@ -1243,7 +1271,278 @@ export function install(rt) {
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now: hourOf(Date.now()),
       scanning: scanning !== undefined,
+      dailyBudget: computeDailyBudget(book, { timeZone, emit: false }),
     }
+  }
+
+  let lastBudgetAlertDay = null
+  let lastBudgetAlert = null
+  let budgetCheckPending = false
+
+  const resetBudgetAlert = () => {
+    lastBudgetAlertDay = null
+    lastBudgetAlert = null
+  }
+
+  const currentBudgetAlert = () => {
+    if (!lastBudgetAlert) return null
+    const todayKey = hourKeys(undefined)(Date.now()).slice(0, 10)
+    return lastBudgetAlert.day === todayKey ? lastBudgetAlert : null
+  }
+
+  function computeDailyBudget(book, { timeZone, emit = false } = {}) {
+    const budget = state.prefs?.usageBudget
+    const nowMs = Date.now()
+    const hourOf = hourKeys(typeof timeZone === 'string' ? timeZone : undefined)
+    const todayKey = hourOf(nowMs).slice(0, 10)
+    const enabled = budget?.enabled === true && Number.isFinite(budget?.limit) && budget.limit > 0
+    const unit = budget?.unit === 'tokens' ? 'tokens' : 'usd'
+    const limit = Number.isFinite(budget?.limit) ? budget.limit : 0
+    const warnAt = Number.isInteger(budget?.warnAt) && budget.warnAt >= 1 && budget.warnAt <= 100 ? budget.warnAt : 80
+    // Query a 28-hour window around now and filter by exact local calendar day so DST
+    // transitions and any timezone offset align strictly with local midnight.
+    const startSlot = Math.floor((nowMs - 26 * 3_600_000) / SLOT_MS)
+    const endSlot = Math.floor((nowMs + 2 * 3_600_000) / SLOT_MS) + 1
+    const customPricing = state.prefs?.usagePricing ?? null
+    let usedUsd = 0
+    let usedTokens = 0
+    let unpricedTokens = 0
+    const addStats = (provider, model, tokens) => {
+      const total = (tokens.input || 0) + (tokens.cacheRead || 0) + (tokens.cacheWrite || 0) + (tokens.output || 0)
+      usedTokens += total
+      const key = `${provider}/${model}`
+      const pricing = resolveModelPricing(key, customPricing, { provider, model })
+      const calc = calculateTokenCost(tokens, pricing)
+      if (calc.cost !== null) usedUsd += calc.cost
+      else unpricedTokens += total
+    }
+    if (book && typeof book.groupsInSlotsByModel === 'function') {
+      for (const row of book.groupsInSlotsByModel(startSlot, endSlot)) {
+        if (hourOf(row.slot * SLOT_MS).slice(0, 10) !== todayKey) continue
+        addStats(row.provider, row.model, row)
+      }
+    }
+    if (ledger === undefined && early.length > 0) {
+      for (const row of early) {
+        if (hourOf(row.time).slice(0, 10) !== todayKey) continue
+        addStats(row.provider, row.model, row)
+      }
+    }
+    const used = unit === 'usd' ? usedUsd : usedTokens
+    const pct = limit > 0 ? Math.round((used / limit) * 100) : 0
+    const warned = enabled && pct >= warnAt
+    const exceeded = enabled && used >= limit
+    if (emit && warned && lastBudgetAlertDay !== todayKey) {
+      lastBudgetAlertDay = todayKey
+      lastBudgetAlert = {
+        day: todayKey,
+        unit,
+        used,
+        limit,
+        warnAt,
+        pct,
+        usedUsd,
+        usedTokens,
+        at: nowMs,
+      }
+      try { rt.publishFeed?.('usage-budget-alert', lastBudgetAlert) } catch { /* non-blocking */ }
+    }
+    return {
+      day: todayKey,
+      enabled,
+      unit,
+      limit,
+      warnAt,
+      used,
+      usedUsd,
+      usedTokens,
+      unpricedTokens,
+      pct,
+      warned,
+      exceeded,
+      alertedToday: lastBudgetAlertDay === todayKey,
+    }
+  }
+
+  function scheduleBudgetCheck(sessionId) {
+    if (disposed) return
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      try { rt.publishFeed?.('usage-updated', { sessionId }) } catch { /* non-blocking */ }
+    }
+    if (budgetCheckPending) return
+    budgetCheckPending = true
+    queueMicrotask(() => {
+      budgetCheckPending = false
+      if (disposed) return
+      try {
+        if (ledger !== undefined) {
+          computeDailyBudget(ledger, { emit: true })
+          return
+        }
+        void openLedger().then((opened) => {
+          if (disposed || opened !== ledger) return
+          try { computeDailyBudget(opened, { emit: true }) } catch { /* non-blocking */ }
+        }, () => {})
+      } catch { /* never block or abort active model turns */ }
+    })
+  }
+
+  // Resolve every session id that belongs to an active conversation (direct chat + parts,
+  // group chat + member sessions + parts, and any subagent/forked child sessions).
+  function conversationSessionsOf(sessionId) {
+    const ids = new Set()
+    if (typeof sessionId !== 'string' || sessionId === '') return ids
+    ids.add(sessionId)
+    for (const bot of Object.values(state.bots)) {
+      const botIds = [bot.id, rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)].filter(Boolean)
+      if (botIds.includes(sessionId)) {
+        for (const id of botIds) ids.add(id)
+        break
+      }
+    }
+    for (const room of Object.values(state.rooms)) {
+      const roomIds = [
+        room.id,
+        rt.sessionOfRoom(room),
+        ...(room.parts ?? []).map(segment => segment.sessionId),
+        ...Object.values(room.sessions ?? {}),
+        ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
+      ].filter(Boolean)
+      if (roomIds.includes(sessionId)) {
+        for (const id of roomIds) ids.add(id)
+        break
+      }
+    }
+    const parents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    for (const childId of parents.keys()) {
+      let cur = childId
+      for (let depth = 0; parents.has(cur) && depth < 32; depth += 1) {
+        cur = parents.get(cur)
+        if (ids.has(cur)) {
+          ids.add(childId)
+          break
+        }
+      }
+    }
+    return ids
+  }
+
+  async function sessionUsage(sessionId, { timeZone } = {}) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') {
+      return {
+        sessionId: sessionId ?? '',
+        calls: 0,
+        totalTokens: 0,
+        localTokens: 0,
+        localShare: 0,
+        cloudSpend: 0,
+        avoidedCost: 0,
+        unpricedCount: 0,
+        unpricedTokens: 0,
+        models: [],
+        dailyBudget: computeDailyBudget(undefined, { timeZone, emit: false }),
+      }
+    }
+    const opened = await openLedger().catch(() => memoryLedger())
+    const book = (disposed || opened !== ledger) ? memoryLedger() : opened
+    const sessionIds = conversationSessionsOf(sessionId)
+    const catalog = rt.cachedCatalog()
+    const customPricing = state.prefs?.usagePricing ?? null
+    const byModel = new Map()
+    const addModelRow = (row) => {
+      if (!sessionIds.has(row.session)) return
+      const key = `${row.provider}/${row.model}`
+      let entry = byModel.get(key)
+      if (!entry) {
+        const meta = catalog.find(item => item.ref === key)
+        entry = {
+          key,
+          provider: row.provider,
+          model: row.model,
+          name: meta?.name ?? row.model,
+          ...(meta?.providerName ? { providerName: meta.providerName } : {}),
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 0,
+          calls: 0,
+        }
+        byModel.set(key, entry)
+      }
+      entry.input += row.input
+      entry.cacheRead += row.cacheRead
+      entry.cacheWrite += row.cacheWrite
+      entry.output += row.output
+      entry.calls += row.calls ?? 1
+    }
+    for (const group of book.groups()) addModelRow(group)
+    if (ledger === undefined && early.length > 0) {
+      for (const row of early) addModelRow(row)
+    }
+    let calls = 0
+    let totalTokens = 0
+    let localTokens = 0
+    let cloudSpend = 0
+    let avoidedCost = 0
+    let unpricedCount = 0
+    let unpricedTokens = 0
+    const models = []
+    for (const entry of byModel.values()) {
+      const tokens = entry.input + entry.cacheRead + entry.cacheWrite + entry.output
+      const pricing = resolveModelPricing(entry.key, customPricing, entry)
+      const calc = calculateTokenCost(entry, pricing)
+      calls += entry.calls
+      totalTokens += tokens
+      if (calc.local) localTokens += tokens
+      if (calc.cost !== null) cloudSpend += calc.cost
+      else if (tokens > 0) {
+        unpricedCount += 1
+        unpricedTokens += tokens
+      }
+      avoidedCost += calc.avoidedCost
+      models.push({
+        key: entry.key,
+        provider: entry.provider,
+        model: entry.model,
+        name: entry.name,
+        ...(entry.providerName ? { providerName: entry.providerName } : {}),
+        calls: entry.calls,
+        tokens,
+        cost: calc.cost,
+        avoidedCost: calc.avoidedCost,
+        priced: calc.priced,
+        local: calc.local,
+        source: pricing.source,
+        updatedAt: pricing.updatedAt,
+      })
+    }
+    models.sort((a, b) => {
+      const costDiff = (b.cost ?? -1) - (a.cost ?? -1)
+      if (costDiff !== 0) return costDiff
+      const savedDiff = b.avoidedCost - a.avoidedCost
+      if (savedDiff !== 0) return savedDiff
+      return b.tokens - a.tokens
+    })
+    const localShare = totalTokens > 0 ? Math.round((localTokens / totalTokens) * 100) : 0
+    return {
+      sessionId,
+      calls,
+      totalTokens,
+      localTokens,
+      localShare,
+      cloudSpend,
+      avoidedCost,
+      unpricedCount,
+      unpricedTokens,
+      models,
+      dailyBudget: computeDailyBudget(book, { timeZone, emit: false }),
+    }
+  }
+
+  async function usageBudgetStatus({ timeZone } = {}) {
+    const opened = disposed ? memoryLedger() : await openLedger().catch(() => memoryLedger())
+    const book = (disposed || opened !== ledger) ? memoryLedger() : opened
+    return computeDailyBudget(book, { timeZone, emit: false })
   }
 
   // DS Bot tags the requests it makes outside a Session with the Session they serve.
@@ -1319,11 +1618,13 @@ export function install(rt) {
           liveWritesSinceCheckpoint = 0
           ledger.checkpoint?.()
         }
+        scheduleBudgetCheck(sessionId)
       } catch (error) { rt.warn('ds-bot: usage could not record a call: %s', error) }
       return
     }
     early.push(row)
     void openLedger().catch(() => {})
+    scheduleBudgetCheck(sessionId)
   }
 
   // A request listener that rewrites a request starts it over, so the same usage chunk
@@ -1423,6 +1724,7 @@ export function install(rt) {
         try { journal(book, sessionId) } catch { /* best-effort owner journaling */ }
         const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), turnSyncAbort.signal])
         await scanSession(book, { kind: 'session', sessionId }, undefined, undefined, signal)
+        scheduleBudgetCheck(sessionId)
       } catch {
         // Transient read/lock race while the session flushes; the next turn or full scan catches up.
       } finally {
@@ -1526,5 +1828,17 @@ export function install(rt) {
   // A request DS Bot makes of a local agent CLI outside the model stream.
   const recordUsage = entry => record(entry)
   const checkpointUsageLedger = opts => (disposed ? undefined : ledger?.checkpoint?.(opts))
-  Object.assign(rt, { usageView, usageDayRows, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
+  Object.assign(rt, {
+    usageView,
+    sessionUsage,
+    usageBudgetStatus,
+    currentBudgetAlert,
+    resetBudgetAlert,
+    usageDayRows,
+    tagUsage,
+    carryUsageTag,
+    ownRequest,
+    recordUsage,
+    checkpointUsageLedger,
+  })
 }

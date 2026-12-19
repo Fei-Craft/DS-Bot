@@ -1348,10 +1348,12 @@ function handleIpc() {
   ipcMain.handle(IPC.notify, (event, notice) => {
     if (!fromWindow(event)) return false
     const sessionId = typeof notice?.sessionId === 'string' ? notice.sessionId : undefined
+    const settingsPage = typeof notice?.settingsPage === 'string' && notice.settingsPage !== '' ? notice.settingsPage.slice(0, 64) : undefined
     return notifications.show({ title: String(notice?.title ?? ''), body: String(notice?.body ?? '') }, {
       open: () => {
         toFront(mainWindow)
-        if (sessionId) deliverToMain(IPC.openSession, sessionId)
+        if (settingsPage) deliverToMain(IPC.openSettings, settingsPage)
+        else if (sessionId) deliverToMain(IPC.openSession, sessionId)
       },
     })
   })

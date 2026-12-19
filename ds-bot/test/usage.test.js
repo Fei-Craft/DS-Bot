@@ -1639,3 +1639,121 @@ test('legacy v5 ended mark without revision reconciles modified ended log once t
   assert.equal(totals(v2)['Chief/chat'], 10 + 250)
   await second.ctx.dispose()
 })
+
+test('sessionUsage aggregates conversation cloud spend, local avoided cost, and unpriced models', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-session-'))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(1_000_000, 100_000), now - 60_000),
+      ],
+    },
+    'bot-1-sub': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('ollama', 'qwen3:32b'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+    'bot-1-seg0': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('acme', 'custom-unpriced'),
+        message(1, 0, usage(100_000, 20_000), now - 120_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [{ sessionId: 'bot-1-seg0', endedAt: now - 100_000 }],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+  host.rt.state.prefs = {
+    usagePricing: {
+      'ollama/qwen3:32b': { local: true, referenceModel: 'anthropic/claude-3.7-sonnet' },
+    },
+  }
+  sessions['bot-1-sub'].parentSessionId = 'bot-1'
+
+  await host.rt.usageView({ timeZone: 'UTC' })
+  const summary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.ok(summary)
+  assert.ok(Math.abs(summary.cloudSpend - 4.5) < 1e-6)
+  assert.equal(summary.unpricedCount, 1)
+  assert.ok(summary.models.some(m => m.model === 'claude-sonnet-4' && m.priced))
+  assert.ok(summary.models.some(m => m.model === 'custom-unpriced' && !m.priced))
+  await host.ctx.dispose()
+})
+
+test('daily budget alert emits once per local day when threshold is crossed and resets on budget update', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-'))
+  const host = startWithPersistence(home, { sessions: {} })
+  const alerts = []
+  host.rt.publishFeed = (type, payload) => {
+    if (type === 'usage-budget-alert') alerts.push(payload)
+  }
+  host.rt.state.prefs = {
+    usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80 },
+  }
+
+  // Record $4.50 of Claude Sonnet 4 usage (90% of $5 daily limit -> crosses 80% threshold)
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 1_000_000, outputTokens: 100_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  const status = await host.rt.usageBudgetStatus({ timeZone: 'UTC' })
+  assert.equal(status.enabled, true)
+  assert.equal(status.unit, 'usd')
+  assert.ok(status.used >= 4.49 && status.used <= 4.51)
+  assert.ok(status.pct >= 89 && status.pct <= 91)
+  assert.equal(status.warned, true)
+  assert.equal(status.alertedToday, true)
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].unit, 'usd')
+
+  // Recording more usage on the same day must NOT emit a duplicate alert
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 100_000, outputTokens: 10_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 1)
+
+  // Resetting alert state (e.g. after user edits budget settings) allows a fresh alert
+  host.rt.resetBudgetAlert()
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 100_000, outputTokens: 10_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 2)
+
+  // usageView includes dailyBudget
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  assert.ok(view.dailyBudget)
+  assert.equal(view.dailyBudget.enabled, true)
+  assert.equal(view.dailyBudget.warned, true)
+  await host.ctx.dispose()
+})

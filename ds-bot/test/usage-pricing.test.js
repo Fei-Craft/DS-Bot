@@ -1,0 +1,196 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  DEFAULT_MODEL_PRICING,
+  isLocalProvider,
+  matchDefaultPricing,
+  resolveModelPricing,
+  calculateTokenCost,
+  formatUsd,
+  normalizeUsagePricingEntry,
+  mergeUsagePricing,
+  normalizeUsageBudget,
+} from '../src/shared/usage-pricing.js'
+import { RANGES, summarize } from '../src/shared/usage-data.js'
+
+test('isLocalProvider identifies local providers and rejects cloud providers', () => {
+  assert.equal(isLocalProvider('ollama'), true)
+  assert.equal(isLocalProvider('lmstudio'), true)
+  assert.equal(isLocalProvider('vllm'), true)
+  assert.equal(isLocalProvider('llama.cpp'), true)
+  assert.equal(isLocalProvider('ollama:local'), true)
+  assert.equal(isLocalProvider('anthropic'), false)
+  assert.equal(isLocalProvider('openai'), false)
+  assert.equal(isLocalProvider('deepseek'), false)
+  assert.equal(isLocalProvider(''), false)
+})
+
+test('matchDefaultPricing matches exact, versioned, and provider-prefixed model names', () => {
+  const sonnet = DEFAULT_MODEL_PRICING.find(entry => entry.id === 'anthropic/claude-3.7-sonnet')
+  assert.ok(sonnet)
+
+  const exact = matchDefaultPricing('claude-sonnet-4')
+  assert.ok(exact)
+  assert.equal(exact.rates.input, sonnet.rates.input)
+
+  const versioned = matchDefaultPricing('claude-sonnet-4-20250514')
+  assert.ok(versioned)
+  assert.equal(versioned.rates.input, sonnet.rates.input)
+
+  const prefixed = matchDefaultPricing('openai/gpt-4o-mini')
+  assert.ok(prefixed)
+  assert.equal(prefixed.id, 'openai/gpt-4o-mini')
+
+  assert.equal(matchDefaultPricing('totally-custom-model-v99'), null)
+})
+
+test('resolveModelPricing distinguishes default, overridden, local, and explicitly unpriced models', () => {
+  const priced = resolveModelPricing('anthropic/claude-sonnet-4', {})
+  assert.equal(priced.local, false)
+  assert.equal(priced.priced, true)
+  assert.equal(priced.source, 'default')
+  assert.equal(priced.rates.input, 3)
+
+  // Unknown cloud model MUST be marked unpriced rather than silently $0.00
+  const unpriced = resolveModelPricing('acme/acme-secret-1', {})
+  assert.equal(unpriced.local, false)
+  assert.equal(unpriced.priced, false)
+  assert.equal(unpriced.source, 'unpriced')
+  assert.equal(unpriced.rates, null)
+
+  // Local provider defaults to local=true and priced=true ($0 cloud)
+  const local = resolveModelPricing('ollama/qwen3:32b', {})
+  assert.equal(local.local, true)
+  assert.equal(local.priced, true)
+  assert.equal(local.referenceModel, null)
+
+  // Local provider with referenceModel resolves reference rates for avoided cost
+  const localWithRef = resolveModelPricing('ollama/qwen3:32b', {
+    'ollama/qwen3:32b': { local: true, referenceModel: 'anthropic/claude-3.7-sonnet' },
+  })
+  assert.equal(localWithRef.local, true)
+  assert.equal(localWithRef.referenceModel, 'anthropic/claude-3.7-sonnet')
+  assert.equal(localWithRef.referenceRates.input, 3)
+
+  // Custom override on previously unpriced cloud model
+  const custom = resolveModelPricing('acme/acme-secret-1', {
+    'acme/acme-secret-1': { input: 2.5, output: 10, cacheRead: 0.25 },
+  })
+  assert.equal(custom.priced, true)
+  assert.equal(custom.source, 'custom')
+  assert.equal(custom.rates.input, 2.5)
+  assert.equal(custom.rates.output, 10)
+})
+
+test('calculateTokenCost computes cloud spend, local avoided cost, and unpriced state accurately', () => {
+  // 1M input ($3), 1M cacheRead ($0.30), 1M output ($15) => $18.30
+  const cloudPricing = resolveModelPricing('anthropic/claude-sonnet-4', {})
+  const cloud = calculateTokenCost(
+    { input: 1_000_000, cacheRead: 1_000_000, output: 1_000_000 },
+    cloudPricing,
+  )
+  assert.equal(cloud.local, false)
+  assert.equal(cloud.priced, true)
+  assert.ok(Math.abs(cloud.cost - 18.3) < 1e-9)
+  assert.equal(cloud.avoidedCost, 0)
+
+  // Local model with referenceModel computes avoidedCost and 0 cloud cost
+  const localPricing = resolveModelPricing('ollama/qwen3:32b', {
+    'ollama/qwen3:32b': { local: true, referenceModel: 'anthropic/claude-3.7-sonnet' },
+  })
+  const local = calculateTokenCost(
+    { input: 500_000, cacheRead: 0, output: 100_000 },
+    localPricing,
+  )
+  assert.equal(local.local, true)
+  assert.equal(local.priced, true)
+  assert.equal(local.cost, 0)
+  // 0.5 * 3 + 0.1 * 15 = 1.5 + 1.5 = 3.0
+  assert.ok(Math.abs(local.avoidedCost - 3.0) < 1e-9)
+
+  // Unpriced cloud model returns priced=false and cost=null
+  const unpricedPricing = resolveModelPricing('custom-cloud/mystery-model', {})
+  const unpriced = calculateTokenCost(
+    { input: 200_000, cacheRead: 0, output: 50_000 },
+    unpricedPricing,
+  )
+  assert.equal(unpriced.priced, false)
+  assert.equal(unpriced.cost, null)
+})
+
+test('formatUsd formats sub-cent, normal, and compact amounts cleanly', () => {
+  assert.equal(formatUsd(0), '$0.00')
+  assert.equal(formatUsd(0.0042), '$0.0042')
+  assert.equal(formatUsd(1.423), '$1.42')
+  assert.equal(formatUsd(124.5), '$124.50')
+  assert.equal(formatUsd(1234.5, { compact: true }), '$1.2K')
+  assert.equal(formatUsd(0.002, { compact: true }), '<$0.01')
+})
+
+test('normalizeUsagePricingEntry, mergeUsagePricing, and normalizeUsageBudget validate inputs', () => {
+  assert.equal(normalizeUsagePricingEntry({ input: -1 }), null)
+  const norm = normalizeUsagePricingEntry({ input: 2.5, output: 10, local: false })
+  assert.equal(norm.input, 2.5)
+  assert.equal(norm.output, 10)
+  assert.equal(norm.cacheRead, 0)
+  assert.equal(norm.cacheWrite, 2.5)
+
+  const merged = mergeUsagePricing(
+    { 'a/m1': { input: 1, output: 2, cacheRead: 0, cacheWrite: 1 } },
+    { 'a/m1': null, 'b/m2': { local: true, referenceModel: 'openai/gpt-4o' } },
+  )
+  assert.equal(merged['a/m1'], undefined)
+  assert.equal(merged['b/m2'].local, true)
+  assert.equal(merged['b/m2'].referenceModel, 'openai/gpt-4o')
+
+  assert.deepEqual(normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 5, warnAt: 85 }), {
+    enabled: true,
+    unit: 'usd',
+    limit: 5,
+    warnAt: 85,
+  })
+  assert.throws(() => normalizeUsageBudget({ enabled: true, unit: 'usd', limit: -1, warnAt: 80 }))
+  assert.throws(() => normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 5, warnAt: 120 }))
+})
+
+test('summarize computes cost mode totals, local avoided savings, and unpriced models without altering default token shape', () => {
+  const view = {
+    timeZone: 'UTC',
+    now: '2026-04-18 12',
+    models: [
+      { key: 'anthropic/claude-sonnet-4', provider: 'anthropic', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+      { key: 'ollama/qwen3:32b', provider: 'ollama', model: 'qwen3:32b', name: 'Qwen3 32B' },
+      { key: 'acme/unpriced-model', provider: 'acme', model: 'unpriced-model', name: 'Unpriced' },
+    ],
+    // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls]
+    rows: [
+      ['2026-04-18 11', 0, 0, 0, 500_000, 0, 0, 50_000, 1],
+      ['2026-04-18 12', 0, 0, 0, 500_000, 0, 0, 50_000, 1],
+      ['2026-04-18 12', 0, 1, 0, 1_000_000, 0, 0, 100_000, 2],
+      ['2026-04-18 12', 0, 2, 0, 100_000, 0, 0, 20_000, 1],
+    ],
+  }
+  const pricing = {
+    'ollama/qwen3:32b': { local: true, referenceModel: 'anthropic/claude-3.7-sonnet' },
+  }
+  const dayRange = RANGES.find(item => item.id === '24h')
+  const summary = summarize(
+    view,
+    dayRange,
+    undefined,
+    row => `m${row[2]}`,
+    { pricing, metric: 'cost' },
+  )
+  // Claude Sonnet 4: 1M * $3 + 0.1M * $15 = $4.50
+  assert.ok(Math.abs(summary.total.cost - 4.5) < 1e-9)
+  // Ollama qwen3:32b referencing Claude 3.7 Sonnet: $4.50 avoided
+  assert.ok(Math.abs(summary.total.avoidedCost - 4.5) < 1e-9)
+  assert.equal(summary.unpricedModels.size, 1)
+  assert.ok(summary.unpricedModels.has(2))
+  assert.equal(summary.total.localTokens, 1_100_000)
+
+  // Without options, summarize preserves exact legacy token shape
+  const legacy = summarize(view, dayRange, undefined, row => `m${row[2]}`)
+  assert.equal(legacy.total.cost, undefined)
+  assert.deepEqual(Object.keys(legacy.total).sort(), ['cacheRead', 'calls', 'input', 'output', 'total'])
+})

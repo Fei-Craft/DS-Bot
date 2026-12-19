@@ -3,15 +3,16 @@ import { colorOf, MAIN_LOOK } from './characters.js'
 import { GRADIENTS, INKS, isHex, paintCss } from './inks.js'
 import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
-import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
+import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon, SlidersIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
 import { dateLocale, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { Switch } from './ui/controls.js'
 import { SelectMenu } from './select-menu.js'
-import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from './usage-data.js'
+import { CLOUD_REFERENCE_MODELS, DAY_MS, DEFAULT_BUDGET_WARN_AT, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, formatUsd, hourMs, mondayOf, percent, resolveModelPricing, rowCostOf, spanRange, summarize, tokensOf } from './usage-data.js'
 import { memo } from './memo.js'
 import { DelayedLoading } from './delayed-loading.js'
 import { UsageQuotasCard } from './quota-strip.js'
@@ -180,11 +181,33 @@ function Tabs({ label, value, options, onChange, boxRef }) {
     options.map(([id, text, icon]) => h('button', { key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id) }, icon ? h(icon) : null, text)))
 }
 
-export function Stats({ range, total, previous }) {
-  const rangeKey = `${range.id}:${range.from ?? ''}:${range.to ?? ''}`
-  const shown = useTween(total.total, rangeKey)
-  const change = previous > 0 ? Math.round(((total.total - previous) / previous) * 100) : null
-  const cell = (label, value) => h('div', { className: 'bt-us-stat' }, h('span', { className: 'bt-us-stat-label' }, label), h('span', { className: 'bt-us-stat-value' }, value))
+export function Stats({ range, total, previous, previousCost = 0, metric = 'tokens', unpricedCount = 0 }) {
+  const isCost = metric === 'cost'
+  const rangeKey = `${range.id}:${range.from ?? ''}:${range.to ?? ''}:${metric}`
+  const target = isCost ? (total.cost ?? 0) : total.total
+  const prev = isCost ? previousCost : previous
+  const shown = useTween(target, rangeKey)
+  const change = prev > 0 ? Math.round(((target - prev) / prev) * 100) : null
+  const cell = (label, value, sub) => h('div', { className: 'bt-us-stat' },
+    h('span', { className: 'bt-us-stat-label' }, label),
+    h('span', { className: 'bt-us-stat-value' }, value, sub ? h('small', null, sub) : null))
+  if (isCost) {
+    const allUnpriced = unpricedCount > 0 && !(total.cost > 0) && !(total.localTokens > 0)
+    return h('section', { className: 'bt-us-stats', style: { '--i': 0 } },
+      h('div', { className: 'bt-us-stat bt-us-stat-main' },
+        h('div', { className: 'bt-us-stat-head' },
+          h('span', { className: 'bt-us-stat-label' }, lastText(range)),
+          h('span', { className: 'bt-us-stat-badges' },
+            unpricedCount > 0 ? h('span', { className: 'bt-us-badge bt-us-badge-warn' }, t('{count} unpriced', { count: unpricedCount })) : null,
+            change === null ? null : h('span', { className: 'bt-us-delta', title: compareText(range) },
+              `${change >= 0 ? '↑' : '↓'} ${Math.abs(change)}%`))),
+        h('span', { className: 'bt-us-stat-value' },
+          allUnpriced ? t('Unpriced') : formatUsd(shown),
+          allUnpriced ? null : h('small', null, t('est. cloud')))),
+      cell(t('Local avoided'), (total.avoidedCost ?? 0) > 0 ? formatUsd(total.avoidedCost) : '—'),
+      cell(t('Local share'), `${percent(total.localTokens ?? 0, total.total)}%`),
+      cell(t('Calls'), full(total.calls)))
+  }
   return h('section', { className: 'bt-us-stats', style: { '--i': 0 } },
     h('div', { className: 'bt-us-stat bt-us-stat-main' },
       h('div', { className: 'bt-us-stat-head' },
@@ -200,13 +223,14 @@ export function Stats({ range, total, previous }) {
 function niceTop(max) {
   if (!(max > 0)) return 1
   const step = 10 ** Math.floor(Math.log10(max))
-  return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(scale => scale * step).find(value => value >= max)
+  return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(scale => scale * step).find(value => value >= max) ?? max
 }
 
 // Stacked bars, one per bucket, each stack a cohesive rounded column with hairline seams.
 // Hovering a bar dims the others and lists its `tip` rows (named by `tipSeries`) with share %;
 // hovering a legend pill cross-highlights that series across every bar.
-export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
+export function Chart({ range, columns, series, tipSeries, by, onBy, onPick, metric = 'tokens' }) {
+  const isCost = metric === 'cost'
   const [hover, setHover] = useState(null)
   const [hoverKey, setHoverKey] = useState(null)
   const top = niceTop(Math.max(0, ...columns.map(column => column.total)))
@@ -220,9 +244,12 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
   const tipSide = hover !== null && hover >= count / 2
     ? { right: `calc(${((count - hover) / count) * 100}% + 8px)` }
     : { left: `calc(${((hover + 1) / count) * 100}% + 8px)` }
+  const formatAxis = value => (isCost ? formatUsd(value, { compact: true }) : compact(value))
+  const formatTipTotal = value => (isCost ? formatUsd(value) : t('{count} tokens', { count: full(value) }))
+  const formatTipRow = value => (isCost ? formatUsd(value) : compact(value))
   return h('section', { className: 'bt-us-card bt-us-chart', style: { '--i': 1 } },
     h('div', { className: 'bt-us-card-head' },
-      h('h3', null, t('Tokens over time'), h('span', null, unitLabel(range.unit))),
+      h('h3', null, isCost ? t('Estimated cost over time') : t('Tokens over time'), h('span', null, unitLabel(range.unit))),
       onBy ? h(Tabs, { label: t('Group usage by'), value: by, onChange: onBy, options: [['bot', t('By Bot')], ['model', t('By model')]] }) : null),
     h('div', { className: 'bt-us-chart-body' },
       h('div', {
@@ -231,11 +258,11 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
         'data-series-hover': activeSeries ? '' : undefined,
         onMouseLeave: () => setHover(null),
       },
-        [1, 0.5].map(level => h('div', { key: level, className: 'bt-us-grid', style: { bottom: `${level * 100}%` } }, h('span', null, compact(top * level)))),
-        h('div', { className: 'bt-us-grid bt-us-base', style: { bottom: 0 } }, h('span', null, '0')),
+        [1, 0.5].map(level => h('div', { key: level, className: 'bt-us-grid', style: { bottom: `${level * 100}%` } }, h('span', null, formatAxis(top * level)))),
+        h('div', { className: 'bt-us-grid bt-us-base', style: { bottom: 0 } }, h('span', null, isCost ? '$0' : '0')),
         h('div', { className: 'bt-us-cols' },
           columns.map((column, at) => h('div', {
-            key: `${range.from ? `${range.from}~${range.to}` : range.id}:${column.key}`, className: 'bt-us-col', 'data-on': hover === at ? '' : undefined, onMouseEnter: () => setHover(at),
+            key: `${range.from ? `${range.from}~${range.to}` : range.id}:${metric}:${column.key}`, className: 'bt-us-col', 'data-on': hover === at ? '' : undefined, onMouseEnter: () => setHover(at),
           }, column.total > 0
             ? h('div', { className: 'bt-us-stack', style: { height: `${(column.total / top) * 100}%`, '--i': at } },
                 column.parts.map(([key, value]) => (value > 0 ? h('i', {
@@ -247,11 +274,11 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
             : h('div', { className: 'bt-us-stub' })))),
         tip ? h('div', { className: 'bt-us-tip', style: tipSide },
           h('div', { className: 'bt-us-tip-title' }, tip.title),
-          h('div', { className: 'bt-us-tip-total' }, t('{count} tokens', { count: full(tip.total) })),
+          h('div', { className: 'bt-us-tip-total' }, formatTipTotal(tip.total)),
           tipRows.map(([key, value]) => h('div', { key, className: 'bt-us-tip-row' },
             h('i', { className: 'bt-us-dot', style: { background: tipOf.get(key)?.fill } }),
             h('span', null, tipOf.get(key)?.name),
-            h('b', null, compact(value)),
+            h('b', null, formatTipRow(value)),
             showShare ? h('small', { className: 'bt-us-tip-share' }, `${percent(value, tip.total)}%`) : null))) : null),
       h('div', { className: 'bt-us-ticks', 'aria-hidden': true },
         // A preset counts its labels back from now; a picked span forward from its first day.
@@ -308,8 +335,31 @@ function ModelColorSwatches({ value, defaultInk, onPick }) {
       })))
 }
 
-function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick, extra }) {
-  const width = whole > 0 ? Math.max(sum.total > 0 ? 2 : 0, (sum.total / whole) * 100) : 0
+function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick, extra, metric = 'tokens', pricing = null }) {
+  const isCost = metric === 'cost'
+  const val = isCost ? (sum.cost ?? 0) : sum.total
+  const width = whole > 0 ? Math.max(val > 0 ? 2 : 0, (val / whole) * 100) : 0
+  const isLocal = pricing?.local === true
+  const isUnpriced = isCost && ((pricing !== null && !pricing.priced) || ((sum.unpricedTokens ?? 0) > 0 && !(val > 0) && !isLocal))
+  let numPrimary
+  let numSecondary
+  if (isCost) {
+    if (isUnpriced) {
+      numPrimary = h('span', { className: 'bt-us-badge bt-us-badge-warn' }, t('Unpriced'))
+      numSecondary = `${compact(sum.total)}`
+    } else if (isLocal) {
+      numPrimary = formatUsd(0)
+      numSecondary = (sum.avoidedCost ?? 0) > 0
+        ? h('span', { className: 'bt-us-saved' }, t('saved {amount}', { amount: formatUsd(sum.avoidedCost) }))
+        : t('Local')
+    } else {
+      numPrimary = formatUsd(val)
+      numSecondary = `${percent(val, whole)}%`
+    }
+  } else {
+    numPrimary = compact(sum.total)
+    numSecondary = `${percent(sum.total, whole)}%`
+  }
   return h(onClick ? 'button' : 'div', {
     className: extra ? 'bt-us-row bt-us-row-edit' : 'bt-us-row', 'data-kind': kind, style: { '--i': index },
     title: extra ? undefined : t('{tokens} tokens · {calls} calls', { tokens: full(sum.total), calls: full(sum.calls) }),
@@ -319,10 +369,11 @@ function Row({ kind, glyph, name, sub, sum, whole, fill, index, onClick, extra }
   h('span', { className: 'bt-us-row-body' },
     h('span', { className: 'bt-us-row-line' },
       h('span', { className: 'bt-us-row-name' }, name),
-      sub ? h('span', { className: 'bt-us-row-sub' }, sub) : null),
+      sub ? h('span', { className: 'bt-us-row-sub' }, sub) : null,
+      isLocal ? h('span', { className: 'bt-us-badge bt-us-badge-local' }, t('Local')) : null),
     h('span', { className: 'bt-us-track' }, h('span', { style: { width: `${width}%`, background: fill } })),
     extra ?? null),
-  h('span', { className: 'bt-us-row-num' }, h('b', null, compact(sum.total)), h('small', null, `${percent(sum.total, whole)}%`)))
+  h('span', { className: 'bt-us-row-num' }, h('b', null, numPrimary), h('small', null, numSecondary)))
 }
 
 function ListCard({ title, count, aside, index, children }) {
@@ -467,19 +518,25 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
 
 const HEAT_LEVELS = [0.3, 0.52, 0.76, 1]
 
-// Each day of the last year, shaded by its tokens.
-const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
+// Each day of the last year, shaded by its tokens or estimated USD cost.
+const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index, metric = 'tokens', pricing = null }) {
+  const isCost = metric === 'cost'
   const [hover, setHover] = useState(null)
   const activeCell = useRef(null)
   const { today, daily, months, gridData, active } = useMemo(() => {
     const day = hourMs(`${view.now.slice(0, 10)} 00`)
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS
     const from = dayKey(first)
+    const modelPricing = isCost
+      ? (view.models ?? []).map(model => resolveModelPricing(model.key, pricing, model))
+      : null
     const map = new Map()
     for (const row of view.rows) {
       if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue
       const k = row[HOUR].slice(0, 10)
-      if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row))
+      if (k < from) continue
+      const delta = isCost ? (rowCostOf(row, modelPricing).cost ?? 0) : tokensOf(row)
+      map.set(k, (map.get(k) ?? 0) + delta)
     }
     const peak = Math.max(0, ...map.values())
     const monthLabels = []
@@ -492,13 +549,13 @@ const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
       for (let d = 0; d < 7; d += 1) {
         const ms = monday + d * DAY_MS
         const value = map.get(dayKey(ms)) ?? 0
-        const level = value > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / peak))) : 0
+        const level = value > 0 && peak > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / peak))) : 0
         items.push({ ms, week, day: d, level })
       }
     }
     const count = [...map.values()].filter(value => value > 0).length
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count }
-  }, [view.now, view.rows, ownerAt, modelAt])
+  }, [view.now, view.rows, view.models, ownerAt, modelAt, isCost, pricing])
   useEffect(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute('data-on')
@@ -539,7 +596,9 @@ const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
       h('div', { className: 'bt-us-heat-grid', role: 'img', 'aria-label': summary, onMouseOver: onGridOver }, cells),
       hover ? h('div', { className: 'bt-us-tip bt-us-heat-tip', style: tipSide },
         h('div', { className: 'bt-us-tip-title' }, dates({ month: 'long', day: 'numeric', weekday: 'short' }).format(hover.ms)),
-        h('div', { className: 'bt-us-tip-total' }, t('{count} tokens', { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))) : null),
+        h('div', { className: 'bt-us-tip-total' }, isCost
+          ? formatUsd(daily.get(dayKey(hover.ms)) ?? 0)
+          : t('{count} tokens', { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))) : null),
     h('div', { className: 'bt-us-heat-scale', 'aria-hidden': true }, t('Light'),
       HEAT_LEVELS.map(level => h('span', { key: level, className: 'bt-us-cell' }, h('i', { style: { background: soften(paint, level) } }))),
       t('Heavy')))
@@ -561,6 +620,249 @@ const focusOf = id => (typeof id !== 'string' ? null
   : id.startsWith('owner:') ? { kind: 'owner', key: id.slice('owner:'.length) }
   : null)
 
+const rateText = value => (Number.isFinite(value) ? String(value) : '')
+
+function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
+  const [local, setLocal] = useState(resolved.local === true)
+  const [input, setInput] = useState(() => rateText(resolved.rates?.input ?? ''))
+  const [cacheRead, setCacheRead] = useState(() => rateText(resolved.rates?.cacheRead ?? ''))
+  const [cacheWrite, setCacheWrite] = useState(() => rateText(resolved.rates?.cacheWrite ?? ''))
+  const [output, setOutput] = useState(() => rateText(resolved.rates?.output ?? ''))
+  const [refModel, setRefModel] = useState(() => resolved.referenceModel ?? '')
+  const [saving, setSaving] = useState(false)
+  const [rowErr, setRowErr] = useState('')
+  const sig = `${model.key}:${resolved.source}:${resolved.local}:${resolved.rates?.input}:${resolved.rates?.cacheRead}:${resolved.rates?.cacheWrite}:${resolved.rates?.output}:${resolved.referenceModel ?? ''}`
+  const prevSig = useRef(sig)
+  if (prevSig.current !== sig) {
+    prevSig.current = sig
+    setLocal(resolved.local === true)
+    setInput(rateText(resolved.rates?.input ?? ''))
+    setCacheRead(rateText(resolved.rates?.cacheRead ?? ''))
+    setCacheWrite(rateText(resolved.rates?.cacheWrite ?? ''))
+    setOutput(rateText(resolved.rates?.output ?? ''))
+    setRefModel(resolved.referenceModel ?? '')
+    setRowErr('')
+  }
+  const refOptions = useMemo(() => [
+    { value: '', label: t('No cloud reference') },
+    ...CLOUD_REFERENCE_MODELS.map(item => ({ value: item.id, label: item.label })),
+  ], [])
+  const save = async () => {
+    setRowErr('')
+    let entry
+    if (local) {
+      entry = {
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        local: true,
+        ...(refModel ? { referenceModel: refModel } : {}),
+        updatedAt: new Date().toISOString().slice(0, 10),
+      }
+    } else {
+      const inNum = Number(input)
+      const crNum = cacheRead.trim() === '' ? 0 : Number(cacheRead)
+      const cwNum = cacheWrite.trim() === '' ? inNum : Number(cacheWrite)
+      const outNum = Number(output)
+      if (![inNum, crNum, cwNum, outNum].every(v => Number.isFinite(v) && v >= 0)) {
+        setRowErr(t('Enter non-negative rates per 1M tokens.'))
+        return
+      }
+      entry = {
+        input: inNum,
+        cacheRead: crNum,
+        cacheWrite: cwNum,
+        output: outNum,
+        local: false,
+        updatedAt: new Date().toISOString().slice(0, 10),
+      }
+    }
+    setSaving(true)
+    try {
+      await onSave(model.key, entry)
+    } catch (failure) {
+      setRowErr(failure?.message ?? String(failure))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const badge = !resolved.priced
+    ? h('span', { className: 'bt-us-badge bt-us-badge-warn' }, t('Unpriced'))
+    : resolved.local
+      ? h('span', { className: 'bt-us-badge bt-us-badge-local' }, t('Local'))
+      : h('span', { className: 'bt-us-badge' }, resolved.source === 'custom' ? t('Custom') : t('Default'))
+  const numField = (label, value, onChange) => h('label', { className: 'bt-us-rate-field' },
+    h('span', null, label),
+    h('input', {
+      type: 'number',
+      min: 0,
+      step: 'any',
+      disabled: readOnly || saving,
+      value,
+      placeholder: '0',
+      onChange: event => onChange(event.target.value),
+    }))
+  return h('div', { className: 'bt-us-price-row' },
+    h('div', { className: 'bt-us-price-head' },
+      h('span', { className: 'bt-us-price-who' },
+        model.glyph(24),
+        h('span', { className: 'bt-us-price-name' }, model.name),
+        model.sub ? h('span', { className: 'bt-us-row-sub' }, model.sub) : null,
+        badge),
+      h('div', { className: 'bt-us-price-local' },
+        h('span', null, t('Local endpoint')),
+        h(Switch, { label: t('Local endpoint'), on: local, disabled: readOnly || saving, onChange: setLocal }))),
+    local
+      ? h('div', { className: 'bt-us-price-ref' },
+          h('span', { className: 'bt-us-price-ref-label' }, t('Cloud reference for avoided cost')),
+          h(SelectMenu, {
+            variant: 'compact',
+            'aria-label': t('Cloud reference for avoided cost'),
+            value: refModel,
+            options: refOptions,
+            disabled: readOnly || saving,
+            onChange: setRefModel,
+          }))
+      : h('div', { className: 'bt-us-rate-grid' },
+          numField(t('Input ($/1M)'), input, setInput),
+          numField(t('Cache read ($/1M)'), cacheRead, setCacheRead),
+          numField(t('Cache write ($/1M)'), cacheWrite, setCacheWrite),
+          numField(t('Output ($/1M)'), output, setOutput)),
+    rowErr ? h('div', { className: 'bt-us-field-err', role: 'alert' }, rowErr) : null,
+    !readOnly ? h('div', { className: 'bt-us-price-actions' },
+      resolved.source === 'custom'
+        ? h('button', { type: 'button', className: 'bt-us-card-reset', disabled: saving, onClick: () => void onReset(model.key) }, t('Reset'))
+        : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: () => void save() }, t('Save'))) : null)
+}
+
+function PricingDrawer({ models, pricing, readOnly, onSave, onReset, onClose }) {
+  return h('section', { className: 'bt-us-card bt-us-pricing', 'aria-label': t('Model pricing') },
+    h('div', { className: 'bt-us-card-head' },
+      h('h3', null, t('Model pricing'), h('span', null, t('USD per 1M tokens'))),
+      h('button', { type: 'button', className: 'bt-us-card-reset', onClick: onClose }, t('Done'))),
+    models.length === 0
+      ? h('div', { className: 'bt-us-none' }, t('Models appear here once usage is recorded.'))
+      : h('div', { className: 'bt-us-price-list' },
+          models.map(model => h(PricingModelRow, {
+            key: model.key,
+            model,
+            resolved: resolveModelPricing(model.key, pricing, model),
+            readOnly,
+            onSave,
+            onReset,
+          }))))
+}
+
+function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
+  const initialEnabled = savedBudget?.enabled === true
+  const initialUnit = savedBudget?.unit === 'tokens' ? 'tokens' : 'usd'
+  const initialLimit = savedBudget?.limit ?? (initialUnit === 'tokens' ? 1_000_000 : 10)
+  const initialWarn = savedBudget?.warnAt ?? DEFAULT_BUDGET_WARN_AT
+  const [enabled, setEnabled] = useState(initialEnabled)
+  const [unit, setUnit] = useState(initialUnit)
+  const [limitText, setLimitText] = useState(() => String(initialLimit))
+  const [warnText, setWarnText] = useState(() => String(initialWarn))
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
+  const sig = `${initialEnabled}:${initialUnit}:${initialLimit}:${initialWarn}`
+  const prevSig = useRef(sig)
+  if (prevSig.current !== sig) {
+    prevSig.current = sig
+    setEnabled(initialEnabled)
+    setUnit(initialUnit)
+    setLimitText(String(initialLimit))
+    setWarnText(String(initialWarn))
+    setErr('')
+  }
+  const used = unit === 'tokens' ? (status?.usedTokens ?? 0) : (status?.usedUsd ?? 0)
+  const numericLimit = Number(limitText)
+  const activeLimit = enabled && Number.isFinite(numericLimit) && numericLimit > 0 ? numericLimit : (status?.limit ?? 0)
+  const pct = activeLimit > 0 ? Math.round((used / activeLimit) * 100) : 0
+  const clampedPct = Math.min(100, Math.max(0, pct))
+  const warnNum = Number(warnText) || DEFAULT_BUDGET_WARN_AT
+  const tone = pct >= 100 ? 'danger' : pct >= warnNum ? 'warn' : 'ok'
+  const formatAmount = value => (unit === 'tokens' ? compact(value) : formatUsd(value))
+  const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText) => {
+    setErr('')
+    const limitVal = Number(nextLimit)
+    const warnVal = Math.round(Number(nextWarn))
+    if (nextEnabled && (!Number.isFinite(limitVal) || limitVal <= 0)) {
+      setErr(t('Daily budget limit must be greater than zero.'))
+      return
+    }
+    if (!Number.isInteger(warnVal) || warnVal < 1 || warnVal > 100) {
+      setErr(t('Warning threshold must be between 1% and 100%.'))
+      return
+    }
+    setSaving(true)
+    try {
+      await onSave({
+        enabled: nextEnabled,
+        unit: nextUnit,
+        limit: Number.isFinite(limitVal) && limitVal > 0 ? limitVal : 0,
+        warnAt: warnVal,
+      })
+    } catch (failure) {
+      setErr(failure?.message ?? String(failure))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const toggle = (next) => {
+    setEnabled(next)
+    void persist(next, unit, limitText, warnText)
+  }
+  return h('section', { className: 'bt-us-card bt-us-budget', style: { '--i': 0 } },
+    h('div', { className: 'bt-us-card-head' },
+      h('h3', null, t('Daily budget'),
+        enabled && activeLimit > 0
+          ? h('span', { className: 'bt-us-budget-summary' }, `${formatAmount(used)} / ${formatAmount(activeLimit)} (${pct}%)`)
+          : h('span', null, t('Notify once per day when usage crosses threshold'))),
+      h(Switch, { label: t('Daily budget'), on: enabled, disabled: readOnly || saving, onChange: toggle })),
+    enabled && activeLimit > 0
+      ? h('div', { className: 'bt-us-budget-meter', 'data-tone': tone, role: 'progressbar', 'aria-valuenow': Math.min(100, pct), 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': t('Daily budget') },
+          h('div', { className: 'bt-us-budget-fill', style: { width: `${clampedPct}%` } }))
+      : null,
+    enabled
+      ? h('div', { className: 'bt-us-budget-form' },
+          h(Tabs, {
+            label: t('Budget unit'),
+            value: unit,
+            onChange: (nextUnit) => {
+              setUnit(nextUnit)
+              if (nextUnit === 'tokens' && Number(limitText) < 1000) setLimitText('1000000')
+              if (nextUnit === 'usd' && Number(limitText) > 10000) setLimitText('10')
+            },
+            options: [['usd', t('USD')], ['tokens', t('Tokens')]],
+          }),
+          h('label', { className: 'bt-us-rate-field' },
+            h('span', null, unit === 'tokens' ? t('Daily token limit') : t('Daily USD limit')),
+            h('input', {
+              type: 'number',
+              min: 0,
+              step: unit === 'tokens' ? '10000' : 'any',
+              disabled: readOnly || saving,
+              value: limitText,
+              onChange: event => setLimitText(event.target.value),
+            })),
+          h('label', { className: 'bt-us-rate-field' },
+            h('span', null, t('Warn at (%)')),
+            h('input', {
+              type: 'number',
+              min: 1,
+              max: 100,
+              step: 1,
+              disabled: readOnly || saving,
+              value: warnText,
+              onChange: event => setWarnText(event.target.value),
+            })),
+          !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: () => void persist() }, t('Save')) : null)
+      : null,
+    err ? h('div', { className: 'bt-us-field-err', role: 'alert' }, err) : null)
+}
+
 export function UsagePage({ roster, actions, focusId }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
@@ -568,7 +870,11 @@ export function UsagePage({ roster, actions, focusId }) {
   const [span, setSpan] = useState(null)
   const [picking, setPicking] = useState(false)
   const [by, setBy] = useState('bot')
+  const [metric, setMetric] = useState('tokens')
   const [editingColors, setEditingColors] = useState(false)
+  const [editingPricing, setEditingPricing] = useState(() => focusId === 'pricing')
+  const [localPricing, setLocalPricing] = useState(null)
+  const [localBudget, setLocalBudget] = useState(null)
   const [colorRev, setColorRev] = useState(0)
   const colorPending = useRef({ reset: false, patch: new Map() })
   const colorInFlight = useRef(null)
@@ -585,7 +891,43 @@ export function UsagePage({ roster, actions, focusId }) {
   useEscape(() => setEditingColors(false), showColorEditor, { priority: ESCAPE_PRIORITY.MENU })
   useEffect(() => {
     setEditingColors(false)
+    if (focusId === 'pricing') setEditingPricing(true)
   }, [focusId])
+  const savedPricing = roster?.prefs?.usagePricing ?? null
+  const prevSavedPricing = useRef(savedPricing)
+  if (prevSavedPricing.current !== savedPricing) {
+    prevSavedPricing.current = savedPricing
+    if (localPricing !== null) setLocalPricing(null)
+  }
+  const pricing = localPricing ?? savedPricing
+  const savedBudget = roster?.prefs?.usageBudget ?? null
+  const prevSavedBudget = useRef(savedBudget)
+  if (prevSavedBudget.current !== savedBudget) {
+    prevSavedBudget.current = savedBudget
+    if (localBudget !== null) setLocalBudget(null)
+  }
+  const budgetConfig = localBudget ?? savedBudget
+  const saveModelPricing = async (modelKey, entry) => {
+    const next = { ...(pricing ?? {}) }
+    if (entry === null) delete next[modelKey]
+    else next[modelKey] = entry
+    setLocalPricing(next)
+    if (typeof actionsRef.current?.setPrefs === 'function') {
+      await actionsRef.current.setPrefs({ usagePricing: { [modelKey]: entry } })
+    }
+    if (typeof actionsRef.current?.usage === 'function') {
+      void Promise.resolve(actionsRef.current.usage()).then(value => startTransition(() => setView(value)), () => {})
+    }
+  }
+  const saveBudget = async (nextBudget) => {
+    setLocalBudget(nextBudget)
+    if (typeof actionsRef.current?.setPrefs === 'function') {
+      await actionsRef.current.setPrefs({ usageBudget: nextBudget })
+    }
+    if (typeof actionsRef.current?.usage === 'function') {
+      void Promise.resolve(actionsRef.current.usage()).then(value => startTransition(() => setView(value)), () => {})
+    }
+  }
   const savedModelColors = roster?.prefs?.usageModelColors
   const prevSavedColors = useRef(savedModelColors)
   if (prevSavedColors.current !== savedModelColors) {
@@ -727,11 +1069,15 @@ export function UsagePage({ roster, actions, focusId }) {
       return {
         kind: 'model',
         key: model.key,
+        model: model.model,
+        provider: model.provider,
+        providerName: model.providerName,
         name,
         sub: model.providerName ?? model.provider,
         defaultInk,
         custom: custom && (isHex(custom) || Object.hasOwn(INKS, custom)) ? custom : null,
         paint,
+        pricing: resolveModelPricing(model.key, pricing, model),
         glyph: size => h(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size }),
       }
     })
@@ -739,10 +1085,11 @@ export function UsagePage({ roster, actions, focusId }) {
     const modelAt = focus?.kind === 'model' ? view.models.findIndex(model => model.key === focus.key) : -1
     // The DSH Agent stacks with the Bots; only rooms and outside sessions lump into the rest.
     const isBot = at => ['bot', 'agent'].includes(view.owners[at]?.kind)
-    const all = summarize(view, range, undefined, row => (by === 'bot' ? (isBot(row[OWNER]) ? `o${row[OWNER]}` : 'rest') : `m${row[MODEL]}`))
+    const sumOpts = { pricing, metric }
+    const all = summarize(view, range, undefined, row => (by === 'bot' ? (isBot(row[OWNER]) ? `o${row[OWNER]}` : 'rest') : `m${row[MODEL]}`), sumOpts)
     const keep = ownerAt >= 0 ? row => row[OWNER] === ownerAt : modelAt >= 0 ? row => row[MODEL] === modelAt : () => true
     const face = ownerAt >= 0 ? faces[ownerAt] : modelAt >= 0 ? models[modelAt] : null
-    const part = face ? summarize(view, range, keep) : all
+    const part = face ? summarize(view, range, keep, undefined, sumOpts) : all
     // The calendar dots the days with usage and opens back to the first of them, or a year.
     const activeDays = new Set()
     let first = view.now
@@ -751,7 +1098,8 @@ export function UsagePage({ roster, actions, focusId }) {
       if (keep(row) && tokensOf(row) > 0) activeDays.add(row[HOUR].slice(0, 10))
     }
     const oldest = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12))
-    const ranked = map => [...map].filter(([, sum]) => sum.total > 0).sort((a, b) => b[1].total - a[1].total)
+    const scoreOf = sum => (metric === 'cost' ? (sum.cost ?? 0) : sum.total)
+    const ranked = map => [...map].filter(([, sum]) => sum.total > 0).sort((a, b) => (scoreOf(b[1]) - scoreOf(a[1])) || (b[1].total - a[1].total))
     // One Bot or model draws solid bars in its color; the token kinds show on hover.
     let series
     if (face) {
@@ -779,16 +1127,19 @@ export function UsagePage({ roster, actions, focusId }) {
     const fillOf = new Map(series.map(entry => [entry.key, entry.fill]))
     const shownKeys = new Set(series.map(entry => entry.key))
     const columns = part.buckets.map((bucket) => {
+      const bucketTotal = metric === 'cost' ? (bucket.sum.cost ?? 0) : bucket.sum.total
       const parts = face
-        ? [['all', bucket.sum.total]]
+        ? [['all', bucketTotal]]
         : series.map(entry => [entry.key, entry.key === 'more'
           ? [...bucket.stacks].filter(([key]) => key !== 'rest' && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0)
           : bucket.stacks.get(entry.key) ?? 0])
-      const tip = face ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
+      const tip = face
+        ? PARTS.map(([key]) => [key, metric === 'cost' ? (bucket.sum[`${key}Cost`] ?? 0) : bucket.sum[key]])
+        : parts
+      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucketTotal, parts, tip }
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
-  }, [view, rangeId, span, by, focusId, roster, modelColors])
+  }, [view, rangeId, span, by, metric, focusId, roster, modelColors, pricing])
   // A Bot or model opens at the top of its page, and so does the way back.
   const root = useRef(null)
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
@@ -800,6 +1151,7 @@ export function UsagePage({ roster, actions, focusId }) {
   if (view.rows.length === 0) {
     return h('div', { className: 'bt-us', 'data-tour': 'usage-tabs' },
       h(UsageQuotasCard, { key: 'quotas' }),
+      h(DailyBudgetCard, { key: 'budget', savedBudget: budgetConfig, status: view.dailyBudget, readOnly, onSave: saveBudget }),
       h('div', { className: 'bt-us-empty' },
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
         h('b', null, view.scanning ? t('Reading your chats…') : t('No usage yet.')),
@@ -825,14 +1177,14 @@ export function UsagePage({ roster, actions, focusId }) {
     ...RANGES.map(item => [item.id, rangeLabel(item.id)]),
     ['custom', rangeId === 'custom' && span ? spanText(span.from, span.to) : t('Custom'), CalendarIcon],
   ]
-  const whole = part.total.total
+  const whole = metric === 'cost' ? (part.total.cost ?? 0) : part.total.total
   const ownerRow = ([at, sum], index, total = whole) => h(Row, {
-    key: `o${at}`, kind: faces[at].kind, glyph: faces[at].glyph(32), name: faces[at].name, sub: faces[at].sub, sum, whole: total, index,
+    key: `o${at}`, kind: faces[at].kind, glyph: faces[at].glyph(32), name: faces[at].name, sub: faces[at].sub, sum, whole: total, index, metric,
     fill: face ? soften(face.paint, 0.8) : fillOf.get(`o${at}`) ?? soften(faces[at].paint),
     onClick: () => pick({ kind: 'owner', key: view.owners[at].key }),
   })
   const modelRow = ([at, sum], index) => h(Row, {
-    key: `m${at}`, kind: 'model', glyph: models[at].glyph(32), name: models[at].name, sub: models[at].sub, sum, whole, index,
+    key: `m${at}`, kind: 'model', glyph: models[at].glyph(32), name: models[at].name, sub: models[at].sub, sum, whole, index, metric, pricing: models[at].pricing,
     fill: face ? soften(face.paint, 0.8) : fillOf.get(`m${at}`) ?? soften(models[at].paint),
     onClick: showColorEditor ? undefined : () => pick({ kind: 'model', key: view.models[at].key }),
     extra: showColorEditor ? h(ModelColorSwatches, {
@@ -849,6 +1201,14 @@ export function UsagePage({ roster, actions, focusId }) {
     h('button', {
       type: 'button',
       className: 'bt-us-card-btn',
+      title: t('Model pricing'),
+      'aria-label': t('Model pricing'),
+      'aria-pressed': editingPricing,
+      onClick: () => setEditingPricing(open => !open),
+    }, h(SlidersIcon)),
+    h('button', {
+      type: 'button',
+      className: 'bt-us-card-btn',
       title: t('Model colors'),
       'aria-label': t('Model colors'),
       'aria-pressed': showColorEditor,
@@ -862,19 +1222,19 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(part.models)
     const owners = ranked(part.owners)
     body = [
-      h(Profile, { key: 'profile', face, range, share: all.total.total > 0 ? whole / all.total.total : 0 }),
+      h(Profile, { key: 'profile', face, range, share: all.total.total > 0 ? part.total.total / all.total.total : 0 }),
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
-        h(Stats, { key: 'stats', range, total: part.total, previous: part.previous }),
-        h(Chart, { key: 'chart', range, columns, series, tipSeries, onPick: pick }),
+        h(Stats, { key: 'stats', range, total: part.total, previous: part.previous, previousCost: part.previousCost ?? 0, metric, unpricedCount: part.unpricedModels?.size ?? 0 }),
+        h(Chart, { key: 'chart', range, columns, series, tipSeries, onPick: pick, metric }),
         h('div', { key: 'pair', className: 'bt-us-pair' },
           ownerAt >= 0
             ? h(ListCard, { title: t('Models'), count: usedModels.length, index: 2 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)
             : h(ListCard, { title: t('Who used it'), count: owners.length, index: 2 }, owners.length > 0 ? owners.map((entry, index) => ownerRow(entry, index)) : nothing),
           h(ListCard, { title: t('What for'), index: 3 },
             kinds.length > 0
-              ? kinds.map(([at, sum], index) => h(Row, { key: at, name: kindLabel(view.kinds[at], ownerAt >= 0 && isBot(ownerAt)), sum, whole, index, fill: soften(face.paint, 0.8) }))
+              ? kinds.map(([at, sum], index) => h(Row, { key: at, name: kindLabel(view.kinds[at], ownerAt >= 0 && isBot(ownerAt)), sum, whole, index, metric, fill: soften(face.paint, 0.8) }))
               : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt, modelAt, paint: face.paint, index: 4 })),
+        h(Heat, { key: 'heat', view, ownerAt, modelAt, paint: face.paint, index: 4, metric, pricing })),
     ]
   } else {
     const owners = ranked(all.owners)
@@ -884,8 +1244,17 @@ export function UsagePage({ roster, actions, focusId }) {
     body = [
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
         h(UsageQuotasCard, { key: 'quotas' }),
-        h(Stats, { key: 'stats', range, total: all.total, previous: all.previous }),
-        h(Chart, { key: 'chart', range, columns, series, tipSeries, by, onBy: setBy, onPick: pick }),
+        h(Stats, { key: 'stats', range, total: all.total, previous: all.previous, previousCost: all.previousCost ?? 0, metric, unpricedCount: all.unpricedModels?.size ?? 0 }),
+        h(Chart, { key: 'chart', range, columns, series, tipSeries, by, onBy: setBy, onPick: pick, metric }),
+        editingPricing ? h(PricingDrawer, {
+          key: 'pricing',
+          models,
+          pricing,
+          readOnly,
+          onSave: saveModelPricing,
+          onReset: key => saveModelPricing(key, null),
+          onClose: () => setEditingPricing(false),
+        }) : null,
         h('div', { key: 'pair', className: 'bt-us-pair' },
           h(ListCard, { title: t('Bots'), count: bots.length, index: 2 },
             owners.length > 0 ? null : nothing,
@@ -893,13 +1262,15 @@ export function UsagePage({ roster, actions, focusId }) {
             bots.length > 0 && rest.length > 0 ? h('div', { className: 'bt-us-split', role: 'separator' }) : null,
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 })),
+        h(DailyBudgetCard, { key: 'budget', savedBudget: budgetConfig, status: view.dailyBudget, readOnly, onSave: saveBudget }),
+        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4, metric, pricing })),
     ]
   }
 
   return h('div', { ref: root, className: 'bt-us', key: focusId ?? 'all' },
     h('div', { className: 'bt-us-top', 'data-tour': 'usage-tabs' },
       h(Tabs, { label: t('Time range'), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
+      h(Tabs, { label: t('Display unit'), value: metric, onChange: setMetric, options: [['tokens', t('Tokens')], ['cost', t('Cost')]] }),
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,
       picking ? h(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null),
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
@@ -1074,6 +1445,32 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-skel-sheet>.bt-us-pair>.bt-us-skel:last-child{border-radius:0 0 16px 0}
 .bt-us-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:72px 16px;text-align:center;font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-us-empty b{margin-top:6px;font-size:15px;font-weight:600;color:var(--bt-ink)}
+.bt-us-stat-badges{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.bt-us-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
+.bt-us-badge-warn{background:color-mix(in srgb,var(--bt-star) 18%,transparent);color:var(--bt-star)}
+.bt-us-badge-local{background:color-mix(in srgb,var(--bt-ink-green) 16%,transparent);color:var(--bt-ink-green)}
+.bt-us-saved{color:var(--bt-ink-green);font-weight:500}
+.bt-us-price-list{display:flex;flex-direction:column;gap:10px}
+.bt-us-price-row{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:12px;background:var(--bt-hover)}
+.bt-us-price-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.bt-us-price-who{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.bt-us-price-name{font-size:13px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-us-price-local{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--bt-ink-2)}
+.bt-us-rate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.bt-us-rate-field{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:11px;color:var(--bt-ink-3)}
+.bt-us-rate-field input{height:30px;padding:0 8px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;box-sizing:border-box}
+.bt-us-rate-field input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-us-price-ref{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bt-us-price-ref-label{font-size:12px;color:var(--bt-ink-2)}
+.bt-us-price-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.bt-us-field-err{font-size:12px;color:var(--bt-danger)}
+.bt-us-budget-summary{font-variant-numeric:tabular-nums}
+.bt-us-budget-meter{height:6px;border-radius:999px;background:var(--bt-hover);overflow:hidden}
+.bt-us-budget-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:width .35s ease}
+.bt-us-budget-meter[data-tone=warn] .bt-us-budget-fill{background:var(--bt-star)}
+.bt-us-budget-meter[data-tone=danger] .bt-us-budget-fill{background:var(--bt-danger)}
+.bt-us-budget-form{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}
+.bt-us-budget-form .bt-us-rate-field{flex:1 1 120px}
 @keyframes bt-us-in{from{opacity:0;transform:translateY(6px)}}
 @keyframes bt-us-grow{from{transform:scaleY(0)}}
 @keyframes bt-us-fill{from{transform:scaleX(0)}}

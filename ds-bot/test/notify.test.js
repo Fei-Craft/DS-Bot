@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from '../src/client/notify.js'
+import { NOTIFY_KEY, badgeOf, budgetNoticeText, emitBudgetAlert, noticeText, notificationRows, notifyKind, onBudgetAlert, readNotifyPrefs, writeNotifyPrefs } from '../src/client/notify.js'
 
 // #1504: a window the user is not looking at says a Bot answered, or a card waits on
 // them. What may leave the app is the conversation's name and one line, never the message.
@@ -106,4 +106,24 @@ test('every kind the inbox lists makes a row wait, and a new item there notifies
   // A card the shell holds itself still counts.
   const held = notificationRows({ roster, statuses: new Map([['ops', { pendingInteraction: { id: 'i1' } }]]) })
   assert.equal(held[0].status.pendingInteraction, 'interaction:i1')
+})
+
+test('budgetNoticeText formats USD and token daily budget alerts and emitBudgetAlert delivers them', () => {
+  const usdNotice = budgetNoticeText({ day: '2026-04-18', unit: 'usd', used: 8.4, limit: 10, pct: 84 })
+  assert.equal(usdNotice.title, 'Daily budget alert')
+  assert.match(usdNotice.body, /84%/)
+  assert.match(usdNotice.body, /\$8\.40/)
+  assert.match(usdNotice.body, /\$10\.00/)
+
+  const tokNotice = budgetNoticeText({ day: '2026-04-18', unit: 'tokens', used: 850_000, limit: 1_000_000, pct: 85 })
+  assert.equal(tokNotice.title, 'Daily budget alert')
+  assert.match(tokNotice.body, /85%/)
+
+  const received = []
+  const off = onBudgetAlert(alert => received.push(alert))
+  emitBudgetAlert({ day: '2026-04-18', unit: 'usd', used: 8.4, limit: 10, pct: 84 })
+  off()
+  emitBudgetAlert({ day: '2026-04-18', unit: 'usd', used: 9.0, limit: 10, pct: 90 })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].pct, 84)
 })

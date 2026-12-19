@@ -1,6 +1,7 @@
 // Live SSE feed event merger and connection lifecycle controller for standalone
 // frontends (desktop app and future own-UI hosts).
 import { mergeActivityTime } from '../../shared/conversation-order.js'
+import { emitBudgetAlert, emitUsageUpdated } from '../notify.js'
 import { currentPart } from '../text.js'
 import { reconcileFailedSends } from './drafts.js'
 import { appendTurnOutline } from './sessions.js'
@@ -156,6 +157,12 @@ export function createFeedController({
         ...(data.recovered === true ? { recovered: true } : {}),
       }]
       for (const key of keys) reconcileFailedSends(key, receipt)
+    }
+    if (event === 'usage-budget-alert' && data && typeof data === 'object') {
+      emitBudgetAlert(data)
+    }
+    if (event === 'usage-updated' && data && typeof data === 'object') {
+      emitUsageUpdated(data)
     }
     chat.emit(event, data)
   }
