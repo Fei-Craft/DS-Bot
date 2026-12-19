@@ -366,6 +366,7 @@ describe('code-mode sdk-gen.js', () => {
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('mail_send'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('run_code'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('wait_for_script'))
+    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('delete_section'))
     assert.ok(DEFAULT_PROGRAM_TOOLS.has('read'))
     assert.ok(DEFAULT_PROGRAM_TOOLS.has('apply_patch'))
     assert.ok(DEFAULT_PROGRAM_TOOLS.has('office_render'))
