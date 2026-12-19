@@ -6,7 +6,7 @@ import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 
 import { createPortal } from 'react-dom'
 import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, FileIcon } from '../icons.js'
 import { t } from '../i18n.js'
-import { StatusIndicator } from './controls.js'
+import { StatusIndicator } from './status-indicator.js'
 
 // Unified collapsible row for tool calls, status events, change summaries, and plan records.
 // Freezes `.dsb-tool*` DOM and data attributes so all tool views share one row primitive.

@@ -66,13 +66,13 @@ export {
   SettingRow,
   SettingSection,
   StatusAlert,
-  StatusIndicator,
   Switch,
   SwitchRow,
   CONTROLS_CSS,
   splitMiddleEllipsis,
   useStableBusyWidth,
 } from './controls.js'
+export { StatusIndicator, STATUS_INDICATOR_CSS } from './status-indicator.js'
 export {
   QUICK_EDGES,
   SPRING_GLIDE,
