@@ -3278,6 +3278,8 @@ export const JA = {
   "{count} issues": "{count} 件の問題",
   "Confirmed": "確認済み",
   "Screenshot": "スクリーンショット",
+  "Allow DS Bot to record your screen in macOS System Settings, then try again.": "macOSの「システム設定」でDS Botに画面収録を許可してから、もう一度お試しください。",
+  "Could not take a screenshot": "スクリーンショットを撮影できませんでした",
   "{count} steps": "{count} ステップ",
   "Script": "スクリプト",
   "Steps": "ステップ",

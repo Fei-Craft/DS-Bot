@@ -61,6 +61,7 @@ import {
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
 import { appCommandHistoryDirection, matchBrowserViewSurfaceAction, matchForwardedShortcut } from './shortcut-match.mjs'
 import { clearDetectedAppsCache, detectInstalledAppsCached, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
+import { createRegionScreenshot } from './region-screenshot.mjs'
 
 const { rm } = disk.promises
 
@@ -97,6 +98,7 @@ const IPC = {
   reloadTeam: 'ds-bot:reload-team', reloadTeamReply: 'ds-bot:reload-team-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  captureRegionScreenshot: 'ds-bot:capture-region-screenshot',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
@@ -1929,6 +1931,14 @@ function handleIpc() {
     await writeFile(picked, buf)
     return { ok: true, path: picked }
   })
+  if (process.platform === 'darwin') {
+    const captureRegionScreenshot = createRegionScreenshot(() => systemPreferences.getMediaAccessStatus('screen'))
+    ipcMain.handle(IPC.captureRegionScreenshot, event => {
+      assertWindow(event)
+      if (!mainWindow.isFocused()) return { status: 'cancelled' }
+      return captureRegionScreenshot()
+    })
+  }
   if (process.platform === 'win32') {
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color
     // of the surface under them, which the page measures.

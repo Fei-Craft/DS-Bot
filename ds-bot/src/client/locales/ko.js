@@ -3311,6 +3311,8 @@ export const KO = {
   "{count} issues": "문제 {count}개",
   "Confirmed": "확인됨",
   "Screenshot": "스크린샷",
+  "Allow DS Bot to record your screen in macOS System Settings, then try again.": "macOS 시스템 설정에서 DS Bot의 화면 기록을 허용한 후 다시 시도하세요.",
+  "Could not take a screenshot": "스크린샷을 찍을 수 없습니다",
   "{count} steps": "{count}단계",
   "Script": "스크립트",
   "Steps": "단계",

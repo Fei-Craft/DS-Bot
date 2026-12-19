@@ -3045,6 +3045,8 @@ export const ZH = {
   "{count} issues": "{count} 个问题",
   "Confirmed": "已确认",
   "Screenshot": "截图",
+  "Allow DS Bot to record your screen in macOS System Settings, then try again.": "请在 macOS 的「系统设置」中允许 DS Bot 录制屏幕，然后重试。",
+  "Could not take a screenshot": "无法截图",
   "{count} steps": "{count} 步",
   "Script": "脚本",
   "Steps": "步骤",

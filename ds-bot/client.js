@@ -3101,6 +3101,8 @@ var init_zh = __esm({
       "{count} issues": "{count} 个问题",
       "Confirmed": "已确认",
       "Screenshot": "截图",
+      "Allow DS Bot to record your screen in macOS System Settings, then try again.": "请在 macOS 的「系统设置」中允许 DS Bot 录制屏幕，然后重试。",
+      "Could not take a screenshot": "无法截图",
       "{count} steps": "{count} 步",
       "Script": "脚本",
       "Steps": "步骤",
@@ -7573,6 +7575,8 @@ var init_ja = __esm({
       "{count} issues": "{count} 件の問題",
       "Confirmed": "確認済み",
       "Screenshot": "スクリーンショット",
+      "Allow DS Bot to record your screen in macOS System Settings, then try again.": "macOSの「システム設定」でDS Botに画面収録を許可してから、もう一度お試しください。",
+      "Could not take a screenshot": "スクリーンショットを撮影できませんでした",
       "{count} steps": "{count} ステップ",
       "Script": "スクリプト",
       "Steps": "ステップ",
@@ -12265,6 +12269,8 @@ var init_ko = __esm({
       "{count} issues": "문제 {count}개",
       "Confirmed": "확인됨",
       "Screenshot": "스크린샷",
+      "Allow DS Bot to record your screen in macOS System Settings, then try again.": "macOS 시스템 설정에서 DS Bot의 화면 기록을 허용한 후 다시 시도하세요.",
+      "Could not take a screenshot": "스크린샷을 찍을 수 없습니다",
       "{count} steps": "{count}단계",
       "Script": "스크립트",
       "Steps": "단계",
@@ -16958,6 +16964,8 @@ var init_es = __esm({
       "{count} issues": "{count} problemas",
       "Confirmed": "Confirmado",
       "Screenshot": "Captura de pantalla",
+      "Allow DS Bot to record your screen in macOS System Settings, then try again.": "Permite que DS Bot grabe tu pantalla en Ajustes del Sistema de macOS y vuelve a intentarlo.",
+      "Could not take a screenshot": "No se pudo hacer una captura de pantalla",
       "{count} steps": "{count} pasos",
       "Script": "Script",
       "Steps": "Pasos",
@@ -21607,6 +21615,8 @@ var init_fr = __esm({
       "{count} issues": "{count} problèmes",
       "Confirmed": "Confirmé",
       "Screenshot": "Capture d’écran",
+      "Allow DS Bot to record your screen in macOS System Settings, then try again.": "Autorisez DS Bot à enregistrer votre écran dans les Réglages Système de macOS, puis réessayez.",
+      "Could not take a screenshot": "Impossible de prendre une capture d’écran",
       "{count} steps": "{count} étapes",
       "Script": "Script",
       "Steps": "Étapes",
@@ -26299,6 +26309,8 @@ var init_de = __esm({
       "{count} issues": "{count} Probleme",
       "Confirmed": "Bestätigt",
       "Screenshot": "Screenshot",
+      "Allow DS Bot to record your screen in macOS System Settings, then try again.": "Erlaube DS Bot in den macOS-Systemeinstellungen, deinen Bildschirm aufzuzeichnen, und versuche es erneut.",
+      "Could not take a screenshot": "Screenshot konnte nicht erstellt werden",
       "{count} steps": "{count} Schritte",
       "Script": "Skript",
       "Steps": "Schritte",
@@ -113637,7 +113649,7 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, screenshot }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -113769,6 +113781,10 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
         "data-leaving": leaving || void 0
       },
       shown.files ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: attach }, (0, import_react119.createElement)(PaperclipIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Add files"))) : null,
+      screenshot ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: () => {
+        setOpen(null);
+        void screenshot();
+      } }, (0, import_react119.createElement)(ImageIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Screenshot"))) : null,
       canReference ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react119.createElement)(ChatsIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react119.createElement)(GoalIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react119.createElement)(ClockIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))
