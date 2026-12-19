@@ -111,6 +111,16 @@ export function widthRangeOf(view, room) {
 }
 export const clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)))
 
+/**
+ * The width range of an App that covers the conversation: it takes everything the
+ * room has, since nothing beside it has to stay readable.
+ * @returns {[number, number]} the low and high bound; high never drops below low
+ */
+export function coverRangeOf(view, room) {
+  const { min, max } = (getSideApp(view) ?? registry.get('details')).width
+  return [min, Math.max(min, max === null ? room : Math.min(max, room))]
+}
+
 // ---- file tabs ------------------------------------------------------------------
 
 // A file tab names a file by what the host signed (app, workspace tag, path), never by

@@ -6,6 +6,7 @@
 // frame-watch.js.
 import { STORAGE } from './storage.js'
 import { PANEL_MINIMUMS, panelMinWidthOf } from './side-apps.js'
+import { DEFAULT_SIDE_APP_MODE, PHONE_WIDTH, WORKBENCH_CHAT, drawnMode } from './side-app-mode.js'
 
 export const MIN_CHAT = 420
 export const RAIL_WIDTH = 88
@@ -73,6 +74,37 @@ export function frameLayout({ viewport, sidebarWidth, pref, drawer = false, pane
     } else panelState = 'folded'
   }
   return { left, panel: panelState, column: occupied, room: Math.max(0, viewport - occupied) }
+}
+
+/**
+ * The Side App's placement on top of the column rules: `mode` is what the subject
+ * asks for and `panel` says how it sits (`drawer`, `workbench`, `fullscreen`, or
+ * `overlay` when nothing else fits). The sidebar keeps frameLayout's own answer, and
+ * a window with no panel never reaches past it.
+ * @param {{viewport: number, sidebarWidth: number, pref: 'open'|'rail'|'hidden',
+ *   drawer?: boolean, panel: null | {view: string, yielded: boolean},
+ *   mode?: string, chatWidth?: number}} input
+ * @returns {{left: 'open'|'rail'|'drawer'|'hidden', panel: 'none'|'shown'|'folded'|'overlay'|'drawer'|'workbench'|'fullscreen',
+ *   column: number, room: number, chat?: number}}
+ *   `chat` is the conversation's width in the workbench.
+ */
+export function sideAppFrame(input) {
+  const { viewport, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial } = input
+  const drawn = drawnMode(mode)
+  if (panel === null || drawn === 'sidebar') return frameLayout(input)
+  const base = frameLayout({ ...input, panel: null })
+  if (drawn === 'fullscreen') return { ...base, panel: 'fullscreen' }
+  const need = panelMinWidthOf(panel.view)
+  const narrow = viewport <= PHONE_WIDTH
+  if (drawn === 'drawer') return { ...base, panel: !narrow && base.room >= need ? 'drawer' : 'overlay' }
+  const chat = Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, Math.round(chatWidth)))
+  const fits = occupied => occupied + need + chat <= viewport
+  if (!narrow && fits(base.column)) return { ...base, panel: 'workbench', chat }
+  // The workbench gives the left column's room to the panel before it covers the chat.
+  if (!narrow && base.left === 'open' && fits(RAIL_WIDTH)) {
+    return { ...base, left: 'rail', column: RAIL_WIDTH, room: Math.max(0, viewport - RAIL_WIDTH), panel: 'workbench', chat }
+  }
+  return { ...base, panel: 'overlay' }
 }
 
 /**

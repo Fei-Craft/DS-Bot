@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+
+// The panel's own behaviour for the placements that take the conversation away: a
+// panel that covers it makes the chat and the column inert, and text handed to the
+// chat through the panel's actions brings them back without touching the saved
+// layout. The workbench's divider moves the conversation the way it is dragged.
+
+function findAll(node, match, out = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) findAll(child, match, out)
+    return out
+  }
+  if (!node || typeof node !== 'object') return out
+  if (match(node)) out.push(node)
+  findAll(node.children ?? [], match, out)
+  return out
+}
+
+async function withPanel(t) {
+  const code = await loadClientBundle(`
+    export { BotPanel } from './src/client/browser-pane.js'
+    export { registerSideApp } from './src/client/side-apps.js'
+  `)
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const names = ['window', 'document', 'localStorage', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame']
+  const before = Object.fromEntries(names.map(name => [name, globalThis[name]]))
+  const left = { inert: false }
+  const center = { inert: false }
+  const written = []
+  globalThis.window = {
+    innerWidth: 1440, innerHeight: 900,
+    addEventListener() {}, removeEventListener() {},
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+  }
+  globalThis.document = {
+    body: { dataset: {} },
+    documentElement: { style: { setProperty() {}, removeProperty() {} }, hasAttribute: () => false },
+    activeElement: null,
+    querySelector: () => null,
+    querySelectorAll: selector => (String(selector).includes('bt-leftcol') ? [left, center] : []),
+    addEventListener() {}, removeEventListener() {},
+    head: { appendChild() {} },
+    createElement: () => ({
+      dataset: {}, style: {}, textContent: '',
+      sheet: { cssRules: [{ style: { setProperty() {}, removeProperty() {}, toString: () => '' } }] },
+      remove() {},
+    }),
+  }
+  globalThis.localStorage = { getItem: () => null, setItem: (key, value) => written.push([key, value]) }
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    harness.unmount()
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete globalThis[name]
+      else globalThis[name] = value
+    }
+  })
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
+  // Plugin Side Apps stand in for the view: they are the only renderers that receive
+  // the panel's actions directly, which is what hands text to the conversation.
+  let handed = null
+  const probe = { id: 'probe', label: 'Probe', width: { min: 280, initial: 320 } }
+  const wide = { id: 'wide', label: 'Wide', width: { min: 400, initial: 400 } }
+  for (const spec of [probe, wide]) {
+    mod.exports.registerSideApp({
+      ...spec,
+      render: props => { handed = { ...props.actions, view: spec.id }; return { type: 'div', props: { className: spec.id }, children: [] } },
+    })
+  }
+  const roster = {
+    bots: [{ id: 'b1', name: 'Scout' }], rooms: [],
+    byId: { b1: { id: 'b1', name: 'Scout', parts: [] } }, roomsById: {},
+    mainBotIds: ['b1'], exchangeTurns: {}, models: [], sideChats: {}, browser: false,
+  }
+  const calls = []
+  const closed = []
+  const actions = {
+    closeOverlay: () => closed.push('overlay'), closePanel: () => closed.push('closed'), setPanelView() {}, browserShow: () => Promise.resolve(),
+    draftInsert: (...args) => calls.push(args),
+  }
+  const draw = (mode, overlay = false, attachRefs, { room = 1000, view = 'probe' } = {}) => harness.render(harness.React.createElement(mod.exports.BotPanel, {
+    pane: { id: 'b1', view, renaming: false, tab: null, side: null },
+    leaving: false, room, overlay, mode, roster, actions,
+    useSessions: sel => sel({ ids: [], byId: {}, projectionsBySession: {} }),
+    useSessionStatus: sel => sel(new Map()),
+    useActivity: sel => sel({}),
+    useWork: sel => sel({ bots: {}, rooms: {}, approvals: [], waiting: {} }),
+    useBrowserTabs: sel => sel({}),
+    useBrowserPages: sel => sel({}),
+    useBrowserHolds: sel => sel({}),
+    useComputer: sel => sel({}),
+  }), attachRefs)
+  return { draw, left, center, written, calls, closed, handed: () => handed }
+}
+
+const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
+const gripOf = tree => findAll(tree, node => node.props?.className === 'bt-panel-grip')[0]
+
+test('a panel that covers the conversation makes it inert, and Add to chat hands it back', async (t) => {
+  const { draw, left, center, written, calls, handed } = await withPanel(t)
+  // Beside the conversation: both stay reachable.
+  draw('workbench')
+  assert.equal(left.inert, false)
+  assert.equal(center.inert, false)
+
+  // Too narrow to sit beside it, so it covers.
+  let tree = draw('workbench', true)
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(left.inert, true, 'the left column is inert while a panel covers it')
+  assert.equal(center.inert, true, 'the conversation is inert while a panel covers it')
+
+  const actions = handed()
+  assert.equal(typeof actions?.draftInsert, 'function', 'the view receives the panel actions')
+  actions.draftInsert('session-1', 'add this to the chat')
+  assert.deepEqual(calls.at(-1), ['session-1', 'add this to the chat'], 'the text reaches the chat unchanged')
+
+  tree = draw('workbench', true)
+  assert.equal(left.inert, false, 'the column is reachable again')
+  assert.equal(center.inert, false, 'the conversation is reachable again')
+  assert.equal(panelOf(tree).props['data-overlay'], undefined, 'the panel no longer covers the conversation')
+  assert.equal(panelOf(tree).props['data-mode'], 'sidebar')
+  assert.deepEqual(written, [], 'the saved layout is untouched')
+})
+
+test('a full screen covers the conversation and hands it back the same way', async (t) => {
+  const { draw, left, center, handed } = await withPanel(t)
+  draw('fullscreen')
+  assert.equal(left.inert, true)
+  assert.equal(center.inert, true)
+  handed().draftInsert('session-1', 'text')
+  const panel = panelOf(draw('fullscreen'))
+  assert.equal(panel.props['data-mode'], 'sidebar')
+  assert.equal(left.inert, false)
+  assert.equal(center.inert, false)
+})
+
+test('Add to chat in a window too narrow for the panel puts the panel away', async (t) => {
+  const { draw, left, center, written, calls, closed, handed } = await withPanel(t)
+  // A 390px window with an App that needs 400px beside a 420px chat: the sidebar can
+  // never stand in, so the panel has to leave instead of drawing over the chat.
+  let tree = draw('workbench', true, undefined, { room: 390, view: 'wide' })
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(left.inert, true)
+  assert.equal(center.inert, true)
+
+  handed().draftInsert('session-1', 'add this to the chat')
+  assert.deepEqual(calls.at(-1), ['session-1', 'add this to the chat'], 'the text reaches the chat unchanged')
+  assert.deepEqual(closed, ['closed'], 'the panel leaves the chat the whole window')
+  tree = draw('workbench', true, undefined, { room: 390, view: 'wide' })
+  assert.equal(left.inert, false, 'the column is reachable while the panel leaves')
+  assert.equal(center.inert, false, 'the conversation is reachable while the panel leaves')
+  assert.equal(panelOf(tree).props['data-overlay'], true, 'it never stands in as a sidebar that cannot fit')
+  assert.deepEqual(written, [], 'the saved layout is untouched')
+})
+
+test('Add to chat stands the panel in the sidebar once the room holds both', async (t) => {
+  const { draw, left, center, closed, handed } = await withPanel(t)
+  // 768px wide minus a 280px column: 488px of room, short of 400 + 420.
+  draw('workbench', true, undefined, { room: 488, view: 'wide' })
+  handed().draftInsert('session-1', 'text')
+  assert.deepEqual(closed, ['closed'], 'too little room: the panel leaves')
+  // With the column gone the room holds the App's minimum and the chat's: it stays.
+  let tree = draw('workbench', true, undefined, { room: 820, view: 'wide' })
+  handed().draftInsert('session-1', 'text')
+  tree = draw('workbench', true, undefined, { room: 820, view: 'wide' })
+  assert.equal(closed.length, 1, 'enough room: the panel stays')
+  assert.equal(panelOf(tree).props['data-mode'], 'sidebar')
+  assert.equal(panelOf(tree).props['data-overlay'], undefined)
+  assert.equal(left.inert, false)
+  assert.equal(center.inert, false)
+})
+
+test('the workbench divider moves the conversation in the direction it is dragged', async (t) => {
+  const { draw } = await withPanel(t)
+  const panelStyle = new Map()
+  const panel = {
+    isConnected: true,
+    style: {
+      setProperty: (name, value) => panelStyle.set(name, value),
+      removeProperty: name => panelStyle.delete(name),
+      get width() { return '' }, set width(_) {},
+    },
+    getBoundingClientRect: () => ({ width: 520, left: 280, right: 800, top: 0, bottom: 900 }),
+  }
+  const listeners = new Map()
+  const grip = {
+    setPointerCapture() {}, releasePointerCapture() {},
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: type => listeners.delete(type),
+  }
+  const wire = tree => {
+    const walk = node => {
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (!node || typeof node !== 'object') return
+      const ref = node.props?.ref
+      if (ref && typeof ref === 'object') {
+        if (node.props?.className === 'bt-panel') ref.current = panel
+        else if (node.props?.className === 'bt-panel-grip') ref.current = grip
+      }
+      walk(node.children ?? [])
+    }
+    walk(tree)
+  }
+  const chatWidth = () => panelStyle.get('--bt-workbench-chat')
+  const start = clientX => { const tree = draw('workbench', false, wire); gripOf(tree).props.onPointerDown({ button: 0, pointerId: 1, clientX, preventDefault() {}, currentTarget: grip }) }
+  const move = clientX => listeners.get('pointermove')({ clientX })
+  const end = clientX => listeners.get('pointerup')({ type: 'pointerup', clientX })
+
+  // The divider sits between the panel and the conversation: 440 px of chat to start.
+  start(900)
+  move(910)
+  assert.equal(chatWidth(), '430px', 'dragging right shrinks the conversation')
+  end(910)
+  start(900)
+  move(850)
+  assert.equal(chatWidth(), '480px', 'dragging left grows the conversation')
+  end(850)
+  start(900)
+  move(1400)
+  assert.equal(chatWidth(), '420px', 'a long right drag stops at the minimum')
+  move(0)
+  assert.equal(chatWidth(), '640px', 'a long left drag stops at the maximum')
+  end(0)
+})

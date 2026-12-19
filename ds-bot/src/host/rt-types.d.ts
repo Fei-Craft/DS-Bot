@@ -1662,6 +1662,8 @@ export interface HostRuntime {
   setCacheAffinity: any
   /** @owner src/host/appearance.js */
   setChatBackground: any
+  /** @owner src/host/appearance.js */
+  setChatSideAppLayout: any
   /** @owner src/host/roster.js */
   setFlags: any
   /** @owner src/host/roster.js */

@@ -44,10 +44,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // panel's explicit opener fires, the column gives way in the same set.
   // `view` is the next view, since its minimum decides what fits; a yield already
   // given stays.
-  const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true
+  const yieldTo = (state, view, id) => state.panelYield === true || panelFolded?.(view, id ?? state.details) === true
   // The panel on a side chat's view, on the chat the strip tab or menu named.
   const openSideChat = (sessionId, chatId) => {
-    ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side') }))
+    ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side', sessionId) }))
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
@@ -126,7 +126,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       return {
         ...state,
         fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-        ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
+        ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app, sessionId) }),
       }
     })
     if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
@@ -162,8 +162,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const details = force || !sameSubject || state.view !== 'details' ? id : null
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
-        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null && panelFolded?.('details', id) === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
+        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details', id) } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -194,9 +194,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
     },
-    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
+    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details', id) })) },
     // Opening the conversation would move focus to its composer and blur the name field.
-    renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
+    renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details', id) })) },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
@@ -216,7 +216,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== 'workspace') return
-      ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
+      ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view, state.details) } : state))
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card,
     // a tool result or an unconsumed open names the file; the host proves it again on
@@ -227,7 +227,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const subject = subjectOf(roster.getSnapshot(), sessionId)
         const found = (state.fileTabs?.[subject] ?? []).find(tab => tab.key === key)
         if (!found) return state
-        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app) }
+        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app, sessionId) }
       })
     },
     closeSideAppTab: (sessionId, key) => {
@@ -267,7 +267,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeTaskDeck: () => { ui.set(state => (state.taskDeck ? { ...state, taskDeck: null } : state)) },
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return
-      ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
+      ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, 'details', sessionId) }))
     },
     closeTask: () => {
       ui.set(state => (state.details && state.view === 'task' ? { ...state, view: 'details', task: null, tab: null } : { ...state, task: null }))
@@ -455,6 +455,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: image => call('background-add', { image }),
     setChatBackground: body => after(call('set-chat-background', body)),
+    // A Bot's or group chat's own Side App layout; `layout: null` follows the team again.
+    setChatSideAppLayout: body => after(call('set-chat-side-app-layout', body)),
     setMain: (id, main = true, options = {}) => after(call('set-main', { id, main, ...options })),
     updateRoom: (id, patch) => after(call('update-room', { id, ...patch })),
     roomTodoCheck: (roomId, id, done) => after(call('room-todo', { roomId, id, done })),

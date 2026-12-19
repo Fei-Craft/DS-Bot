@@ -3411,6 +3411,18 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Side App layout": "侧边应用布局",
+  "Where the Side App opens. A Bot or group chat can set its own.": "侧边应用在哪里打开。每个 Bot 或群聊可以单独设置。",
+  "Drawer": "抽屉",
+  "Workbench": "工作台",
+  "Full screen": "全屏",
+  "Separate window": "独立小窗",
+  "Follow global": "跟随全局",
+  "Following global: {mode}": "跟随全局：{mode}",
+  "The Side App opens in its own window.": "侧边应用在独立小窗中打开。",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。",
+  "The Side App window closed unexpectedly. The panel is back in the main window.": "侧边应用独立小窗已意外关闭，面板已回到主窗口。",
+  "The Side App window could not be opened. The panel stays in the main window.": "无法打开侧边应用独立小窗，面板仍在主窗口中。",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

@@ -29,7 +29,8 @@ import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
 import { installSettingsShell, SETTINGS_SHELL_CSS } from './settings-shell.js'
-import { frameLayout, DSH_NARROW } from './frame-layout.js'
+import { sideAppFrame, DSH_NARROW } from './frame-layout.js'
+import { drawnMode, sideAppModeOf } from './side-app-mode.js'
 import { hasOpenDshDrawer, installFrameWatch } from './frame-watch.js'
 import { HeaderPill } from './header.js'
 import { watchAgentTerminals } from './agent-terminals.js'
@@ -288,10 +289,16 @@ export function apply(ctx) {
   // Whether the open Bot panel is folded away for lack of room: its opener then
   // means "show it" (the column yields), not "close it". A panel shown because
   // the column already yielded is not folded, so its opener closes it.
-  const panelFolded = (view) => {
+  const panelFolded = (view, id) => {
     const state = ui.getSnapshot()
     const f = frame.getSnapshot()
-    return frameLayout({ viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: state.leftDrawer, panel: { view: view ?? state.view, yielded: state.panelYield === true } }).panel === 'folded'
+    const team = roster.getSnapshot()
+    const subjectId = id ?? state.details
+    const mode = sideAppModeOf(team.prefs, subjectId ? (team.byId[subjectId] ?? team.roomsById[subjectId]) : undefined)
+    return sideAppFrame({
+      viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: state.leftDrawer,
+      panel: { view: view ?? state.view, yielded: state.panelYield === true }, mode,
+    }).panel === 'folded'
   }
   const yieldBrowser = state => state.panelYield === true || panelFolded('browser')
 
@@ -1199,8 +1206,16 @@ export function apply(ctx) {
       // team-actions carry the yield themselves.
       const opened = s.details !== null && lastDetails === null
       lastDetails = s.details
-      const layout = frameLayout({ viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: s.leftDrawer === true, panel: s.details === null ? null : { view: s.view, yielded: false } })
+      const team = roster.getSnapshot()
+      const mode = sideAppModeOf(team.prefs, s.details === null ? undefined : (team.byId[s.details] ?? team.roomsById[s.details]))
+      const layout = sideAppFrame({
+        viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: s.leftDrawer === true,
+        panel: s.details === null ? null : { view: s.view, yielded: false }, mode,
+      })
       if (s.details === null) {
+        if (s.panelYield) actions.setPanelYield(false)
+      } else if (drawnMode(mode) !== 'sidebar') {
+        // Only the sidebar takes room from the left column.
         if (s.panelYield) actions.setPanelYield(false)
       } else if (!s.panelYield && opened && layout.panel === 'folded') actions.setPanelYield(true)
       else if (s.panelYield && layout.panel === 'shown') actions.setPanelYield(false)

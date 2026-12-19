@@ -69,7 +69,9 @@ function ensureFreshDist() {
     const builtAt = statSync(htmlPath).mtimeMs
     const inputs = [
       join(appDir, 'vite.config.js'),
+      join(appDir, 'vite.side-app.config.js'),
       join(appDir, 'ui/index.html'),
+      join(appDir, 'ui/side-app.html'),
       join(appDir, 'ui/src'),
       join(repoDir, 'ds-bot/src/client'),
       join(repoDir, 'ds-bot/src/deep-view'),
@@ -78,7 +80,13 @@ function ensureFreshDist() {
     stale = inputs.some(input => existsSync(input) && newestMtimeMs(input) > builtAt)
   }
   if (stale) {
-    execFileSync(process.execPath, [join(appDir, 'node_modules/vite/bin/vite.js'), 'build'], {
+    const vite = join(appDir, 'node_modules/vite/bin/vite.js')
+    execFileSync(process.execPath, [vite, 'build'], {
+      cwd: appDir,
+      stdio: 'pipe',
+    })
+    // The main build empties dist/, so the Side App window's page is built after it.
+    execFileSync(process.execPath, [vite, 'build', '--config', 'vite.side-app.config.js'], {
       cwd: appDir,
       stdio: 'pipe',
     })
@@ -138,4 +146,23 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
   }
   const zhChunk = allAssets.find(name => name.startsWith('zh-') && !name.startsWith('zh-tw-') && name.endsWith('.js'))
   assert.match(readFileSync(join(distDir, 'assets', zhChunk), 'utf8'), /切换到自动审批？/, 'zh canary must exist in lazy zh chunk')
+})
+
+test('the Side App window page is built beside the main one, with its own chunks', () => {
+  ensureFreshDist()
+  const html = readFileSync(join(distDir, 'side-app.html'), 'utf8')
+  const refs = [...html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(match => match[1])
+  assert.ok(refs.length > 0, 'side-app.html should reference its own assets')
+  // Its chunks live in a directory of their own, so none of them is the main page's and
+  // the main page's own chunks are not reshaped by a second entry.
+  for (const ref of refs) {
+    assert.ok(existsSync(join(distDir, ref)), `side-app.html references a file that was not built: ${ref}`)
+    assert.ok(!ref.startsWith('assets/'), `the Side App page must not share the main page's chunks: ${ref}`)
+    // The engine serves hashed files under `assets/` and `assets-side-app/` as immutable
+    // (app/engine/index.js), which is why the directory keeps the `assets` prefix.
+    assert.match(ref, /^assets-/, `the Side App page's chunks must stay under an assets/ prefix: ${ref}`)
+  }
+  // The page stays at the root: the panel calls the engine through document-relative
+  // `api/bot`, which a page one directory down would send to a path that is not there.
+  assert.equal(posix.normalize(posix.join('side-app.html', '../api/bot')), 'api/bot')
 })

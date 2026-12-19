@@ -168,7 +168,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 |---|---|
 | 设置对话框 | 宽 `min(1100px, 100vw - 48px)`，高 `min(780px, …)`，各页统一尺寸；左侧导航 212px；窄屏全屏并切为概览列表与返回导航 |
 | 记忆对话框 | 宽 `min(680px, 100vw - 48px)`，高 `min(760px, …)` |
-| 右侧面板 | 详情 320px；浏览器默认 520px（可拖动，最小 360px），对话列至少保留 420px |
+| Side App 面板 | 侧边栏：详情 320px；浏览器默认 520px（可拖动，最小 360px），对话列至少保留 420px。抽屉：独立宽度（`ds-bot:drawer-width`），覆盖对话、左缘可拖。工作台：对话列 420–640px（默认 440），面板占左栏与对话之间。全屏：占满应用内容区。独立小窗：独立系统窗口（分阶段交付） |
 | 左侧栏 | 可拖右边缘调宽 264–420px；拖至 176px 以下吸附成 88px 头像窄栏（头像 44px）；支持整列收起；窄窗优先收右侧面板、再缩窄栏。桌面应用最小宽 508px |
 | 气泡 | Bot 气泡最宽 `min(var(--bt-msg-w) × 100%, 100% - 82px)`（无悬停触屏设备不预留 82px）；用户气泡最宽 `var(--bt-msg-w) × 100%`（默认 80%，50%–100% 可调） |
 | 输入框卡片 | 最宽 `min(992px, 100%)` |
@@ -319,7 +319,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 - **菜单**：`.bt-menu`（圆角 12，最小宽 200，第 2 档阴影），`Esc` 关闭，支持 `stepMenuFocus` 键盘导航。
 - **设置总控台**（详见 [设置总控台](../plans/2026-11-22-settings-console.md)）：左侧 212px 分组导航 + 顶部搜索触发（`⌘K` / `Ctrl+K` 唤起 `SettingsPalette`）；默认打开 **Overview** 概览页；多子页大类在同一滚动页内以顶部锚点跳转；**Appearance** 带实时预览；页内统一采用「分区标题 `h3` + `.bt-set-card` + `.bt-set-row`」结构。
 - **连接器页**：搜索 + 自定义入口 + 已连接计数，分类胶囊与两列网格卡片；未连接图标置灰，首次连接成功时褪色转彩、图标轻弹并掠过一道淡光（打开页面时已连接行不重复播动画）。
-- **右侧面板**：详情（320px）与浏览器/工作台（默认 520px，可拖）共用右栏；顶部 52px 标签条与左栏顶行、中栏顶部胶囊共享同一水平中轴线（`y = 26px`），配 `useGlide` 滑块，承载 Bot 详情、任务标签、浏览器页签、侧边对话页签以及 Side App 工作台（Canvas、Reader、工作区文件预览与第三方插件面板）。
+- **右侧面板 / Side App 面板**：详情（320px）与浏览器/工作台（默认 520px，可拖）共用右栏；顶部 52px 标签条与左栏顶行、中栏顶部胶囊共享同一水平中轴线（`y = 26px`），配 `useGlide` 滑块，承载 Bot 详情、任务标签、浏览器页签、侧边对话页签以及 Side App 工作台（Canvas、Reader、工作区文件预览与第三方插件面板）。布局模式（侧边栏 / 抽屉 / 工作台 / 全屏 / 独立小窗）由全局默认与 Bot／群聊覆盖决定（`side-app-mode.js`），同一容器只换停靠位置与留白：抽屉点击面板外收起，工作台把面板宽度并入对话列左留白，全屏把对话与左栏设为 `inert`。
 - **顶部胶囊（灵动岛）**：高 40 胶囊，承载当前会话身份、记忆更新通知、电脑操控租约（`ComputerIslandPod`）、后台任务进度、群成员与跨群工作状态（`MemberWorkIslandPod`）、会话待办清单（`TodoIslandPod`）、经典模式目标状态（`ClassicGoalIslandPod`）与待审批/追问展开（支持卡片左右切换）；语音听写提示与缺模型引导走带动作按钮的岛下 `ErrorToast`；严禁在输入框上方新增状态、进度或业务卡 Dock（由 `composer-slot-guard` 与 `ui-architecture-guard` 强制拦截）。
 - **单卡字母快捷键语义（`useOptionKeys`）**：当页面同时存在多张待处理选项卡（如收件箱或并排卡片）时，单字母快捷键（`A`–`Z`）仅在当前只有一个活跃租约时生效，避免按键串卡；`deep-view-blueprint.js` 双向桥接 `ui/deep-view-blocks.js` 与 `deep-view/react` 的快捷键计数，保证普通选项卡与 `show_view` 蓝图卡共享同一租约。
 - **侧栏**：支持折叠分组（微缩角色簇与待处理状态透出）、分组头拖动排序、置顶区拖动排序、拖拽归组、88px 窄栏吸附与置顶图钉；无单 Bot 会话切换列表。
@@ -354,6 +354,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 | 2026-11-22 | 设置总控台与浮层防线 | 设置改用 Overview 概览 + ⌘K 搜索 + 分类一页滚动锚点 + 外观实时预览（#2028）；全部浮层接入 `OverlayBoundary` 并启用 `react/rules-of-hooks` lint 门禁（#2027） |
 | 2026-11-28 | 统一交互载体与架构门禁 | 在 `ds-bot/src/client/ui/` 沉淀 6 类产品级唯一交互载体（灵动岛、卡片、滑块、对话框、弹出菜单、基础控件），插件与桌面端全面收口并新增 `ui-architecture-guard` CI 门禁 |
 | 2026-12-05 | 卡片只剩一个：`ViewCard` | show_view 蓝图改为在与提问、审批、密钥等同一个卡片外框里画内容；`ActionCard` / `SettledCard` / 手写 `.bt-q` 外框 / 私有卡片壳全部收进 `ViewCard`，门禁按「零存量」拦截第二种卡片；工具审批与应用授权在所有入口共用 `approval-card.js` |
+| 2026-12-14 | Side App 布局模式 | 单一 `BotPanel` 容器增加五种布局（侧边栏 / 抽屉 / 工作台 / 全屏 / 独立小窗），由团队全局默认与 Bot／群聊覆盖决定，默认保持侧边栏；窄屏（≤ 768px）的新模式统一以全屏覆盖展示 |
 | 2026-12-05 | 待办清单与经典目标收口进灵动岛 | 移除输入框上方的 `TodoDock` / `ClassicGoalDock`，改为灵动岛内 `TodoIslandPod` / `ClassicGoalIslandPod`（复用 `IslandPod` + `IslandPanel`），并在 `ui-architecture-guard` 增设 `composerStatusDocks` 零存量门禁 |
 | 2026-12-08 | 真 Deep View 声明式内核与对话尾统一架构 | `ui/card.js` 升级为纯骨架 `ui/deep-view.js` + 声明式块原语 `ui/deep-view-blocks.js`，蓝图装配隔离到 `deep-view-blueprint.js`（首屏零 eager 加载 `deep-view`）；所有待处理业务卡经 `request-registry.js` + `RequestTail` + 无卸载持久宿主 `IntoTranscript` 落入对话流尾部，彻底清空输入框上方 15 个业务 dock（仅留群成员状态行与排队消息），`ComputerIndicator` 进灵动岛、听写提示进 toast、`ui-architecture-debt.json` 中 `cards` 归零 |
 | 2026-12-09 | 交互细节统一沉淀 | 在 `ui/hover.js`、`ui/popover.js` 与 `ui/controls.js` 沉淀悬停意图热启动（`HOVER_TIMING`/`HoverTip`）、滚动边缘渐隐（`useScrollFade`）、智能中间省略（`MiddleEllipsis`）与异步按钮最小稳宽（`useStableBusyWidth`）；补齐 CJK/多语言排版细节与高频动作图标纯 CSS 父级微动，并新增 `.agents/skills/ui-interaction-audit/SKILL.md` 交互巡检规程 |

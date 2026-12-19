@@ -3928,6 +3928,18 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Side App layout": "Anordnung der Seiten-App",
+  "Where the Side App opens. A Bot or group chat can set its own.": "Wo die Seiten-App geöffnet wird. Jeder Bot oder Gruppenchat kann eine eigene Wahl treffen.",
+  "Drawer": "Schublade",
+  "Workbench": "Arbeitsbereich",
+  "Full screen": "Vollbild",
+  "Separate window": "Eigenes Fenster",
+  "Follow global": "Globaler Einstellung folgen",
+  "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
+  "The Side App opens in its own window.": "Die Seiten-App wird in einem eigenen Fenster geöffnet.",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt.",
+  "The Side App window closed unexpectedly. The panel is back in the main window.": "Das eigene Fenster der Seiten-App wurde unerwartet geschlossen. Das Panel ist zurück im Hauptfenster.",
+  "The Side App window could not be opened. The panel stays in the main window.": "Das eigene Fenster der Seiten-App konnte nicht geöffnet werden. Das Panel bleibt im Hauptfenster.",
 }
 
 export const HOST_ERRORS_DE = [

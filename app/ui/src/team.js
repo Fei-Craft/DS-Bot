@@ -8,7 +8,8 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
-import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
+import { sideAppFrame } from '../../../ds-bot/src/client/frame-layout.js'
+import { drawnMode, sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
 import { requestPreparation } from '../../../ds-bot/src/client/speech.js'
@@ -347,15 +348,19 @@ export function createTeam({ onPluginsChange } = {}) {
     return { viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: effectiveSidebarPref.getSnapshot() }
   }
 
-  const panelFolded = (view) => {
+  const panelFolded = (view, id) => {
     const state = ui.getSnapshot()
     const metrics = currentFrameMetrics()
-    return frameLayout({
+    const team = roster.getSnapshot()
+    const subjectId = id ?? state.details
+    const mode = sideAppModeOf(team.prefs, subjectId ? (team.byId[subjectId] ?? team.roomsById[subjectId]) : undefined)
+    return sideAppFrame({
       viewport: metrics.viewport,
       sidebarWidth: metrics.sidebarWidth,
       pref: metrics.pref,
       drawer: state.leftDrawer === true,
       panel: { view: view ?? state.view, yielded: state.panelYield === true },
+      mode,
     }).panel === 'folded'
   }
 
@@ -369,14 +374,20 @@ export function createTeam({ onPluginsChange } = {}) {
       const metrics = currentFrameMetrics()
       const opened = s.details !== null && lastDetails === null
       lastDetails = s.details
-      const computed = frameLayout({
+      const team = roster.getSnapshot()
+      const mode = sideAppModeOf(team.prefs, s.details === null ? undefined : (team.byId[s.details] ?? team.roomsById[s.details]))
+      const computed = sideAppFrame({
         viewport: metrics.viewport,
         sidebarWidth: metrics.sidebarWidth,
         pref: metrics.pref,
         drawer: s.leftDrawer === true,
         panel: s.details === null ? null : { view: s.view, yielded: false },
+        mode,
       })
       if (s.details === null) {
+        if (s.panelYield) actions.setPanelYield(false)
+      } else if (drawnMode(mode) !== 'sidebar') {
+        // Only the sidebar takes room from the left column.
         if (s.panelYield) actions.setPanelYield(false)
       } else if (!s.panelYield && opened && computed.panel === 'folded') actions.setPanelYield(true)
       else if (s.panelYield && computed.panel === 'shown') actions.setPanelYield(false)

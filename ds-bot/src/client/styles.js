@@ -366,6 +366,13 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-time{display:block;text-align:center;font-size:12px;line-height:16px;color:var(--bt-ink-2);padding:6px 0}
 
 .bt-panel{position:fixed;top:var(--bt-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;animation:bt-pane-in .3s cubic-bezier(.2,0,0,1);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+/* The Side App's other placements: the workbench puts the panel between the left column
+   and the conversation, and a full screen takes the whole window. */
+.bt-panel[data-mode=workbench]{left:var(--bt-left-inset,0px);right:var(--bt-workbench-chat,440px);width:auto;transition:left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
+.bt-panel[data-mode=workbench][data-overlay]{left:0;right:0;width:100vw}
+.bt-panel[data-mode=fullscreen]{left:0;right:0;width:auto;border-left:0}
+.bt-panel-grip[data-edge=right]{left:auto;right:-5px}
+.bt-panel-grip[data-edge=right]:hover,.bt-panel[data-dragging] .bt-panel-grip[data-edge=right]{background:linear-gradient(to left,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
 .bt-panel[data-instant]{transition:none}
 @keyframes bt-pane-in{from{transform:translateX(100%)}}

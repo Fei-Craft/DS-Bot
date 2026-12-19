@@ -3895,6 +3895,18 @@ export const FR = {
   "Title": "Titre",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Side App layout": "Disposition de l'application latérale",
+  "Where the Side App opens. A Bot or group chat can set its own.": "Où s'ouvre l'application latérale. Chaque Bot ou discussion de groupe peut choisir la sienne.",
+  "Drawer": "Tiroir",
+  "Workbench": "Atelier",
+  "Full screen": "Plein écran",
+  "Separate window": "Fenêtre séparée",
+  "Follow global": "Suivre le réglage global",
+  "Following global: {mode}": "Suit le réglage global : {mode}",
+  "The Side App opens in its own window.": "L'application latérale s'ouvre dans une fenêtre séparée.",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé.",
+  "The Side App window closed unexpectedly. The panel is back in the main window.": "La fenêtre séparée de l'application latérale s'est fermée de façon inattendue. Le panneau est de nouveau dans la fenêtre principale.",
+  "The Side App window could not be opened. The panel stays in the main window.": "Impossible d'ouvrir la fenêtre séparée de l'application latérale. Le panneau reste dans la fenêtre principale.",
 }
 
 export const HOST_ERRORS_FR = [
