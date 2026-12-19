@@ -1,5 +1,5 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
-import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
@@ -692,11 +692,19 @@ export const Composer = memo(function Composer({
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
   const [failedSends, setFailedSends] = useState(() => getFailedSends(chatKey))
   const [localControls, setLocalControls] = useState(null)
+  const localControlsRef = useRef(localControls)
+  localControlsRef.current = localControls
   const hasExternalControls = typeof onExternalControlsChange === 'function'
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
   const setClassicControls = useCallback((value) => {
     if (hasExternalControls) onExternalControlsChange(value)
-    else setLocalControls(value)
+    else {
+      const prev = localControlsRef.current
+      const resolved = typeof value === 'function' ? value(prev) : value
+      if (sessionControlsEqual(prev, resolved)) return
+      localControlsRef.current = resolved
+      setLocalControls(resolved)
+    }
   }, [hasExternalControls, onExternalControlsChange])
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
   const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
@@ -1010,10 +1018,27 @@ export const Composer = memo(function Composer({
       return undefined
     }
     refreshClassicControlsRef.current()
+    let debounceTimer = 0
+    const scheduleRefresh = () => {
+      if (debounceTimer) return
+      debounceTimer = setTimeout(() => {
+        debounceTimer = 0
+        refreshClassicControlsRef.current()
+      }, 250)
+    }
     const offFeed = feed?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) refreshClassicControlsRef.current()
+      if (event === 'hello' && data?.resumed !== true) {
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        refreshClassicControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        if (data?.sessionId && data.sessionId !== sessionId) return
+        scheduleRefresh()
+      }
     })
-    return () => { offFeed?.() }
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      offFeed?.()
+    }
   }, [needsControls, hasExternalControls, sessionId, feed, setClassicControls])
 
   useLayoutEffect(() => {
@@ -3228,6 +3253,31 @@ export const Composer = memo(function Composer({
         trailingControls)))
 })
 
+const NO_CONTROLS_SUBSCRIBE = () => () => {}
+
+function sessionControlsEqual(a, b) {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sessionControlsEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
+  if (a instanceof Date) return a.getTime() === b.getTime()
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i]
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    if (!sessionControlsEqual(a[key], b[key])) return false
+  }
+  return true
+}
+
 // Bottom area (Member status line, Queue Dock, and Composer). All business cards live
 // in the conversation transcript tail (`ChatTail`); isolated from streaming frames.
 export const ComposerArea = memo(function ComposerArea({
@@ -3258,6 +3308,7 @@ export const ComposerArea = memo(function ComposerArea({
   actions,
   hooks,
   feed,
+  sessionControlsStore,
   externalSessionControls,
   onExternalSessionControlsChange,
 }) {
@@ -3271,18 +3322,47 @@ export const ComposerArea = memo(function ComposerArea({
   const running = sessionRunning || (!isRoom && dmWriting)
   if (runningRef) runningRef.current = running
 
-  const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
+  const hasSharedSessionControls = Boolean(sessionControlsStore) || typeof onExternalSessionControlsChange === 'function'
   const [localSessionControls, setLocalSessionControls] = useState(null)
-  const sessionControls = hasSharedSessionControls ? externalSessionControls : localSessionControls
-  const setSessionControls = hasSharedSessionControls ? onExternalSessionControlsChange : setLocalSessionControls
+  const localSessionControlsRef = useRef(localSessionControls)
+  localSessionControlsRef.current = localSessionControls
+  const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
+  const getStoreSessionControls = useCallback(() => {
+    if (!sessionControlsStore) return null
+    const snap = sessionControlsStore.getSnapshot()
+    return snap.sessionId === activeSessionId ? (snap.value ?? null) : null
+  }, [sessionControlsStore, activeSessionId])
+  const storeSessionControls = useSyncExternalStore(subscribeControls, getStoreSessionControls, getStoreSessionControls)
+  const sessionControls = sessionControlsStore
+    ? storeSessionControls
+    : (hasSharedSessionControls ? externalSessionControls : localSessionControls)
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
+  const setLocalSessionControlsIfChanged = useCallback((next) => {
+    const prev = localSessionControlsRef.current
+    const resolved = typeof next === 'function' ? next(prev) : next
+    if (sessionControlsEqual(prev, resolved)) return
+    localSessionControlsRef.current = resolved
+    setLocalSessionControls(resolved)
+  }, [])
+  const setSessionControls = useCallback((next) => {
+    if (typeof onExternalSessionControlsChange === 'function') {
+      onExternalSessionControlsChange(next)
+    } else if (sessionControlsStore) {
+      if (activeSessionRef.current) sessionControlsStore.update(activeSessionRef.current, next)
+    } else {
+      setLocalSessionControlsIfChanged(next)
+    }
+  }, [onExternalSessionControlsChange, sessionControlsStore, setLocalSessionControlsIfChanged])
   const fetchSessionControls = useCallback(() => {
     if (hasSharedSessionControls || isRoom || !activeSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeSessionId
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
-        if (activeSessionRef.current === targetId && value) setLocalSessionControls(value)
+        if (activeSessionRef.current === targetId && value && !sessionControlsEqual(localSessionControlsRef.current, value)) {
+          localSessionControlsRef.current = value
+          setLocalSessionControls(value)
+        }
       })
       .catch(() => {})
   }, [hasSharedSessionControls, isRoom, activeSessionId, actions])
@@ -3290,15 +3370,31 @@ export const ComposerArea = memo(function ComposerArea({
   fetchSessionControlsRef.current = fetchSessionControls
   useEffect(() => {
     if (hasSharedSessionControls) return undefined
+    localSessionControlsRef.current = null
     setLocalSessionControls(null)
     if (isRoom || !activeSessionId) return undefined
     fetchSessionControlsRef.current()
-    const offFeed = feed?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) {
+    let debounceTimer = 0
+    const scheduleRefresh = () => {
+      if (debounceTimer) return
+      debounceTimer = setTimeout(() => {
+        debounceTimer = 0
         fetchSessionControlsRef.current()
+      }, 250)
+    }
+    const offFeed = feed?.on?.((event, data) => {
+      if (event === 'hello' && data?.resumed !== true) {
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        fetchSessionControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        if (data?.sessionId && data.sessionId !== activeSessionId) return
+        scheduleRefresh()
       }
     })
-    return () => { offFeed?.() }
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      offFeed?.()
+    }
   }, [hasSharedSessionControls, isRoom, activeSessionId, feed])
 
   const subagentLabel = viewingSubagent?.label || viewingSubagent?.name || ''
