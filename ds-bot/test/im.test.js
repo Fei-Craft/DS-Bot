@@ -323,6 +323,52 @@ test('unpaired DM asks once, allow pairs it, next message prompts the Bot', asyn
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'do a thing' }])
 })
 
+test('an unpaired bot mention asks for pairing, and a paired one prompts the Bot (#3928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await add(s)
+  const [one] = Object.values(s.rt.state.im.connections)
+  // The Slack adapter hands a bot's mention over with `fromBot: true`; the core must not drop it.
+  await gm(s, 'ubot', 'hello from another app', { fromBot: true })
+  assert.equal(one.requests.length, 1, 'the bot is recorded as a pairing request, not dropped')
+  assert.equal(s.prompts.length, 0, 'an unpaired bot does not reach the Bot')
+  assert.match(s.fake.sent[0].text, /bot account/, 'the prompt says it is a bot account')
+  // An unidentifiable sender must not become a pairing request: one empty entry would pair every
+  // empty id, which is the whole trust boundary this keeps.
+  await gm(s, '', 'mention without a sender id', { fromBot: true })
+  assert.equal(one.requests.length, 1, 'an empty sender id is not recorded as a pairing request')
+  assert.equal(s.fake.sent.length, 1, 'and it is not answered')
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-pair', { id: one.id, senderId: '', allow: true }),
+    /sender id/,
+    'pairing an empty id is refused',
+  )
+  await s.rt.imEndpoint('im-pair', { id: one.id, senderId: 'ubot', allow: true })
+  assert.equal(one.paired.length, 1)
+  await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'g1', target: { botId: 'a' } })
+  await gm(s, 'ubot', 'hello again from another app', { fromBot: true })
+  assert.equal(s.prompts.length, 1, 'a paired bot mention prompts the Bot')
+  assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'hello again from another app' }])
+})
+
+test('a delegated bot post does not ride a paired person, and an empty id never pairs (#3928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await add(s)
+  const [one] = Object.values(s.rt.state.im.connections)
+  // The person behind the app's token is paired; the app's own id is not.
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await gm(s, 'B7', 'posted with a person token', { fromBot: true })
+  assert.equal(s.prompts.length, 0, 'the app must not ride the paired person')
+  assert.equal(one.requests.length, 1, 'the app is asked to pair on its own id')
+  // A stale empty entry must not admit a message that carries no sender id at all.
+  one.paired.push({ id: '', name: '', at: 2 })
+  await s.rt.save()
+  await gm(s, '', 'no sender at all')
+  assert.equal(s.prompts.length, 0, 'an empty id is never paired')
+  assert.equal(one.requests.length, 1, 'an empty id is not recorded as a request either')
+})
 test('group pairing uses the group title, and legacy sender IDs cannot become model-visible group names', async (t) => {
   const s = await start({ platform: 'qq' })
   t.after(s.stop)
