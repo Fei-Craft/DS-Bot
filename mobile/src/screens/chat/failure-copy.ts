@@ -58,10 +58,19 @@ export function failureText(code: string, name: string, provider: string, status
   }
 }
 
-export function blockedActions(blocked: { code: string; provider?: string }, provider: string): { key: boolean; topUp: boolean; keyLabel: string } {
+const NEW_PART_CODES = new Set([
+  'CONTEXT_WINDOW_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'INPUT_CONTENT_BLOCKED',
+  'TOOL_HISTORY_INVALID',
+  'INVALID_REPLAY_STATE',
+])
+
+export function blockedActions(blocked: { code: string; provider?: string }, _provider: string): { key: boolean; topUp: boolean; newPart: boolean; keyLabel: string } {
   return {
     key: ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH'].includes(blocked.code),
     topUp: (blocked.code === 'QUOTA' && blocked.provider === 'deepseek-official') || blocked.code === 'ACCOUNT_QUOTA',
+    newPart: NEW_PART_CODES.has(blocked.code),
     keyLabel: blocked.code === 'MISSING_CREDENTIAL' ? t('Enter API key') : t('Enter the key again'),
   }
 }

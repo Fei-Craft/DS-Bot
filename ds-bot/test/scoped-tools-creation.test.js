@@ -12,6 +12,7 @@ import { test } from 'node:test'
 import { z } from 'zod'
 import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { toolDefs as botBrowserTools } from '../src/host/browser/refs.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
@@ -231,7 +232,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group'])
+  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)
@@ -482,7 +483,7 @@ test('a Bot Session gets its eligible team tools in its own scope', async (t) =>
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('a')
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
 })
 
@@ -777,7 +778,7 @@ test("a Bot's own Session the creation path missed gets the whole scope at the a
   await host.call('state', {})
   const agent = host.agentOf('a')
   const assembled = await assemble(host, agent, { tools: [{ name: 'read' }], sections: [] })
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
   assert.deepEqual(assembled.tools.map(tool => tool.name).sort(), ['read', ...expected].sort())
   // The hidden DSH tools are masked and filtered as on the creation path: none
@@ -1104,7 +1105,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   // 1) Main Bot in a 0-group, 0-pack team keeps create_group + create_bot + stop_bot + update_bot,
   // while pruning group-only tools, delete_group, group_relay, and catalog pack tools.
   const mainZero = scopedNames(host, 'a')
-  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'update_bot', 'save_capability', 'delete_capability']) {
+  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'delete_section', 'update_bot', 'save_capability', 'delete_capability']) {
     assert.equal(mainZero.includes(keep), true, `Main Bot must keep ${keep}`)
   }
   for (const drop of ['group_relay', 'delete_group', ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS]) {
@@ -1157,6 +1158,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   for (const name of [...GROUP_ONLY_TOOLS, 'delete_group']) {
     assert.equal(scopedNames(host, 'a').includes(name), false, `Main Bot must prune ${name} when zero groups remain`)
   }
+  assert.equal(scopedNames(host, 'a').includes('delete_section'), true, 'Main Bot keeps delete_section even with zero groups (it is not group-only)')
 
   // 6) Attaching a catalog pack unlocks use_pack/drop_pack; detaching prunes them again.
   await rt.capabilitySave({ name: 'guide', kind: 'skill', content: 'Docs' }, { ui: true })

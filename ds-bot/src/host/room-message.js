@@ -182,3 +182,14 @@ export function isRelayRunCode(code) {
     || RELAY_RUN_CODE_IIFE.test(code)
   )
 }
+
+export function isRelayToolCall(event) {
+  if (event?.type !== 'tool/call') return false
+  if (event.data?.name === 'group_relay') return true
+  if (event.data?.name !== 'run_code') return false
+  let args = event.data?.arguments
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return false }
+  }
+  return isRelayRunCode(args?.code)
+}

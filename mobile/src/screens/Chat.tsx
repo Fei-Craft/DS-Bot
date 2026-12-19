@@ -41,6 +41,7 @@ import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRe
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
 import { directChatBlock, ownWorkOf, workMarkState } from '../team/mark-state.ts'
+import { ModelSheetContent } from './model-menu.tsx'
 import { currentChatFailure } from './chat/failure-copy.ts'
 
 // Feed events refresh the chat as things happen; the poll only catches what a
@@ -463,6 +464,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const width = Math.min(100, Math.max(50, team?.prefs?.width ?? 80))
   const [chatWidth, setChatWidth] = useState(() => Math.max(0, Dimensions.get('window').width - 24))
   const [menuText, setMenuText] = useState<string | null>(null)
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [modelPickerBusy, setModelPickerBusy] = useState(false)
+  useEffect(() => { setModelPickerOpen(false); setModelPickerBusy(false) }, [chatKey])
   const [readerText, setReaderText] = useState<string | null>(null)
   const [readerTitle, setReaderTitle] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -998,7 +1002,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onViewSettled={handleViewSettled}
             onJumpToRow={jumpToRowKey}
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
-            onOpenBotDetails={() => { if (bot !== undefined) navigation.navigate('BotDetails', { botId: bot.id }) }}
+            onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
             onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')} />
         </ErrorBoundary>
       )
@@ -1168,6 +1172,17 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
                 : preview.body.kind === 'html' ? <DocumentView content={preview.body.content} p={p} />
                   : <ScrollView contentContainerStyle={{ padding: 20 }}><Text selectable style={[type.bubble, { color: p.ink }]}>{preview.body.content}</Text></ScrollView>}
           </View>
+        ) : null}
+      </Modal>
+      <Modal visible={modelPickerOpen && bot !== undefined} transparent animationType="slide" onRequestClose={() => { if (!modelPickerBusy) setModelPickerOpen(false) }}>
+        {modelPickerOpen && bot !== undefined ? (
+          <ModelSheetContent
+            bot={bot}
+            fallback={team?.defaultModel}
+            onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
+            onBusyChange={setModelPickerBusy}
+            onClose={() => setModelPickerOpen(false)}
+          />
         ) : null}
       </Modal>
       <PhotoViewer open={photos} onClose={() => setPhotos(null)} />

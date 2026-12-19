@@ -3,10 +3,10 @@ import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
+import { createMcpClientLoader } from './mcp-client-loader.js'
 import { own } from './store.js'
 import { activeTasksOf, isMissingSessionError } from './threads.js'
 
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const SECRET_REFERENCE = /\$\{DSH_SECRET_([A-Z][A-Z0-9_]*)\}|\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const ENSURE_TIMEOUT_MS = 15_000
@@ -209,11 +209,12 @@ export function install(rt) {
   const frozenCatalogs = new Map()
   let statusesCache
   let statusesKey
-  let pluginPromise
   let scheduled = null
   let syncLoadingSecrets = 0
   let secretRevision = 0
   let stopped = false
+  let startupTelemetry = null
+  let activeStartupMetrics = null
   const stopWaiters = new Set()
   const preparations = new WeakMap()
   const mountAttempts = new WeakMap()
@@ -323,6 +324,19 @@ export function install(rt) {
     clearSettledTimedOutState(agent)
   }
   const startupSessions = new Map()
+  const visibleSessions = new Map()
+  const beginVisibleCapabilities = (sessionId) => {
+    if (stopped || !sessionId) return () => {}
+    visibleSessions.set(sessionId, (visibleSessions.get(sessionId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (visibleSessions.get(sessionId) ?? 0) - 1
+      if (next > 0) visibleSessions.set(sessionId, next)
+      else visibleSessions.delete(sessionId)
+    }
+  }
   const inflightResolutions = new Map()
 
   const redact = value => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(value)) : String(value))
@@ -1028,17 +1042,7 @@ export function install(rt) {
     ...(item.ownedSecrets ? { ownedSecrets: [...item.ownedSecrets] } : {}),
   }))
 
-  async function loadMcpPlugin() {
-    if (!pluginPromise) {
-      pluginPromise = (async () => {
-        const loader = ctx.get?.('loader')
-        if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load MCP servers.')
-        const exports = await loader.import(MCP_CLIENT)
-        return loader.unwrapExports?.(exports) ?? exports?.default ?? exports
-      })()
-    }
-    return pluginPromise
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load MCP servers.' })
   function secretFor(name, botId, item) {
     const owned = Array.isArray(item?.ownedSecrets) && item.ownedSecrets.includes(name)
     const value = (rt.canUseSecret(name, botId) || owned) ? rt.secretValue(name) : undefined
@@ -1385,41 +1389,50 @@ export function install(rt) {
         if (isLive()) rt.warn('ds-bot: capability %s mount for %s failed: %s', name, sessionId, redact(error))
       }
     }
-    // Mount in-memory skills before bounded MCP handshakes so slow servers never delay skills.
-    await Promise.all(skills.map(runMount))
-    if (!isLive()) return 'completed'
-    // Skip MCPs whose unchanged in-flight mount already timed out so newly added or healthy
-    // sibling MCPs do not re-wait behind them or invalidate an almost-finished attempt.
-    const pendingMcps = []
-    for (const name of mcps) {
-      const item = own(lib, name)
-      const reusable = reusableInflightMount(agent, bot, name, item)
-      if (reusable?.timedOut) {
-        refreshInflightSnapshot(reusable, item, bot?.id)
-        continue
+    const mountStartedAt = performance.now()
+    const trackStartupMount = activeStartupMetrics !== null && startupSessions.has(sessionId)
+    if (trackStartupMount) activeStartupMetrics.onMountStart(sessionId, mountStartedAt)
+    try {
+      // Mount in-memory skills before bounded MCP handshakes so slow servers never delay skills.
+      await Promise.all(skills.map(runMount))
+      if (!isLive()) return 'completed'
+      // Skip MCPs whose unchanged in-flight mount already timed out so newly added or healthy
+      // sibling MCPs do not re-wait behind them or invalidate an almost-finished attempt.
+      const pendingMcps = []
+      for (const name of mcps) {
+        const item = own(lib, name)
+        const reusable = reusableInflightMount(agent, bot, name, item)
+        if (reusable?.timedOut) {
+          refreshInflightSnapshot(reusable, item, bot?.id)
+          continue
+        }
+        pendingMcps.push(name)
       }
-      pendingMcps.push(name)
+      await runBounded(pendingMcps, mountConcurrency(), async name => {
+        if (!isLive()) return
+        const item = own(library(), name)
+        const reusable = reusableInflightMount(agent, bot, name, item)
+        if (reusable?.timedOut) {
+          refreshInflightSnapshot(reusable, item, bot?.id)
+          return
+        }
+        const mountPromise = runMount(name).catch(() => {})
+        if (!isLive()) return
+        const activeEntry = inflightMounts.get(agent)?.get(name)
+        if (activeEntry?.timedOut) return
+        const outcome = await raceWithTimeout(mountPromise, ensureTimeoutMs(), { agent })
+        if (outcome === 'timeout' && isLive() && activeEntry && inflightMounts.get(agent)?.get(name) === activeEntry) {
+          activeEntry.timedOut = true
+        }
+      }, () => !isLive())
+      const anyTimedOut = isLive() && hasTimedOutInflightMounts(agent)
+      if (!anyTimedOut && agentMounts.size === 0 && mounts.get(agent) === agentMounts) mounts.delete(agent)
+      return anyTimedOut ? 'timeout' : 'completed'
+    } finally {
+      if (trackStartupMount && activeStartupMetrics !== null) {
+        activeStartupMetrics.onMountEnd(performance.now())
+      }
     }
-    await runBounded(pendingMcps, mountConcurrency(), async name => {
-      if (!isLive()) return
-      const item = own(library(), name)
-      const reusable = reusableInflightMount(agent, bot, name, item)
-      if (reusable?.timedOut) {
-        refreshInflightSnapshot(reusable, item, bot?.id)
-        return
-      }
-      const mountPromise = runMount(name).catch(() => {})
-      if (!isLive()) return
-      const activeEntry = inflightMounts.get(agent)?.get(name)
-      if (activeEntry?.timedOut) return
-      const outcome = await raceWithTimeout(mountPromise, ensureTimeoutMs(), { agent })
-      if (outcome === 'timeout' && isLive() && activeEntry && inflightMounts.get(agent)?.get(name) === activeEntry) {
-        activeEntry.timedOut = true
-      }
-    }, () => !isLive())
-    const anyTimedOut = isLive() && hasTimedOutInflightMounts(agent)
-    if (!anyTimedOut && agentMounts.size === 0 && mounts.get(agent) === agentMounts) mounts.delete(agent)
-    return anyTimedOut ? 'timeout' : 'completed'
   }
   const botOfSession = sessionId => (rt.isBotSession(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined)
   // At most one run waits behind the running one; it reads the latest state when it starts.
@@ -1845,17 +1858,46 @@ export function install(rt) {
     preparation.run = execute()
     return preparation
   }
+  const hasPendingCapabilityWork = (agent, sessionId) => {
+    const bot = botOfSession(sessionId)
+    if (!bot) return false
+    let desired
+    try {
+      desired = desiredFor(agent, bot)
+    } catch {
+      return false
+    }
+    if (desired.size === 0) return false
+    const lib = library()
+    const agentMounts = mounts.get(agent)
+    for (const name of desired) {
+      const item = own(lib, name)
+      if (!item) continue
+      if (isUnapprovedStdio(item)) {
+        const status = sessionStatuses.get(bot.id)?.get(name)?.get(sessionId)
+        if (status?.state === 'needs-approval' && !agentMounts?.has(name)) continue
+      }
+      const reusable = reusableInflightMount(agent, bot, name, item)
+      if (reusable?.timedOut) continue
+      const mounted = agentMounts?.get(name)
+      if (mounted && mounted.active && mounted.settled && mounted.connectionKey === connectionKeyFor(item, bot.id)) {
+        continue
+      }
+      return true
+    }
+    return false
+  }
   // A run that outlasts the limit goes on in the background, and later requests for the
   // same Agent and settings do not wait for it again. Concurrent callers for the same
   // Agent coalesce single-flight; startup work stays off the foreground concurrency pool.
-  const prepare = async (agent, sessionId, { signal, background = false } = {}) => {
+  const prepare = async (agent, sessionId, { signal, background = false, foreground = false, visible = false } = {}) => {
     if (stopped || agents.get(sessionId)?.deref() !== agent) return
     signal?.throwIfAborted?.()
     safePruneAgent(agent)
     if (stopped || agents.get(sessionId)?.deref() !== agent) return
     const totalTimeoutMs = ensureTimeoutMs()
     const deadline = Date.now() + totalTimeoutMs
-    const isStartup = background || startupSessions.has(sessionId)
+    const isStartup = background || (!foreground && startupSessions.has(sessionId))
     let firstPass = true
     while (true) {
       if (!firstPass) {
@@ -1867,6 +1909,8 @@ export function install(rt) {
       const remainingMs = firstPass ? totalTimeoutMs : Math.max(0, deadline - Date.now())
       firstPass = false
       const key = preparationKeyFor(agent, sessionId)
+      const isVisible = visible === true || visibleSessions.has(sessionId)
+      const needsPreparing = isVisible && !isStartup && hasPendingCapabilityWork(agent, sessionId)
       let preparation = preparations.get(agent)
       const shouldPromoteQueued = !isStartup && preparation?.timedOut && !preparation.started && !preparation.retained
       // A request after a settings, secret, or pack change — or when any non-timed-out sibling
@@ -1877,6 +1921,7 @@ export function install(rt) {
       }
       if (preparation.timedOut) return
       preparation.waiters += 1
+      const endPreparing = needsPreparing ? rt.beginPreparing?.(sessionId) : undefined
       let outcome
       let failed = false
       let firstTimeout = false
@@ -1886,6 +1931,7 @@ export function install(rt) {
         failed = true
         throw error
       } finally {
+        endPreparing?.()
         preparation.waiters -= 1
         if (outcome === 'timeout') {
           preparation.timedOut = true
@@ -1949,9 +1995,15 @@ export function install(rt) {
     const bot = botOfSession(sessionId)
     if (!bot) return
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return
-    const agent = await resolveCapabilityAgent(sessionId, { options, rethrowTimeouts: true })
-    if (stopped || !agent) return
-    await prepare(agent, sessionId)
+    const { visible, ...resolveOpts } = options ?? {}
+    const endVisible = visible === true ? beginVisibleCapabilities(sessionId) : undefined
+    try {
+      const agent = await resolveCapabilityAgent(sessionId, { options: resolveOpts, rethrowTimeouts: true })
+      if (stopped || !agent) return
+      await prepare(agent, sessionId, { foreground: true, visible: visible === true })
+    } finally {
+      endVisible?.()
+    }
   }
   const effectRegistered = new WeakSet()
   const releaseTrackedSession = (sessionId, agent) => {
@@ -2081,33 +2133,128 @@ export function install(rt) {
       await resolveStartupAgent(sessionId, { liveOnly })
     })
   }
+  const formatStartupTelemetry = m => Object.entries(m).map(([k, v]) => `${k}=${v}`).join(' ')
   const prewarmCapabilities = async () => {
+    const totalStartedAt = performance.now()
+    const loadStartedAt = performance.now()
     await rt.load()
+    const loadMs = Math.max(0, Math.round(performance.now() - loadStartedAt))
     if (stopped) return
-    const bots = Object.values(state.bots ?? {}).filter(bot => (bot.capabilities ?? []).length > 0)
-    if (bots.length === 0) return
-    const startVersion = `${state.revision}:${secretRevision}`
-    // Bound startup prewarming by Bot so a slow or hung MCP server occupies at
-    // most one background worker while other Bots and foreground requests proceed.
-    await runBounded(bots, startupConcurrency(), async bot => {
-      for (const sessionId of botSessionIds(bot)) {
-        if (stopped) return
-        if ((botOfSession(sessionId)?.capabilities ?? []).length === 0) continue
-        enterStartupSession(sessionId)
-        try {
-          const agent = await resolveStartupAgent(sessionId, { liveOnly: true })
-          if (stopped || !agent) continue
-          await prepare(agent, sessionId, { background: true })
-        } catch (error) {
-          if (!stopped) rt.warn('ds-bot: capability startup for %s failed: %s', sessionId, redact(error))
-        } finally {
-          leaveStartupSession(sessionId)
+    const allBots = Object.values(state.bots ?? {})
+    const bots = allBots.filter(bot => (bot.capabilities ?? []).length > 0)
+    const metrics = {
+      bots: allBots.length,
+      capBots: bots.length,
+      warmSessions: 0,
+      coldSessions: 0,
+      installMs: Number.isFinite(rt.installMs) ? Math.max(0, Math.round(rt.installMs)) : 0,
+      loadMs,
+      prepareMs: 0,
+      mountMs: 0,
+      totalMs: 0,
+      timedOut: 0,
+      failed: 0,
+      needsApproval: 0,
+      degraded: 0,
+    }
+    const recordStartupSummary = () => {
+      if (stopped) return
+      metrics.totalMs = Math.max(0, Math.round(performance.now() - totalStartedAt))
+      metrics.degraded = metrics.timedOut + metrics.failed
+      startupTelemetry = { ...metrics }
+      if (metrics.bots === 0) return
+      const summary = formatStartupTelemetry(metrics)
+      ctx.logger?.info?.('ds-bot: startup capabilities %s', summary)
+      if (metrics.degraded > 0) {
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'startup',
+          text: `startup capabilities ${summary}`,
+        })
+      }
+    }
+    if (bots.length === 0) {
+      const agentsSvc = liveAgentsService()
+      if (agentsSvc !== undefined) {
+        for (const bot of allBots) {
+          for (const sessionId of botSessionIds(bot)) {
+            if (agentsSvc.get(sessionId) !== undefined) metrics.warmSessions += 1
+            else metrics.coldSessions += 1
+          }
         }
       }
-    })
-    if (!stopped && `${state.revision}:${secretRevision}` === startVersion) {
+      recordStartupSummary()
+      return
+    }
+    const startVersion = `${state.revision}:${secretRevision}`
+    const prepareStartedAt = performance.now()
+    let mountFirstStart = Infinity
+    let mountLastEnd = 0
+    const startedMountSessions = new Set()
+    const mountTracker = {
+      onMountStart(sessionId, ts) {
+        if (ts < mountFirstStart) mountFirstStart = ts
+        startedMountSessions.add(sessionId)
+      },
+      onMountEnd(ts) {
+        if (ts > mountLastEnd) mountLastEnd = ts
+      },
+    }
+    activeStartupMetrics = mountTracker
+    try {
+      // Bound startup prewarming by Bot so a slow or hung MCP server occupies at
+      // most one background worker while other Bots and foreground requests proceed.
+      await runBounded(bots, startupConcurrency(), async bot => {
+        for (const sessionId of botSessionIds(bot)) {
+          if (stopped) return
+          if ((botOfSession(sessionId)?.capabilities ?? []).length === 0) continue
+          enterStartupSession(sessionId)
+          try {
+            const agent = await resolveStartupAgent(sessionId, { liveOnly: true })
+            if (stopped) return
+            if (!agent) {
+              metrics.coldSessions += 1
+              continue
+            }
+            metrics.warmSessions += 1
+            await prepare(agent, sessionId, { background: true })
+            if (!stopped) {
+              if (startedMountSessions.has(sessionId)) mountTracker.onMountEnd(performance.now())
+              let sessionTimedOut = 0
+              for (const entry of inflightMounts.get(agent)?.values() ?? []) {
+                if (entry.timedOut) sessionTimedOut += 1
+              }
+              if (sessionTimedOut === 0 && preparations.get(agent)?.timedOut === true) sessionTimedOut = 1
+              metrics.timedOut += sessionTimedOut
+              const byItem = sessionStatuses.get(bot.id)
+              if (byItem !== undefined) {
+                for (const bySession of byItem.values()) {
+                  const st = bySession.get(sessionId)
+                  if (st?.state === 'error') metrics.failed += 1
+                  else if (st?.state === 'needs-approval') metrics.needsApproval += 1
+                }
+              }
+            }
+          } catch (error) {
+            metrics.failed += 1
+            if (!stopped) rt.warn('ds-bot: capability startup for %s failed: %s', sessionId, redact(error))
+          } finally {
+            leaveStartupSession(sessionId)
+          }
+        }
+      })
+    } finally {
+      if (activeStartupMetrics === mountTracker) activeStartupMetrics = null
+    }
+    if (stopped) return
+    metrics.prepareMs = Math.max(0, Math.round(performance.now() - prepareStartedAt))
+    metrics.mountMs = mountFirstStart < Infinity && mountLastEnd >= mountFirstStart
+      ? Math.max(0, Math.round(mountLastEnd - mountFirstStart))
+      : 0
+    if (`${state.revision}:${secretRevision}` === startVersion) {
       lastReconcileFingerprint = capabilityFingerprint()
     }
+    recordStartupSummary()
   }
 
   async function capabilityEndpoint(endpoint, body = {}) {
@@ -2283,7 +2430,8 @@ export function install(rt) {
       const bot = botOfSession(agent.session.id)
       const sessionId = agent.session.id
       if ((bot?.capabilities ?? []).length > 0 || (loaded.get(sessionId)?.size ?? 0) > 0) {
-        await prepare(agent, sessionId, { signal })
+        const isVisible = visibleSessions.has(sessionId)
+        await prepare(agent, sessionId, { signal, foreground: isVisible, visible: isVisible })
       }
     } catch (error) {
       if (!stopped && !signal?.aborted) rt.warn('ds-bot: capability load failed: %s', redact(error))
@@ -2295,6 +2443,7 @@ export function install(rt) {
     })
     return async () => {
       stopped = true
+      activeStartupMetrics = null
       offReleased?.()
       offArchived?.()
       const waiters = [...stopWaiters]
@@ -2304,6 +2453,7 @@ export function install(rt) {
       backgroundLimiter.cancelAll()
       inflightResolutions.clear()
       startupSessions.clear()
+      visibleSessions.clear()
       const live = [...mounts.values()]
       const trackedAgents = new Set(mounts.keys())
       for (const reference of agents.values()) {
@@ -2388,9 +2538,11 @@ export function install(rt) {
     capabilityEndpoint,
     capabilityLibraryView: libraryView,
     capabilityStatusesView,
+    capabilityStartupTelemetry: () => (startupTelemetry ? { ...startupTelemetry } : null),
     reconcileCapabilities: reconcile,
     scheduleCapabilitiesReconcile: scheduleReconcile,
     ensureCapabilities,
+    beginVisibleCapabilities,
     expandCapabilities: names => expandCapabilityNames(names, library()),
     changeCapabilityAttachment: changeAttachment,
     usePack,

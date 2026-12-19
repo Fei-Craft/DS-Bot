@@ -38,7 +38,7 @@ export function walkCalls(root) {
   if (!root || typeof root !== 'object') return []
   const out = []
   const seen = new Set()
-  const st = [root]
+  const st = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
   while (st.length > 0) {
     const c = st.pop()
     if (!c || typeof c !== 'object' || seen.has(c.callId ?? c)) continue
