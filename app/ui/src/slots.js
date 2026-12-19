@@ -2,8 +2,8 @@ import { Component, Fragment, createElement as h, useCallback, useEffect, useMem
 import { createPortal } from 'react-dom'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { memo } from '../../../ds-bot/src/client/memo.js'
 import { getAppLocale } from './locale.js'
+import { memo } from './memo.js'
 import { reloadWindowSafely } from './retryable-lazy.js'
 
 export const TOOL_VIEW_SLOT = 'tool.call.toolview'

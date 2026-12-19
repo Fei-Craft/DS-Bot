@@ -5,11 +5,11 @@
 import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { memo } from '../../../ds-bot/src/client/memo.js'
 import { CheckIcon, CloseIcon, LayersIcon, ShieldIcon } from '../../../ds-bot/src/client/icons.js'
 import { Caret, ModelMenu, useAnchoredMenu } from '../../../ds-bot/src/client/model-menu.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
+import { memo } from './memo.js'
 
 const PRESET_LABELS = {
   'read-only': 'Read only',

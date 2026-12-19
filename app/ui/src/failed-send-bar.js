@@ -4,9 +4,9 @@
 // State and reload-guard registration live in `ds-bot/src/client/team-core/drafts.js`.
 import { createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { memo } from '../../../ds-bot/src/client/memo.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 import { DeepView, DeepViewActions, IntoTranscript } from '../../../ds-bot/src/client/ui/deep-view.js'
+import { memo } from './memo.js'
 import {
   beginFailedSendRetry,
   clearFailedSends,

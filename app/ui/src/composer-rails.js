@@ -4,11 +4,11 @@ import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { memo } from '../../../ds-bot/src/client/memo.js'
 import { CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { PasteCard } from '../../../ds-bot/src/client/paste-card.js'
 import { quotePreviewText } from '../../../ds-bot/src/client/text-annotation.js'
+import { memo } from './memo.js'
 
 const keepComposerFocus = event => event.preventDefault()
 
