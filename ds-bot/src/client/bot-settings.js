@@ -52,7 +52,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   const confirmGenRef = useRef(0)
   const currentEngine = botEngineOf(bot)
   const engineName = currentEngine === undefined
-    ? t('Built-in engine')
+    ? t('Model API')
     : ((roster?.models ?? []).find(model => model.provider === currentEngine)?.providerName ?? currentEngine)
   useEffect(() => {
     confirmGenRef.current += 1
