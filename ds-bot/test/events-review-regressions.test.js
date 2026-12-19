@@ -2231,8 +2231,8 @@ test('R4-P1-3: Context queue uses two-phase claim+confirm with session-log recon
   // Pause inside `next()` to verify disk state BEFORE next() completes, then crash abruptly WITHOUT resolving!
   const nextEntered = Promise.withResolvers()
   const neverResolve = new Promise(() => {})
-  const preStepListeners = h1.ctx.listeners.get('agent/pre-step') ?? []
-  const eventsPreStep = preStepListeners[preStepListeners.length - 1]
+  const eventsPreStep = h1.rt.eventsPreStep
+  assert.equal(typeof eventsPreStep, 'function')
   void eventsPreStep({ agent: { id: 'b1', session: { id: 'b1' } }, signal: { aborted: false } }, async () => {
     nextEntered.resolve()
     return await neverResolve
@@ -2337,8 +2337,8 @@ test('R4-P2-1: Room two-member concurrent pre-step rejects A without losing A or
     dedupeKey: 'r4-room-ctx-1',
   })
 
-  const preStepListeners = h.ctx.listeners.get('agent/pre-step') ?? []
-  const eventsPreStep = preStepListeners[preStepListeners.length - 1]
+  const eventsPreStep = h.rt.eventsPreStep
+  assert.equal(typeof eventsPreStep, 'function')
   const memberAEntered = Promise.withResolvers()
   const memberAResolve = Promise.withResolvers()
 

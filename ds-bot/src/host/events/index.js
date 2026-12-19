@@ -689,7 +689,9 @@ export function install(rt) {
   //     `handed_off` and attach a deterministic `idempotencyKey` + `contextClaimId`.
   //   Phase 2b (on `session/event` `user/message` commit, or cold-restart session-log
   //     reconciliation): confirm removal / `consumedBy` if committed, else release.
-  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+  // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
+  // pre-step listener in real Cordis (same pattern as browser-plugins.js & im/index.js).
+  rt.eventsPreStep = async ({ agent, signal }, next) => {
     const sid = agent?.id
     let claim = { claimId: null, sessionId: sid ?? null, items: [] }
     try {
@@ -749,7 +751,7 @@ export function install(rt) {
       ...decision,
       messages: [...decision.messages, ...injected],
     }
-  })
+  }
 
   // --- Internal session / stream / status hooks ---
   ctx.on('session/event', (session, event) => {

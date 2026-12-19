@@ -44,7 +44,10 @@ export function install(rt) {
         rt.warn?.('ds-bot: browser pre-step failed: %s', error)
       }
     }
-    const decision = await next()
+    const runNext = typeof rt.eventsPreStep === 'function'
+      ? () => rt.eventsPreStep({ agent, signal }, next)
+      : next
+    const decision = await runNext()
     if (decision.kind === 'reject' || signal.aborted) return decision
     await rt.load()
     if (!rt.isBotSession(agent.id) || signal.aborted) return decision

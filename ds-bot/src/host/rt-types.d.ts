@@ -562,6 +562,8 @@ export interface HostRuntime {
   eventsOnRoomSignal: any
   /** @owner src/host/events/index.js */
   eventsOnSessionSignal: any
+  /** @owner src/host/events/index.js */
+  eventsPreStep: any
   /** @owner src/host/session-pool.js */
   evictIdleSessions: any
   /** @owner src/host/delivery.js */
