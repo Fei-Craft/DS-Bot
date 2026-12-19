@@ -383,6 +383,7 @@ export function overlayHtml(rawLabels = {}) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
   <title>Screen Capture</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -788,13 +789,6 @@ export function overlayHtml(rawLabels = {}) {
         event.stopPropagation();
         confirmCapture();
       });
-
-      // Expose test/preview hook for deterministic screenshot verification.
-      window.__dsBotSetSelection = (rect, opts = {}) => {
-        if (typeof opts.scaleFactor === 'number' && opts.scaleFactor > 0) scaleFactor = opts.scaleFactor;
-        selection = rect ? { ...rect } : null;
-        renderSelection(Boolean(selection));
-      };
 
       if (api) {
         api.onInit((payload) => {

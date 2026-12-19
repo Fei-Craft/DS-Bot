@@ -1,7 +1,7 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { ComposerPlus, ComposerVoice, captureResultToFile } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -86,25 +86,7 @@ function normalizeAttachmentMediaType(file) {
   return ''
 }
 
-export function captureResultToFile(result) {
-  if (!result || result.ok !== true || typeof File !== 'function') return null
-  let bytes = null
-  if (result.bytes instanceof Uint8Array) {
-    bytes = result.bytes
-  } else if (result.bytes instanceof ArrayBuffer) {
-    bytes = new Uint8Array(result.bytes)
-  } else if (ArrayBuffer.isView(result.bytes)) {
-    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength)
-  } else if (typeof result.base64 === 'string' && result.base64 !== '' && typeof atob === 'function') {
-    const bin = atob(result.base64)
-    bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-  }
-  if (!bytes || bytes.length === 0) return null
-  const name = typeof result.name === 'string' && result.name.trim() !== '' ? result.name.trim() : 'screenshot.png'
-  const type = typeof result.mime === 'string' && result.mime.trim() !== '' ? result.mime.trim() : 'image/png'
-  return new File([bytes], name, { type })
-}
+export { captureResultToFile }
 
 function isTransientUploadFailure(error, signal) {
   if (!error || signal?.aborted) return false

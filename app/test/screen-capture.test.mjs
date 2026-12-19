@@ -293,6 +293,9 @@ test('overlayHtml renders approved overlay chrome and escapes untrusted labels',
     cancel: 'Cancel',
     confirm: 'Confirm',
   })
+  assert.match(html, /http-equiv="Content-Security-Policy"/)
+  assert.match(html, /default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';/)
+  assert.doesNotMatch(html, /__dsBotSetSelection/)
   assert.match(html, /class="dim-veil"/)
   assert.match(html, /class="selection-frame"/)
   assert.match(html, /class="dimension-badge"/)

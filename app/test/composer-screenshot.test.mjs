@@ -230,4 +230,55 @@ test('captureResultToFile converts PNG bytes or base64 capture payloads into ima
 
   assert.equal(exports.captureResultToFile({ ok: false, canceled: true }), null)
   assert.equal(exports.captureResultToFile({ ok: true, bytes: new Uint8Array(0) }), null)
+
+  // ArrayBuffer view (e.g. DataView) with byteOffset is handled accurately
+  const viewBuf = new Uint8Array([0, 0, ...bytes, 0]).buffer
+  const fileFromView = exports.captureResultToFile({
+    ok: true,
+    bytes: new DataView(viewBuf, 2, bytes.length),
+    name: 'view.png',
+  })
+  assert.ok(fileFromView instanceof FakeFile)
+  assert.equal(fileFromView.name, 'view.png')
+  assert.equal(fileFromView.size, 8)
+})
+
+test('ComposerPlus inline fallback passes localized labels and surfaces permission-denied notice', async () => {
+  const roster = {
+    prefs: {},
+    byId: { 'bot-1': { id: 'bot-1' } },
+    roomsById: {},
+  }
+  const calls = []
+  const notices = []
+  const desktop = makeHarness({
+    captureScreen: async (opts) => {
+      calls.push(opts)
+      return { ok: false, error: 'permission-denied' }
+    },
+  })
+  const props = {
+    sessionId: 'bot-1',
+    inputActions: {},
+    useRoster: sel => sel(roster),
+    actions: {
+      canReferenceChat: () => false,
+      openSettings: () => {},
+      notice: (msg, opts) => { notices.push([msg, opts]) },
+    },
+  }
+  let tree = desktop.render(desktop.exports.ComposerPlus, props)
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  tree = desktop.render(desktop.exports.ComposerPlus, props)
+  const items = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem')
+  items.find(n => textOf(n) === 'Screenshot').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.labels?.cancel, 'Cancel')
+  assert.equal(calls[0]?.labels?.confirm, 'Confirm')
+  assert.ok(calls[0]?.labels?.instruction)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0][0], /Screen Recording/)
+  assert.equal(notices[0][1]?.tone, 'warn')
 })

@@ -115686,6 +115686,25 @@ function menuIcons(roster) {
     return Icon;
   };
 }
+function captureResultToFile(result) {
+  if (!result || result.ok !== true || typeof File !== "function") return null;
+  let bytes = null;
+  if (result.bytes instanceof Uint8Array) {
+    bytes = result.bytes;
+  } else if (result.bytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(result.bytes);
+  } else if (ArrayBuffer.isView(result.bytes)) {
+    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength);
+  } else if (typeof result.base64 === "string" && result.base64 !== "" && typeof atob === "function") {
+    const bin = atob(result.base64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  }
+  if (!bytes || bytes.length === 0) return null;
+  const name = typeof result.name === "string" && result.name.trim() !== "" ? result.name.trim() : "screenshot.png";
+  const type = typeof result.mime === "string" && result.mime.trim() !== "" ? result.mime.trim() : "image/png";
+  return new File([bytes], name, { type });
+}
 function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
@@ -115789,17 +115808,27 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
     }
     const capture = typeof window !== "undefined" ? window.dsBotApp?.captureScreen : null;
     if (typeof capture !== "function") return;
-    void Promise.resolve(capture()).then((result) => {
-      if (!result?.ok) return;
+    void Promise.resolve(capture({
+      labels: {
+        instruction: t("Drag to select a region · Esc to cancel"),
+        cancel: t("Cancel"),
+        confirm: t("Confirm")
+      }
+    })).then((result) => {
+      if (!result || result.canceled || result.busy) return;
+      if (!result.ok) {
+        actions.notice?.(result.error === "permission-denied" ? t("Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.") : t("Couldn’t capture screen"), { tone: "warn" });
+        return;
+      }
       const input = fileInput();
-      if (!input || typeof File !== "function" || typeof DataTransfer !== "function") return;
-      const bytes = result.bytes instanceof Uint8Array ? result.bytes : result.bytes instanceof ArrayBuffer ? new Uint8Array(result.bytes) : null;
-      if (!bytes || bytes.length === 0) return;
+      const file = captureResultToFile(result);
+      if (!input || !file || typeof DataTransfer !== "function") return;
       const dt2 = new DataTransfer();
-      dt2.items.add(new File([bytes], result.name || "screenshot.png", { type: result.mime || "image/png" }));
+      dt2.items.add(file);
       input.files = dt2.files;
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }).catch(() => {
+      actions.notice?.(t("Couldn’t capture screen"), { tone: "warn" });
     });
   };
   const schedule = () => {
