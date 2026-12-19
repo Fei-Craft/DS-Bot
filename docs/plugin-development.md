@@ -247,7 +247,7 @@ ctx.inject?.({ skills: null }, (sub) => {
 | :--- | :--- | :--- |
 | **DSH Desktop / Web** | `dsh plugin --profile <profile> add <pkg-or-dir>` | `npx ds-bot doctor` |
 | **Desktop App (`app/src/profile.mjs`)** | Profile `PROFILE = 'ds-bot'`; `claimBundles(dir)` writes core `BUNDLES` (`@deepseek-ai/dsh-base`, `dsbot-engine`, `@deepseek-ai/dsh-experimental-voice-input-bundle`, `ds-bot`) first and keeps user-installed bundles afterward across restarts | `npx ds-bot doctor` |
-| **Windows source (`start.ps1`)** | Hashes package files via `.source-launcher.sha256` and refreshes links via `app/` `install-links` | `npx ds-bot doctor` |
+| **Source checkout (`start.cmd` / `start.command` / `start.sh` / `start.ps1` → `scripts/start.mjs`)** | Hashes package files via `node_modules/.source-launcher.json` and syncs the `app/` `install-links` copies of `ds-bot` and `dsbot-engine` | `npx ds-bot doctor` |
 | **Docker** | `/data/profiles/web` is seeded from `/opt/dsh-template` on first boot only; install extras inside the container with `dsh plugin --profile web add ...` | `npx ds-bot doctor` (`--fix`) |
 
 ### 4.5 Desktop App UI & Theme Plugins (`<DSH_HOME>/ui-plugins/` & `dsBot.ui`)
