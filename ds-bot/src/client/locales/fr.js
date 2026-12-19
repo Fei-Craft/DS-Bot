@@ -1193,6 +1193,8 @@ export const FR = {
   "Settings pages": "Pages de paramètres",
   "Advanced settings": "Paramètres avancés",
   "Back to models": "Retour aux modèles",
+  "Back to Connectors": "Retour aux connecteurs",
+  "Not connected": "Non connecté",
   "Open Plugins": "Ouvrir les extensions",
   "Open settings": "Ouvrir les paramètres",
   "Open settings file": "Ouvrir le fichier de configuration",
