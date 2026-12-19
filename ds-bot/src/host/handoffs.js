@@ -2093,6 +2093,17 @@ export function install(rt) {
     return waiting.filter(Boolean)
   }
 
+  function verificationHold(db, work) {
+    const reason = /^[a-z][a-z0-9_]{0,79}$/.test(work.pauseReason ?? '') ? work.pauseReason : 'reason unknown'
+    // Session rebinds and restart recovery can update a held row without pausing it again.
+    const at = work.pauseDetail?.at
+    const time = Number.isFinite(at) && at > 0 && at <= Date.now()
+      ? `paused ${forHowLong(at)}`
+      : `last updated ${new Date(work.updatedAt).toJSON() ?? 'unknown'}`
+    const notice = db.hasInterruptionNotice(work.workId) ? 'caller inbox notice recorded' : 'no caller inbox notice recorded'
+    return `${work.workRef ?? work.workId} held for verification (${reason}; ${time}; ${notice} for this work)`
+  }
+
   // What a Bot is doing, in one line for the Bots that work with it.
   function statusOf(botId) {
     const chat = rt.chatOf(botId)
@@ -2123,6 +2134,7 @@ export function install(rt) {
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
+    const held = []
     const approval = (rt.approvalsView?.() ?? []).find(entry => entry.botId === botId)
     const switching = [...(rt.switchJobs?.() ?? [])].find(job => job.botId === botId)
     const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)
@@ -2139,9 +2151,8 @@ export function install(rt) {
         if (work.originKind === 'request_dedup') continue
         if (work.status === 'paused' || work.status === 'needs_verification') {
           if (work.status === 'needs_verification' && work.kind !== 'foreground') {
-            // #1656: a delegated work interrupted mid-turn must never read as "still working"
-            // or as waiting for the user — it is held for verification and its caller decides.
-            lines.push(`interrupted work ${work.workRef ?? work.workId} (paused awaiting verification after a mid-turn transport failure; its caller was notified to cancel it or delegate it afresh)`)
+            // A hold blocks the same goal, not unrelated work or the queued-work fallback.
+            held.push(verificationHold(db, work))
           } else {
             lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
           }
@@ -2209,7 +2220,8 @@ export function install(rt) {
         }
       }
     }
-    if (lines.length === 0) lines.push('idle')
+    if (lines.length === 0) lines.push(held.length ? 'idle for unrelated work' : 'idle')
+    lines.push(...held)
     for (const [kind, card] of [['question', state.questions?.[chat]], ['view', state.views?.[chat]]]) {
       if (card !== undefined) lines.push(`a ${kind} card in its own chat has waited for the user's answer ${forHowLong(card.askedAt)}`)
     }
