@@ -3,12 +3,32 @@
 import { isBlockedEngineBundle } from '../shared/engine-bundles.js'
 import { language } from './i18n.js'
 
+const RESERVED_CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle'
+
+export function isUnsupportedPlatform(plugin) {
+  return Boolean(plugin?.unsupportedPlatform || plugin?.error === 'unsupported-platform')
+}
+
+export function pluginPackageName(plugin) {
+  return String(plugin?.packageName ?? (String(plugin?.id ?? '').startsWith('dsh:') ? String(plugin.id).slice(4) : '')).trim()
+}
+
+export function isReservedCuaPlugin(plugin) {
+  return pluginPackageName(plugin) === RESERVED_CUA_BUNDLE
+}
+
 function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
   if (plugin.slot) return false
-  if (plugin.sourceId === 'installed' && !plugin.installed && !plugin.error && !plugin.enabled) return true
-  const pkg = String(plugin.packageName ?? (String(plugin.id ?? '').startsWith('dsh:') ? String(plugin.id).slice(4) : '')).trim()
+  const pkg = pluginPackageName(plugin)
+  // DS Bot owns Computer use under Settings → Tools → Computer use; never surface
+  // DSH's PTC-only CUA bundle inside Bot Plugins or Settings intent search (preserve
+  // any legacy user-saved custom entry so it remains reachable to remove).
+  if (pkg === RESERVED_CUA_BUNDLE && !plugin.custom) return true
+  if (plugin.sourceId === 'installed' && !plugin.installed && !plugin.enabled) {
+    if (!plugin.error || isUnsupportedPlatform(plugin)) return true
+  }
   if (!pkg) return false
-  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || plugin.error) })
+  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || (plugin.installed && plugin.error)) })
 }
 
 export function pluginText(plugin, field) {

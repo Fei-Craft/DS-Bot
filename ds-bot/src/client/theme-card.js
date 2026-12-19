@@ -50,7 +50,8 @@ export function useResting(value, save, delay = 350, scope = undefined) {
     setShown(next)
     pending.current = { value: next, save }
     clearTimeout(timer.current)
-    timer.current = setTimeout(flush, delay)
+    if (delay === 0) flush()
+    else timer.current = setTimeout(flush, delay)
   }
   // Another control set the value: the change still waiting must not land after it.
   const cancel = () => {
