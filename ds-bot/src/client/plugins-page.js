@@ -18,6 +18,26 @@ import { Segmented } from './motion.js'
 import { hostText, language, t } from './i18n.js'
 import { DelayedLoading } from './delayed-loading.js'
 
+function AlertCircleIcon() {
+  return h('svg', { width: 18, height: 18, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('circle', { cx: 10, cy: 10, r: 7 }),
+    h('path', { d: 'M10 6.5v4.2M10 13.4h.01' }))
+}
+
+function PluginsSkeleton() {
+  return h('div', { className: 'bt-plg-skeleton', 'aria-busy': true, 'aria-label': t('Loading…') },
+    h('section', { className: 'bt-plg-section' },
+      h('div', { className: 'bt-plg-sec-head' },
+        h('span', { className: 'bt-plg-skel-bar bt-plg-skel-head' })),
+      h('div', { className: 'bt-plg-grid' },
+        Array.from({ length: 4 }, (_, index) => h('div', { key: index, className: 'bt-plg-skel-tile' },
+          h('span', { className: 'bt-plg-skel-icon' }),
+          h('span', { className: 'bt-plg-skel-copy' },
+            h('span', { className: 'bt-plg-skel-bar bt-plg-skel-name' }),
+            h('span', { className: 'bt-plg-skel-bar bt-plg-skel-sub' })),
+          h('span', { className: 'bt-plg-skel-btn' }))))))
+}
+
 const PREVIEW_COUNT = 6
 
 const CATEGORIES = [
@@ -900,10 +920,11 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
     [filtered],
   )
 
+  const initialLoadError = Boolean(error && view === null)
   const banners = [
     readOnly ? h('div', { key: 'ro', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'status' },
       h('span', null, hostText(roster.readOnly))) : null,
-    error ? h('div', { key: 'err', className: 'bt-error', role: 'alert' }, error) : null,
+    error && (!initialLoadError || subview !== null) ? h('div', { key: 'err', className: 'bt-error', role: 'alert' }, error) : null,
     pendingApproval ? h('div', { key: 'approval', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'alert' },
       h('span', null, t('Build scripts require approval for: {packages}', { packages: pendingApproval.packages.join(', ') })),
       h('div', { className: 'bt-plg-banner-actions' },
@@ -1063,8 +1084,19 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
       }, t('Engine plugins'), h(ChevronRightIcon)) : null),
     !searching && category === 'all' ? windowPlugins : null,
     loading && !view
-      ? h(DelayedLoading, null, h('p', { className: 'bt-plg-empty' }, t('Loading…')))
-      : [
+      ? h(DelayedLoading, null, h(PluginsSkeleton))
+      : initialLoadError
+        ? h('div', { className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
+            h('div', { className: 'bt-plg-load-error-body' },
+              h('span', { className: 'bt-plg-load-error-icon' }, h(AlertCircleIcon)),
+              h('span', { className: 'bt-plg-load-error-msg' }, error)),
+            h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm bt-plg-load-retry',
+              disabled: loading || refreshing,
+              onClick: () => void load(false),
+            }, t('Retry')))
+        : [
         showBrowserSection ? h('section', { key: 'browser-slot', className: 'bt-plg-section bt-plg-browser-sec' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser control'))),
@@ -1126,7 +1158,7 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
               onCopy: handleCopy,
               onConsent: handleConsent,
             })))) : null,
-        !searching && category === 'all' && generalInstalled.length === 0 && visibleDiscover.length === 0
+        !error && view !== null && !searching && category === 'all' && generalInstalled.length === 0 && visibleDiscover.length === 0
           ? h('section', { key: 'extensions-invite', className: 'bt-plg-section' },
             h('div', { className: 'bt-plg-sec-head' },
               h('h3', null, t('Other plugins'))),
@@ -1141,7 +1173,7 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
                 onClick: () => setSubview('add'),
               }, h(PlusIcon), t('Add plugin'))))
           : null,
-        !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0
+        !error && view !== null && !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],

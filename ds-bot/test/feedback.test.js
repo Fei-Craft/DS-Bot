@@ -5,7 +5,10 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const bundle = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/feedback.js', import.meta.url))],
+  stdin: {
+    contents: "export { FeedbackPage } from './src/client/feedback.js'; export { noteClientError } from './src/client/diagnostics.js'",
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+  },
   bundle: true, format: 'cjs', platform: 'node', write: false,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -101,4 +104,175 @@ test('in an embedded host that denies about:blank on reserve, go() still calls w
   assert.equal(opened.length, 2)
   assert.equal(opened[0], '')
   assert.ok(opened[1].startsWith(`${ISSUES}?template=bug.yml`))
+})
+
+function mountFeedbackPage({ diagnostics, initialClientError = null }) {
+  const states = new Map()
+  const effects = new Map()
+  let path = ''
+  let idx = 0
+  const slot = () => `${path}#${idx++}`
+  const sameDeps = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    useState(init) {
+      const k = slot()
+      if (!states.has(k)) states.set(k, typeof init === 'function' ? init() : init)
+      return [states.get(k), next => states.set(k, typeof next === 'function' ? next(states.get(k)) : next)]
+    },
+    useRef(init) {
+      const k = slot()
+      if (!states.has(k)) states.set(k, { current: init })
+      return states.get(k)
+    },
+    useEffect(fn, deps) {
+      const k = slot()
+      const prev = effects.get(k)
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        prev?.cleanup?.()
+        const cleanup = fn()
+        effects.set(k, { deps, cleanup: typeof cleanup === 'function' ? cleanup : null })
+      }
+    },
+    useLayoutEffect(fn, deps) { return react.useEffect(fn, deps) },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'fb-id',
+  }
+
+  function render(node, prefix = 'r') {
+    if (node === null || node === undefined || typeof node === 'boolean') return null
+    if (typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((child, i) => render(child, `${prefix}.${i}`))
+    if (typeof node.type === 'function') {
+      const prevPath = path
+      const prevIdx = idx
+      path = prefix
+      idx = 0
+      const out = node.type({ ...node.props, children: node.children })
+      path = prevPath
+      idx = prevIdx
+      return render(out, `${prefix}>`)
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => render(child, `${prefix}.${child?.props?.key ?? i}`)).filter(c => c !== null) }
+  }
+
+  const module = { exports: {} }
+  const window = { open: () => null, addEventListener: () => {}, removeEventListener: () => {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module, exports: module.exports, window, URL, URLSearchParams, setTimeout, clearTimeout,
+    navigator: { clipboard: { writeText: () => Promise.resolve() } },
+    require: (name) => {
+      if (name === 'react') return react
+      if (name === 'react-dom' || name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+      throw new Error(`no platform module ${name}`)
+    },
+  })
+  if (initialClientError) {
+    module.exports.noteClientError('window', initialClientError)
+  }
+  const actions = { diagnostics, diagnosticsLog: async () => '', diagnosticsClear: async () => {} }
+  const run = promise => promise
+  const Section = ({ title, children }) => react.createElement('section', null, react.createElement('h3', null, title), ...(children ?? []))
+  const Row = ({ label, hint, children }) => react.createElement('div', { className: 'bt-set-row' }, react.createElement('span', null, label), hint ? react.createElement('span', null, hint) : null, ...(children ?? []))
+  const draw = () => render(react.createElement(module.exports.FeedbackPage, { actions, run, Section, Row }))
+  const unmount = () => { for (const effect of effects.values()) effect.cleanup?.() }
+  return { draw, unmount }
+}
+
+function findNodes(node, pred, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const c of node) findNodes(c, pred, out); return out }
+  if (pred(node)) out.push(node)
+  for (const c of node.children ?? []) findNodes(c, pred, out)
+  return out
+}
+
+function nodeText(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(nodeText).join('')
+  return (node.children ?? []).map(nodeText).join('')
+}
+
+test('FeedbackPage hides "No errors recorded." while diagnostics load and renders DelayedLoading skeleton', async () => {
+  let resolveDiagnostics
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve) => { resolveDiagnostics = resolve }),
+  })
+  try {
+    const immediate = mounted.draw()
+    assert.doesNotMatch(nodeText(immediate), /No errors recorded\./, 'must not show empty state while loading')
+    assert.equal(findNodes(immediate, n => n.props?.className?.includes('bt-fb-skel-row')).length, 0, 'skeleton stays hidden before 150ms')
+
+    await new Promise(r => setTimeout(r, 180))
+    const delayed = mounted.draw()
+    assert.doesNotMatch(nodeText(delayed), /No errors recorded\./)
+    const skel = findNodes(delayed, n => n.props?.className?.includes('bt-fb-skel-row'))[0]
+    assert.ok(skel, 'DelayedLoading must render skeleton row after 150ms')
+    assert.equal(skel.props['aria-busy'], true)
+
+    resolveDiagnostics({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    const loaded = mounted.draw()
+    assert.match(nodeText(loaded), /No errors recorded\./, 'empty state shows once report resolves with zero errors')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage renders a retryable error row when initial diagnostics fetch fails and recovers on Retry', async () => {
+  let fail = true
+  let calls = 0
+  const mounted = mountFeedbackPage({
+    diagnostics: async () => {
+      calls += 1
+      if (fail) throw new Error('Diagnostics endpoint unavailable')
+      return { markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 }
+    },
+  })
+  try {
+    mounted.draw()
+    await new Promise(r => setTimeout(r, 0))
+    const failed = mounted.draw()
+    const failedText = nodeText(failed)
+    assert.match(failedText, /Diagnostics endpoint unavailable/)
+    assert.doesNotMatch(failedText, /No errors recorded\./)
+    const retryBtn = findNodes(failed, n => n.type === 'button' && nodeText(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'failed diagnostics load must offer a Retry button')
+
+    fail = false
+    retryBtn.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    const recovered = mounted.draw()
+    assert.equal(calls, 2)
+    assert.match(nodeText(recovered), /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage displays browserErrors immediately even while diagnostics are pending or failed', async () => {
+  let rejectDiagnostics
+  const mounted = mountFeedbackPage({
+    initialClientError: 'Uncaught TypeError: boom',
+    diagnostics: () => new Promise((_, reject) => { rejectDiagnostics = reject }),
+  })
+  try {
+    const pendingTree = mounted.draw()
+    assert.match(nodeText(pendingTree), /Uncaught TypeError: boom/, 'browserErrors must render immediately while pending')
+    assert.doesNotMatch(nodeText(pendingTree), /No errors recorded\./)
+
+    rejectDiagnostics(new Error('Diagnostics offline'))
+    await new Promise(r => setTimeout(r, 0))
+    const failedTree = mounted.draw()
+    const failedText = nodeText(failedTree)
+    assert.match(failedText, /Uncaught TypeError: boom/, 'browserErrors must remain visible when diagnostics fail')
+    assert.match(failedText, /Diagnostics offline/)
+    assert.doesNotMatch(failedText, /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
 })

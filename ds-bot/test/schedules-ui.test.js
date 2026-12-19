@@ -153,7 +153,7 @@ test('SchedulesPage surfaces load errors with Retry instead of hanging on Loadin
   }
   const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
   const first = harness.render(el())
-  assert.match(textOf(first), /Loading…/)
+  assert.equal(first, null, 'DelayedLoading must not flash immediate Loading… text before 150ms')
   await tick()
   await tick()
   const failed = harness.render(el())
@@ -168,6 +168,32 @@ test('SchedulesPage surfaces load errors with Retry instead of hanging on Loadin
   const recovered = harness.render(el())
   assert.equal(calls, 2)
   assert.match(textOf(recovered), /No scheduled tasks yet\./)
+})
+
+test('SchedulesPage renders DelayedLoading skeleton card instead of immediate Loading… text while pending', async (t) => {
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  const actions = {
+    schedules: () => new Promise(() => {}),
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  const immediate = harness.render(el())
+  assert.equal(immediate, null, 'SchedulesPage must stay silent during the 150ms DelayedLoading window')
+
+  await new Promise(r => setTimeout(r, 180))
+  const delayed = harness.render(el())
+  const skelCard = findAll(delayed, n => n.props?.className?.includes('bt-task-skel-card'))[0]
+  assert.ok(skelCard, 'SchedulesPage must render skeleton card after 150ms')
+  assert.equal(delayed.props['aria-busy'], true)
+  assert.doesNotMatch(textOf(delayed), /Loading…/, 'skeleton must replace plain Loading… text')
 })
 
 test('SchedulesPage enables a disabled DSH schedule plugin in one click and opens TaskForm when started for a Bot', async (t) => {
