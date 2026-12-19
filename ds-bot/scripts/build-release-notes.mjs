@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanSemver, compareSemver } from '../src/shared/semver.js'
-import { safeHttpsUrl, SPONSOR_PROVIDER_ID } from '../src/shared/release-notes.js'
+import { safeHttpsUrl, SPONSOR_PROVIDER_ID } from '../src/shared/release-notes-url.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const REPO_ROOT = dirname(PLUGIN)

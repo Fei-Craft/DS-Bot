@@ -3,8 +3,8 @@
 //   node scripts/build-link.mjs           writes link.js
 //   node scripts/build-link.mjs --check   exits 1 when link.js differs from a fresh build
 //
-// link.js is committed with its crypto libraries inside, so the plugin installs with no
-// dependencies of its own, as client.js does. The build needs `npm ci` in ../link.
+// link.js is gitignored and built on demand with its crypto libraries inside, so the
+// packaged plugin installs with no dependencies of its own. The build needs `npm ci` in ../link.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -40,7 +40,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     let current = null
     try { current = readFileSync(OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     if (current !== next) {
-      console.error('link.js is stale: run `npm run build` in ds-bot and commit the result')
+      console.error('link.js is missing or stale: run `npm run build` in ds-bot')
       process.exit(1)
     }
   } else {

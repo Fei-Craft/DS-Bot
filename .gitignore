@@ -36,3 +36,11 @@ node_modules/
 
 # Bytecode from the record-browser-gif encoder's local media tests.
 __pycache__/
+
+# Generated ds-bot bundles built on demand (`npm run build` in ds-bot/).
+/ds-bot/client.js
+/ds-bot/assets/deep-view-rich.js
+/ds-bot/office.js
+/ds-bot/src/shared/release-notes-generated.js
+/ds-bot/link.js
+

@@ -16,10 +16,17 @@ RUN corepack enable \
     && npm install -g "@deepseek-ai/dsh@${DSH_VERSION}" \
         --allow-scripts=@deepseek-ai/dsh-subprocess-local,node-pty,koffi,@google/genai,protobufjs
 
+COPY CHANGELOG.md /src/CHANGELOG.md
+COPY link/package.json link/package-lock.json /src/link/
+COPY ds-bot/package.json ds-bot/package-lock.json ds-bot/.npmrc /src/ds-bot/
+RUN npm ci --no-fund --no-audit --prefix /src/link \
+    && npm ci --no-fund --no-audit --prefix /src/ds-bot
+
+COPY link/ /src/link/
 COPY ds-bot/ /src/ds-bot/
 
-# ds-bot has no build step at install (client.js is committed), so pack it as-is
-# and let `dsh plugin add` set up the web profile from dsh's own template.
+# Build all 5 generated bundles via `prepack` (`npm run build`), then let
+# `dsh plugin add` set up the web profile from dsh's own template.
 RUN cd /src/ds-bot \
     && mkdir -p /opt/ds-bot \
     && npm pack --pack-destination /opt/ds-bot \

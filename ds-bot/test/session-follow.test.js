@@ -912,6 +912,10 @@ test('session-page reads an earlier page through the channel', async (t) => {
 
 test('session follow emits retryable bot/unavailable error when opening snapshot stalls past timeout', async (t) => {
   let followSignalAborted = false
+  // The in-process fakeContext harness has no live socket; keep the loop ref'd so Node 22
+  // waits for the unref'd opening timeout instead of draining the event loop early.
+  const keepLoop = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepLoop))
   const { open, stop } = start({
     config: { sessionFollowOpeningTimeoutMs: 40 },
     // Simulate a wedged cold observation iterator that never yields and ignores abort.
@@ -939,6 +943,8 @@ test('session follow emits retryable bot/unavailable error when opening snapshot
 
 test('session follow bounds reconnect gapBefore paging under the opening snapshot timeout', async (t) => {
   let pageSignalAborted = false
+  const keepLoop = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepLoop))
   const { open, stop } = start({
     config: { sessionFollowOpeningTimeoutMs: 40 },
     follow: (_request, signal) => frames([

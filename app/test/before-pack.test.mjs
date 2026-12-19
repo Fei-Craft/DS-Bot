@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Arch } from 'electron-builder'
 import { archProblem, beforePack, officeRuntimeRequest } from '../scripts/before-pack.mjs'
+import { DS_BOT_GENERATED_BUNDLES, syncDsBotBundles } from '../scripts/build-ds-bot.mjs'
 import { runtimeTarget } from '../scripts/prepare-runtime.mjs'
 
 test('a build for the architecture of this Node goes on', async () => {
@@ -50,4 +52,43 @@ test('the Office payload goes next to the asar for a platform the lock pins', ()
   assert.equal(request.output, join('app-dir', 'build', 'runtime'))
   assert.throws(() => officeRuntimeRequest({ arch: Arch.arm64, electronPlatformName: 'win32', packager: { projectDir: 'app-dir' } }), /No Office runtime payload for win32 arm64/)
   assert.match(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'), /from: build\/runtime\/primary-runtime\r?\n\s+to: primary-runtime/u)
+})
+
+test('beforePack stops when built ds-bot bundles are missing from node_modules/ds-bot', async () => {
+  const packager = { projectDir: 'app-dir', appInfo: { version: '0.0.0' } }
+  await assert.rejects(
+    beforePack(
+      { arch: Arch[process.arch], electronPlatformName: process.platform, packager },
+      async () => {},
+      path => path === join('app-dir', 'ui', 'dist', 'index.html'),
+    ),
+    /Built ds-bot bundle\(s\) missing from node_modules\/ds-bot:.*office\.js/,
+  )
+})
+
+test('syncDsBotBundles copies built bundles into an install-links copy and skips symlinks', () => {
+  const work = mkdtempSync(join(tmpdir(), 'ds-bot-sync-'))
+  try {
+    const dsBotDir = join(work, 'ds-bot')
+    const copiedDir = join(work, 'app', 'node_modules', 'ds-bot')
+    const symlinkDir = join(work, 'app-link', 'node_modules', 'ds-bot')
+    mkdirSync(dsBotDir, { recursive: true })
+    mkdirSync(copiedDir, { recursive: true })
+    mkdirSync(join(work, 'app-link', 'node_modules'), { recursive: true })
+    for (const relPath of DS_BOT_GENERATED_BUNDLES) {
+      const full = join(dsBotDir, relPath)
+      mkdirSync(join(full, '..'), { recursive: true })
+      writeFileSync(full, `// ${relPath}\n`)
+    }
+    const copied = syncDsBotBundles({ dsBotDir, installedDir: copiedDir })
+    assert.deepEqual(copied, DS_BOT_GENERATED_BUNDLES)
+    for (const relPath of DS_BOT_GENERATED_BUNDLES) {
+      assert.equal(readFileSync(join(copiedDir, relPath), 'utf8'), `// ${relPath}\n`)
+    }
+    symlinkSync(dsBotDir, symlinkDir, 'dir')
+    assert.deepEqual(syncDsBotBundles({ dsBotDir, installedDir: symlinkDir }), [])
+    assert.deepEqual(syncDsBotBundles({ dsBotDir, installedDir: join(work, 'missing') }), [])
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
 })

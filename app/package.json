@@ -11,7 +11,8 @@
   "type": "module",
   "main": "src/main.mjs",
   "scripts": {
-    "build": "vite build",
+    "build:ds-bot": "node scripts/build-ds-bot.mjs",
+    "build": "npm run build:ds-bot && vite build",
     "prestart": "npm run build",
     "start": "electron .",
     "prepack": "npm run build",

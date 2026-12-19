@@ -63,6 +63,8 @@
   ],
   "scripts": {
     "build": "node scripts/build-client.mjs && node scripts/build-link.mjs",
+    "prepack": "npm run build",
+    "pretest": "npm run build",
     "test": "node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
     "test:windows": "node --import ./test/harness-resolve.mjs --test --test-concurrency=2 --test-timeout=120000 --test-force-exit \"test/*.test.js\"",
     "test:windows:shard": "node scripts/run-tests-shard.mjs",

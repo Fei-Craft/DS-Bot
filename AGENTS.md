@@ -21,7 +21,7 @@ Instructions for AI coding agents. Full workflow: [CONTRIBUTING.md](CONTRIBUTING
 1. **Build on DSH; never patch it.** Use documented plugin APIs and entry points (`@deepseek-ai/dsh/profile-boot`, `dsh` CLI). Stop and report if DSH lacks a capability.
 2. **No secrets.** Never write, print, or commit API keys, tokens, cookies, personal paths/emails, or `DSH_HOME` contents. Use `ds-bot/dev/mock-llm.mjs` for tests.
 3. **Original material only.** Apache-2.0-compatible code or official logos for connected third-party products must be listed in `NOTICE`.
-4. **Never hand-edit generated bundles.** `npm run build` in `ds-bot/` produces **5 committed outputs**: `client.js`, `assets/deep-view-rich.js`, `office.js`, `src/shared/release-notes-generated.js`, and `link.js`. Edit source, rebuild, commit both.
+4. **Never hand-edit or commit generated bundles.** `npm run build` in `ds-bot/` produces **5 gitignored build outputs** on demand: `client.js`, `assets/deep-view-rich.js`, `office.js`, `src/shared/release-notes-generated.js`, and `link.js`. Edit source only; `prepack`, `pretest`, Docker, desktop packaging, and CI build them automatically.
 5. **Do not touch user DSH data.** Desktop app import only reads `~/.dsh`; tests isolate state in `.dsh-test-<name>/`. Never point tests at `~/.dsh`, `~/.ds-bot`, or a running user DSH.
 6. **Canonical UI carriers only (`ds-bot/src/client/ui/index.js`).**
    - **One card:** `DeepView` (`ui/deep-view.js`, blocks in `ui/deep-view-blocks.js` / `ui/deep-view-row.js`, `show_view` blueprints in `deep-view-blueprint.js`, approvals in `approval-card.js`). Pending cards mount inline in `RequestTail` / `IntoTranscript` (`transcript-tail.js`). Never add a second card, `.bt-q` frame, `bt-q-raised`, or `bt-q-dock`.
@@ -38,9 +38,8 @@ Instructions for AI coding agents. Full workflow: [CONTRIBUTING.md](CONTRIBUTING
 ```sh
 # ds-bot/ (uses dev/harness/ via `npm run harness` or DSH_HARNESS)
 npm ci && npm ci --prefix ../link && npm run harness
-npm run build                                 # builds all 5 committed artifacts
-npm test                                      # unit tests + bundle checks (npm run test:windows for --test-concurrency=2)
-node scripts/build-client.mjs --check && node scripts/build-link.mjs --check
+npm run build                                 # builds all 5 gitignored artifacts on demand
+npm test                                      # builds bundles (pretest) + runs unit tests (npm run test:windows for --test-concurrency=2)
 npm run lint                                  # oxlint
 npm run test:browser                          # Chromium tests (once: npx playwright-core install --only-shell chromium)
 CONTEXT_WINDOW=100000 CHECK_RATIO=0.45 dev/bench.sh smoke 3096 8796 reset && node dev/smoke.mjs smoke 3096

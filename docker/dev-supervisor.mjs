@@ -17,7 +17,7 @@
 // The changes are found by polling: a bind mount on Docker Desktop does not
 // deliver the host's file events into the container, so fs.watch stays quiet.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -271,11 +271,29 @@ const watchPlugin = () => {
   }, POLL_MS)
 }
 
+const ensureLinkBundle = async () => {
+  const linkOut = join(PLUGIN, 'link.js')
+  if (existsSync(linkOut)) return
+  if (existsSync(join(PLUGIN, '..', 'link', 'src', 'node.ts'))) {
+    const code = await run(process.execPath, [join(PLUGIN, 'scripts', 'build-link.mjs')], { cwd: PLUGIN })
+    if (code === 0) {
+      log('built link.js from ../link/src')
+      return
+    }
+  }
+  const fallback = '/opt/ds-bot/link.js'
+  if (existsSync(fallback)) {
+    copyFileSync(fallback, linkOut)
+    log('seeded link.js from image build artifact')
+  }
+}
+
 const main = async () => {
   if (DSH.length === 0) throw new Error('usage: dev-supervisor.mjs <command> [args...]')
   linkProfile()
   await installProfile()
   known = snapshot()
+  await ensureLinkBundle()
   await rebuild()
   pollPlugin()
   clearForeignLock()

@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-command check of this checkout on both ends, with the mock model only:
+#   build    npm run build (client.js, assets/deep-view-rich.js, office.js, release-notes-generated.js, link.js)
 #   unit     npm test
-#   build    client.js matches src/client (build-client.mjs --check)
 #   lint     npm run lint (warnings do not fail)
 #   smoke    a fresh smoke bench and dev/smoke.mjs
 #   web      a fresh Web bench and dev/ui-shots.mjs (sidebar, private chat, group, settings)
@@ -24,7 +24,7 @@ MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-
 MAIN="${MAIN%/}"
 SLOT=${SLOT:-0}
 case "$SLOT" in [0-9]) ;; *) echo "SLOT must be one digit" >&2; exit 2 ;; esac
-STEPS="unit build lint smoke web desktop"
+STEPS="build unit lint smoke web desktop"
 SKIP=""
 ONLY=""
 OUT=""
@@ -83,8 +83,8 @@ need_ports() {
   done
 }
 
+step_build() { cd "$PLUGIN" && npm run build; }
 step_unit() { cd "$PLUGIN" && npm test; }
-step_build() { cd "$PLUGIN" && node scripts/build-client.mjs --check; }
 step_lint() { cd "$PLUGIN" && npm run lint; }
 step_smoke() {
   cd "$PLUGIN" || return 1
