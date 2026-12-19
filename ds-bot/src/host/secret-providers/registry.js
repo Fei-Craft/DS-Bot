@@ -1,33 +1,66 @@
-// Registry for external secret providers (e.g. 1Password `op://`).
-// Each driver implements:
-//   { kind, label, isReference(str), validateConfig(cfg), readBatch(config, refs, signal) }
+// Registry for external secret providers: the built-in 1Password `op://` driver and
+// plugin-provided drivers registered through `host.registerSecretProvider(driver)`.
+// Registration validates the declarative contract and returns an instance-scoped
+// revoke function, so a stale revoke never removes a newer driver with the same kind.
 import { createOnePasswordDriver } from './onepassword.js'
+import { secretProviderMetadataOf, validateSecretProviderDriver } from './contract.js'
 
-export function createProviderRegistry(drivers = []) {
-  /** @type {Map<string, any>} */
+export function createProviderRegistry(drivers = [], options = {}) {
+  /** @type {Map<string, { driver: any, metadata: any }>} */
   const byKind = new Map()
+  const builtinKinds = new Set(Array.isArray(options.builtin) ? options.builtin : [])
 
-  function register(driver) {
-    if (!driver || typeof driver.kind !== 'string' || driver.kind === '') {
-      throw new Error('Secret provider driver requires a non-empty kind.')
+  function register(driver, { builtin } = {}) {
+    validateSecretProviderDriver(driver)
+    const kind = driver.kind
+    if (byKind.has(kind)) {
+      throw new Error(`Secret provider kind "${kind}" is already registered.`)
     }
-    if (typeof driver.isReference !== 'function' || typeof driver.readBatch !== 'function') {
-      throw new Error(`Secret provider driver "${driver.kind}" must implement isReference() and readBatch().`)
+    const metadata = secretProviderMetadataOf(driver, { builtin: builtin ?? builtinKinds.has(kind) })
+    if (metadata.referencePrefix !== '') {
+      for (const entry of byKind.values()) {
+        const existing = entry.metadata.referencePrefix
+        if (existing === '') continue
+        if (metadata.referencePrefix === existing
+          || metadata.referencePrefix.startsWith(existing)
+          || existing.startsWith(metadata.referencePrefix)) {
+          throw new Error(`Secret provider referencePrefix "${metadata.referencePrefix}" overlaps "${existing}" registered by "${entry.driver.kind}".`)
+        }
+      }
     }
-    byKind.set(driver.kind, driver)
-    return driver
+    const entry = { driver, metadata }
+    byKind.set(kind, entry)
+    return () => {
+      if (byKind.get(kind) !== entry) return false
+      byKind.delete(kind)
+      return true
+    }
   }
 
   for (const driver of drivers) register(driver)
 
   return {
     register,
-    get: kind => byKind.get(kind),
-    list: () => [...byKind.values()].map(driver => ({ kind: driver.kind, label: driver.label ?? driver.kind })),
+    get: kind => byKind.get(kind)?.driver,
+    has: kind => byKind.has(kind),
+    kinds: () => [...byKind.keys()],
+    drivers: () => [...byKind.values()].map(entry => entry.driver),
+    list: () => [...byKind.values()].map(entry => structuredClone(entry.metadata)),
     findForReference(value) {
       if (typeof value !== 'string') return undefined
-      for (const driver of byKind.values()) {
-        if (driver.isReference(value)) return driver
+      // A declared prefix is authoritative: a driver only claims references inside it.
+      for (const entry of byKind.values()) {
+        const prefix = entry.metadata.referencePrefix
+        if (prefix === '' || !value.startsWith(prefix)) continue
+        try {
+          if (entry.driver.isReference(value)) return entry.driver
+        } catch { /* ignore a throwing predicate; fail closed for this driver */ }
+      }
+      for (const entry of byKind.values()) {
+        if (entry.metadata.referencePrefix !== '') continue
+        try {
+          if (entry.driver.isReference(value)) return entry.driver
+        } catch { /* ignore a throwing predicate; fail closed for this driver */ }
       }
       return undefined
     },
@@ -35,5 +68,5 @@ export function createProviderRegistry(drivers = []) {
 }
 
 export function createDefaultProviderRegistry(options = {}) {
-  return createProviderRegistry([createOnePasswordDriver(options.onepassword)])
+  return createProviderRegistry([createOnePasswordDriver(options.onepassword)], { builtin: ['onepassword'] })
 }

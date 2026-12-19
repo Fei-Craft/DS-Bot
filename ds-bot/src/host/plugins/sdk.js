@@ -2,8 +2,10 @@
 // Third-party DSH plugins can import these helpers from `ds-bot/plugin-sdk` or
 // `ds-bot/browser-provider` and register via `ctx.dsBotPlugins` / `ctx.dsBotBrowser`.
 import { normalizeExecution } from './tiers.js'
+import { validateSecretProviderDriver } from '../secret-providers/contract.js'
 
 export { EXECUTION_TIERS, EXECUTION_CAPABILITIES, normalizeExecution, validateExecutionCapabilities } from './tiers.js'
+export { SECRET_PROVIDER_CONFIG_FIELD_TYPES } from '../secret-providers/contract.js'
 
 const ID_RE = /^[a-z0-9][a-z0-9:._-]{0,79}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
@@ -124,4 +126,44 @@ export function defineBrowserProvider(spec) {
     toolPrefixes: spec.toolPrefixes ?? (hasTools ? spec.toolDefs.map(t => t.name) : ['browser_']),
     mount,
   })
+}
+
+/**
+ * Define an external secret provider driver for `host.registerSecretProvider(driver)`.
+ * The driver is a plain object; the host validates it again at registration time and
+ * returns an idempotent dispose function that unregisters the provider and clears its
+ * session and caches when the plugin unmounts.
+ *
+ * @param {{
+ *   kind: string,
+ *   label?: string,
+ *   referencePrefix?: string,
+ *   referenceHint?: string,
+ *   configFields?: Array<{
+ *     key: string,
+ *     label: string,
+ *     type: 'text' | 'https-url' | 'enum',
+ *     placeholder?: string,
+ *     hint?: string,
+ *     required?: boolean,
+ *     default?: string,
+ *     options?: Array<string | { value: string, label?: string }>,
+ *   }>,
+ *   isReference: (value: string) => boolean,
+ *   validateConfig?: (config: any) => any,
+ *   readBatch: (config: any, refs: string[], signal?: AbortSignal) => Promise<Map<string, any>>,
+ *   isTransientReference?: (value: string) => boolean,
+ *   status?: (config: any, options?: { signal?: AbortSignal }) => Promise<any> | any,
+ *   unlock?: (config: any, secret: string, options?: { signal?: AbortSignal }) => Promise<any> | any,
+ *   lock?: (config: any) => Promise<any> | any,
+ *   clearSession?: () => void,
+ *   reset?: () => void,
+ *   dispose?: () => void,
+ * }} spec
+ */
+export function defineSecretProvider(spec) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw new TypeError('Secret provider definition must be an object.')
+  }
+  return validateSecretProviderDriver(spec)
 }

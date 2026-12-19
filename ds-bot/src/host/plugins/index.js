@@ -583,6 +583,7 @@ export function install(rt) {
   // Shared host builder used by both async `mountNativeDescriptor` and sync `mountBuiltinSlotSync`.
   function createPluginHost(descriptor, slotOverride = null) {
     const ownedTools = new Set()
+    const ownedSecretProviders = new Set()
     const disposers = []
     let promptDispose = null
     let pluginDisposed = false
@@ -598,6 +599,12 @@ export function install(rt) {
         try { rt.removeTeamTool?.(name) } catch { /* ignore */ }
       }
       ownedTools.clear()
+      // Secret providers stop resolving before the plugin's own disposers run: a stale
+      // provider must never stay reachable while the plugin tears down its CLI/session.
+      for (const off of [...ownedSecretProviders].reverse()) {
+        try { off() } catch { /* ignore */ }
+      }
+      ownedSecretProviders.clear()
       for (const fn of [...disposers].reverse()) {
         try { await fn() } catch { /* ignore */ }
       }
@@ -626,6 +633,27 @@ export function install(rt) {
         if (!ownedTools.has(name)) return
         ownedTools.delete(name)
         rt.removeTeamTool?.(name)
+      },
+      // Register an external secret provider driver for this plugin's lifetime. The
+      // returned dispose function is idempotent and also runs automatically on unmount,
+      // disable and failed-mount rollback (clearing the driver's session and caches).
+      registerSecretProvider(driver) {
+        if (pluginDisposed) {
+          throw Object.assign(new Error(`Plugin "${descriptor.id}" is no longer mounted.`), { code: 'bot/unavailable' })
+        }
+        if (typeof rt.secrets?.registerProvider !== 'function') {
+          throw new Error('This DS Bot host does not support secret provider plugins.')
+        }
+        const dispose = rt.secrets.registerProvider(driver)
+        let active = true
+        const off = () => {
+          if (!active) return
+          active = false
+          ownedSecretProviders.delete(off)
+          try { dispose() } catch { /* ignore */ }
+        }
+        ownedSecretProviders.add(off)
+        return off
       },
       addSystemPrompt(text) {
         if (promptDispose) {
