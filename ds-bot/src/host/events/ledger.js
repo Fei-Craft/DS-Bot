@@ -1,0 +1,491 @@
+// Monthly sharded event ledger built on top of `rt.ledger`.
+// - Shared events live in `events-YYYY-MM`
+// - Private Bot events stay isolated in `events-priv-<botId>-YYYY-MM`
+// - Atomic in-flight deduplication prevents concurrent identical pushes/polls from
+//   double-persisting or double-waking targets.
+import { randomBytes } from 'node:crypto'
+import { normalizeCausalChain, normalizeSourceScope, normalizeTrust } from './envelope.js'
+
+const DEDUPE_CACHE_MAX = 4_000
+const COMPLETED_DELIVERY_CACHE_MAX = 8_000
+const DEFAULT_LIST_LIMIT = 50
+const MAX_LIST_LIMIT = 200
+
+export const TERMINAL_DECISION_OUTCOMES = new Set([
+  'delivered',
+  'context_queued',
+  'notified',
+  'coalesced_into',
+  'failed_dlq',
+  'paused_rate_limit',
+  'dropped_quiet_hours',
+  'denied_source_scope',
+  'skipped_stale_watch',
+  'blocked_causal_loop',
+  'dry_run',
+  'no_match',
+])
+
+export function monthKey(ms = Date.now()) {
+  const d = new Date(ms)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  return `${y}-${m}`
+}
+
+export function prevMonthKey(ms = Date.now()) {
+  const d = new Date(ms)
+  return monthKey(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 15))
+}
+
+export function eventBookName({ privateBotId, nowMs = Date.now() } = {}) {
+  const m = monthKey(nowMs)
+  return privateBotId ? `events-priv-${privateBotId}-${m}` : `events-${m}`
+}
+
+export function booksToScan({ privateBotId, nowMs = Date.now() } = {}) {
+  const cur = monthKey(nowMs)
+  const prev = prevMonthKey(nowMs)
+  const prefix = privateBotId ? `events-priv-${privateBotId}-` : 'events-'
+  return prev === cur ? [`${prefix}${cur}`] : [`${prefix}${cur}`, `${prefix}${prev}`]
+}
+
+const newEventId = () => `ev_${randomBytes(6).toString('hex')}`
+
+export function createEventLedger(rt) {
+  const dedupeCache = new Map()
+  const inFlightDedupe = new Map()
+  const completedDeliveryCache = new Set()
+
+  const rememberDedupe = (cacheKey, eventId) => {
+    dedupeCache.delete(cacheKey)
+    dedupeCache.set(cacheKey, eventId)
+    while (dedupeCache.size > DEDUPE_CACHE_MAX) {
+      dedupeCache.delete(dedupeCache.keys().next().value)
+    }
+  }
+
+  const rememberCompletedDelivery = (key) => {
+    if (typeof key !== 'string' || key === '') return
+    completedDeliveryCache.delete(key)
+    completedDeliveryCache.add(key)
+    while (completedDeliveryCache.size > COMPLETED_DELIVERY_CACHE_MAX) {
+      completedDeliveryCache.delete(completedDeliveryCache.values().next().value)
+    }
+  }
+
+  const resetCaches = () => {
+    dedupeCache.clear()
+    completedDeliveryCache.clear()
+  }
+
+  function findDedupeEventId(dedupeKey, { privateBotId, nowMs = Date.now() } = {}) {
+    if (typeof dedupeKey !== 'string' || dedupeKey === '') return undefined
+    const cacheKey = `${privateBotId ?? 'shared'}\u0000${dedupeKey}`
+    const cached = dedupeCache.get(cacheKey)
+    if (cached !== undefined) return cached
+    for (const book of booksToScan({ privateBotId, nowMs })) {
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      const records = rt.ledger.records(book)
+      for (let i = records.length - 1; i >= 0; i -= 1) {
+        const rec = records[i]
+        if (rec?.recordKind === 'event' && rec.dedupeKey === dedupeKey) {
+          rememberDedupe(cacheKey, rec.id)
+          return rec.id
+        }
+      }
+    }
+    return undefined
+  }
+
+  async function withDedupeGuard(dedupeKey, { privateBotId, nowMs = Date.now() } = {}, fn) {
+    if (typeof dedupeKey !== 'string' || dedupeKey === '') {
+      return await fn()
+    }
+    const cacheKey = `${privateBotId ?? 'shared'}\u0000${dedupeKey}`
+    // Check in-flight first so concurrent callers wait for the winner's full
+    // record + route + decision cycle rather than peeking at `dedupeCache` mid-flight.
+    const pending = inFlightDedupe.get(cacheKey)
+    if (pending !== undefined) {
+      const winner = await pending
+      if (winner?.eventId) return { deduplicated: true, inFlightDeduplicated: true, eventId: winner.eventId }
+      return await withDedupeGuard(dedupeKey, { privateBotId, nowMs }, fn)
+    }
+    const existing = findDedupeEventId(dedupeKey, { privateBotId, nowMs })
+    if (existing !== undefined) {
+      return { deduplicated: true, inFlightDeduplicated: false, eventId: existing }
+    }
+    let resolvePending
+    const promise = new Promise((resolve) => { resolvePending = resolve })
+    inFlightDedupe.set(cacheKey, promise)
+    try {
+      const result = await fn()
+      if (result?.eventId) rememberDedupe(cacheKey, result.eventId)
+      resolvePending(result)
+      return result
+    } catch (error) {
+      resolvePending(null)
+      throw error
+    } finally {
+      if (inFlightDedupe.get(cacheKey) === promise) inFlightDedupe.delete(cacheKey)
+    }
+  }
+
+  async function recordEvent(input, { privateBotId, nowMs = Date.now() } = {}) {
+    const book = eventBookName({ privateBotId, nowMs })
+    const id = input.id || newEventId()
+    const seq = rt.ledger.lastSeq(book) + 1
+    const sourceKind = String(input.source?.kind ?? 'external')
+    const trust = normalizeTrust(input.trust, sourceKind)
+    const title = String(input.title ?? input.summary ?? input.eventType ?? 'event').slice(0, 240)
+    const summary = String(input.summary ?? title).slice(0, 500)
+    const sourceScope = normalizeSourceScope(input.sourceScope)
+    const causalChain = normalizeCausalChain(input.causalChain)
+    const record = {
+      recordKind: 'event',
+      seq,
+      id,
+      createdAt: nowMs,
+      time: nowMs,
+      watchId: input.watchId ? String(input.watchId) : null,
+      source: {
+        kind: sourceKind,
+        id: String(input.source?.id ?? ''),
+        name: String(input.source?.name ?? input.source?.id ?? sourceKind),
+        actor: input.source?.actor ? String(input.source.actor) : '',
+        actorTrusted: Boolean(input.source?.actorTrusted),
+      },
+      trust,
+      eventType: String(input.eventType ?? 'event'),
+      threadKey: String(input.threadKey ?? ''),
+      entityKey: String(input.entityKey ?? input.threadKey ?? id),
+      title,
+      summary,
+      body: String(input.body ?? ''),
+      target: input.target ?? null,
+      ...(sourceScope ? { sourceScope } : {}),
+      ...(causalChain ? { causalChain } : {}),
+      ...(typeof input.dedupeKey === 'string' && input.dedupeKey !== '' ? { dedupeKey: input.dedupeKey } : {}),
+      ...(Array.isArray(input.deliveryPlan) ? { deliveryPlan: input.deliveryPlan } : {}),
+      ...(input.meta !== undefined ? { meta: input.meta } : {}),
+      ...(input.payload !== undefined ? { payload: input.payload } : {}),
+      ...(privateBotId ? { privateBotId } : {}),
+      ...(input.dryRun === true ? { dryRun: true } : {}),
+      ...(input.auditOnly === true ? { auditOnly: true } : {}),
+    }
+    rt.ledger.append(book, record)
+    await rt.ledger.written?.(book)
+    if (record.dedupeKey) {
+      rememberDedupe(`${privateBotId ?? 'shared'}\u0000${record.dedupeKey}`, id)
+    }
+    return record
+  }
+
+  async function recordDecision(decision, { privateBotId, nowMs = Date.now() } = {}) {
+    const book = eventBookName({ privateBotId, nowMs })
+    const deliveryKey = typeof decision.deliveryKey === 'string' && decision.deliveryKey !== ''
+      ? decision.deliveryKey
+      : undefined
+    const record = {
+      recordKind: 'decision',
+      seq: rt.ledger.lastSeq(book) + 1,
+      time: nowMs,
+      eventId: String(decision.eventId),
+      ...(deliveryKey ? { deliveryKey } : {}),
+      ...(decision.watchId ? { watchId: String(decision.watchId) } : {}),
+      ...(decision.subId ? { subId: String(decision.subId) } : {}),
+      outcome: String(decision.outcome),
+      ...(decision.reason ? { reason: String(decision.reason) } : {}),
+      ...(decision.target ? { target: decision.target } : {}),
+      ...(decision.sessionId ? { sessionId: String(decision.sessionId) } : {}),
+      ...(Number.isInteger(decision.coalescedCount) ? { coalescedCount: decision.coalescedCount } : {}),
+      ...(decision.deduplicated === true ? { deduplicated: true } : {}),
+    }
+    rt.ledger.append(book, record)
+    await rt.ledger.written?.(book)
+    if (deliveryKey && TERMINAL_DECISION_OUTCOMES.has(record.outcome)) {
+      rememberCompletedDelivery(`${privateBotId ?? 'shared'}\u0000${deliveryKey}`)
+    }
+    return record
+  }
+
+  function decisionTargetKey(target) {
+    if (!target || typeof target !== 'object') return 'user'
+    return target.kind === 'room' ? `room:${target.roomId}` : `bot:${target.botId}`
+  }
+
+  function hasTerminalDecision(deliveryKey, { eventId, watchId, targetKey, privateBotId, nowMs = Date.now() } = {}) {
+    const cacheKey = deliveryKey ? `${privateBotId ?? 'shared'}\u0000${deliveryKey}` : ''
+    if (cacheKey && completedDeliveryCache.has(cacheKey)) return true
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      const records = rt.ledger.records(book)
+      for (let i = records.length - 1; i >= 0; i -= 1) {
+        const rec = records[i]
+        if (rec?.recordKind !== 'decision' || !TERMINAL_DECISION_OUTCOMES.has(rec.outcome)) continue
+        if (deliveryKey && rec.deliveryKey === deliveryKey) {
+          rememberCompletedDelivery(cacheKey)
+          return true
+        }
+        if (eventId && rec.eventId === eventId) {
+          const recWatchId = rec.watchId ?? rec.subId ?? null
+          const recTargetKey = decisionTargetKey(rec.target)
+          if (watchId && recWatchId === watchId && (!targetKey || recTargetKey === targetKey)) {
+            if (cacheKey) rememberCompletedDelivery(cacheKey)
+            return true
+          }
+        }
+      }
+    }
+    return false
+  }
+
+  function hasAnyTerminalDecision(eventId, { privateBotId, nowMs = Date.now() } = {}) {
+    if (typeof eventId !== 'string' || eventId === '') return false
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        if (rec?.recordKind === 'decision' && rec.eventId === eventId && TERMINAL_DECISION_OUTCOMES.has(rec.outcome)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  function eventHasAnyDecision(eventId, { privateBotId, nowMs = Date.now() } = {}) {
+    if (typeof eventId !== 'string' || eventId === '') return false
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        if (rec?.recordKind === 'decision' && rec.eventId === eventId) return true
+      }
+    }
+    return false
+  }
+
+  function collectIncompleteEventsFromRecords(allRecords, limit) {
+    const eventsById = new Map()
+    const decidedEventIds = new Set()
+    const terminalEventIds = new Set()
+    const terminalDeliveryKeys = new Set()
+    const terminalFallbackKeys = new Set()
+
+    for (const rec of allRecords) {
+      if (!rec || typeof rec !== 'object') continue
+      if (rec.recordKind === 'event' && rec.id) {
+        eventsById.set(rec.id, rec)
+      } else if (rec.recordKind === 'decision' && rec.eventId) {
+        decidedEventIds.add(rec.eventId)
+        if (TERMINAL_DECISION_OUTCOMES.has(rec.outcome)) {
+          terminalEventIds.add(rec.eventId)
+          if (typeof rec.deliveryKey === 'string' && rec.deliveryKey !== '') {
+            terminalDeliveryKeys.add(rec.deliveryKey)
+          }
+          const recWatchId = rec.watchId ?? rec.subId ?? null
+          if (recWatchId) {
+            terminalFallbackKeys.add(`${rec.eventId}\u0000${recWatchId}\u0000${decisionTargetKey(rec.target)}`)
+          }
+        }
+      }
+    }
+
+    const isPlanEntryTerminal = (evId, entry) => {
+      if (!entry || typeof entry !== 'object') return true
+      if (typeof entry.deliveryKey === 'string' && entry.deliveryKey !== '' && terminalDeliveryKeys.has(entry.deliveryKey)) {
+        return true
+      }
+      if (entry.watchId) {
+        const tKey = entry.targetKey ?? decisionTargetKey(entry.target)
+        if (terminalFallbackKeys.has(`${evId}\u0000${entry.watchId}\u0000${tKey}`)) return true
+      }
+      return false
+    }
+
+    const orphans = []
+    for (const ev of eventsById.values()) {
+      if (ev.dryRun === true || ev.auditOnly === true || ev.eventType === 'events.probe_paused') continue
+      if (Array.isArray(ev.deliveryPlan)) {
+        if (ev.deliveryPlan.length === 0) {
+          if (terminalEventIds.has(ev.id)) continue
+          orphans.push(ev)
+        } else {
+          const remaining = ev.deliveryPlan.filter(entry => !isPlanEntryTerminal(ev.id, entry))
+          if (remaining.length === 0) continue
+          orphans.push(ev)
+        }
+      } else {
+        if (decidedEventIds.has(ev.id)) continue
+        orphans.push(ev)
+      }
+    }
+    orphans.sort((a, b) => (a.createdAt ?? a.time ?? 0) - (b.createdAt ?? b.time ?? 0))
+    return orphans.slice(0, limit)
+  }
+
+  async function findOrphanedEventsAsync({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
+    if (typeof rt.ledger?.openAsync !== 'function') {
+      return findOrphanedEvents({ privateBotIds, nowMs, limit })
+    }
+    const books = [...booksToScan({ nowMs })]
+    for (const bid of privateBotIds) {
+      if (bid) books.push(...booksToScan({ privateBotId: bid, nowMs }))
+    }
+    const seenBooks = new Set()
+    const allRecords = []
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      const entry = await rt.ledger.openAsync(book)
+      for (const rec of entry?.records ?? []) {
+        allRecords.push(rec)
+      }
+    }
+    return collectIncompleteEventsFromRecords(allRecords, limit)
+  }
+
+  function findOrphanedEvents({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
+    const books = [...booksToScan({ nowMs })]
+    for (const bid of privateBotIds) {
+      if (bid) books.push(...booksToScan({ privateBotId: bid, nowMs }))
+    }
+    const seenBooks = new Set()
+    const allRecords = []
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        allRecords.push(rec)
+      }
+    }
+    return collectIncompleteEventsFromRecords(allRecords, limit)
+  }
+
+  function normalizeEnvelopeView(ev, decisions = []) {
+    const createdAt = ev.createdAt ?? ev.time ?? 0
+    return {
+      ...ev,
+      createdAt,
+      time: ev.time ?? createdAt,
+      watchId: ev.watchId ?? null,
+      source: {
+        kind: ev.source?.kind ?? 'external',
+        id: ev.source?.id ?? '',
+        name: ev.source?.name ?? ev.source?.id ?? ev.source?.kind ?? 'external',
+        actor: ev.source?.actor ?? '',
+        actorTrusted: Boolean(ev.source?.actorTrusted),
+      },
+      trust: normalizeTrust(ev.trust, ev.source?.kind),
+      title: ev.title ?? ev.summary ?? ev.eventType ?? 'event',
+      summary: ev.summary ?? ev.title ?? '',
+      body: ev.body ?? '',
+      target: ev.target ?? null,
+      decisions,
+    }
+  }
+
+  function listEvents({
+    limit = DEFAULT_LIST_LIMIT,
+    kind,
+    watchId,
+    sourceId,
+    threadKey,
+    eventType,
+    privateBotId,
+    includeShared = true,
+    nowMs = Date.now(),
+  } = {}) {
+    const cap = Math.max(1, Math.min(MAX_LIST_LIMIT, Number(limit) || DEFAULT_LIST_LIMIT))
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    if (includeShared) books.push(...booksToScan({ nowMs }))
+
+    const eventsById = new Map()
+    const decisionsByEvent = new Map()
+    const seenBooks = new Set()
+
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        if (!rec || typeof rec !== 'object') continue
+        if (rec.recordKind === 'event' && rec.id) {
+          eventsById.set(rec.id, rec)
+        } else if (rec.recordKind === 'decision' && rec.eventId) {
+          const list = decisionsByEvent.get(rec.eventId) ?? []
+          list.push(rec)
+          decisionsByEvent.set(rec.eventId, list)
+        }
+      }
+    }
+
+    const out = []
+    for (const ev of eventsById.values()) {
+      if (kind && ev.source?.kind !== kind) continue
+      if (watchId && ev.watchId !== watchId) continue
+      if (sourceId && ev.source?.id !== sourceId) continue
+      if (threadKey && ev.threadKey !== threadKey) continue
+      if (eventType && ev.eventType !== eventType) continue
+      out.push(normalizeEnvelopeView(ev, decisionsByEvent.get(ev.id) ?? []))
+    }
+    out.sort((a, b) => (b.createdAt - a.createdAt) || (b.seq - a.seq))
+    return out.slice(0, cap)
+  }
+
+  function readEvent(eventId, { privateBotId, includeShared = true, nowMs = Date.now() } = {}) {
+    if (typeof eventId !== 'string' || eventId === '') return undefined
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    if (includeShared) books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    let found
+    const decisions = []
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        if (rec?.recordKind === 'event' && rec.id === eventId) found = rec
+        else if (rec?.recordKind === 'decision' && rec.eventId === eventId) decisions.push(rec)
+      }
+    }
+    if (found === undefined) return undefined
+    return normalizeEnvelopeView(found, decisions)
+  }
+
+  return {
+    newEventId,
+    findDedupeEventId,
+    withDedupeGuard,
+    recordEvent,
+    recordDecision,
+    hasTerminalDecision,
+    hasAnyTerminalDecision,
+    eventHasAnyDecision,
+    findOrphanedEvents,
+    findOrphanedEventsAsync,
+    resetCaches,
+    listEvents,
+    readEvent,
+  }
+}

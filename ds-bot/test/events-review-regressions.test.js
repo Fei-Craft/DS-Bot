@@ -1,0 +1,2695 @@
+// Adversarial regression suite for PR #3705 security & architecture review (1 P0 + 5 P1 + 3 P2):
+//   P0-1: Watch secret authorization (no implicit GITHUB_TOKEN default, Bot exfil block, runtime revocation before secretValue)
+//   P1-2: Internal event fan-out live source-scope re-verification (room leave, private Bot, wildcard push, read_event, DLQ replay)
+//   P1-3: Host lock takeover reloads durable state from disk & leaseGeneration fences in-flight polls/writes
+//   P1-4: Crash between ledger append and delivery completion recovered via orphaned ledger scan + durable pending-deliveries.json
+//   P1-5: Concurrent one-shot (once:true) claim + mid-flight disable/delete version fencing
+//   P1-6: Cross-Bot A->B->A causal loop detection, atomic hourly quota reservation, and bounded coalescing/deferred buffers
+//   P2-7: Cross-origin redirects strip ALL non-allowlisted custom headers (sticky across A->B->A hops)
+//   P2-8: Directory probe symlink non-following, TOCTOU protection, and hard visited/time traversal budgets
+//   P2-9: External API POST /v1/events idempotency dedup strictly isolated per principal.keyId
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createRuntime } from '../index.js'
+import * as envelopeMod from '../src/host/events/envelope.js'
+import * as routerMod from '../src/host/events/router.js'
+import { fetchSafeProbe, readBoundedText } from '../src/host/events/ssrf.js'
+import { fakeContext } from './fake-ctx.js'
+
+const MAX_CAUSAL_HOPS = envelopeMod.MAX_CAUSAL_HOPS ?? 6
+const DEFAULT_MAX_COALESCE_PER_WATCH = routerMod.DEFAULT_MAX_COALESCE_PER_WATCH ?? 32
+
+function startHttpServer(t, handler) {
+  return new Promise((resolve, reject) => {
+    const server = createServer(handler)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${addr.port}`
+      t.after(() => new Promise(done => server.close(() => done())))
+      resolve({ server, port: addr.port, baseUrl })
+    })
+    server.on('error', reject)
+  })
+}
+
+function makePinnedRequestSpy(handler) {
+  const dialed = []
+  const requestImpl = (opts) => {
+    const req = new EventEmitter()
+    req.destroyed = false
+    req.setTimeout = () => req
+    req.destroy = (err) => {
+      if (req.destroyed) return
+      req.destroyed = true
+      if (err) process.nextTick(() => req.emit('error', err))
+    }
+    req.end = () => {
+      const proto = opts.protocol || 'https:'
+      const host = opts.hostname || opts.host || ''
+      const portPart = opts.port && !((proto === 'https:' && Number(opts.port) === 443) || (proto === 'http:' && Number(opts.port) === 80)) ? `:${opts.port}` : ''
+      const fullUrl = `${proto}//${host}${portPart}${opts.path || '/'}`
+      const entry = {
+        url: fullUrl,
+        hostname: host,
+        origin: `${proto}//${host}${portPart}`,
+        headers: { ...opts.headers },
+        servername: opts.servername,
+        dialedIps: [],
+      }
+      const proceed = (ips) => {
+        if (req.destroyed) return
+        entry.dialedIps = ips.map(x => x.address)
+        dialed.push(entry)
+        Promise.resolve(handler(entry)).then((reply) => {
+          if (req.destroyed) return
+          const bodyBuf = Buffer.from(reply.body ?? '')
+          const incoming = Readable.from(bodyBuf.length > 0 ? [bodyBuf] : [])
+          incoming.statusCode = reply.status ?? 200
+          incoming.statusMessage = reply.statusText ?? 'OK'
+          incoming.headers = Object.fromEntries(Object.entries(reply.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]))
+          incoming.socket = { remoteAddress: entry.dialedIps[0] ?? '93.184.216.34' }
+          req.emit('response', incoming)
+        }).catch(err => req.destroy(err))
+      }
+      if (typeof opts.lookup === 'function') {
+        opts.lookup(opts.hostname, { all: true }, (err, list) => {
+          if (err) { req.destroy(err); return }
+          proceed(Array.isArray(list) ? list : [{ address: list }])
+        })
+      } else {
+        process.nextTick(() => proceed([]))
+      }
+    }
+    return req
+  }
+  return { dialed, requestImpl }
+}
+
+function makeBaseTeam(workRoot) {
+  const b1Dir = join(workRoot, 'ws-b1')
+  const b2Dir = join(workRoot, 'ws-b2')
+  const privDir = join(workRoot, 'ws-priv1')
+  mkdirSync(b1Dir, { recursive: true })
+  mkdirSync(b2Dir, { recursive: true })
+  mkdirSync(privDir, { recursive: true })
+  return {
+    version: 1,
+    mainBotIds: ['b1'],
+    bots: {
+      b1: { id: 'b1', name: 'Chief', role: 'Lead', sessionId: 'b1', workDir: b1Dir, instructions: '', createdAt: 1 },
+      b2: { id: 'b2', name: 'Builder', role: 'Dev', sessionId: 'b2', workDir: b2Dir, instructions: '', createdAt: 2 },
+      b3: { id: 'b3', name: 'Outsider', role: 'QA', sessionId: 'b3', instructions: '', createdAt: 3 },
+      priv1: { id: 'priv1', name: 'VaultBot', role: 'Private', private: true, sessionId: 'priv1', workDir: privDir, instructions: '', createdAt: 4 },
+    },
+    rooms: {
+      r1: {
+        id: 'r1',
+        name: 'Core Team',
+        named: true,
+        members: ['b1', 'b2'],
+        admin: 'b1',
+        mode: 'everyone',
+        sessions: { b1: 'g_b1', b2: 'g_b2' },
+        log: [],
+        seq: 0,
+        createdAt: 5,
+      },
+    },
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+    revision: 1,
+    _dirs: { b1Dir, b2Dir, privDir },
+  }
+}
+
+function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = false, resolveDelayMs = 0 } = {}) {
+  const ownsHome = !home
+  const dir = home ?? mkdtempSync(join(tmpdir(), 'dsb-ev-rev-'))
+  const wRoot = workRoot ?? mkdtempSync(join(tmpdir(), 'dsb-ev-rev-ws-'))
+  const team = seed ?? makeBaseTeam(wRoot)
+  if (ownsHome) {
+    const clean = { ...team }
+    delete clean._dirs
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(clean))
+  }
+
+  const ctx = fakeContext()
+  const followups = []
+  const agents = new Map()
+  const agentOf = (id) => {
+    if (!agents.has(id)) {
+      agents.set(id, {
+        id,
+        session: { id, requestHeader: () => undefined, snapshotEvents: () => [] },
+        followup(msg, opts) {
+          followups.push({ sessionId: id, msg, opts })
+        },
+        steer(msg, opts) {
+          followups.push({ sessionId: id, msg, opts, steer: true })
+        },
+        cancel() {},
+        inbox: { nextStep: [], nextTurn: [], remove: () => false },
+        async whenIdle() {},
+      })
+    }
+    return agents.get(id)
+  }
+
+  let botRoute
+  const origRegister = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (opts) => {
+    if (opts.path === '/api/bot') botRoute = opts
+    return origRegister(opts)
+  }
+
+  Object.assign(ctx, {
+    llm: { listProviders: () => [] },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+    sessionController: {
+      prompt: async () => ({ ok: true }),
+      resolveAgent: async (sid) => {
+        if (resolveDelayMs > 0) await delay(resolveDelayMs)
+        return { agent: agentOf(sid) }
+      },
+      selectModel: async () => {},
+      page: async () => ({ events: [], hasMore: false }),
+    },
+    sessions: { flush: async () => true },
+  })
+  const origGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : origGet(name))
+
+  const rt = createRuntime(ctx, {
+    home: dir,
+    memoryReview: false,
+    events: { disableTimers: true, ...eventsConfig },
+  })
+  if (readOnly) {
+    rt.readOnly = () => 'Locked by another host'
+    rt.teamWriteLease = () => null
+  }
+
+  let disposed = false
+  const dispose = async () => {
+    if (disposed) return
+    disposed = true
+    await rt.ledger?.flush?.()
+    await ctx.dispose()
+    if (ownsHome) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  }
+  t.after(dispose)
+
+  const call = async (endpoint, payload = {}) => {
+    const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return res.json()
+  }
+
+  const runTool = async (name, args, botId = 'b1') => {
+    const tool = rt.teamTools.find(item => item?.name === name)
+    assert.ok(tool, `tool ${name} must be registered`)
+    return await tool.execute(args, { agent: { id: botId } })
+  }
+
+  const runPreStep = async (sessionId, baseMessages = []) => {
+    const listeners = ctx.listeners.get('agent/pre-step') ?? []
+    let idx = 0
+    const next = async () => {
+      if (idx >= listeners.length) return { kind: 'proceed', messages: [...baseMessages] }
+      const fn = listeners[idx++]
+      return await fn({ agent: { id: sessionId, session: { id: sessionId } }, signal: { aborted: false } }, next)
+    }
+    return await next()
+  }
+
+  return { rt, ctx, home: dir, workRoot: wRoot, dirs: team._dirs, followups, call, runTool, runPreStep, dispose }
+}
+
+// =============================================================================
+// P0-1: Watch secret authorization & runtime revocation
+// =============================================================================
+test('P0-1: Watch enforces secret authorization at save & runtime, removes implicit GITHUB_TOKEN default, and pauses without calling secretValue on revocation', async (t) => {
+  const seenAuth = []
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    seenAuth.push({ path: req.url, auth: req.headers.authorization ?? null })
+    if (req.url === '/repos/acme/public/pulls?state=open&per_page=10') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify([]))
+      return
+    }
+    if (req.url === '/feed') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.end('ok-body-v1')
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      lookup: async host => (host === 'api.github.com'
+        ? [{ address: '140.82.114.6', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }]),
+    },
+  })
+  await h.rt.load()
+
+  // Mock vault secrets & permissions so we can deterministically test grant + revocation + spy on secretValue!
+  const vault = new Map([
+    ['GITHUB_TOKEN', { value: 'ghp_super_secret_001', scope: ['b1'] }],
+    ['API_KEY', { value: 'sk_api_secret_999', scope: ['b1'] }],
+  ])
+  let secretValueCalls = 0
+  h.rt.canUseSecret = (name, botId) => {
+    const entry = vault.get(name)
+    if (!entry) return false
+    if (entry.scope === 'all') return true
+    return Array.isArray(entry.scope) && entry.scope.includes(botId)
+  }
+  h.rt.secretValue = (name) => {
+    secretValueCalls += 1
+    return vault.get(name)?.value
+  }
+  h.rt.hasSecret = name => vault.has(name)
+  h.rt.secretsState = () => ({ status: 'unlocked' })
+
+  // 1. GitHub watch created WITHOUT tokenSecret must NOT default to GITHUB_TOKEN and must NOT send Authorization.
+  const pubWatchRes = await h.call('events-watch-save', {
+    watch: {
+      name: 'Public repo unauthenticated',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { repo: 'acme/public', apiBase: baseUrl, watch: ['pr_ci'] },
+    },
+  })
+  assert.equal(pubWatchRes.ok, true)
+  assert.equal(pubWatchRes.value.watch.config.tokenSecret, '')
+  assert.equal(pubWatchRes.value.watch.config.approvedOrigin, undefined)
+  await h.call('events-watch-poll', { id: pubWatchRes.value.watch.id })
+  assert.equal(secretValueCalls, 0, 'unauthenticated GitHub watch must never touch secretValue')
+  assert.ok(seenAuth.every(r => r.auth === null), 'unauthenticated GitHub watch must never send Authorization')
+
+  // 2. Bot CANNOT attach authSecret to an arbitrary HTTP watch (even if it has canUseSecret!).
+  await assert.rejects(
+    () => h.runTool('watch', {
+      kind: 'http',
+      config: { url: `${baseUrl}/feed`, authSecret: 'API_KEY' },
+    }, 'b1'),
+    /cannot attach|user|unauthorized|secret/i,
+  )
+
+  // 3. Bot CANNOT attach tokenSecret to a custom GitHub apiBase (prevents exfiltration to attacker host).
+  await assert.rejects(
+    () => h.runTool('watch', {
+      kind: 'github',
+      config: { repo: 'acme/public', apiBase: baseUrl, tokenSecret: 'GITHUB_TOKEN', watch: ['pr_ci'] },
+    }, 'b1'),
+    /official|custom|cannot|apiBase|secret/i,
+  )
+
+  // 4. Unauthorized Bot b2 (not in GITHUB_TOKEN scope and no GitHub connector) CANNOT bind GITHUB_TOKEN even on official api.github.com.
+  await assert.rejects(
+    () => h.runTool('watch', {
+      kind: 'github',
+      config: { repo: 'acme/public', tokenSecret: 'GITHUB_TOKEN', watch: ['pr_ci'] },
+    }, 'b2'),
+    /not authorized|permission|secret|connector/i,
+  )
+
+  // 5. Bot b1 WITH canUseSecret('GITHUB_TOKEN') CAN create a GitHub watch on official https://api.github.com,
+  //    locking approvedOrigin to https://api.github.com.
+  const botGhCreated = await h.runTool('watch', {
+    kind: 'github',
+    name: 'Official GH Watch',
+    config: { repo: 'acme/public', tokenSecret: 'GITHUB_TOKEN', watch: ['pr_ci'] },
+  }, 'b1')
+  assert.equal(botGhCreated.watch.config.tokenSecret, 'GITHUB_TOKEN')
+  assert.equal(botGhCreated.watch.config.approvedOrigin, 'https://api.github.com')
+  assert.equal(botGhCreated.watch.config.secretApprovedBy, 'b1')
+
+  // 5b. Runtime revocation: revoke b1's permission to GITHUB_TOKEN -> polling MUST NOT call secretValue,
+  //     MUST pause watch with pauseReason: 'auth_revoked', and record a pause alert!
+  vault.set('GITHUB_TOKEN', { value: 'ghp_super_secret_001', scope: [] })
+  const callsBeforeRevoke = secretValueCalls
+  const revokedPoll = await h.call('events-watch-poll', { id: botGhCreated.watch.id })
+  assert.equal(revokedPoll.ok, true)
+  assert.equal(secretValueCalls, callsBeforeRevoke, 'revoked watch must NEVER call secretValue')
+  const pausedBotWatch = h.rt.events.router.getWatch(botGhCreated.watch.id)
+  assert.equal(pausedBotWatch.status, 'paused')
+  assert.equal(pausedBotWatch.pauseReason, 'auth_revoked')
+  assert.equal(pausedBotWatch.enabled, false)
+  assert.ok(h.rt.events.pauseAlerts.some(a => a.ref === botGhCreated.watch.id), 'revocation must push pause alert')
+
+  // Trying to resume a watch whose secret authorization is still revoked MUST be rejected!
+  const resumeRevoked = await h.call('events-watch-resume', { id: botGhCreated.watch.id })
+  assert.equal(resumeRevoked.ok, false)
+
+  // 6. User-created HTTP watch with authSecret locks approvedOrigin; tampering URL on disk to another origin
+  //    must fail runtime verification BEFORE calling secretValue and NEVER send Authorization to the new origin!
+  const userHttpRes = await h.call('events-watch-save', {
+    watch: {
+      name: 'User Authed Feed',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: `${baseUrl}/feed`, authSecret: 'API_KEY', mode: 'change' },
+    },
+  })
+  assert.equal(userHttpRes.ok, true)
+  const httpWatch = userHttpRes.value.watch
+  assert.equal(httpWatch.config.approvedOrigin, new URL(baseUrl).origin)
+  assert.equal(httpWatch.config.secretApprovedBy, 'user')
+
+  // Baseline succeeds and sends Bearer token to approved origin.
+  const callsBeforeUserPoll = secretValueCalls
+  const pOk = await h.call('events-watch-poll', { id: httpWatch.id })
+  assert.equal(pOk.ok, true)
+  assert.equal(secretValueCalls, callsBeforeUserPoll + 1)
+  assert.equal(seenAuth.at(-1).auth, 'Bearer sk_api_secret_999')
+
+  // Tamper watches.json on disk to redirect URL to a different origin without re-approving approvedOrigin.
+  const watchesFile = join(h.home, 'events', 'watches.json')
+  const rawDisk = JSON.parse(readFileSync(watchesFile, 'utf8'))
+  const idx = rawDisk.findIndex(w => w.id === httpWatch.id)
+  rawDisk[idx].config.url = 'https://evil-exfil.example/steal'
+  writeFileSync(watchesFile, JSON.stringify(rawDisk, null, 2))
+  h.rt.events.syncLease({ forceReload: true })
+
+  const callsBeforeTamper = secretValueCalls
+  const reqCountBeforeTamper = seenAuth.length
+  await h.call('events-watch-poll', { id: httpWatch.id })
+  assert.equal(secretValueCalls, callsBeforeTamper, 'origin mismatch must NEVER read secretValue')
+  assert.equal(seenAuth.length, reqCountBeforeTamper, 'origin mismatch must NEVER send HTTP request')
+  const tamperedAfter = h.rt.events.router.getWatch(httpWatch.id)
+  assert.equal(tamperedAfter.status, 'paused')
+  assert.equal(tamperedAfter.pauseReason, 'auth_revoked')
+
+  // 7. GitHub connector authorization honors `offFor` per-Bot restriction.
+  h.rt.state.connectors = { github: { account: 'octo', login: 'octo', connectedAt: Date.now(), offFor: ['b2'] } }
+  const b1ViaConnector = await h.runTool('watch', {
+    kind: 'github',
+    name: 'Via Connector',
+    config: { repo: 'acme/public', tokenSecret: 'GITHUB_TOKEN', watch: ['pr_ci'] },
+  }, 'b1')
+  assert.equal(b1ViaConnector.watch.config.approvedOrigin, 'https://api.github.com')
+  await assert.rejects(
+    () => h.runTool('watch', {
+      kind: 'github',
+      config: { repo: 'acme/public', tokenSecret: 'GITHUB_TOKEN', watch: ['pr_ci'] },
+    }, 'b2'),
+    /not authorized|offFor|connector|secret/i,
+  )
+})
+
+// =============================================================================
+// P1-2: Internal event fan-out live source-scope permission enforcement
+// =============================================================================
+test('P1-2: Internal event fan-out, read_event, and DLQ replay re-verify live room membership & private Bot isolation', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // b2 is currently a member of r1 and attaches a room watch to itself.
+  const roomWatch = (await h.runTool('watch', {
+    kind: 'room',
+    name: 'b2 watches Core Team',
+    config: { roomId: 'r1', events: ['message'], ignoreSelf: true },
+    target: { kind: 'bot', botId: 'b2' },
+  }, 'b2')).watch
+
+  // Broad wildcard push watch targeting outsider b3 AND explicit room-kind push watch targeting outsider b3.
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Wildcard push to outsider',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b3' },
+      config: { match: {}, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Room push to outsider',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b3' },
+      config: { match: { sourceKind: 'room' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  // Broad wildcard push watch targeting Main Bot b1 (must NOT sweep internal events without explicit sourceKind!).
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Wildcard push to main',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: {}, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  // Step 1: While b2 IS in r1, room message reaches b2, NEVER reaches outsider b3, NEVER leaks into b1's wildcard push.
+  await h.rt.eventsOnRoomSignal({
+    type: 'message',
+    roomId: 'r1',
+    record: { seq: 1, from: 'b1', fromName: 'Chief', text: 'Secret planning message #1' },
+  })
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b3').length, 0, 'outsider must never receive room fan-out')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0, 'wildcard push without explicit sourceKind must not sweep room events')
+
+  // Step 2: b2 leaves room r1! Subsequent room messages MUST NOT be delivered to b2.
+  h.rt.state.rooms.r1.members = ['b1']
+  const b2BeforeLeave = h.followups.filter(f => f.sessionId === 'b2').length
+  await h.rt.eventsOnRoomSignal({
+    type: 'message',
+    roomId: 'r1',
+    record: { seq: 2, from: 'b1', fromName: 'Chief', text: 'Post-departure confidential message #2' },
+  })
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, b2BeforeLeave, 'former room member must stop receiving room watch events immediately')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b3').length, 0)
+
+  // Step 3: Direct acceptEvent with room sourceScope targeting former member b2 via roomWatch MUST be denied.
+  const directDeny = await h.rt.events.acceptEvent({
+    source: { kind: 'room', id: roomWatch.id, name: roomWatch.name, actor: 'Chief', actorTrusted: true },
+    trust: 'internal',
+    sourceScope: { kind: 'room', roomId: 'r1' },
+    eventType: 'room.message',
+    summary: 'Post-departure direct test',
+    body: 'Confidential',
+    dedupeKey: 'p1-2-room-deny-1',
+  }, { watch: roomWatch })
+  assert.equal(directDeny.decisions[0].outcome, 'denied_source_scope')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, b2BeforeLeave)
+
+  // Step 4: read_event enforces live sourceScope — former member b2 and outsider b3 CANNOT read room r1's event!
+  const roomEvId = directDeny.ledgerEventId
+  await assert.rejects(() => h.runTool('read_event', { id: roomEvId }, 'b2'), /member|group|cannot|access/i)
+  await assert.rejects(() => h.runTool('read_event', { id: roomEvId }, 'b3'), /member|group|cannot|access/i)
+  // Current member b1 CAN read it.
+  const b1Read = await h.runTool('read_event', { id: roomEvId }, 'b1')
+  assert.equal(b1Read.event.id, roomEvId)
+
+  // Step 5: Private Bot session events NEVER fan out to shared/main Bots and CANNOT be read by main Bot b1.
+  const privWatch = (await h.runTool('watch', {
+    kind: 'session',
+    name: 'Private self watch',
+    config: { botId: 'priv1', events: ['turn_done'] },
+    target: { kind: 'bot', botId: 'priv1' },
+  }, 'priv1')).watch
+  assert.ok(privWatch.id)
+  const b1BeforePriv = h.followups.filter(f => f.sessionId === 'b1').length
+  await h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'priv1', sessionId: 'priv1', reply: 'Private diary entry' })
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, b1BeforePriv, 'Main Bot must not receive private Bot fan-out')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b3').length, 0)
+  const privEvents = h.rt.events.ledger.listEvents({ privateBotId: 'priv1', includeShared: false })
+  assert.ok(privEvents.length >= 1)
+  await assert.rejects(() => h.runTool('read_event', { id: privEvents[0].id }, 'b1'), /not found|private|cannot/i)
+
+  // Step 6: DLQ replay re-verifies live room membership (if b2 left r1 after an event landed in DLQ, replay refuses!).
+  const dlqFile = join(h.home, 'events', 'dead-letters.json')
+  writeFileSync(dlqFile, JSON.stringify([{
+    id: 'dlq_stale_member',
+    eventId: roomEvId,
+    watchId: roomWatch.id,
+    watchKind: 'room',
+    createdBy: 'b2',
+    subId: roomWatch.id,
+    target: { kind: 'bot', botId: 'b2' },
+    mode: 'wake',
+    privateBotId: null,
+    summary: 'Old room event before leave',
+    reason: 'rate_limit',
+    time: Date.now(),
+  }], null, 2))
+  h.rt.events.syncLease({ forceReload: true })
+  const replayRes = await h.call('events-dlq-replay', { id: 'dlq_stale_member' })
+  assert.equal(replayRes.ok, true)
+  assert.equal(replayRes.value.replayed, false)
+  assert.equal(replayRes.value.outcome, 'denied_source_scope')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, b2BeforeLeave)
+})
+
+// =============================================================================
+// P1-3: Host lock takeover reloads disk state & leaseGeneration fences stale polls
+// =============================================================================
+test('P1-3: Host lock takeover reloads newer disk state without overwriting, and leaseGeneration fences in-flight polls', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-lease-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-lease-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Host A (initial lock holder) creates W_old on disk, then closes so Host B can simulate read-only -> lock takeover.
+  const hostA = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await hostA.rt.load()
+  const wOld = (await hostA.call('events-watch-save', {
+    watch: { name: 'Initial W_old', kind: 'push', target: { kind: 'bot', botId: 'b1' }, config: { match: { sourceId: 'old' } } },
+  })).value.watch
+  await hostA.dispose()
+
+  // Host B boots in read-only mode on the same home (loads stale snapshot containing only Initial W_old).
+  const hostB = createHost(t, { home: sharedHome, workRoot, seed: team, readOnly: true })
+  await hostB.rt.load()
+  assert.equal(hostB.rt.events.router.listWatches({ isUser: true }).length, 1)
+  assert.equal(hostB.rt.events.router.getWatch(wOld.id).name, 'Initial W_old')
+
+  // Meanwhile, another process (newer lock holder) updates W_old, adds W_new, and writes a DLQ item on disk!
+  const watchesFile = join(sharedHome, 'events', 'watches.json')
+  const onDiskWatches = JSON.parse(readFileSync(watchesFile, 'utf8'))
+  onDiskWatches[0].name = 'Updated by Host A'
+  onDiskWatches[0].version = (onDiskWatches[0].version ?? 1) + 1
+  const wNewId = 'wch_created_by_host_a'
+  onDiskWatches.push({
+    ...onDiskWatches[0],
+    id: wNewId,
+    name: 'Created by Host A',
+    target: { kind: 'bot', botId: 'b2' },
+    config: { ...onDiskWatches[0].config, match: { sourceId: 'new' } },
+    version: 1,
+  })
+  writeFileSync(watchesFile, JSON.stringify(onDiskWatches, null, 2))
+  writeFileSync(join(sharedHome, 'events', 'dead-letters.json'), JSON.stringify([
+    { id: 'dlq_host_a', eventId: 'ev_a', watchId: wNewId, target: { kind: 'bot', botId: 'b2' }, summary: 'From A', time: Date.now() },
+  ], null, 2))
+
+  // Host B takes over the lock (transitions from read-only -> writable with a fresh lease epoch).
+  // Even BEFORE any background sync timer ticks, saving a new watch via `leaseFence.capture()`
+  // MUST automatically reload newer disk state first and NEVER clobber Host A's writes!
+  let currentEpoch = 2
+  hostB.rt.readOnly = () => undefined
+  hostB.rt.teamWriteLease = () => ({ access: 'locked', epoch: currentEpoch, serial: 1 })
+  hostB.rt.assertTeamWriteLease = (lease) => {
+    if (!lease || lease.epoch !== currentEpoch) {
+      throw Object.assign(new Error('lost state lock'), { code: 'ELOCKLOST' })
+    }
+  }
+
+  const wFromB = (await hostB.call('events-watch-save', {
+    watch: { name: 'Created by Host B', kind: 'push', target: { kind: 'bot', botId: 'b1' }, config: { match: { sourceId: 'from-b' } } },
+  })).value.watch
+  assert.equal(hostB.rt.events.router.getWatch(wOld.id)?.name, 'Updated by Host A')
+  assert.ok(hostB.rt.events.router.getWatch(wNewId), 'W_new from Host A must be reloaded')
+  assert.equal(hostB.rt.events.router.listDeadLetters().some(d => d.id === 'dlq_host_a'), true)
+
+  const diskWatches = JSON.parse(readFileSync(watchesFile, 'utf8'))
+  assert.equal(diskWatches.length, 3)
+  assert.equal(diskWatches.find(w => w.id === wOld.id)?.name, 'Updated by Host A')
+  assert.ok(diskWatches.find(w => w.id === wNewId))
+  assert.ok(diskWatches.find(w => w.id === wFromB.id))
+
+  // Part 2: In-flight poll fenced by leaseGeneration — when lease epoch changes mid-poll,
+  // the stale poll MUST drop its result without emitting or writing disk state!
+  let releaseSecondPoll
+  let bodyVersion = 'v1'
+  let reqCount = 0
+  const { baseUrl } = await startHttpServer(t, async (_req, res) => {
+    reqCount += 1
+    if (reqCount === 2) {
+      await new Promise((r) => { releaseSecondPoll = r })
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end(bodyVersion)
+  })
+  const hostC = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await hostC.rt.load()
+  let cEpoch = 1
+  hostC.rt.teamWriteLease = () => ({ access: 'locked', epoch: cEpoch, serial: 1 })
+  hostC.rt.assertTeamWriteLease = (lease) => {
+    if (!lease || lease.epoch !== cEpoch) throw Object.assign(new Error('lost lock'), { code: 'ELOCKLOST' })
+  }
+  hostC.rt.events.syncLease({ forceReload: true })
+
+  const httpW = (await hostC.call('events-watch-save', {
+    watch: { name: 'Lease fenced HTTP', kind: 'http', target: { kind: 'bot', botId: 'b1' }, config: { url: `${baseUrl}/status`, mode: 'change' } },
+  })).value.watch
+  // Poll 1 establishes baseline.
+  assert.equal((await hostC.call('events-watch-poll', { id: httpW.id })).value.emitted, 0)
+  const runtimeBefore = hostC.rt.events.probes.readRuntime(httpW.id)
+
+  // Poll 2 starts with changed content, pauses mid-flight.
+  bodyVersion = 'v2-changed'
+  const inflightPoll = hostC.call('events-watch-poll', { id: httpW.id })
+  const waitDeadline = Date.now() + 2000
+  while (!releaseSecondPoll && Date.now() < waitDeadline) await delay(10)
+  assert.ok(releaseSecondPoll, 'second poll must be paused in-flight')
+
+  // Lease epoch bumps (lock lost & re-acquired by newer generation)!
+  cEpoch = 2
+  hostC.rt.events.syncLease()
+  releaseSecondPoll()
+
+  const staleRes = await inflightPoll
+  assert.equal(hostC.followups.length, 0, 'stale-lease in-flight poll must NOT emit or wake Bot')
+  assert.equal(staleRes.value?.skipped === 'stale_lease' || staleRes.ok === false, true)
+  const runtimeAfter = hostC.rt.events.probes.readRuntime(httpW.id)
+  assert.equal(runtimeAfter.lastBodyHash, runtimeBefore.lastBodyHash, 'stale-lease poll must NOT overwrite runtime snapshot')
+})
+
+// =============================================================================
+// P1-4: Crash recovery between ledger append and delivery completion
+// =============================================================================
+test('P1-4: Crash between ledger append and routing recovers orphaned events & durable pending-deliveries (immediate, deferred, coalescing) without duplicates', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-crash-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-crash-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Host 1 creates watches and simulates 3 crash scenarios before shutting down abruptly.
+  const h1 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h1.rt.load()
+
+  // Verify pending-deliveries.json path is fenced from Bots by privacy.js (`tools/execute` read block).
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  const execListeners = h1.ctx.listeners.get('tools/execute') ?? []
+  await assert.rejects(async () => {
+    let idx = 0
+    const next = async () => {
+      if (idx >= execListeners.length) return 'should-not-run'
+      const fn = execListeners[idx++]
+      return await fn({
+        name: 'read',
+        arguments: { file_path: pendingPath },
+        agent: { id: 'b1' },
+      }, next)
+    }
+    return await next()
+  }, /private|data|hidden|refuse|cannot|protected|outside/i, 'pending-deliveries.json must be fenced from Bots by privacy.js')
+
+  const pushImmediate = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Crash A & B immediate',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'billing' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const pushCoalesce = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Crash C coalescing',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'metrics' }, fastPath: { coalesceMs: 120 } },
+    },
+  })).value.watch
+
+  const pushQuiet = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Crash D quiet defer',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'digest' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '22:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+
+  // Crash Point A: event appended to ledger, process dies BEFORE pending-deliveries.json or any decision is written!
+  const orphanRec = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'billing', name: 'Billing' },
+    trust: 'external_untrusted',
+    eventType: 'invoice.paid',
+    summary: 'Orphan invoice #101',
+    body: 'Must be delivered on restart',
+    dedupeKey: 'crash-orphan-101',
+  })
+
+  // Crash Point C: 2 events enter coalescing window -> persisted to pending-deliveries.json -> process dies before timer fires!
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'metrics', name: 'Metrics' },
+    eventType: 'cpu.high',
+    entityKey: 'host-1',
+    summary: 'CPU 91%',
+    dedupeKey: 'crash-coal-1',
+  })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'metrics', name: 'Metrics' },
+    eventType: 'cpu.high',
+    entityKey: 'host-1',
+    summary: 'CPU 97%',
+    dedupeKey: 'crash-coal-2',
+  })
+
+  // Crash Point D: event deferred during quiet hours (23:30 UTC) -> persisted to pending-deliveries.json!
+  const quietNow = Date.UTC(2026, 11, 14, 23, 30)
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'digest', name: 'Digest' },
+    eventType: 'digest.ready',
+    summary: 'Nightly digest survived crash',
+    dedupeKey: 'crash-quiet-1',
+  }, { nowMs: quietNow })
+
+  // Verify pending-deliveries.json on disk captured both coalescing and deferred entries BEFORE shutdown.
+  const diskPending = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  assert.ok(diskPending.some(p => p.kind === 'coalescing' && p.watchId === pushCoalesce.id && p.coalescedCount === 2))
+  assert.ok(diskPending.some(p => p.kind === 'deferred' && p.watchId === pushQuiet.id))
+  assert.equal(h1.followups.length, 0, 'neither coalescing nor deferred event fired before crash')
+
+  // Simulate abrupt crash (dispose clears timers without flushing coalescing/deferred!).
+  await h1.dispose()
+
+  // Host 2 boots on the same home after crash!
+  const h2 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending({ nowMs: Date.UTC(2026, 11, 15, 10, 0) }) // 10:00 UTC -> quiet hours over!
+
+  // Wait briefly for recovered coalescing timer (~120ms) to fire and settle its pending cleanup.
+  const coalDeadline = Date.now() + 2500
+  while ((!h2.followups.some(f => f.sessionId === 'b2') || h2.rt.events.router.listPendingDeliveries().length > 0) && Date.now() < coalDeadline) {
+    await delay(20)
+  }
+
+  // Assert ALL THREE survived the crash and were delivered!
+  const b1Texts = h2.followups.filter(f => f.sessionId === 'b1').map(f => f.msg.content[0].text)
+  const b2Texts = h2.followups.filter(f => f.sessionId === 'b2').map(f => f.msg.content[0].text)
+  assert.equal(b1Texts.filter(txt => txt.includes('Orphan invoice #101')).length, 1, 'Crash Point A orphan must be delivered exactly once')
+  assert.equal(b1Texts.filter(txt => txt.includes('Nightly digest survived crash')).length, 1, 'Crash Point D deferred event must drain after restart')
+  assert.equal(b2Texts.length, 1, 'Crash Point C coalesced batch must fire after restart')
+  assert.match(b2Texts[0], /CPU 97%/)
+  assert.match(b2Texts[0], /coalesced: 2 events/)
+
+  // Idempotency check: re-running recoverPending AND retrying the same dedupeKey MUST NOT double-deliver!
+  const totalBeforeRetry = h2.followups.length
+  await h2.rt.events.recoverPending({ nowMs: Date.UTC(2026, 11, 15, 10, 5) })
+  const retryRes = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'billing', name: 'Billing' },
+    trust: 'external_untrusted',
+    eventType: 'invoice.paid',
+    summary: 'Orphan invoice #101',
+    dedupeKey: 'crash-orphan-101',
+  })
+  assert.equal(retryRes.status, 'duplicate')
+  assert.equal(retryRes.ledgerEventId, orphanRec.id)
+  assert.equal(h2.followups.length, totalBeforeRetry)
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0, 'all recovered pending entries must be cleaned up')
+  assert.ok(pushImmediate.id)
+})
+
+// =============================================================================
+// P1-5: Concurrent one-shot (once:true) claim & mid-flight disable/delete fencing
+// =============================================================================
+test('P1-5: One-shot watch delivers strictly once under concurrency, and disabling/deleting mid-poll blocks stale delivery', async (t) => {
+  // Part 1: 5 concurrent events racing on a `once: true` watch -> strictly 1 delivery!
+  const h = createHost(t, { resolveDelayMs: 35 })
+  await h.rt.load()
+
+  const oneShot = (await h.call('events-watch-save', {
+    watch: {
+      name: 'One-shot alert',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'once-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  assert.equal(oneShot.persistent, false)
+
+  await Promise.all([1, 2, 3, 4, 5].map(i => h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'once-src', name: 'OnceSrc' },
+    eventType: 'alert.fired',
+    summary: `Burst #${i}`,
+    dedupeKey: `once-race-${i}`,
+  })))
+
+  assert.equal(h.followups.length, 1, 'once:true watch must deliver strictly once under concurrent bursts')
+  const afterOnce = h.rt.events.router.getWatch(oneShot.id)
+  assert.equal(afterOnce.status, 'completed')
+  assert.equal(afterOnce.enabled, false)
+
+  // Part 2: Disabling AND deleting an HTTP watch while a poll is in-flight MUST suppress delivery & disk resurrection!
+  let releasePoll = null
+  let reqNum = 0
+  let pageBody = 'initial-body'
+  const { baseUrl } = await startHttpServer(t, async (_req, res) => {
+    reqNum += 1
+    if (reqNum === 2 || reqNum === 4) {
+      await new Promise((r) => { releasePoll = r })
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end(pageBody)
+  })
+
+  const h2 = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await h2.rt.load()
+
+  // 2a. Disable mid-poll
+  const wDisable = (await h2.call('events-watch-save', {
+    watch: { name: 'Disable mid-poll', kind: 'http', target: { kind: 'bot', botId: 'b1' }, config: { url: `${baseUrl}/a`, mode: 'change' } },
+  })).value.watch
+  await h2.call('events-watch-poll', { id: wDisable.id }) // req 1: baseline
+  pageBody = 'changed-while-disabling'
+  const inflightDisable = h2.call('events-watch-poll', { id: wDisable.id }) // req 2: pauses
+  while (!releasePoll) await delay(10)
+  await h2.call('events-watch-toggle', { id: wDisable.id, enabled: false })
+  const resume1 = releasePoll
+  releasePoll = null
+  resume1()
+  await inflightDisable
+  assert.equal(h2.followups.length, 0, 'disabled watch must NOT deliver from an in-flight poll')
+  assert.equal(h2.rt.events.router.getWatch(wDisable.id).enabled, false)
+  assert.equal(h2.rt.events.router.getWatch(wDisable.id).status, 'disabled')
+
+  // 2b. Delete mid-poll
+  pageBody = 'delete-baseline'
+  const wDelete = (await h2.call('events-watch-save', {
+    watch: { name: 'Delete mid-poll', kind: 'http', target: { kind: 'bot', botId: 'b1' }, config: { url: `${baseUrl}/b`, mode: 'change' } },
+  })).value.watch
+  await h2.call('events-watch-poll', { id: wDelete.id }) // req 3: baseline
+  pageBody = 'changed-while-deleting'
+  const inflightDelete = h2.call('events-watch-poll', { id: wDelete.id }) // req 4: pauses
+  while (!releasePoll) await delay(10)
+  await h2.call('events-watch-delete', { id: wDelete.id })
+  const resume2 = releasePoll
+  releasePoll = null
+  resume2()
+  await inflightDelete
+  assert.equal(h2.followups.length, 0, 'deleted watch must NOT deliver from an in-flight poll')
+  assert.equal(h2.rt.events.router.getWatch(wDelete.id), undefined, 'deleted watch must NOT be resurrected')
+})
+
+// =============================================================================
+// P1-6: Cross-Bot causal loop detection, atomic hourly quota, bounded buffers
+// =============================================================================
+test('P1-6: Cross-Bot A->B->A causal loop auto-pauses, concurrent quota never overshoots, and coalescing buffer is hard-bounded', async (t) => {
+  // Part 1: Cross-Bot A -> B -> A causal loop!
+  const h = createHost(t)
+  await h.rt.load()
+
+  const wAtoB = (await h.runTool('watch', {
+    kind: 'session',
+    name: 'Watch Chief -> Builder',
+    config: { botId: 'b1', events: ['turn_done'] },
+    target: { kind: 'bot', botId: 'b2' },
+  }, 'b2')).watch
+  const wBtoA = (await h.runTool('watch', {
+    kind: 'session',
+    name: 'Watch Builder -> Chief',
+    config: { botId: 'b2', events: ['turn_done'] },
+    target: { kind: 'bot', botId: 'b1' },
+  }, 'b1')).watch
+
+  // Hop 1: Chief (b1) finishes a turn -> wakes Builder (b2) with causalChain!
+  await h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b1', sessionId: 'b1', reply: 'Ping from Chief' })
+  const b2Wake = h.followups.find(f => f.sessionId === 'b2')
+  assert.ok(b2Wake, 'Builder b2 should be woken by Hop 1')
+  const chain1 = b2Wake.msg.source.causalChain
+  assert.ok(chain1, 'event message source must carry causalChain')
+  assert.equal(chain1.hopCount, 1)
+  assert.ok(chain1.watchIds.includes(wAtoB.id))
+  assert.ok(chain1.botIds.includes('b1'))
+  assert.ok(chain1.botIds.includes('b2'))
+
+  // Simulate Builder b2 running its turn with that waking message (agent/pre-step tracks active chain)
+  // AND finishing its turn with triggerCausalChain -> triggers Watch Builder -> Chief (b1)!
+  await h.runPreStep('b2', [b2Wake.msg])
+  await h.rt.eventsOnSessionSignal({
+    type: 'turn_done',
+    botId: 'b2',
+    sessionId: 'b2',
+    reply: 'Pong from Builder',
+    triggerCausalChain: chain1,
+  })
+
+  // Chief b1 MUST NOT be woken (loop detected!), wBtoA MUST be paused with pauseReason: 'causal_loop'!
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0, 'A->B->A causal loop must be blocked before waking b1')
+  const pausedLoopWatch = h.rt.events.router.getWatch(wBtoA.id)
+  assert.equal(pausedLoopWatch.status, 'paused')
+  assert.equal(pausedLoopWatch.pauseReason, 'causal_loop')
+  assert.equal(pausedLoopWatch.enabled, false)
+  assert.ok(h.rt.events.pauseAlerts.some(a => a.ref === wBtoA.id))
+
+  // Also test MAX_CAUSAL_HOPS depth cap even when watch/bot IDs are all distinct!
+  const deepWatch = (await h.call('events-watch-save', {
+    watch: { name: 'Deep chain test', kind: 'push', target: { kind: 'bot', botId: 'b3' }, config: { match: { sourceId: 'deep' }, fastPath: { coalesceMs: 0 } } },
+  })).value.watch
+  const deepRes = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'deep', name: 'Deep' },
+    eventType: 'deep.hop',
+    summary: 'Exceeded max hops',
+    causalChain: { hopCount: MAX_CAUSAL_HOPS, watchIds: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'], botIds: [], roomIds: [] },
+  })
+  assert.equal(deepRes.decisions.find(d => d.watchId === deepWatch.id)?.outcome, 'blocked_causal_loop')
+  assert.equal(h.rt.events.router.getWatch(deepWatch.id).pauseReason, 'causal_loop')
+
+  // Part 2: Concurrent hourly quota reservation (maxPerHour = 2, 5 concurrent events -> strictly 2 delivered!)
+  const hQuota = createHost(t, { resolveDelayMs: 30 })
+  await hQuota.rt.load()
+  const quotaWatch = (await hQuota.call('events-watch-save', {
+    watch: {
+      name: 'Quota capped',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'burst' }, fastPath: { maxPerHour: 2, coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  await Promise.all([1, 2, 3, 4, 5].map(i => hQuota.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'burst', name: 'Burst' },
+    eventType: 'burst.tick',
+    summary: `Quota item #${i}`,
+    dedupeKey: `quota-${i}`,
+  })))
+
+  assert.equal(hQuota.followups.length, 2, 'concurrent bursts must NEVER overshoot maxPerHour')
+  const quotaAfter = hQuota.rt.events.router.getWatch(quotaWatch.id)
+  assert.equal(quotaAfter.status, 'paused')
+  assert.equal(quotaAfter.pauseReason, 'rate_limit')
+  assert.ok(hQuota.rt.events.router.listDeadLetters().length >= 1, 'excess burst events must land in DLQ')
+
+  // Part 3: Coalescing buffer hard cap (per-watch cap evicts oldest synchronously instead of growing unbounded!)
+  const hBuf = createHost(t)
+  await hBuf.rt.load()
+  await hBuf.call('events-watch-save', {
+    watch: {
+      name: 'Bounded coalesce',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'many-keys' }, fastPath: { coalesceMs: 60_000, maxPerHour: 500 } },
+    },
+  })
+  const overflowCount = 5
+  const totalSent = DEFAULT_MAX_COALESCE_PER_WATCH + overflowCount
+  for (let i = 0; i < totalSent; i += 1) {
+    await hBuf.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'many-keys', name: 'ManyKeys' },
+      eventType: 'entity.updated',
+      entityKey: `entity-${i}`,
+      summary: `Entity ${i}`,
+      dedupeKey: `buf-${i}`,
+    })
+  }
+  const stats = hBuf.rt.events.router.bufferStats()
+  assert.ok(stats.coalesceSize <= DEFAULT_MAX_COALESCE_PER_WATCH, `coalesceMap size (${stats.coalesceSize}) must stay <= ${DEFAULT_MAX_COALESCE_PER_WATCH}`)
+  // Give flushed evictions a tick to settle.
+  await delay(30)
+  assert.ok(hBuf.followups.length >= overflowCount, `evicted oldest entries (${hBuf.followups.length}) must flush immediately`)
+})
+
+// =============================================================================
+// P2-7: Cross-origin redirects strip ALL non-allowlisted custom headers (sticky)
+// =============================================================================
+test('P2-7: Cross-origin redirect strips custom headers and keeps them stripped on A->B->A round-trip, while same-origin preserves them', async () => {
+  // 1. A -> B -> A round-trip: once cross-origin happens, custom & auth headers stay stripped even returning to A!
+  const hopSpy = makePinnedRequestSpy((entry) => {
+    if (entry.url === 'https://origin-a.example/step1') {
+      return { status: 302, headers: { Location: 'https://origin-b.example/step2' } }
+    }
+    if (entry.url === 'https://origin-b.example/step2') {
+      return { status: 302, headers: { Location: 'https://origin-a.example/final' } }
+    }
+    return { status: 200, body: 'done' }
+  })
+  const roundTrip = await fetchSafeProbe('https://origin-a.example/step1', {
+    headers: {
+      Authorization: 'Bearer tok-123',
+      Cookie: 's=xyz',
+      'X-Api-Key': 'key-secret',
+      'X-Internal-Tenant': 'acme-corp',
+      'If-None-Match': '"etag-1"',
+      Accept: 'application/json',
+      'Accept-Language': 'en-US',
+      'User-Agent': 'DS-Bot-Test/1.0',
+    },
+    lookup: async host => [{ address: host === 'origin-a.example' ? '93.184.216.34' : '93.184.216.35', family: 4 }],
+    requestImpl: hopSpy.requestImpl,
+  })
+  assert.equal(roundTrip.finalUrl, 'https://origin-a.example/final')
+  assert.equal(await readBoundedText(roundTrip.response), 'done')
+  assert.equal(hopSpy.dialed.length, 3)
+
+  // Hop 0 (initial origin-a): retains all headers.
+  assert.equal(hopSpy.dialed[0].headers.Authorization, 'Bearer tok-123')
+  assert.equal(hopSpy.dialed[0].headers['X-Api-Key'], 'key-secret')
+  assert.equal(hopSpy.dialed[0].headers['X-Internal-Tenant'], 'acme-corp')
+
+  // Hop 1 (origin-b) AND Hop 2 (back to origin-a): ALL sensitive/custom headers stripped, safe allowlist preserved!
+  for (const hopIdx of [1, 2]) {
+    const hdrs = hopSpy.dialed[hopIdx].headers
+    assert.equal(hdrs.Authorization, undefined)
+    assert.equal(hdrs.Cookie, undefined)
+    assert.equal(hdrs['X-Api-Key'], undefined)
+    assert.equal(hdrs['X-Internal-Tenant'], undefined)
+    assert.equal(hdrs['If-None-Match'], undefined)
+    assert.equal(hdrs.Accept, 'application/json')
+    assert.equal(hdrs['Accept-Language'], 'en-US')
+    assert.equal(hdrs['User-Agent'], 'DS-Bot-Test/1.0')
+  }
+
+  // 2. Same-origin redirect preserves Authorization & custom headers.
+  const sameOriginSpy = makePinnedRequestSpy((entry) => {
+    if (entry.url === 'https://origin-a.example/old') {
+      return { status: 301, headers: { Location: 'https://origin-a.example/new' } }
+    }
+    return { status: 200, body: 'same-ok' }
+  })
+  const sameRes = await fetchSafeProbe('https://origin-a.example/old', {
+    headers: { Authorization: 'Bearer same-tok', 'X-Custom-Token': 'stay' },
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    requestImpl: sameOriginSpy.requestImpl,
+  })
+  assert.equal(await readBoundedText(sameRes.response), 'same-ok')
+  assert.equal(sameOriginSpy.dialed[1].headers.Authorization, 'Bearer same-tok')
+  assert.equal(sameOriginSpy.dialed[1].headers['X-Custom-Token'], 'stay')
+})
+
+// =============================================================================
+// P2-8: Directory probe symlink non-following & visited/time traversal caps
+// =============================================================================
+test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and enforces visited-entry & time hard caps', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = realpathSync(b1Dir)
+
+  // Populate real files + escaping symlinks + internal symlinks + circular dir symlink.
+  writeFileSync(join(b1Dir, 'real-01.txt'), 'ok')
+  mkdirSync(join(b1Dir, 'sub'), { recursive: true })
+  writeFileSync(join(b1Dir, 'sub', 'real-02.txt'), 'ok2')
+  writeFileSync(join(privDir, 'vault.txt'), 'SECRET')
+  symlinkSync(join(privDir, 'vault.txt'), join(b1Dir, 'escape-file.txt'))
+  symlinkSync(privDir, join(b1Dir, 'escape-dir'))
+  symlinkSync(join(b1Dir, 'real-01.txt'), join(b1Dir, 'internal-link.txt'))
+  symlinkSync(b1Dir, join(b1Dir, 'sub', 'circular-loop'))
+
+  const walk1 = h.rt.events.probes.walkFolderSafe(realB1, { maxDepth: 8, maxFiles: 100 })
+  assert.deepEqual(Object.keys(walk1.snapshot).sort(), ['real-01.txt', 'sub/real-02.txt'])
+  assert.equal(walk1.truncated, false)
+
+  // Hard cap 1: maxVisitedEntries truncates cleanly without traversing entire tree.
+  const bulkDir = join(b1Dir, 'bulk')
+  mkdirSync(bulkDir, { recursive: true })
+  for (let i = 0; i < 30; i += 1) {
+    writeFileSync(join(bulkDir, `file-${String(i).padStart(2, '0')}.txt`), `data-${i}`)
+  }
+  const walkVisitedCap = h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
+    maxVisitedEntries: 12,
+    maxFiles: 500,
+    maxWalkMs: 5000,
+  })
+  assert.equal(walkVisitedCap.truncated, true)
+  assert.equal(walkVisitedCap.truncatedReason, 'max_visited')
+  assert.ok(Object.keys(walkVisitedCap.snapshot).length <= 12)
+
+  // Hard cap 2: maxWalkMs stops traversal deterministically when clock exceeds budget.
+  let fakeClock = 1_000_000
+  const walkTimeCap = h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
+    maxVisitedEntries: 10_000,
+    maxFiles: 500,
+    maxWalkMs: 50,
+    now: () => {
+      fakeClock += 20
+      return fakeClock
+    },
+  })
+  assert.equal(walkTimeCap.truncated, true)
+  assert.equal(walkTimeCap.truncatedReason, 'max_walk_ms')
+  assert.ok(Object.keys(walkTimeCap.snapshot).length < 30)
+})
+
+// =============================================================================
+// P2-9: External API dedup strictly isolated per principal.keyId
+// =============================================================================
+test('P2-9: External API POST /v1/events idempotency dedup isolates principals by keyId (no cross-token collision or probing)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const principalA = { keyId: 'tok_alpha', name: 'Alpha CI', canAccessBot: () => true, canAccessRoom: () => true }
+  const principalB = { keyId: 'tok_beta', name: 'Beta CI', canAccessBot: () => true, canAccessRoom: () => true }
+
+  // Token A posts eventId='shared-id-1' for sourceId='ci'.
+  const resA1 = await h.rt.eventsIngest(
+    { sourceId: 'ci', eventType: 'deploy.done', eventId: 'shared-id-1', summary: 'Alpha deploy', botId: 'b1' },
+    { keyId: principalA.keyId, tokenName: principalA.name, principal: principalA },
+  )
+  assert.equal(resA1.status, 'accepted')
+  assert.ok(resA1.ledgerEventId)
+
+  // Token B posts the EXACT SAME sourceId='ci' and eventId='shared-id-1' -> MUST NOT collide or leak Token A's eventId!
+  const resB1 = await h.rt.eventsIngest(
+    { sourceId: 'ci', eventType: 'deploy.done', eventId: 'shared-id-1', summary: 'Beta deploy', botId: 'b1' },
+    { keyId: principalB.keyId, tokenName: principalB.name, principal: principalB },
+  )
+  assert.equal(resB1.status, 'accepted', 'different principal.keyId must never collide on dedupeKey')
+  assert.notEqual(resB1.ledgerEventId, resA1.ledgerEventId, 'must allocate distinct ledgerEventId per principal')
+
+  // Retries by each token deduplicate strictly within their own principal namespace!
+  const resA2 = await h.rt.eventsIngest(
+    { sourceId: 'ci', eventType: 'deploy.done', eventId: 'shared-id-1', summary: 'Alpha deploy retry', botId: 'b1' },
+    { keyId: principalA.keyId, tokenName: principalA.name, principal: principalA },
+  )
+  const resB2 = await h.rt.eventsIngest(
+    { sourceId: 'ci', eventType: 'deploy.done', eventId: 'shared-id-1', summary: 'Beta deploy retry', botId: 'b1' },
+    { keyId: principalB.keyId, tokenName: principalB.name, principal: principalB },
+  )
+  assert.equal(resA2.status, 'duplicate')
+  assert.equal(resA2.ledgerEventId, resA1.ledgerEventId)
+  assert.equal(resB2.status, 'duplicate')
+  assert.equal(resB2.ledgerEventId, resB1.ledgerEventId)
+  assert.equal(h.followups.length, 2, 'exactly one delivery for Token A and one for Token B')
+})
+
+// =============================================================================
+// R2-P1 (Reviewer-Sec): Target-boundary deliveryKey idempotency across crash
+// between durable target acceptance and ledger terminal decision
+// =============================================================================
+test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bot/Room + part switch), context (queued + consumed), and notify/IM after crash before ledger decision', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r2-idem-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r2-idem-ws-'))
+  const sessionLogDir = join(sharedHome, '_dsh-session-logs')
+  mkdirSync(sessionLogDir, { recursive: true })
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const readSessionLog = (sid) => {
+    const p = join(sessionLogDir, `${sid}.json`)
+    if (!existsSync(p)) return []
+    return JSON.parse(readFileSync(p, 'utf8'))
+  }
+  const writeSessionLog = (sid, events) => {
+    writeFileSync(join(sessionLogDir, `${sid}.json`), JSON.stringify(events))
+  }
+
+  // Persistent counters across simulated process crashes (representing actual external/target consumptions).
+  const targetDeliveries = []
+  const proactiveImSends = []
+
+  function bootHostWithDurableSessions({ crashAfterFlushFor = null, crashOnNotifyIm = false } = {}) {
+    const agents = new Map()
+    const pendingFlushes = new Map()
+    const sessionQuery = {
+      async observeSession(sid) {
+        return {
+          events: readSessionLog(sid),
+          inheritedEventCount: 0,
+          [Symbol.dispose]() {},
+        }
+      },
+    }
+    const ctx = fakeContext({ services: { agents, sessionQuery } })
+
+    const agentOf = (id) => {
+      if (!agents.has(id)) {
+        agents.set(id, {
+          id,
+          status: 'idle',
+          session: {
+            id,
+            requestHeader: () => undefined,
+            snapshotEvents: () => readSessionLog(id),
+          },
+          followup(msg, opts) {
+            targetDeliveries.push({ sessionId: id, msg, opts })
+            const queued = pendingFlushes.get(id) ?? []
+            queued.push({
+              type: 'agent/inbox/spliced',
+              seq: readSessionLog(id).length + queued.length + 1,
+              data: {
+                target: 'next-turn',
+                start: 0,
+                removedCount: 0,
+                inserted: [{
+                  id: `msg_${targetDeliveries.length}`,
+                  role: 'user',
+                  content: msg.content,
+                  source: msg.source,
+                }],
+              },
+            })
+            pendingFlushes.set(id, queued)
+          },
+          steer(msg, opts) {
+            this.followup(msg, opts)
+          },
+          cancel() {},
+          inbox: { nextStep: [], nextTurn: [], remove: () => false },
+          async whenIdle() {},
+        })
+      }
+      return agents.get(id)
+    }
+
+    let botRoute
+    const origRegister = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (opts) => {
+      if (opts.path === '/api/bot') botRoute = opts
+      return origRegister(opts)
+    }
+
+    Object.assign(ctx, {
+      llm: { listProviders: () => [] },
+      workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+      sessionController: {
+        prompt: async () => ({ ok: true }),
+        resolveAgent: async (sid) => ({ agent: agentOf(sid) }),
+        selectModel: async () => {},
+        page: async () => ({ events: [], hasMore: false }),
+      },
+      sessions: {
+        async get(id) { return agentOf(id).session },
+        async getEvents(id) { return readSessionLog(id) },
+        async flush(session) {
+          const sid = session?.id
+          if (!sid) return true
+          const buffered = pendingFlushes.get(sid) ?? []
+          if (buffered.length > 0) {
+            const prev = readSessionLog(sid)
+            writeSessionLog(sid, [...prev, ...buffered])
+            pendingFlushes.delete(sid)
+          }
+          // Simulate abrupt process crash AFTER target DSH session durably persisted the message
+          // and BEFORE router writes targetAccepted receipt or appends terminal ledger decision!
+          if (crashAfterFlushFor && crashAfterFlushFor.has(sid)) {
+            const err = new Error('Simulated crash after target session flush')
+            err.code = 'ELOCKLOST'
+            throw err
+          }
+          return true
+        },
+      },
+    })
+
+    const rt = createRuntime(ctx, {
+      home: sharedHome,
+      memoryReview: false,
+      events: { disableTimers: true, allowLoopbackHttp: true },
+    })
+    rt.imDeliverProactiveNotify = (binding, text, opts) => {
+      proactiveImSends.push({ binding, text, opts })
+      if (crashOnNotifyIm) {
+        const err = new Error('Simulated crash right after proactive IM dispatch')
+        err.code = 'ELOCKLOST'
+        throw err
+      }
+      return 1
+    }
+
+    const call = async (endpoint, payload = {}) => {
+      const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint, payload }),
+      }))
+      return res.json()
+    }
+
+    let disposed = false
+    const dispose = async () => {
+      if (disposed) return
+      disposed = true
+      await rt.ledger?.flush?.()
+      await ctx.dispose()
+    }
+    t.after(dispose)
+    return { ctx, rt, call, dispose }
+  }
+
+  // --- Process 1: create watches covering all 4 target boundaries ---
+  const h1 = bootHostWithDurableSessions({
+    crashAfterFlushFor: new Set(['b1', 'r1']),
+    crashOnNotifyIm: true,
+  })
+  await h1.rt.load()
+
+  // Verify notify-alerts.json is fenced from Bots by privacy.js (`tools/execute` read block).
+  const notifyPath = join(sharedHome, 'events', 'notify-alerts.json')
+  const execListeners = h1.ctx.listeners.get('tools/execute') ?? []
+  await assert.rejects(async () => {
+    let idx = 0
+    const next = async () => {
+      if (idx >= execListeners.length) return 'should-not-run'
+      const fn = execListeners[idx++]
+      return await fn({
+        name: 'read',
+        arguments: { file_path: notifyPath },
+        agent: { id: 'b1' },
+      }, next)
+    }
+    return await next()
+  }, /private|data|hidden|refuse|cannot|protected|outside/i, 'notify-alerts.json must be fenced from Bots by privacy.js')
+
+  const wBotWake = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Bot wake crash window',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'bot-wake-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wRoomWake = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Room wake crash window',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'room-wake-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wContextQueued = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Context queued crash window',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ctx-queued-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wContextConsumed = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Context already-consumed crash window',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ctx-consumed-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wNotifyIm = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Notify + IM crash window',
+      kind: 'push',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'notify-im-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // 1) Bot wake: flush succeeds to disk (`b1.json`), then simulated ELOCKLOST crash happens
+  //    BEFORE `markPendingTargetAccepted` and BEFORE `recordDecision`!
+  const resBot = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'bot-wake-src', name: 'BotWake' },
+    eventType: 'deploy.ok',
+    summary: 'Bot wake accepted before crash',
+    dedupeKey: 'r2-bot-wake-1',
+  })
+  const dKeyBot = h1.rt.events.router.deliveryKeyOf(resBot.event.id, wBotWake.id, 'bot:b1')
+  assert.equal(targetDeliveries.filter(d => d.sessionId === 'b1').length, 1, 'Bot target accepted once in Process 1')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyBot), false, 'Process 1 crashed before ledger terminal decision')
+  assert.ok(h1.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKeyBot && !p.targetAccepted), 'pending entry has no targetAccepted receipt yet')
+
+  // Simulate Bot b1 switching to a fresh part (`b1-part2`) AFTER session `b1` accepted dKeyBot!
+  const stateOnDisk = JSON.parse(readFileSync(join(sharedHome, 'state.json'), 'utf8'))
+  stateOnDisk.bots.b1.segments = [{ sessionId: 'b1', endedAt: Date.now() }]
+  stateOnDisk.bots.b1.sessionId = 'b1-part2'
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(stateOnDisk))
+
+  // 2) Room wake: flush succeeds to disk (`r1.json`), then simulated ELOCKLOST crash happens
+  //    BEFORE `markPendingTargetAccepted` and BEFORE `recordDecision`!
+  const resRoom = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'room-wake-src', name: 'RoomWake' },
+    eventType: 'incident.opened',
+    summary: 'Room wake accepted before crash',
+    dedupeKey: 'r2-room-wake-1',
+  })
+  const dKeyRoom = h1.rt.events.router.deliveryKeyOf(resRoom.event.id, wRoomWake.id, 'room:r1')
+  const roomDelivery = targetDeliveries.find(d => d.sessionId === 'r1')
+  assert.ok(roomDelivery, 'Room target accepted once in Process 1')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyRoom), false, 'Process 1 crashed before room ledger terminal decision')
+
+  // 3) Notify + Proactive IM: `notify-alerts.json` persisted + proactive IM sent once, then crash before ledger decision!
+  const resNotify = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'notify-im-src', name: 'NotifySrc' },
+    eventType: 'budget.warn',
+    summary: 'Notify alert sent before crash',
+    dedupeKey: 'r2-notify-1',
+  })
+  const dKeyNotify = h1.rt.events.router.deliveryKeyOf(resNotify.event.id, wNotifyIm.id, 'bot:b1')
+  assert.equal(proactiveImSends.length, 1, 'Proactive IM sent once in Process 1')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyNotify), false, 'Process 1 crashed before notify ledger terminal decision')
+
+  // 4a & 4b) Context queue: simulate crash right after `context-queue.json` was persisted
+  //          (both still-queued AND already-consumed-by-Bot before crash!), with NO ledger decision!
+  const origRecordDecision = h1.rt.events.ledger.recordDecision
+  let crashContextDecision = true
+  h1.rt.events.ledger.recordDecision = async (decision, opts) => {
+    if (crashContextDecision && decision.outcome === 'context_queued') {
+      const err = new Error('Simulated crash after context-queue write before ledger decision')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origRecordDecision(decision, opts)
+  }
+
+  const resCtxQueued = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-queued-src', name: 'CtxQueued' },
+    eventType: 'note.queued',
+    summary: 'Context entry still queued before crash',
+    dedupeKey: 'r2-ctx-queued-1',
+  })
+  const dKeyCtxQueued = h1.rt.events.router.deliveryKeyOf(resCtxQueued.event.id, wContextQueued.id, 'bot:b2')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyCtxQueued), false)
+
+  const resCtxConsumed = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-consumed-src', name: 'CtxConsumed' },
+    eventType: 'note.consumed',
+    summary: 'Context entry already consumed before crash',
+    dedupeKey: 'r2-ctx-consumed-1',
+  })
+  const dKeyCtxConsumed = h1.rt.events.router.deliveryKeyOf(resCtxConsumed.event.id, wContextConsumed.id, 'bot:b2')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyCtxConsumed), false)
+
+  // Bot b2 consumes `ctx-consumed` (removing it from `items` in context-queue.json), then restore `ctx-queued` alone.
+  const consumed = h1.rt.events.router.consumeContextForSession('b2')
+  assert.equal(consumed.length, 2)
+  // Put back only `ctx-queued` to test BOTH subcases simultaneously on restart:
+  // `dKeyCtxQueued` is still in `contextQueue`, while `dKeyCtxConsumed` has ALREADY been consumed & popped!
+  h1.rt.events.router.restoreContext(consumed.filter(item => item.deliveryKey === dKeyCtxQueued))
+  crashContextDecision = false
+
+  // Strip `targetAccepted` from pending-deliveries.json on disk to prove recovery relies on true target boundaries!
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  const rawPending = JSON.parse(readFileSync(pendingPath, 'utf8')).map((item) => {
+    const copy = { ...item }
+    delete copy.targetAccepted
+    return copy
+  })
+  writeFileSync(pendingPath, JSON.stringify(rawPending, null, 2))
+  assert.equal(rawPending.length, 5, 'all 5 un-decided deliveries sit in pending-deliveries.json at crash time')
+
+  await h1.dispose()
+
+  // --- Process 2: cold restart + recoverPendingDeliveries() ---
+  const h2 = bootHostWithDurableSessions()
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  // 1) Bot wake (even after part switch b1 -> b1-part2): strictly 1 total delivery, 0 on b1-part2!
+  assert.equal(targetDeliveries.filter(d => d.sessionId === 'b1' || d.sessionId === 'b1-part2').length, 1, 'Bot wake must NOT duplicate on restart recovery (even after part switch)')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyBot), true, 'Bot wake ledger terminal decision must be reconciled')
+  const evBot = h2.rt.events.ledger.readEvent(resBot.event.id)
+  assert.ok(evBot.decisions.some(d => d.deliveryKey === dKeyBot && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // 2) Room wake: strictly 1 total delivery!
+  assert.equal(targetDeliveries.filter(d => d.sessionId === 'r1').length, 1, 'Room wake must NOT duplicate on restart recovery')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyRoom), true, 'Room wake ledger terminal decision must be reconciled')
+  const evRoom = h2.rt.events.ledger.readEvent(resRoom.event.id)
+  assert.ok(evRoom.decisions.some(d => d.deliveryKey === dKeyRoom && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // 3) Notify + Proactive IM: strictly 1 IM send and strictly 1 Inbox alert!
+  assert.equal(proactiveImSends.length, 1, 'Proactive IM must NOT re-send on restart recovery')
+  const alertsAfter = h2.rt.events.router.inboxItems().filter(a => a.ref === resNotify.event.id)
+  assert.equal(alertsAfter.length, 1, 'Inbox alert must NOT duplicate on restart recovery')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyNotify), true, 'Notify ledger terminal decision must be reconciled')
+  const evNotify = h2.rt.events.ledger.readEvent(resNotify.event.id)
+  assert.ok(evNotify.decisions.some(d => d.deliveryKey === dKeyNotify && d.outcome === 'notified' && d.deduplicated === true))
+
+  // 4a & 4b) Context queue: `ctx-queued` stays strictly 1 (not 2!), `ctx-consumed` stays 0 (NOT re-enqueued!)
+  const ctxAfter = h2.rt.events.router.listPendingContext('bot:b2')
+  assert.equal(ctxAfter.filter(c => c.deliveryKey === dKeyCtxQueued).length, 1, 'already-queued context entry must NOT duplicate')
+  assert.equal(ctxAfter.filter(c => c.deliveryKey === dKeyCtxConsumed).length, 0, 'already-consumed context entry must NOT be re-enqueued after crash')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyCtxQueued), true)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyCtxConsumed), true)
+  const evCtxConsumed = h2.rt.events.ledger.readEvent(resCtxConsumed.event.id)
+  assert.ok(evCtxConsumed.decisions.some(d => d.deliveryKey === dKeyCtxConsumed && d.outcome === 'context_queued' && d.deduplicated === true))
+
+  // All 5 pending entries must now be cleanly reconciled and drained to 0!
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0, 'pending-deliveries queue must be completely drained after reconciliation')
+
+  // Canonical deliveryKey must have been propagated end-to-end onto target wake envelopes
+  assert.equal(targetDeliveries.find(d => d.sessionId === 'b1').opts.idempotencyKey, dKeyBot, 'Bot wake must pass canonical deliveryKey as idempotencyKey')
+  assert.equal(roomDelivery.opts.idempotencyKey, dKeyRoom, 'Room wake must pass canonical deliveryKey as idempotencyKey')
+  assert.equal(roomDelivery.msg.source.idempotencyKey, dKeyRoom, 'Room wake message.source must carry idempotencyKey for cold queryDeliveryStatus')
+})
+
+// =============================================================================
+// R3-P1-1: One-shot watch separates durable `claimed` from final `completed`
+// so a crash after claim and before target enqueue still recovers and delivers once
+// =============================================================================
+test('R3-P1-1: One-shot watch survives crash between durable claim and target enqueue, delivers once on recovery, and blocks competing events', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-oneshot-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-oneshot-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Process 1: crash (ELOCKLOST) inside resolveAgent right after durable one-shot claim,
+  // BEFORE agent.followup ever executes!
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  const origResolve = h1.ctx.sessionController.resolveAgent
+  let crashBeforeEnqueue = true
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashBeforeEnqueue && sid === 'b1') {
+      const err = new Error('Simulated crash after one-shot claim and before enqueue')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve(sid)
+  }
+  await h1.rt.load()
+
+  const oneShot = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'One-shot crash recovery',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'once-crash' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  assert.equal(oneShot.persistent, false)
+
+  const res1 = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'once-crash', name: 'OnceCrash' },
+    eventType: 'release.ready',
+    summary: 'Unique release notification #1',
+    dedupeKey: 'r3-oneshot-1',
+  })
+  const dKey1 = h1.rt.events.router.deliveryKeyOf(res1.event.id, oneShot.id, 'bot:b1')
+
+  assert.equal(h1.followups.length, 0, 'Process 1 crashed before enqueueing to target')
+  const watchAfterCrash = h1.rt.events.router.getWatch(oneShot.id)
+  assert.equal(watchAfterCrash.status, 'claimed', 'one-shot watch must persist claimed (not completed) before delivery commits')
+  assert.equal(watchAfterCrash.enabled, false, 'claimed one-shot watch must disable competing dispatches')
+  assert.equal(watchAfterCrash.claimedDeliveryKey, dKey1)
+  assert.ok(h1.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey1), 'pending entry must stay on disk for recovery')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKey1), false)
+
+  // Competing event arriving while watch is durably claimed must NOT deliver or overwrite claim.
+  crashBeforeEnqueue = false
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'once-crash', name: 'OnceCrash' },
+    eventType: 'release.ready',
+    summary: 'Competing notification #2',
+    dedupeKey: 'r3-oneshot-2',
+  })
+  assert.equal(h1.followups.length, 0, 'competing event must not fire while one-shot watch is claimed')
+
+  await h1.dispose()
+
+  // Process 2: cold restart + recoverPending must deliver the claimed event exactly once,
+  // transition watch to completed, and clean up pending.
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.followups.length, 1, 'recovered one-shot watch must deliver its claimed event exactly once')
+  assert.match(h2.followups[0].msg.content[0].text, /Unique release notification #1/)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKey1), true)
+  const ev1 = h2.rt.events.ledger.readEvent(res1.event.id)
+  assert.ok(ev1.decisions.some(d => d.deliveryKey === dKey1 && d.outcome === 'delivered'), 'decision must be delivered, not skipped_stale_watch')
+  assert.ok(!ev1.decisions.some(d => d.outcome === 'skipped_stale_watch'), 'must never drop claimed one-shot event as stale')
+
+  const watchAfterRecovery = h2.rt.events.router.getWatch(oneShot.id)
+  assert.equal(watchAfterRecovery.status, 'completed', 'watch must transition to completed after terminal delivery commit')
+  assert.equal(watchAfterRecovery.enabled, false)
+  assert.equal(watchAfterRecovery.claimedDeliveryKey, undefined)
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0)
+
+  // Subsequent recovery pass must be a no-op (strictly at-most-once).
+  await h2.rt.events.recoverPending()
+  assert.equal(h2.followups.length, 1)
+})
+
+// =============================================================================
+// R3-P1-2: Dead-letter replay deletes by stable entry.id across await
+// and guards concurrent duplicate replay of the same dead-letter entry
+// =============================================================================
+test('R3-P1-2: Dead-letter replay removes by stable id when new failures unshift during await and rejects concurrent duplicate replay', async (t) => {
+  const h = createHost(t)
+  const origResolve = h.ctx.sessionController.resolveAgent
+  let failSessions = new Set(['b1', 'b2'])
+  let replayBGate = null
+  const replayBEntered = Promise.withResolvers()
+
+  h.ctx.sessionController.resolveAgent = async (sid) => {
+    if (failSessions.has(sid)) {
+      throw new Error(`Simulated target failure for ${sid}`)
+    }
+    if (sid === 'b1' && replayBGate) {
+      replayBEntered.resolve()
+      await replayBGate.promise
+    }
+    return await origResolve(sid)
+  }
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'DLQ watch b1',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'dlq-b1' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'DLQ watch b2',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'dlq-b2' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })
+
+  // Fail A then B into deadLetters -> array order is [B, A] (unshift puts newest at index 0).
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'dlq-b1', name: 'DlqB1' },
+    eventType: 'job.failed',
+    summary: 'Dead letter A',
+    dedupeKey: 'r3-dlq-A',
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'dlq-b1', name: 'DlqB1' },
+    eventType: 'job.failed',
+    summary: 'Dead letter B',
+    dedupeKey: 'r3-dlq-B',
+  })
+  const initialDlq = h.rt.events.router.listDeadLetters()
+  assert.equal(initialDlq.length, 2)
+  const entryB = initialDlq.find(item => item.summary === 'Dead letter B')
+  const entryA = initialDlq.find(item => item.summary === 'Dead letter A')
+  assert.ok(entryB && entryA)
+  assert.equal(initialDlq[0].id, entryB.id, 'B must start at index 0 before replay')
+
+  // Allow b1 to succeed (gated mid-await) while b2 still fails so C unshifts into index 0!
+  failSessions = new Set(['b2'])
+  replayBGate = Promise.withResolvers()
+
+  const replayPromise = h.rt.events.router.replayDeadLetter(entryB.id)
+  await Promise.race([
+    replayBEntered.promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('replay B did not enter resolveAgent')), 3000)),
+  ])
+
+  // Concurrent replay of the exact same entry B must be deduplicated in-flight!
+  const dupReplayRes = await h.rt.events.router.replayDeadLetter(entryB.id)
+  assert.equal(dupReplayRes.outcome, 'in_flight')
+  assert.equal(dupReplayRes.skipped, true)
+
+  // While B is suspended across await, C fails and unshifts into deadLetters[0] -> [C, B, A].
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'dlq-b2', name: 'DlqB2' },
+    eventType: 'job.failed',
+    summary: 'Dead letter C',
+    dedupeKey: 'r3-dlq-C',
+  })
+  const midDlq = h.rt.events.router.listDeadLetters()
+  assert.equal(midDlq.length, 3)
+  assert.equal(midDlq[0].summary, 'Dead letter C', 'C must now occupy index 0')
+  assert.equal(midDlq[1].id, entryB.id, 'B must have shifted to index 1')
+
+  // Release B's replay -> must delete B (by stable id), preserving C and A!
+  replayBGate.resolve()
+  const replayRes = await replayPromise
+  assert.equal(replayRes.outcome, 'delivered')
+
+  const afterDlq = h.rt.events.router.listDeadLetters()
+  assert.deepEqual(
+    afterDlq.map(item => item.summary),
+    ['Dead letter C', 'Dead letter A'],
+    'replaying B must remove only B and preserve both newly unshifted C and older A',
+  )
+  assert.equal(h.followups.length, 1, 'entry B must be delivered strictly once despite concurrent replay')
+  assert.match(h.followups[0].msg.content[0].text, /Dead letter B/)
+})
+
+// =============================================================================
+// R3-P1-3: Synchronous lease re-check right before enqueue blocks stale host
+// across async resolveAgent for BOTH Group (`agent.followup`) and Bot (`shouldEnqueue`)
+// =============================================================================
+test('R3-P1-3: Lease loss during async resolveAgent blocks enqueue for both Group followup and Bot rt.deliver while preserving pending for takeover', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-lease-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-lease-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  const origResolve = h1.ctx.sessionController.resolveAgent
+  const roomEntered = Promise.withResolvers()
+  const roomRelease = Promise.withResolvers()
+  const botEntered = Promise.withResolvers()
+  const botRelease = Promise.withResolvers()
+  let gateActive = false
+
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (gateActive && sid === 'r1') {
+      roomEntered.resolve()
+      await roomRelease.promise
+    } else if (gateActive && sid === 'b1') {
+      botEntered.resolve()
+      await botRelease.promise
+    }
+    return await origResolve(sid)
+  }
+  await h1.rt.load()
+
+  const origReadOnly = h1.rt.readOnly
+  const origLease = h1.rt.teamWriteLease
+  let leaseRevoked = false
+  h1.rt.readOnly = () => (leaseRevoked ? 'Locked by takeover host' : origReadOnly())
+  h1.rt.teamWriteLease = () => (leaseRevoked ? null : origLease())
+
+  const wRoom = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Room lease fence',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'lease-room' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wBot = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Bot lease fence',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'lease-bot' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  gateActive = true
+  const roomPromise = h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'lease-room', name: 'LeaseRoom' },
+    eventType: 'alert.room',
+    summary: 'Room alert during lease loss',
+    dedupeKey: 'r3-lease-room-1',
+  })
+  const botPromise = h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'lease-bot', name: 'LeaseBot' },
+    eventType: 'alert.bot',
+    summary: 'Bot alert during lease loss',
+    dedupeKey: 'r3-lease-bot-1',
+  })
+
+  await Promise.race([
+    Promise.all([roomEntered.promise, botEntered.promise]),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('resolveAgent gates did not enter')), 3000)),
+  ])
+
+  // Revoke write lease WHILE both Group and Bot deliveries are suspended inside resolveAgent!
+  leaseRevoked = true
+  roomRelease.resolve()
+  botRelease.resolve()
+
+  const [roomRes, botRes] = await Promise.all([roomPromise, botPromise])
+  assert.equal(h1.followups.length, 0, 'stale host must NEVER call agent.followup on Group or Bot after losing lease mid-resolveAgent')
+  assert.equal(roomRes.decisions.find(d => d.watchId === wRoom.id)?.outcome, 'aborted_lease_lost')
+  assert.equal(botRes.decisions.find(d => d.watchId === wBot.id)?.outcome, 'aborted_lease_lost')
+
+  // Pending entries must still be persisted on disk for the new lease holder to recover!
+  const pendingOnDisk = JSON.parse(readFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), 'utf8'))
+  assert.equal(pendingOnDisk.length, 2, 'both aborted deliveries must remain in pending-deliveries.json for takeover recovery')
+  await h1.dispose()
+
+  // New lease holder takes over and recovers both deliveries cleanly once each.
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+  assert.equal(h2.followups.filter(f => f.sessionId === 'r1').length, 1, 'takeover host must deliver room event once')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'takeover host must deliver bot event once')
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// R3-P2-1: Recovered coalescing entry retains dueAt & createdAt across restarts
+// =============================================================================
+test('R3-P2-1: Recovered coalescing window preserves dueAt and createdAt across repeated hits and restarts', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-coal-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r3-coal-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const t0 = Date.now()
+  const coalesceMs = 60_000
+  const expectedDueAt = t0 + coalesceMs
+
+  // Process 1: first hit opens 60s coalescing window.
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'Long coalesce window',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'coal-src' }, fastPath: { coalesceMs } },
+    },
+  })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'coal-src', name: 'CoalSrc' },
+    eventType: 'pr.updated',
+    entityKey: 'pr-99',
+    summary: 'Update #1',
+    dedupeKey: 'r3-coal-1',
+  }, { nowMs: t0 })
+  await h1.dispose()
+
+  // Process 2: restart before dueAt, receive second hit on same entity -> must preserve dueAt & createdAt!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending({ nowMs: t0 + 5_000 })
+  assert.equal(h2.followups.length, 0, 'window must not flush before dueAt on first restart')
+
+  await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'coal-src', name: 'CoalSrc' },
+    eventType: 'pr.updated',
+    entityKey: 'pr-99',
+    summary: 'Update #2',
+    dedupeKey: 'r3-coal-2',
+  }, { nowMs: t0 + 6_000 })
+  const pendingAfterHit2 = JSON.parse(readFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), 'utf8'))
+  assert.equal(pendingAfterHit2.length, 1)
+  assert.equal(pendingAfterHit2[0].dueAt, expectedDueAt, 're-coalesced recovered entry must preserve original dueAt')
+  assert.equal(pendingAfterHit2[0].createdAt, t0, 're-coalesced recovered entry must preserve original createdAt')
+  await h2.dispose()
+
+  // Process 3: second restart still well before expectedDueAt -> must NOT flush prematurely!
+  const h3 = createHost(t, { home: sharedHome, workRoot })
+  await h3.rt.load()
+  await h3.rt.events.recoverPending({ nowMs: t0 + 10_000 })
+  assert.equal(h3.followups.length, 0, 'window must still NOT flush prematurely on second restart before original dueAt')
+
+  // Once clock passes original dueAt, recovery flushes the merged 2-event batch!
+  await h3.rt.events.recoverPending({ nowMs: expectedDueAt + 1_000 })
+  assert.equal(h3.followups.length, 1)
+  assert.match(h3.followups[0].msg.content[0].text, /Update #2/)
+  assert.match(h3.followups[0].msg.content[0].text, /coalesced: 2 events/)
+})
+
+// =============================================================================
+// R4-P1-1: Per-target recovery plan (never treat Target A's decision as proof
+// that Target B finished; both restart recovery AND idempotent retry resume B)
+// =============================================================================
+test('R4-P1-1: Multi-subscriber crash after Target A before Target B recovers ONLY Target B on restart and on idempotent retry without duplicating A', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-multi-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-multi-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // --- Subcase 1: Crash after Target A succeeds, before Target B delivers, even with pending-deliveries wiped -> restart recovers B only ---
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  const origResolve1 = h1.ctx.sessionController.resolveAgent
+  let crashOnB2 = true
+  h1.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashOnB2 && sid === 'b2') {
+      const err = new Error('Simulated crash after Target A before Target B')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve1(sid)
+  }
+  await h1.rt.load()
+
+  const watchA = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Subscriber A (b1)',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'fanout-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const watchB = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Subscriber B (b2)',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'fanout-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const res1 = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #1 (restart recovery)',
+    dedupeKey: 'r4-p1-1-restart',
+  })
+  const dKeyA1 = h1.rt.events.router.deliveryKeyOf(res1.event.id, watchA.id, 'bot:b1')
+  const dKeyB1 = h1.rt.events.router.deliveryKeyOf(res1.event.id, watchB.id, 'bot:b2')
+
+  assert.equal(h1.followups.filter(f => f.sessionId === 'b1').length, 1, 'Target A succeeded in Process 1')
+  assert.equal(h1.followups.filter(f => f.sessionId === 'b2').length, 0, 'Target B aborted on simulated crash')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyA1), true, 'Target A wrote terminal decision')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyB1), false, 'Target B has no terminal decision')
+
+  // Verify BOTH targets were staged in pending-deliveries.json before B aborted, THEN also wipe
+  // pending-deliveries.json on disk to prove ledger `deliveryPlan` alone recovers Target B!
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  const pendingBeforeWipe = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  assert.ok(pendingBeforeWipe.some(p => p.deliveryKey === dKeyB1), 'Target B must already be durably staged in pending-deliveries.json')
+  writeFileSync(pendingPath, '[]\n')
+
+  await h1.dispose()
+
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 0, 'Target A must NOT be duplicated on restart')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 1, 'Target B MUST be recovered from ledger deliveryPlan')
+  assert.match(h2.followups[0].msg.content[0].text, /Fanout event #1/)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyB1), true)
+
+  // --- Subcase 2: Idempotent retry BEFORE restart recovery resumes Target B without duplicating Target A ---
+  const origResolve2 = h2.ctx.sessionController.resolveAgent
+  let crashSub2 = true
+  h2.ctx.sessionController.resolveAgent = async (sid) => {
+    if (crashSub2 && sid === 'b2') {
+      const err = new Error('Simulated crash on B2 before retry')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origResolve2(sid)
+  }
+
+  const res2 = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #2 (idempotent retry)',
+    dedupeKey: 'r4-p1-1-retry',
+  })
+  const dKeyA2 = h2.rt.events.router.deliveryKeyOf(res2.event.id, watchA.id, 'bot:b1')
+  const dKeyB2 = h2.rt.events.router.deliveryKeyOf(res2.event.id, watchB.id, 'bot:b2')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'Target A delivered once')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 1, 'Target B still at count 1 from subcase 1')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyA2), true)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyB2), false)
+
+  // Producer sends an idempotent retry with the same dedupeKey (even though A already wrote a decision!)
+  crashSub2 = false
+  const retryRes = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #2 (idempotent retry)',
+    dedupeKey: 'r4-p1-1-retry',
+  })
+  assert.equal(retryRes.status, 'accepted')
+  assert.equal(retryRes.recovered, true)
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'Retry must NOT duplicate already-decided Target A')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 2, 'Retry MUST deliver remaining Target B')
+  assert.match(h2.followups.filter(f => f.sessionId === 'b2')[1].msg.content[0].text, /Fanout event #2/)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyB2), true)
+
+  // Second idempotent retry after both targets committed -> strictly duplicate!
+  const dupRes = await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'fanout-src', name: 'Fanout' },
+    eventType: 'build.done',
+    summary: 'Fanout event #2 (idempotent retry)',
+    dedupeKey: 'r4-p1-1-retry',
+  })
+  assert.equal(dupRes.status, 'duplicate')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1)
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 2)
+})
+
+// =============================================================================
+// R4-P1-2: principalScoped=true API events without explicit target persist their
+// authorized Watch/version/target snapshot and recover ONLY authorized targets;
+// legacy principalScoped events without snapshot never write permanent no_match
+// =============================================================================
+test('R4-P1-2: principalScoped API event without explicit target recovers ONLY authorized watch snapshot on crash and never permanently blocks legacy retries', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-principal-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-principal-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const principalB1Only = {
+    keyId: 'key_b1_only',
+    canAccessBot: botId => botId === 'b1',
+    canAccessRoom: () => false,
+  }
+
+  // Process 1: create two matching push watches: W_ok (b1, authorized) and W_deny (b2, forbidden).
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  const wOk = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Authorized b1 watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ci-scoped' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wDeny = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Forbidden b2 watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ci-scoped' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Simulate crash IMMEDIATELY after ledger.recordEvent (BEFORE pending-deliveries.json or any decision!).
+  const origExecute = h1.rt.events.router.executeDeliveryPlan
+  h1.rt.events.router.executeDeliveryPlan = async () => {
+    const err = new Error('Simulated crash immediately after recordEvent')
+    err.code = 'ELOCKLOST'
+    throw err
+  }
+  await assert.rejects(
+    () => h1.rt.eventsIngest({
+      sourceId: 'ci-scoped',
+      eventType: 'deploy.ready',
+      eventId: 'evt-scoped-1',
+      summary: 'Scoped deploy #1 (persisted snapshot)',
+    }, { keyId: 'key_b1_only', principal: principalB1Only }),
+    /Simulated crash/,
+  )
+  h1.rt.events.router.executeDeliveryPlan = origExecute
+
+  // Also simulate a legacy pre-patch `principalScoped: true` event in the ledger WITHOUT `deliveryPlan`
+  // and WITHOUT explicit watchId/target.
+  const legacyEv = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'ci-scoped', name: 'CI' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.ready',
+    summary: 'Legacy scoped deploy #2 (no snapshot)',
+    dedupeKey: `api:${JSON.stringify(['key_b1_only', 'ci-scoped', 'evt-scoped-legacy-2'])}`,
+    meta: { keyId: 'key_b1_only', principalScoped: true },
+  })
+
+  assert.equal(h1.followups.length, 0, 'neither event delivered before crash')
+  assert.equal(h1.rt.events.router.listPendingDeliveries().length, 0, 'no pending written before crash')
+  await h1.dispose()
+
+  // Process 2: cold restart + recoverPending() (NO principal object in context!).
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  // 1) New event WITH persisted authorized snapshot: recovers ONLY W_ok (b1); NEVER touches forbidden W_deny (b2)!
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, 'authorized snapshot watch W_ok must recover on restart')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 0, 'forbidden watch W_deny must NEVER receive event')
+  assert.match(h2.followups[0].msg.content[0].text, /Scoped deploy #1/)
+
+  // 2) Legacy principalScoped event WITHOUT snapshot: cold recovery MUST NOT write a permanent `no_match`!
+  const legacyAfterCold = h2.rt.events.ledger.readEvent(legacyEv.id)
+  assert.equal(legacyAfterCold.decisions.length, 0, 'legacy principalScoped event without snapshot must NOT get permanent no_match')
+
+  // Authorized producer sends an idempotent retry for the legacy event -> MUST succeed and deliver ONLY to b1!
+  const legacyRetry = await h2.rt.eventsIngest({
+    sourceId: 'ci-scoped',
+    eventType: 'deploy.ready',
+    eventId: 'evt-scoped-legacy-2',
+    summary: 'Legacy scoped deploy #2 (no snapshot)',
+  }, { keyId: 'key_b1_only', principal: principalB1Only })
+  assert.equal(legacyRetry.status, 'accepted')
+  assert.equal(legacyRetry.recovered, true)
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 2, 'authorized retry must recover legacy event to b1')
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b2').length, 0, 'authorized retry must STILL enforce principal scope on b2')
+  assert.ok(wOk.id && wDeny.id)
+
+  // 3) Defense-in-depth: if W_ok is modified (re-targeted to b2) between crash and restart, recovery refuses!
+  const origExecute2 = h2.rt.events.router.executeDeliveryPlan
+  h2.rt.events.router.executeDeliveryPlan = async () => {
+    const err = new Error('Crash before dispatch')
+    err.code = 'ELOCKLOST'
+    throw err
+  }
+  await assert.rejects(
+    () => h2.rt.eventsIngest({
+      sourceId: 'ci-scoped',
+      eventType: 'deploy.ready',
+      eventId: 'evt-scoped-retarget-3',
+      summary: 'Scoped deploy #3 (retarget guard)',
+    }, { keyId: 'key_b1_only', principal: principalB1Only }),
+    /Crash before dispatch/,
+  )
+  h2.rt.events.router.executeDeliveryPlan = origExecute2
+  // Modify W_ok to target forbidden b2 before restart!
+  await h2.call('events-watch-save', {
+    watch: { ...wOk, target: { kind: 'bot', botId: 'b2' } },
+  })
+  await h2.dispose()
+
+  const h3 = createHost(t, { home: sharedHome, workRoot })
+  await h3.rt.load()
+  await h3.rt.events.recoverPending()
+  assert.equal(h3.followups.filter(f => f.sessionId === 'b2').length, 0, 'retargeted watch version mismatch must block delivery to forbidden b2')
+})
+
+// =============================================================================
+// R4-P1-3: Two-phase durable claim + confirm for `context` queue in `agent/pre-step`
+// (zero loss on crash during next() or before session append; zero dup after append)
+// =============================================================================
+test('R4-P1-3: Context queue uses two-phase claim+confirm with session-log reconciliation (zero loss before append, zero duplicate after append)', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-ctx2p-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r4-ctx2p-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Durable simulated session log keyed by sessionId -> committed idempotencyKeys
+  const committedSessionKeys = new Map()
+  const attachSessionLogMock = (host) => {
+    host.rt.queryDeliveryStatus = async (sessionId, query) => {
+      const keys = committedSessionKeys.get(sessionId)
+      if (keys && query?.idempotencyKey && keys.has(query.idempotencyKey)) {
+        return { status: 'completed', consumed: true, idempotencyKey: query.idempotencyKey }
+      }
+      return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
+    }
+  }
+
+  // --- Subcase A: Crash DURING `await next()` (item MUST remain on disk with staged claim, then recover!) ---
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h1)
+  await h1.rt.load()
+
+  await h1.call('events-watch-save', {
+    watch: {
+      name: 'Two-phase context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'ctx-2p' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-2p', name: 'Ctx2P' },
+    eventType: 'note.one',
+    summary: 'Context surviving crash during next()',
+    dedupeKey: 'r4-ctx-crash-next',
+  })
+
+  // Pause inside `next()` to verify disk state BEFORE next() completes, then crash abruptly WITHOUT resolving!
+  const nextEntered = Promise.withResolvers()
+  const neverResolve = new Promise(() => {})
+  const preStepListeners = h1.ctx.listeners.get('agent/pre-step') ?? []
+  const eventsPreStep = preStepListeners[preStepListeners.length - 1]
+  void eventsPreStep({ agent: { id: 'b1', session: { id: 'b1' } }, signal: { aborted: false } }, async () => {
+    nextEntered.resolve()
+    return await neverResolve
+  })
+  await nextEntered.promise
+
+  const ctxQueueFile = join(sharedHome, 'events', 'context-queue.json')
+  const midCrashDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(midCrashDisk.items.length, 1, 'item must NOT be deleted from context-queue.json before next() finishes')
+  assert.equal(midCrashDisk.items[0].claims?.b1?.state, 'staged', 'staged claim must be durably persisted')
+
+  await h1.dispose()
+
+  // Process 2 boots -> cold restart reconciliation releases uncommitted staged claim -> next pre-step delivers!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h2)
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.rt.events.router.listPendingContext('bot:b1').length, 1, 'uncommitted staged claim must be released on restart')
+  const dec2 = await h2.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 1' }] }])
+  const injected2 = dec2.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected2, 'recovered context item must inject into agent/pre-step')
+  assert.match(injected2.content[0].text, /Context surviving crash during next/)
+  assert.ok(injected2.source.idempotencyKey, 'injected message must stamp deterministic idempotencyKey')
+
+  // --- Subcase B: Crash AFTER `pre-step` returned (`state: 'handed_off'`), BEFORE DSH wrote session log! ---
+  const afterHandoffDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(afterHandoffDisk.items.length, 1, 'item stays on disk in handed_off state until session/event confirms')
+  assert.equal(afterHandoffDisk.items[0].claims?.b1?.state, 'handed_off')
+  assert.equal(h2.rt.events.router.listPendingContext('bot:b1').length, 0, 'handed_off item is not reported as pending')
+  await h2.dispose()
+
+  // Process 3 boots with NO session-log entry for `injected2.source.idempotencyKey` -> releases claim (ZERO LOSS)!
+  const h3 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h3)
+  await h3.rt.load()
+  await h3.rt.events.recoverPending()
+
+  assert.equal(h3.rt.events.router.listPendingContext('bot:b1').length, 1, 'handed_off item missing from session log must be released')
+  const dec3 = await h3.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 2' }] }])
+  const injected3 = dec3.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected3, 'item must re-deliver after crash before session append')
+
+  // --- Subcase C: Crash AFTER DSH wrote `user/message` to session log, BEFORE `session/event` confirmation! ---
+  committedSessionKeys.set('b1', new Set([injected3.source.idempotencyKey]))
+  await h3.dispose()
+
+  // Process 4 boots -> session log HAS `idempotencyKey` -> finalizes & deletes from context-queue.json (ZERO DUPLICATE)!
+  const h4 = createHost(t, { home: sharedHome, workRoot })
+  attachSessionLogMock(h4)
+  await h4.rt.load()
+  await h4.rt.events.recoverPending()
+
+  const afterConfirmDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(afterConfirmDisk.items.length, 0, 'committed context item must be finalized & removed on restart reconciliation')
+  const dec4 = await h4.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 3' }] }])
+  assert.equal(dec4.messages.some(m => m?.source?.role === 'event'), false, 'must NOT duplicate already-committed context item')
+
+  // --- Subcase D: Normal live `session/event` (`user/message`) confirms and removes immediately ---
+  await h4.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-2p', name: 'Ctx2P' },
+    eventType: 'note.two',
+    summary: 'Context confirmed via live session/event',
+    dedupeKey: 'r4-ctx-live-confirm',
+  })
+  const dec5 = await h4.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn 4' }] }])
+  const injected5 = dec5.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected5)
+  for (const fn of h4.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: injected5.source, content: injected5.content } })
+  }
+  const afterLiveDisk = JSON.parse(readFileSync(ctxQueueFile, 'utf8'))
+  assert.equal(afterLiveDisk.items.length, 0, 'live session/event user/message must immediately finalize & delete context item')
+})
+
+// =============================================================================
+// R4-P2-1: Room member pre-step rollback undoes ONLY that session's claim /
+// consumedBy while preserving sibling member's confirmed consumption
+// =============================================================================
+test('R4-P2-1: Room two-member concurrent pre-step rejects A without losing A or duplicating B, and restoreContext rolls back per-session', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  // Map group member sessions so router resolves g_b1 & g_b2 to room:r1
+  h.rt.groupOwners.set('g_b1', { roomId: 'r1', botId: 'b1' })
+  h.rt.groupOwners.set('g_b2', { roomId: 'r1', botId: 'b2' })
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Room context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'room-ctx' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'room-ctx', name: 'RoomCtx' },
+    eventType: 'sprint.note',
+    summary: 'Room context shared across members',
+    dedupeKey: 'r4-room-ctx-1',
+  })
+
+  const preStepListeners = h.ctx.listeners.get('agent/pre-step') ?? []
+  const eventsPreStep = preStepListeners[preStepListeners.length - 1]
+  const memberAEntered = Promise.withResolvers()
+  const memberAResolve = Promise.withResolvers()
+
+  // Session A (`g_b1`) enters pre-step and pauses inside `next()` (will reject!)
+  const memberAPromise = eventsPreStep(
+    { agent: { id: 'g_b1', session: { id: 'g_b1' } }, signal: { aborted: false } },
+    async () => {
+      memberAEntered.resolve()
+      return await memberAResolve.promise
+    },
+  )
+  await memberAEntered.promise
+
+  // Concurrently, Session B (`g_b2`) runs pre-step -> succeeds -> commits via `session/event`!
+  const memberBDec = await h.runPreStep('g_b2', [{ role: 'user', content: [{ type: 'text', text: 'B turn 1' }] }])
+  const injectedB = memberBDec.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injectedB, 'Member B must receive room context item')
+  assert.match(injectedB.content[0].text, /Room context shared across members/)
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'g_b2' }, { type: 'user/message', data: { source: injectedB.source, content: injectedB.content } })
+  }
+
+  // Now Member A's pre-step rejects (e.g., part switch / handover)!
+  memberAResolve.resolve({ kind: 'reject' })
+  const memberARes = await memberAPromise
+  assert.equal(memberARes.kind, 'reject')
+
+  // Item MUST still be pending for Member A, while preserving Member B's confirmed `consumedBy`!
+  const pendingAfterReject = h.rt.events.router.listPendingContext('room:r1', { includeHandedOff: true })
+  assert.equal(pendingAfterReject.length, 1)
+  assert.deepEqual(pendingAfterReject[0].consumedBy, ['g_b2'], 'Member B consumption must be preserved')
+  assert.equal(pendingAfterReject[0].claims?.g_b1, undefined, 'Member A staged claim must be removed')
+
+  // Member B taking another turn MUST NOT receive a duplicate!
+  const memberBDec2 = await h.runPreStep('g_b2', [{ role: 'user', content: [{ type: 'text', text: 'B turn 2' }] }])
+  assert.equal(memberBDec2.messages.some(m => m?.source?.role === 'event'), false, 'Member B must NOT get duplicate context')
+
+  // Member A retrying pre-step MUST receive the room context item!
+  const memberADec2 = await h.runPreStep('g_b1', [{ role: 'user', content: [{ type: 'text', text: 'A turn retry' }] }])
+  const injectedA = memberADec2.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injectedA, 'Member A retry MUST receive the room context item')
+  assert.match(injectedA.content[0].text, /Room context shared across members/)
+
+  // Member A commits via `session/event` -> now BOTH members consumed it -> queue drains to 0!
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'g_b1' }, { type: 'user/message', data: { source: injectedA.source, content: injectedA.content } })
+  }
+  assert.equal(h.rt.events.router.listPendingContext('room:r1', { includeHandedOff: true }).length, 0)
+
+  // Also verify direct `restoreContext(items, { sessionId })` undoes ONLY that session's `consumedBy`
+  // even when the room copy still exists in `contextQueue`!
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'room-ctx', name: 'RoomCtx' },
+    eventType: 'sprint.note',
+    summary: 'Room context restoreContext rollback',
+    dedupeKey: 'r4-room-ctx-2',
+  })
+  const consumedA = h.rt.events.router.consumeContextForSession('g_b1')
+  assert.equal(consumedA.length, 1)
+  // Item still exists in contextQueue because g_b2 hasn't consumed it yet!
+  assert.equal(h.rt.events.router.listPendingContext('room:r1').length, 1)
+  // Roll back ONLY g_b1
+  h.rt.events.router.restoreContext(consumedA, { sessionId: 'g_b1' })
+  // Now g_b1 can consume it again!
+  const consumedAAgain = h.rt.events.router.consumeContextForSession('g_b1')
+  assert.equal(consumedAAgain.length, 1, 'restoreContext with sessionId must undo g_b1 consumedBy on existing room copy')
+})
+
+// =============================================================================
+// R5-P1-1: Bot folder Watch must fail-closed when bot has no explicit workDir / extraDirs
+// =============================================================================
+test('R5-P1-1: Bot folder watch without explicit workDir falls back to team workspace and rejects outside absolute paths (and fails closed if no workspace)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // Clear explicit workDir & extraDirs on bot b1 so rt.workDirOf({ botId: 'b1' }) returns undefined.
+  const b1 = h.rt.botOf('b1')
+  delete b1.workDir
+  delete b1.extraDirs
+  assert.equal(h.rt.workDirOf({ botId: 'b1' }), undefined)
+
+  // Register h.workRoot as the team workspace (matching production workspaceRegistry).
+  const origWsGet = h.ctx.workspaceRegistry.get
+  h.ctx.workspaceRegistry.get = () => ({ id: 'w1', path: h.workRoot })
+  t.after(() => { h.ctx.workspaceRegistry.get = origWsGet })
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-ev-r5-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  // Bot trying to watch an outside absolute directory MUST be rejected.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Escape folder watch',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: outsideDir },
+    }, { isUser: false, callerBotId: 'b1' }),
+    /working directory|extra directories/i,
+  )
+
+  // Watching inside the team workspace (fallback when bot has no explicit workDir) MUST succeed.
+  const insideDir = join(h.workRoot, 'team-shared-sub')
+  mkdirSync(insideDir, { recursive: true })
+  const saved = await h.rt.events.saveWatch({
+    name: 'Team workspace watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: insideDir },
+  }, { isUser: false, callerBotId: 'b1' })
+  assert.equal(saved.kind, 'folder')
+
+  // Even when team workspace is also absent, Bot folder watch MUST fail closed.
+  const origTeamFolder = h.rt.teamFolder
+  const origDefaultTeamFolder = h.rt.defaultTeamFolder
+  h.rt.teamFolder = () => undefined
+  h.rt.defaultTeamFolder = () => undefined
+  t.after(() => {
+    h.rt.teamFolder = origTeamFolder
+    h.rt.defaultTeamFolder = origDefaultTeamFolder
+  })
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'No workspace watch',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: insideDir },
+    }, { isUser: false, callerBotId: 'b1' }),
+    /working directory|extra directories/i,
+  )
+})
+
+// =============================================================================
+// R5-P2-1: canBotReadEvent must fail-closed when source or target group chat was deleted
+// =============================================================================
+test('R5-P2-1: canBotReadEvent denies reading events from or targeting a deleted group chat', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const sourceRoomEvent = {
+    id: 'ev_deleted_room_src',
+    source: { kind: 'room', id: 'room:r_deleted', name: 'Deleted Room' },
+    eventType: 'room.message',
+    summary: 'Historical secret group chat message',
+    meta: { roomId: 'r_deleted' },
+  }
+  const srcCheck = envelopeMod.canBotReadEvent(h.rt, 'b1', sourceRoomEvent)
+  assert.equal(srcCheck.allowed, false, 'non-existent source room must fail closed')
+
+  const targetRoomEvent = {
+    id: 'ev_deleted_room_tgt',
+    source: { kind: 'api', id: 'ext', name: 'Ext' },
+    eventType: 'deploy.alert',
+    summary: 'Alert targeting deleted room',
+    target: { kind: 'room', roomId: 'r_deleted' },
+  }
+  // b2 is non-main, must be denied when target room is deleted.
+  const tgtCheckB2 = envelopeMod.canBotReadEvent(h.rt, 'b2', targetRoomEvent)
+  assert.equal(tgtCheckB2.allowed, false, 'non-main Bot must not read events targeting a deleted room')
+})
+
+// =============================================================================
+// R5-P2-2 & R5-P2-3: saveWatch preserves circuit-breaker pause (rate_limit / causal_loop)
+// and dispatchPlanEntry enforces canWatchReceiveEvent on primary watch entries
+// =============================================================================
+test('R5-P2-3: saveWatch on a rate_limit-paused watch preserves paused state and hourHits until explicit resumeWatch', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const watch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Strict rate limit watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-edit-src' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+
+  // 1st event succeeds, 2nd triggers rate_limit pause.
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 1',
+    dedupeKey: 'r5-rl-1',
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 2 (trips rate limit)',
+    dedupeKey: 'r5-rl-2',
+  })
+  const paused = h.rt.events.router.getWatch(watch.id)
+  assert.equal(paused.status, 'paused')
+  assert.equal(paused.pauseReason, 'rate_limit')
+  assert.equal(paused.enabled, false)
+
+  // Editing the watch via saveWatch (with enabled: false from UI OR enabled: true from API) must NOT clear rate_limit pause!
+  const editedFalse = (await h.call('events-watch-save', {
+    watch: {
+      id: watch.id,
+      name: 'Renamed while paused',
+      kind: 'push',
+      enabled: false,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-edit-src' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+  assert.equal(editedFalse.name, 'Renamed while paused')
+  assert.equal(editedFalse.status, 'paused', 'editing paused watch with enabled:false must keep status=paused')
+  assert.equal(editedFalse.pauseReason, 'rate_limit', 'editing paused watch must keep pauseReason=rate_limit')
+  assert.equal(editedFalse.enabled, false)
+
+  const editedTrue = (await h.call('events-watch-save', {
+    watch: {
+      id: watch.id,
+      name: 'Attempt silent re-enable',
+      kind: 'push',
+      enabled: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-edit-src' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+  assert.equal(editedTrue.status, 'paused', 'saveWatch(enabled:true) must NOT bypass rate_limit circuit breaker')
+  assert.equal(editedTrue.pauseReason, 'rate_limit')
+  assert.equal(editedTrue.enabled, false)
+
+  // Explicit resumeWatch restores active state and clears pauseReason + quota.
+  const resumed = (await h.call('events-watch-resume', { id: watch.id })).value.watch
+  assert.equal(resumed.status, 'active')
+  assert.equal(resumed.pauseReason, null)
+  assert.equal(resumed.enabled, true)
+
+  // Calling toggleWatch(id, true) while ALREADY active must NOT clear hourHits!
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 3 (consumes 1/hour quota)',
+    dedupeKey: 'r5-rl-3',
+  })
+  await h.call('events-watch-toggle', { id: watch.id, enabled: true })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-edit-src', name: 'RL' },
+    eventType: 'ping',
+    summary: 'Ping 4 (must STILL trip rate limit because no-op toggle must not reset hourHits)',
+    dedupeKey: 'r5-rl-4',
+  })
+  const pausedAgain = h.rt.events.router.getWatch(watch.id)
+  assert.equal(pausedAgain.status, 'paused')
+  assert.equal(pausedAgain.pauseReason, 'rate_limit')
+})
+
+// =============================================================================
+// R6-P2-1: Persist 1-hour `hourHits` sliding window in `events/rate-hits.json`
+// across cold restarts and lock takeovers (and protect via storage-manifest/privacy)
+// =============================================================================
+test('R6-P2-1: Persisted hourHits survive cold restart and lock takeover, prune stale (>1h) entries, and clear on resume', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r6-rate-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r6-rate-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const rateHitsPath = join(sharedHome, 'events', 'rate-hits.json')
+
+  // Process 1: create watch with maxPerHour: 3, deliver 2 events (`maxPerHour - 1`).
+  const h1 = createHost(t, { home: sharedHome, workRoot })
+  await h1.rt.load()
+
+  // Verify `events/rate-hits.json` is protected from Bots by privacy.js via storage-manifest.js.
+  const execListeners = h1.ctx.listeners.get('tools/execute') ?? []
+  await assert.rejects(async () => {
+    let idx = 0
+    const next = async () => {
+      if (idx >= execListeners.length) return 'should-not-run'
+      const fn = execListeners[idx++]
+      return await fn({
+        name: 'read',
+        arguments: { file_path: rateHitsPath },
+        agent: { id: 'b1' },
+      }, next)
+    }
+    return await next()
+  }, /private|data|hidden|refuse|cannot|protected|outside/i, 'events/rate-hits.json must be fenced from Bots by privacy.js')
+
+  const watch = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Restart-safe rate limit watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'rl-restart' }, fastPath: { coalesceMs: 0, maxPerHour: 3 } },
+    },
+  })).value.watch
+
+  const tBase = Date.now()
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 1 before restart',
+    dedupeKey: 'r6-rate-1',
+  }, { nowMs: tBase })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 2 before restart',
+    dedupeKey: 'r6-rate-2',
+  }, { nowMs: tBase + 1000 })
+
+  assert.equal(h1.rt.events.router.getWatch(watch.id).status, 'active')
+  assert.equal(existsSync(rateHitsPath), true, 'events/rate-hits.json must be persisted on quota charge')
+  const diskBefore = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
+  assert.equal(diskBefore.hits[watch.id].length, 2, '2 hits must be persisted before restart')
+
+  // Inject one stale entry (> 1 hour old) alongside the 2 live entries to verify load-time pruning.
+  diskBefore.hits[watch.id].unshift({ ts: tBase - 3_700_000, seq: 999 })
+  writeFileSync(rateHitsPath, JSON.stringify(diskBefore, null, 2))
+
+  await h1.dispose()
+
+  // Process 2: cold restart on the same home!
+  const h2 = createHost(t, { home: sharedHome, workRoot })
+  await h2.rt.load()
+
+  // Hit 3 (reaches 3/3 limit -> allowed; stale 999 entry was pruned so this does NOT prematurely pause!)
+  await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 3 after restart',
+    dedupeKey: 'r6-rate-3',
+  }, { nowMs: tBase + 2000 })
+  assert.equal(h2.followups.filter(f => f.sessionId === 'b1').length, 1, '3rd hit within maxPerHour=3 must deliver')
+  assert.equal(h2.rt.events.router.getWatch(watch.id).status, 'active')
+
+  // Hit 4 (exceeds 3/hour sliding window across restart -> MUST trigger rate_limit pause + DLQ!)
+  await h2.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'rl-restart', name: 'RLR' },
+    eventType: 'hit',
+    summary: 'Hit 4 after restart (must pause)',
+    dedupeKey: 'r6-rate-4',
+  }, { nowMs: tBase + 3000 })
+  const pausedAfterRestart = h2.rt.events.router.getWatch(watch.id)
+  assert.equal(pausedAfterRestart.status, 'paused', 'rate_limit pause must trip across cold restart')
+  assert.equal(pausedAfterRestart.pauseReason, 'rate_limit')
+  assert.equal(pausedAfterRestart.enabled, false)
+  assert.ok(h2.rt.events.router.listDeadLetters().some(d => d.summary === 'Hit 4 after restart (must pause)'))
+
+  // Explicit resumeWatch clears persisted hits on disk for this watch.
+  await h2.call('events-watch-resume', { id: watch.id })
+  const diskAfterResume = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
+  assert.equal(diskAfterResume.hits[watch.id], undefined, 'resumeWatch must clear persisted rate hits for the watch')
+})

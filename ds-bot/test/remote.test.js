@@ -171,8 +171,13 @@ test('Remote feed subscriptions replay active replies after hello without HTTP l
   t.after(stop)
   await rt.channelCall('state', {})
   rt.chatOwners.set('s1', 'b1')
-  const onStream = ctx.listeners.get('agent/assistant-stream').at(-1)
-  const emit = frame => onStream({ agent: { id: 's1' }, frame: { attemptId: 'active', ...frame } })
+  // Fire at every plain listener, as a real emit does; the last registered listener
+  // is events/internal's hook, not feed.js's, so picking `.at(-1)` starves the feed.
+  const emit = frame => {
+    for (const listener of ctx.listeners.get('agent/assistant-stream') ?? []) {
+      if (listener.length < 2) listener({ agent: { id: 's1' }, frame: { attemptId: 'active', ...frame } })
+    }
+  }
   emit({ type: 'start', turn: 1 })
   const empty = []
   rt.subscribeFeed((event, data) => empty.push({ event, data }))()

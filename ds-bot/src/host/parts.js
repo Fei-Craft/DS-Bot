@@ -7646,6 +7646,70 @@ export function install(rt) {
       } else if (options.taskView === true && source?.kind === SOURCE_KIND && source.role === 'request') {
         const body = safeText(stripRelayHeader(textOf(event.data.content)))
         if (body !== '') stamp(event, { kind: 'task-brief', name: source.senderName ?? null, text: body, time: event.time })
+      } else if (
+        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true && source.silent !== true)
+        || (source?.kind === 'event' && source.deferred !== true && source.silent !== true)
+      ) {
+        const text = safeText(textOf(event.data.content))
+        const projectEventSource = (raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+          const out = {
+            ...(typeof raw.kind === 'string' && raw.kind !== '' ? { kind: raw.kind } : {}),
+            ...(typeof raw.id === 'string' && raw.id !== '' ? { id: raw.id } : {}),
+            ...(typeof raw.name === 'string' && raw.name !== '' ? { name: safeText(raw.name) } : {}),
+            ...(typeof raw.actor === 'string' && raw.actor !== '' ? { actor: safeText(raw.actor) } : {}),
+            ...(typeof raw.actorTrusted === 'boolean' ? { actorTrusted: raw.actorTrusted } : {}),
+          }
+          return Object.keys(out).length > 0 ? out : undefined
+        }
+        const projectNestedEnvelope = (raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+          const out = {}
+          if (typeof raw.id === 'string' && raw.id !== '') out.id = raw.id
+          if (typeof raw.watchId === 'string' && raw.watchId !== '') out.watchId = raw.watchId
+          if (typeof raw.eventType === 'string' && raw.eventType !== '') out.eventType = raw.eventType
+          if (typeof raw.trust === 'string' && raw.trust !== '') out.trust = raw.trust
+          if (typeof raw.title === 'string' && raw.title !== '') out.title = safeText(raw.title)
+          if (typeof raw.summary === 'string' && raw.summary !== '') out.summary = safeText(raw.summary)
+          if (raw.body !== undefined && raw.body !== null) {
+            out.body = rt.redactGroupVault?.(partId, raw.body) ?? raw.body
+          }
+          const nestedSrc = projectEventSource(raw.source)
+          if (nestedSrc !== undefined) out.source = nestedSrc
+          return Object.keys(out).length > 0 ? out : undefined
+        }
+        const projectedSource = projectEventSource(source.source)
+        const projectedEvent = projectNestedEnvelope(source.event)
+        const projectedEnvelope = projectNestedEnvelope(source.envelope)
+        stamp(event, {
+          kind: 'event',
+          role: 'event',
+          text,
+          ...(typeof source.eventId === 'string' && source.eventId !== '' ? { eventId: source.eventId } : {}),
+          ...(typeof source.watchId === 'string' && source.watchId !== '' ? { watchId: source.watchId } : {}),
+          ...(typeof source.watchKind === 'string' && source.watchKind !== '' ? { watchKind: source.watchKind } : {}),
+          ...(typeof source.watchName === 'string' && source.watchName !== '' ? { watchName: safeText(source.watchName) } : {}),
+          ...(typeof source.subId === 'string' && source.subId !== '' ? { subId: source.subId } : {}),
+          ...(typeof source.sourceKind === 'string' && source.sourceKind !== '' ? { sourceKind: source.sourceKind } : {}),
+          ...(typeof source.sourceId === 'string' && source.sourceId !== '' ? { sourceId: source.sourceId } : {}),
+          ...(typeof source.sourceName === 'string' && source.sourceName !== '' ? { sourceName: safeText(source.sourceName) } : {}),
+          ...(typeof source.actor === 'string' && source.actor !== '' ? { actor: safeText(source.actor) } : {}),
+          ...(typeof source.actorTrusted === 'boolean' ? { actorTrusted: source.actorTrusted } : {}),
+          ...(typeof source.eventType === 'string' && source.eventType !== '' ? { eventType: source.eventType } : {}),
+          ...(typeof source.threadKey === 'string' && source.threadKey !== '' ? { threadKey: source.threadKey } : {}),
+          ...(typeof source.entityKey === 'string' && source.entityKey !== '' ? { entityKey: source.entityKey } : {}),
+          ...(typeof source.trust === 'string' && source.trust !== '' ? { trust: source.trust } : {}),
+          ...(typeof source.title === 'string' && source.title !== '' ? { title: safeText(source.title) } : {}),
+          ...(typeof source.summary === 'string' && source.summary !== '' ? { summary: safeText(source.summary) } : {}),
+          ...(source.body !== undefined && source.body !== null ? { body: rt.redactGroupVault?.(partId, source.body) ?? source.body } : {}),
+          ...(typeof source.roomId === 'string' && source.roomId !== '' ? { roomId: source.roomId } : {}),
+          ...(typeof source.mandate === 'string' && source.mandate !== '' ? { mandate: safeText(source.mandate) } : {}),
+          ...(source.speculative === true ? { speculative: true } : {}),
+          ...(projectedSource !== undefined ? { source: projectedSource } : {}),
+          ...(projectedEvent !== undefined ? { event: projectedEvent } : {}),
+          ...(projectedEnvelope !== undefined ? { envelope: projectedEnvelope } : {}),
+          time: event.time,
+        })
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
         stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
