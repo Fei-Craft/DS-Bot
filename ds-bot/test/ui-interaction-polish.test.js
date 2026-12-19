@@ -584,7 +584,7 @@ test('SHELL_CSS and icons enforce PopoverMenu specificity, unmasked anchor divid
   // Anchor strip divider sits on outer wrap so inner horizontal mask never fades the hairline, and scroll padding clears the 22px fade band.
   assert.match(mod.SHELL_CSS, /\.bt-settings-anchors-wrap\{[^}]*border-bottom:\.5px solid var\(--bt-line\)/)
   assert.doesNotMatch(mod.SHELL_CSS, /\.bt-settings-anchors\{[^}]*border-bottom:/)
-  assert.match(mod.SHELL_CSS, /\.bt-settings-anchors\{[^}]*scroll-padding-inline:22px/)
+  assert.match(mod.SHELL_CSS, /\.bt-settings-anchors\{[^}]*scroll-padding-inline:26px/)
   assert.match(mod.SHELL_CSS, /\.bt-settings-anchors\[data-fade-x=both\]/)
   assert.match(mod.SHELL_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.bt-hover-tip,\.bt-hover-tip\[data-side=bottom\]\{animation:bt-fade \.08s ease-out\}/)
 
