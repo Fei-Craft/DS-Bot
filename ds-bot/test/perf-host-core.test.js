@@ -170,7 +170,7 @@ test('store.js coalesces queued saves, rejects coalesced required:true on READ_O
 
   // Conditional notifyStoreSync on refresh: unchanged poll must NOT trigger sync listeners.
   let syncCalls = 0
-  rt.onStoreSync = () => { syncCalls += 1 }
+  rt.onStoreSync(() => { syncCalls += 1 })
   await rt.refresh()
   await rt.refresh()
   assert.equal(syncCalls, 0, 'unchanged refresh should not invoke onStoreSync')
@@ -369,6 +369,8 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
   let saveCalls = 0
   let secretsChangedCalls = 0
   let readOnlyReason
+  const storeSyncListeners = new Set()
+  const fireStoreSync = () => { for (const listener of storeSyncListeners) listener() }
   const rt = {
     ctx,
     home,
@@ -379,6 +381,10 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
     botOf: id => rt.state.bots[id],
     selfOf: id => id,
     isBotSession: id => id === 'a',
+    onStoreSync: (listener) => {
+      storeSyncListeners.add(listener)
+      return () => storeSyncListeners.delete(listener)
+    },
     secretsChanged: () => { secretsChangedCalls += 1 },
     save: async () => { saveCalls += 1 },
     load: async () => {},
@@ -427,8 +433,8 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
   // Read-only host with unchanged secrets.json short-circuits onStoreSync (0 reloads / 0 secretsChanged).
   readOnlyReason = 'Another host'
   const changedBeforePoll = secretsChangedCalls
-  rt.onStoreSync()
-  rt.onStoreSync()
+  fireStoreSync()
+  fireStoreSync()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedBeforePoll, 'unchanged read-only onStoreSync must not reload or emit secretsChanged')
 
@@ -443,7 +449,7 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
   const extTemp = join(home, 'secrets.json.ext.tmp')
   writeFileSync(extTemp, JSON.stringify(updatedPayload))
   fs.renameSync(extTemp, join(home, 'secrets.json'))
-  rt.onStoreSync()
+  fireStoreSync()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedBeforePoll + 1, 'modified secrets.json must trigger reload on read-only onStoreSync')
   assert.ok(rt.secretsView().some(item => item.name === 'EXTRA_KEY'))
@@ -461,6 +467,8 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
   const ctx = fakeContext({ services: { shellEnv } })
   let secretsChangedCalls = 0
   let readOnlyReason
+  const storeSyncListeners = new Set()
+  const fireStoreSync = () => { for (const listener of storeSyncListeners) listener() }
   const rt = {
     ctx,
     home,
@@ -471,6 +479,10 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
     botOf: id => rt.state.bots[id],
     selfOf: id => id,
     isBotSession: id => id === 'a',
+    onStoreSync: (listener) => {
+      storeSyncListeners.add(listener)
+      return () => storeSyncListeners.delete(listener)
+    },
     secretsChanged: () => { secretsChangedCalls += 1 },
     save: async () => {},
     load: async () => {},
@@ -517,15 +529,15 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
   await published1
   readOnlyReason = 'Another host'
   const changedDuringOwnRename = secretsChangedCalls
-  rt.onStoreSync()
-  rt.onStoreSync()
+  fireStoreSync()
+  fireStoreSync()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedDuringOwnRename, 'own published rename before continuation must not trigger false reload')
   releaseRenameResolve()
   await write1
   const changedAfterOwnWrite = secretsChangedCalls
   assert.equal(changedAfterOwnWrite, changedDuringOwnRename + 1, 'secret-set emits one notification upon completion')
-  rt.onStoreSync()
+  fireStoreSync()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedAfterOwnWrite, 'settled own rename must remain unchanged on read-only sync')
 
@@ -579,6 +591,8 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
   let failOnAssertCall = 0
   let assertCount = 0
   const secretsPath2 = join(home2, 'secrets.json')
+  const storeSyncListeners2 = new Set()
+  const fireStoreSync2 = () => { for (const listener of storeSyncListeners2) listener() }
   const rt2 = {
     ctx: ctx2,
     home: home2,
@@ -586,6 +600,10 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
     teamTools: [],
     readOnly: () => readOnly2,
     hasLoaded: () => true,
+    onStoreSync: (listener) => {
+      storeSyncListeners2.add(listener)
+      return () => storeSyncListeners2.delete(listener)
+    },
     teamWriteLease: () => ({ epoch: 1 }),
     assertTeamWriteLease: () => {
       assertCount += 1
@@ -656,7 +674,7 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
         ],
       }, null, 2))
       fs.renameSync(tmp, secretsPath2)
-      rt2.onStoreSync()
+      fireStoreSync2()
       throw Object.assign(new Error('lease lost after reload'), { code: 'ELOCKLOST' })
     }
     return origAssert2()

@@ -4,6 +4,7 @@
 import { join } from 'node:path'
 import { installSocketTosGuard } from './src/host/socket-tos-guard.js'
 import { installH2IdleGuard } from './src/host/h2-idle-guard.js'
+import { createPrefixTracker } from './src/host/cache-prefix.js'
 import * as diagnostics from './src/host/diagnostics.js'
 import * as branding from './src/host/branding.js'
 import * as telemetry from './src/host/telemetry.js'
@@ -120,6 +121,8 @@ export function createRuntime(ctx, config = {}, codeMode) {
     dshHome,
     home,
     statePath: join(home, 'state.json'),
+    // Runtime-scoped prompt-cache prefix retention & sent-request tracker.
+    prefixTracker: createPrefixTracker(),
     // The Bot-only tools each module defines; tools.js registers them in each
     // Bot Session's own scope, never globally (see shareBotTools).
     teamTools: [],

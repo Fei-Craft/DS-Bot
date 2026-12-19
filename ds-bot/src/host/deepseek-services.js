@@ -840,6 +840,8 @@ export function install(rt) {
   }
 
   syncOcrTool()
+  const offStoreSync = rt.onStoreSync?.(() => { syncOcrTool() })
+  rt.ctx?.effect?.(() => () => { offStoreSync?.() }, 'ds-bot: deepseek services store sync')
   // Load after the rest of the plugin has installed: store.adopt needs groups'
   // keepGroupLine, which this module precedes in MODULES. A microtask waits
   // until createRuntime's loop (and its post-loop sync) has finished.

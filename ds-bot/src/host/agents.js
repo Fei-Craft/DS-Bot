@@ -229,5 +229,7 @@ export function install(rt) {
     for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
 
+  const offSessionsIndexed = rt.onSessionsIndexed?.(() => { rt.indexAgents() })
+  ctx.effect?.(() => () => { offSessionsIndexed?.() }, 'ds-bot: agents sessions indexed')
   Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, forkAgentSession, removeAgent })
 }

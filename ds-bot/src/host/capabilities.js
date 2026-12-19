@@ -2317,11 +2317,14 @@ export function install(rt) {
       void scheduleReconcile()
     }
   }
-  rt.capabilitiesStateSaved = () => {
+  const capabilitiesStateSaved = () => {
     const fingerprint = capabilityFingerprint()
     if (fingerprint === lastReconcileFingerprint) return
     void scheduleReconcile()
   }
+  rt.capabilitiesStateSaved = capabilitiesStateSaved
+  const offSaved = rt.onSaved?.(capabilitiesStateSaved)
+  ctx.effect?.(() => () => { offSaved?.() }, 'ds-bot: capabilities state saved')
   const renderCatalog = sessionId => {
     const bot = botOfSession(sessionId)
     if (!bot) return ''

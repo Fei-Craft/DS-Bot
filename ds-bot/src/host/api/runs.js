@@ -2835,6 +2835,7 @@ export function createRunCoordinator(rt, auth) {
     offGroupPromptInsertion?.()
     offFeed?.()
     offSaved?.()
+    offCardClosed?.()
     pendingGroupLaunches.clear()
     if (pendingLaunchTimer !== null) {
       clearTimeout(pendingLaunchTimer)
@@ -2848,6 +2849,9 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.((sessionId, card, _outcome, input) => {
+    onApiCardClosed(sessionId, card, input)
+  })
   rt.reconcileApiRuns = reconcileInterruptedApiRunsAsync
   rt.onApiCardClosed = onApiCardClosed
   rt.prepareApiGroupPrompt = prepareApiGroupPrompt

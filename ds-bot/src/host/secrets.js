@@ -2643,9 +2643,23 @@ export function install(rt) {
     attachShellEnv({ shellEnv: ctx.get('shellEnv'), effect: (execute, label) => ctx.effect(execute, label) })
   }
 
-  rt.onStoreSync = () => {
+  const purgeGroupTombstonesQueued = botId => mutate(async () => {
+    await loadSecrets()
+    await purgeGroupTombstones(botId)
+  })
+  const offStoreSync = rt.onStoreSync?.(() => {
     if (shouldReload()) void loadSecrets()
-  }
+  })
+  const offGroupSessionDropped = rt.onGroupSessionDropped?.(({ phase, room, botId, allSessionIds }) => {
+    if (phase === 'before') {
+      cancelGroupSecretRequests(room.id, botId, allSessionIds)
+    } else if (phase === 'after') {
+      void purgeGroupTombstonesQueued(botId).catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
+    }
+  })
+  const offGroupSessionRetired = rt.onGroupSessionRetired?.(({ room, botId, allSessionIds }) => {
+    cancelGroupSecretRequests(room.id, botId, allSessionIds)
+  })
 
   ctx.effect(() => {
     void loadSecrets().then(async () => {
@@ -2653,6 +2667,9 @@ export function install(rt) {
       if (rt.readOnly() === undefined) secretRefs.startSweeper()
     })
     return () => {
+      offStoreSync?.()
+      offGroupSessionDropped?.()
+      offGroupSessionRetired?.()
       if (usedTimer !== null) clearTimeout(usedTimer)
       retiredExternalRedactions.clear()
       ephemeralRedactions.clear()
@@ -2707,10 +2724,7 @@ export function install(rt) {
     redactGroupVault,
     redactGroupVaultScope,
     redactGroupVaultArgument,
-    purgeGroupTombstones: botId => mutate(async () => {
-      await loadSecrets()
-      await purgeGroupTombstones(botId)
-    }),
+    purgeGroupTombstones: purgeGroupTombstonesQueued,
     purgeRemovedRoomTombstones: () => mutate(async () => {
       await loadSecrets()
       await purgeRemovedRoomTombstones()

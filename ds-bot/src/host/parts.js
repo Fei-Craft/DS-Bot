@@ -916,7 +916,7 @@ export function install(rt) {
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm).
   ctx.on('session/event', (session, event) => {
-    if (event?.type === 'assistant/message') observeCacheRetention(session)
+    if (event?.type === 'assistant/message') (rt.prefixTracker?.observeCacheRetention ?? observeCacheRetention)(session)
   })
 
   // A Bot's own chat, or its Session in one group, or the group's own Session
@@ -2546,7 +2546,7 @@ export function install(rt) {
   // never wipe 150k+ cached tokens to reclaim a tiny tool output before condense).
   function allowCacheAwarePrune(session, pruner, { tokens, target, usable, beforeSeq } = {}) {
     if (pruner === undefined) return false
-    const warm = isSessionPrefixWarm(session)
+    const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
     if (!warm) return true
     const impact = estimatePrunableSavings(session, pruner, { beforeSeq })
     if (impact === undefined) return false
@@ -6464,7 +6464,7 @@ export function install(rt) {
       && !localPart(agent.session)
       && tokens >= Math.floor(lines.check * 0.5)
       && lastSessionUsage(agent.session) !== undefined
-      && !isSessionPrefixWarm(agent.session)
+      && !(rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(agent.session)
     ) {
       try {
         const cutoff = protectedPruneCutoff(agent.session)
@@ -7048,7 +7048,7 @@ export function install(rt) {
         && dry.count > 0
         && tokens - dry.saved < lines.check
         && (!canCompact || shouldPruneForCache({
-          warm: isSessionPrefixWarm(agent.session),
+          warm: (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(agent.session),
           tokens,
           target: lines.check,
           usable: lines.usable,
@@ -10129,6 +10129,8 @@ export function install(rt) {
     }
   }
 
+  const offSessionCleanup = rt.onSessionCleanup?.(forgetSessionParts)
+  ctx.effect?.(() => () => { offSessionCleanup?.() }, 'ds-bot: parts session cleanup')
   Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 

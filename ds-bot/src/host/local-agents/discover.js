@@ -473,24 +473,38 @@ export async function windowsBundledClis({ env = process.env, query = outputOf, 
 // macOS/Linux apps launched from a dock icon inherit a sparse PATH; the login
 // shell knows where the user actually installed things, and so does npm's global
 // prefix. Both are looked up in the background and kept for a minute.
-let found = { at: 0, dirs: [], bundled: {} }
-let looking
-let lookingForced
-
-export function isBundledExecutable(command, path) {
-  return typeof path === 'string' && Object.hasOwn(found.bundled, command) && found.bundled[command] === path
+// Process-wide OS PATH discovery is cached in `defaultSearchDirCache`, while
+// callers and tests can inject isolated caches via `createSearchDirCache()`.
+export function createSearchDirCache() {
+  return {
+    found: { at: 0, dirs: [], bundled: {} },
+    looking: undefined,
+    lookingForced: false,
+  }
 }
 
-export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis } = {}) {
+const defaultSearchDirCache = createSearchDirCache()
+
+export function resetSearchDirCache(cache = defaultSearchDirCache) {
+  cache.found = { at: 0, dirs: [], bundled: {} }
+  cache.looking = undefined
+  cache.lookingForced = false
+}
+
+export function isBundledExecutable(command, path, { cache = defaultSearchDirCache } = {}) {
+  return typeof path === 'string' && Object.hasOwn(cache.found.bundled, command) && cache.found.bundled[command] === path
+}
+
+export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis, cache = defaultSearchDirCache } = {}) {
   const windows = platform === 'win32'
-  if (!(windows && force) && Date.now() - found.at < 60_000) return Promise.resolve()
-  if (looking) {
+  if (!(windows && force) && Date.now() - cache.found.at < 60_000) return Promise.resolve()
+  if (cache.looking) {
     // A normal scan may already have read the old package location before an update.
-    if (windows && force && !lookingForced) return looking.then(() => refreshSearchDirs({ force, platform, scanBundled }))
-    return looking
+    if (windows && force && !cache.lookingForced) return cache.looking.then(() => refreshSearchDirs({ force, platform, scanBundled, cache }))
+    return cache.looking
   }
-  lookingForced = windows && force
-  looking = Promise.all([
+  cache.lookingForced = windows && force
+  const job = Promise.all([
     windows ? undefined : outputOf(process.env.SHELL ?? '/bin/sh', ['-l', '-c', 'printf %s "$PATH"']),
     // `npm bin -g` is gone since npm 9; the prefix holds the bin folder. Node starts
     // no `.cmd` without a shell, and npm's Windows prefix is fixed, so it is not asked.
@@ -499,17 +513,20 @@ export function refreshSearchDirs({ force = false, platform = process.platform, 
   ]).then(([loginPath, prefix, bundled]) => {
     const npmBin = windows ? (process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined)
       : prefix?.trim() ? join(prefix.trim(), 'bin') : undefined
-    found = { at: Date.now(), dirs: [...(loginPath ?? '').split(delimiter).filter(Boolean), ...(npmBin ? [npmBin] : [])], bundled }
-  }).finally(() => { looking = undefined })
-  return looking
+    cache.found = { at: Date.now(), dirs: [...(loginPath ?? '').split(delimiter).filter(Boolean), ...(npmBin ? [npmBin] : [])], bundled }
+  }).finally(() => {
+    if (cache.looking === job) cache.looking = undefined
+  })
+  cache.looking = job
+  return job
 }
 
 // Every folder a CLI may hide in, in lookup order.
-function searchDirs() {
+function searchDirs(cache = defaultSearchDirCache) {
   const home = homedir()
   const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
   for (const extra of [
-    ...found.dirs,
+    ...cache.found.dirs,
     join(home, '.grok', 'bin'),
     join(home, '.local', 'bin'),
     join(home, '.local', 'share', 'devin', 'cli', '_versions', 'current', 'bin'),
@@ -532,7 +549,7 @@ function searchDirs() {
 
 // The executable's full path, or undefined when the CLI is not installed. Only
 // file checks: the folders from refreshSearchDirs() join once it has run.
-export function findExecutable(name, { platform = process.platform, env = process.env, isFile: fileExists = isFile } = {}) {
+export function findExecutable(name, { platform = process.platform, env = process.env, isFile: fileExists = isFile, cache = defaultSearchDirCache } = {}) {
   const windows = platform === 'win32'
   const pathJoin = windows ? win32.join : join
   const allowedExt = ['.cmd', '.exe', '.bat', '.com']
@@ -545,7 +562,7 @@ export function findExecutable(name, { platform = process.platform, env = proces
   const pathExt = env.PATHEXT === undefined ? allowedExt : env.PATHEXT.split(';').map(ext => ext.toLowerCase()).filter(ext => allowedExt.includes(ext))
   const extensions = windows && !hasExtension ? pathExt : ['']
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-  const dirs = windows ? [...(env[pathKey] ?? '').split(';').filter(Boolean), ...(platform === process.platform ? searchDirs() : [])] : searchDirs()
+  const dirs = windows ? [...(env[pathKey] ?? '').split(';').filter(Boolean), ...(platform === process.platform ? searchDirs(cache) : [])] : searchDirs(cache)
   const seen = windows ? new Set() : undefined
   for (const dir of dirs) {
     if (seen !== undefined) {
@@ -560,8 +577,8 @@ export function findExecutable(name, { platform = process.platform, env = proces
     }
   }
   // A desktop application's private tools must not join the general command PATH.
-  if (windows && extensions.includes('.exe') && Object.hasOwn(found.bundled, name)) {
-    const executable = found.bundled[name]
+  if (windows && extensions.includes('.exe') && Object.hasOwn(cache.found.bundled, name)) {
+    const executable = cache.found.bundled[name]
     if (executable && fileExists(executable)) return executable
   }
   return undefined

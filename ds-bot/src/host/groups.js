@@ -14052,4 +14052,17 @@ export function install(rt) {
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
     })()
   })
+
+  const offSessionCleanup = rt.onSessionCleanup?.(forgetHeldSteps)
+  const offGroupSessionDropped = rt.onGroupSessionDropped?.(({ phase, room, botId, sessionId }) => {
+    if (phase !== 'before') return
+    rt.clearGroupPresented?.(room.id, botId)
+    if (sessionId !== undefined) rt.abortRoomWaiters?.(sessionId, { left: true })
+  })
+  const offGroupLineMigrator = rt.registerGroupLineMigrator?.(keepGroupLine)
+  ctx.effect?.(() => () => {
+    offSessionCleanup?.()
+    offGroupSessionDropped?.()
+    offGroupLineMigrator?.()
+  }, 'ds-bot: groups store hooks')
 }

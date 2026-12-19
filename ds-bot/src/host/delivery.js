@@ -891,6 +891,9 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
+  const offStorageMigration = rt.registerStorageMigration?.(migrateLegacyExchanges)
+  ctx.effect?.(() => () => { offStorageMigration?.() }, 'ds-bot: delivery storage migration')
+
   Object.assign(rt, {
     deliver,
     dropBotLedgers,

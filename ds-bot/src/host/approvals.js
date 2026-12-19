@@ -1058,6 +1058,12 @@ export function install(rt) {
     }
     throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
   }
+  const cancelApprovalHooks = new Set()
+  const onCancelApprovals = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    cancelApprovalHooks.add(listener)
+    return () => { cancelApprovalHooks.delete(listener) }
+  }
   const cancelApprovals = (sessionId, turnOrOptions) => {
     const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
     const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
@@ -1070,8 +1076,21 @@ export function install(rt) {
       entry.cancel()
       cancelled = true
     }
+    for (const hook of cancelApprovalHooks) {
+      try {
+        if (hook(sessionId, turnOrOptions) === true) cancelled = true
+      } catch (error) {
+        rt.warn?.('ds-bot: cancelApprovals hook failed: %s', error)
+      }
+    }
     return cancelled
   }
+  const offGroupSessionDropped = rt.onGroupSessionDropped?.(({ phase, sessionId }) => {
+    if (phase === 'after' && sessionId !== undefined) cancelApprovals(sessionId)
+  })
+  const offGroupSessionRetired = rt.onGroupSessionRetired?.(({ sessionId }) => {
+    if (sessionId !== undefined) cancelApprovals(sessionId)
+  })
   const cancelApprovalReviews = ({ botId, roomId } = {}) => {
     for (const entry of pending.values()) {
       if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && entry.roomId === undefined)) entry.cancelReview()
@@ -1079,6 +1098,9 @@ export function install(rt) {
   }
   ctx.effect?.(() => () => {
     shuttingDown = true
+    offGroupSessionDropped?.()
+    offGroupSessionRetired?.()
+    cancelApprovalHooks.clear()
     for (const entry of Array.from(pending.values())) entry.cancel?.()
     pending.clear()
     approvalListeners.clear()
@@ -1115,5 +1137,5 @@ export function install(rt) {
       return false
     }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, onCancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
 }

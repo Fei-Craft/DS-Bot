@@ -133,7 +133,8 @@ const randomUin = () => Buffer.from(String(randomBytes(4).readUInt32BE(0)), 'utf
 const isUpdatesAnswer = answer => answer !== null && typeof answer === 'object'
   && (Array.isArray(answer.msgs) || typeof answer.get_updates_buf === 'string' || typeof answer.sync_buf === 'string')
 
-const logins = new Map() // loginId → { qrcode, baseUrl, expiresAt, result }
+const fallbackLogins = new Map() // loginId → { qrcode, baseUrl, expiresAt, result }
+const loginsOf = env => (env?.logins instanceof Map ? env.logins : fallbackLogins)
 
 const fail = (reason, opts = {}) => Object.assign(new Error(String(reason)), opts)
 
@@ -149,6 +150,7 @@ export default {
 
   // ---- QR login (im-login-start / im-login-wait drive these) --------------
   async loginStart(env) {
+    const logins = loginsOf(env)
     const body = await fetchWithDeadline(
       env.fetch,
       `${qrBase(env)}ilink/bot/get_bot_qrcode?bot_type=${BOT_TYPE}`,
@@ -175,6 +177,7 @@ export default {
   },
 
   async loginWait(loginId, env) {
+    const logins = loginsOf(env)
     const held = logins.get(String(loginId))
     if (held === undefined) return { status: 'expired' }
     if (held.expiresAt < Date.now()) { logins.delete(String(loginId)); return { status: 'expired' } }

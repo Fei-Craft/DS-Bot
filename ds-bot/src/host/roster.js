@@ -2256,6 +2256,13 @@ export function install(rt) {
     await bootstrapping
   }
 
+  const offRoomHooks = rt.registerRoomHooks?.({
+    autoRoomName,
+    retitleRoom,
+    isDeletingRoom: id => deletingRooms.has(id),
+  })
+  ctx.effect?.(() => () => { offRoomHooks?.() }, 'ds-bot: roster room hooks')
+
   Object.assign(rt, {
     agentPresetCatalog,
     checkedPreset,

@@ -36,16 +36,19 @@ export function install(rt) {
   const inspectedSettledSessionRpcIds = new Map() // immutable sessionId -> Map<rpcId, { userMessage: boolean }>
   const reissuedRpcIds = new Map()
 
+  const offStop = rt.onStop?.(() => stopRetiringTasks())
   ctx.effect?.(() => () => {
     disposed = true
+    offStop?.()
     for (const finish of [...activeAdmissionWaiters]) finish()
-    stopRetiringTasks()
+    const stopping = stopRetiringTasks()
     admittedRpcIds.clear()
     admittedLogicalRpcIds.clear()
     sessionRpcDurability.clear()
     inspectedSettledSessionRpcIds.clear()
     reissuedRpcIds.clear()
     archivedTaskSessions.clear()
+    return stopping
   }, 'ds-bot: retired bot-tasks cleanup')
 
   const isLocalCliBot = (bot, session) => {

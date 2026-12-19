@@ -4052,9 +4052,7 @@ export function install(rt) {
   const baseWaits = rt.waitsForApproval
   rt.waitsForApproval = (sessionId) => baseWaits?.(sessionId) === true
     || [...pendingAsks.values()].some(ask => ask.sessionId === sessionId)
-  const baseCancel = rt.cancelApprovals
-  rt.cancelApprovals = (sessionId, turn) => {
-    const cancelled = baseCancel?.(sessionId, turn) === true
+  const offCancelApprovals = rt.onCancelApprovals?.((sessionId, turn) => {
     let denied = false
     for (const ask of [...pendingAsks.values()]) {
       if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
@@ -4062,8 +4060,9 @@ export function install(rt) {
         denied = true
       }
     }
-    return cancelled || denied
-  }
+    return denied
+  })
+  ctx.effect?.(() => () => { offCancelApprovals?.() }, 'ds-bot: computer cancel approvals')
 
   rt.isComputerBusy = (botId, sessionId) => {
     if (typeof sessionId === 'string' && sessionId !== '') {

@@ -4019,6 +4019,8 @@ export function install(rt) {
     return [...ownFirst.taken, ...ownExtra.taken, ...teamFirst.taken]
   }
 
+  const offSessionCleanup = rt.onSessionCleanup?.(renewMemory)
+  ctx.effect?.(() => () => { offSessionCleanup?.() }, 'ds-bot: memory session cleanup')
   Object.assign(rt, {
     memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),

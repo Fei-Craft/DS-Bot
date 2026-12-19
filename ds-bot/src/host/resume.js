@@ -1422,6 +1422,13 @@ export function install(rt) {
     return undefined
   }
 
+  const offLockTakeover = rt.onLockTakeover?.(({ stopped, stuck }) => {
+    if (!stopped && stuck === undefined) {
+      void adoptLiveWork({ lazy: true }).catch(error => rt.warn?.('ds-bot: adopting work after lock takeover failed: %s', error))
+    }
+  })
+  rt.ctx?.effect?.(() => () => { offLockTakeover?.() }, 'ds-bot: resume lock takeover')
+
   Object.assign(rt, {
     adoptLiveWork,
     isAdoptingLiveWork: () => adopting !== null,
