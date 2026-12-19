@@ -3344,3 +3344,281 @@ test('proxy bridge fails over across verified multi-address DNS records without 
     ])
   }
 })
+
+test('proxy bridge stops multi-address and candidate retries on bridge.close() and downstream client disconnect', async () => {
+  const origin = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('ok')
+  })
+  const originPort = await listen(origin)
+
+  const dnsLookup = async (host) => {
+    if (host === 'cancel-dual.example') {
+      return [
+        { address: '2001:db8::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ]
+    }
+    throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+  }
+
+  // Helper mock HTTP proxy that holds the first CONNECT until released, tracking all TCP
+  // connections and CONNECT authorities (including after close/abort).
+  const createHoldHttpProxy = async () => {
+    const sockets = new Set()
+    const seenConnects = []
+    let tcpConnections = 0
+    let firstConnectArrived
+    let firstSocketClosed
+    const waitForFirstConnect = () => new Promise(resolve => { firstConnectArrived = resolve })
+    const waitForFirstSocketClose = () => new Promise(resolve => { firstSocketClosed = resolve })
+    let heldSocket = null
+    const server = http.createServer((_req, res) => res.writeHead(405).end())
+    server.on('connection', (sock) => {
+      tcpConnections += 1
+      sockets.add(sock)
+      sock.on('error', () => {})
+      sock.once('close', () => sockets.delete(sock))
+    })
+    server.on('connect', (req, clientSocket) => {
+      seenConnects.push(req.url)
+      if (!heldSocket) {
+        heldSocket = clientSocket
+        clientSocket.resume()
+        const onPeerGone = () => { firstSocketClosed?.() }
+        clientSocket.once('end', onPeerGone)
+        clientSocket.once('close', onPeerGone)
+        firstConnectArrived?.(clientSocket)
+        return
+      }
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+    })
+    const port = await listen(server)
+    return {
+      port,
+      get tcpConnections() { return tcpConnections },
+      seenConnects,
+      waitForFirstConnect,
+      waitForFirstSocketClose,
+      releaseHeldWith502() {
+        const sock = heldSocket
+        heldSocket = null
+        if (sock && !sock.destroyed && sock.writable) {
+          sock.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+        }
+      },
+      resetCounts() {
+        tcpConnections = 0
+        seenConnects.length = 0
+        heldSocket = null
+      },
+      async close() {
+        for (const s of sockets) s.destroy()
+        await closeServer(server)
+      },
+    }
+  }
+
+  // Helper mock SOCKS5 proxy that completes greeting then holds the first CONNECT reply.
+  const createHoldSocks5Proxy = async () => {
+    const sockets = new Set()
+    const seenAtyps = []
+    let tcpConnections = 0
+    let firstRequestArrived
+    let heldSocket = null
+    const waitForFirstRequest = () => new Promise(resolve => { firstRequestArrived = resolve })
+    const server = net.createServer((client) => {
+      tcpConnections += 1
+      sockets.add(client)
+      client.on('error', () => {})
+      client.once('close', () => sockets.delete(client))
+      let stage = 'greeting'
+      let buf = Buffer.alloc(0)
+      client.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk])
+        if (stage === 'greeting') {
+          if (buf.length < 2 || buf.length < 2 + buf[1]) return
+          buf = buf.subarray(2 + buf[1])
+          client.write(Buffer.from([0x05, 0x00]))
+          stage = 'request'
+        }
+        if (stage === 'request') {
+          if (buf.length < 4) return
+          const atyp = buf[3]
+          const needed = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : -1
+          if (needed < 0 || buf.length < needed) return
+          buf = buf.subarray(needed)
+          seenAtyps.push(atyp)
+          if (!heldSocket) {
+            heldSocket = client
+            firstRequestArrived?.(client)
+            return
+          }
+          client.end(Buffer.from([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+        }
+      })
+    })
+    const port = await listen(server)
+    return {
+      port,
+      get tcpConnections() { return tcpConnections },
+      seenAtyps,
+      waitForFirstRequest,
+      releaseHeldWithError() {
+        const sock = heldSocket
+        heldSocket = null
+        if (sock && !sock.destroyed && sock.writable) {
+          sock.end(Buffer.from([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+        }
+      },
+      async close() {
+        for (const s of sockets) s.destroy()
+        await closeServer(server)
+      },
+    }
+  }
+
+  const httpProxy1 = await createHoldHttpProxy()
+  const httpProxy2 = await createHoldHttpProxy()
+  const socks5Proxy = await createHoldSocks5Proxy()
+
+  try {
+    // 1. bridge.close() during pending multi-address HTTP CONNECT tunnel must tear down the
+    //    in-flight proxy socket and never dial the second DNS address or fallback proxy after close().
+    const closeBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+      resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(httpProxy1.port)}; PROXY 127.0.0.1:${String(httpProxy2.port)}`,
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      dnsLookup,
+      timeoutMs: 4000,
+    })
+    const closeAuth = `Basic ${Buffer.from(`${new URL(closeBridge.proxyUrl).username}:${new URL(closeBridge.proxyUrl).password}`).toString('base64')}`
+    const firstConnectP = httpProxy1.waitForFirstConnect()
+    const firstCloseP = httpProxy1.waitForFirstSocketClose()
+    const connectReq = http.request({
+      host: '127.0.0.1',
+      port: closeBridge.port,
+      method: 'CONNECT',
+      path: `cancel-dual.example:${String(originPort)}`,
+      headers: { 'proxy-authorization': closeAuth },
+    })
+    connectReq.on('error', () => {})
+    connectReq.end()
+
+    await firstConnectP
+    assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+    await closeBridge.close()
+    const closedByBridge = await Promise.race([
+      firstCloseP.then(() => true),
+      new Promise(r => setTimeout(() => r(false), 150)),
+    ])
+    httpProxy1.releaseHeldWith502()
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(httpProxy1.tcpConnections, 1, 'bridge.close() must prevent any second TCP dial to upstream proxy')
+    assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+    assert.equal(httpProxy2.tcpConnections, 0, 'bridge.close() must prevent candidate fallback after close')
+    assert.equal(closedByBridge, true, 'bridge.close() must tear down in-flight proxy handshake socket immediately')
+
+    // 2. Downstream client disconnect during pending multi-address HTTP CONNECT tunnel and plain HTTP
+    //    forwarding must abort in-flight handshake and never dial the second DNS address.
+    httpProxy1.resetCounts()
+    httpProxy2.resetCounts()
+    const liveBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+      resolveSystemProxy: async () => `PROXY 127.0.0.1:${String(httpProxy1.port)}; PROXY 127.0.0.1:${String(httpProxy2.port)}`,
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      dnsLookup,
+      timeoutMs: 4000,
+    })
+    const liveAuth = `Basic ${Buffer.from(`${new URL(liveBridge.proxyUrl).username}:${new URL(liveBridge.proxyUrl).password}`).toString('base64')}`
+
+    try {
+      // 2a. CONNECT tunnel client disconnect.
+      const connArrived = httpProxy1.waitForFirstConnect()
+      const connClosed = httpProxy1.waitForFirstSocketClose()
+      const abortConnectReq = http.request({
+        host: '127.0.0.1',
+        port: liveBridge.port,
+        method: 'CONNECT',
+        path: `cancel-dual.example:${String(originPort)}`,
+        headers: { 'proxy-authorization': liveAuth },
+      })
+      abortConnectReq.on('error', () => {})
+      abortConnectReq.end()
+      await connArrived
+      abortConnectReq.destroy()
+      const closedOnConnectAbort = await Promise.race([
+        connClosed.then(() => true),
+        new Promise(r => setTimeout(() => r(false), 150)),
+      ])
+      httpProxy1.releaseHeldWith502()
+      await new Promise(r => setTimeout(r, 80))
+      assert.equal(httpProxy1.tcpConnections, 1, 'CONNECT client disconnect must stop multi-address retry')
+      assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+      assert.equal(httpProxy2.tcpConnections, 0, 'CONNECT client disconnect must stop candidate fallback')
+      assert.equal(closedOnConnectAbort, true, 'CONNECT client disconnect must tear down in-flight proxy socket')
+
+      // 2b. Plain HTTP forwarding client disconnect during IP-pinned CONNECT.
+      httpProxy1.resetCounts()
+      httpProxy2.resetCounts()
+      const httpArrived = httpProxy1.waitForFirstConnect()
+      const httpClosed = httpProxy1.waitForFirstSocketClose()
+      const abortHttpReq = http.request({
+        host: '127.0.0.1',
+        port: liveBridge.port,
+        method: 'GET',
+        path: `http://cancel-dual.example:${String(originPort)}/abort-me`,
+        headers: { host: `cancel-dual.example:${String(originPort)}`, 'proxy-authorization': liveAuth, connection: 'close' },
+      })
+      abortHttpReq.on('error', () => {})
+      abortHttpReq.end()
+      await httpArrived
+      abortHttpReq.destroy()
+      const closedOnHttpAbort = await Promise.race([
+        httpClosed.then(() => true),
+        new Promise(r => setTimeout(() => r(false), 150)),
+      ])
+      httpProxy1.releaseHeldWith502()
+      await new Promise(r => setTimeout(r, 80))
+      assert.equal(httpProxy1.tcpConnections, 1, 'HTTP client disconnect must stop multi-address CONNECT retry')
+      assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
+      assert.equal(httpProxy2.tcpConnections, 0, 'HTTP client disconnect must stop candidate fallback')
+      assert.equal(closedOnHttpAbort, true, 'HTTP client disconnect must tear down in-flight proxy socket')
+    } finally {
+      await liveBridge.close()
+    }
+
+    // 3. bridge.close() during pending multi-address SOCKS5 handshake must stop IPv4 retry after close().
+    const socksCloseBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }),
+      resolveSystemProxy: async () => 'DIRECT',
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      allowLoopbackTargets: true,
+      dnsLookup,
+      timeoutMs: 4000,
+    })
+    const socksAuth = `Basic ${Buffer.from(`${new URL(socksCloseBridge.proxyUrl).username}:${new URL(socksCloseBridge.proxyUrl).password}`).toString('base64')}`
+    const socksArrived = socks5Proxy.waitForFirstRequest()
+    const socksReq = http.request({
+      host: '127.0.0.1',
+      port: socksCloseBridge.port,
+      method: 'CONNECT',
+      path: `cancel-dual.example:${String(originPort)}`,
+      headers: { 'proxy-authorization': socksAuth },
+    })
+    socksReq.on('error', () => {})
+    socksReq.end()
+
+    await socksArrived
+    assert.deepEqual(socks5Proxy.seenAtyps, [0x04])
+    await socksCloseBridge.close()
+    socks5Proxy.releaseHeldWithError()
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(socks5Proxy.tcpConnections, 1, 'bridge.close() must prevent second SOCKS5 dial after close')
+    assert.deepEqual(socks5Proxy.seenAtyps, [0x04])
+  } finally {
+    await Promise.all([httpProxy1.close(), httpProxy2.close(), socks5Proxy.close(), closeServer(origin)])
+  }
+})

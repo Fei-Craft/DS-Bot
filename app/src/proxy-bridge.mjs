@@ -58,6 +58,72 @@ function isSecurityBlockedError(error) {
   return error?.code === 'METADATA_BLOCKED' || error?.code === 'LOOPBACK_BLOCKED'
 }
 
+function requestCanceledError() {
+  return Object.assign(new Error('Request canceled'), { code: 'REQUEST_CANCELED' })
+}
+
+function isCanceledError(error) {
+  return error?.code === 'REQUEST_CANCELED'
+}
+
+function createCancelToken(onTrackSocket) {
+  let canceled = false
+  const listeners = new Set()
+  const ownedSockets = new Map()
+  const cancel = () => {
+    if (canceled) return
+    canceled = true
+    const sockets = Array.from(ownedSockets.entries())
+    ownedSockets.clear()
+    for (const [sock, remove] of sockets) {
+      sock.off?.('close', remove)
+      sock.on?.('error', () => {})
+      sock.destroy?.()
+    }
+    const fns = Array.from(listeners)
+    listeners.clear()
+    for (const fn of fns) {
+      try { fn() } catch { /* ignore cancel listener errors */ }
+    }
+  }
+  const release = () => {
+    for (const [sock, remove] of ownedSockets) {
+      sock.off?.('close', remove)
+    }
+    ownedSockets.clear()
+    listeners.clear()
+  }
+  return {
+    isCanceled: () => canceled,
+    throwIfCanceled() {
+      if (canceled) throw requestCanceledError()
+    },
+    onCancel(fn) {
+      if (canceled) {
+        try { fn() } catch { /* ignore */ }
+        return () => {}
+      }
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    trackPendingSocket(socket) {
+      onTrackSocket?.(socket)
+      if (canceled) {
+        socket.on?.('error', () => {})
+        socket.destroy?.()
+        throw requestCanceledError()
+      }
+      if (ownedSockets.has(socket)) return socket
+      const remove = () => { ownedSockets.delete(socket) }
+      ownedSockets.set(socket, remove)
+      socket.once?.('close', remove)
+      return socket
+    },
+    cancel,
+    release,
+  }
+}
+
 async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = false } = {}) {
   const lookupHost = String(host ?? '').trim().replace(/^\[|\]$/g, '')
   const bare = lookupHost.toLowerCase().replace(/\.$/u, '')
@@ -82,31 +148,42 @@ async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = f
 }
 
 async function resolvePinnedAddressesWithTimeout(host, dnsLookup, timeoutMs, options) {
+  const cancelToken = options?.cancelToken
+  cancelToken?.throwIfCanceled()
   let dnsTimer
+  let offCancel
   return Promise.race([
     resolvePinnedDirectAddresses(host, dnsLookup, options),
     new Promise((_, reject) => {
       dnsTimer = setTimeout(() => reject(Object.assign(new Error('Connection timed out'), { code: 'ETIMEDOUT' })), Math.max(1, timeoutMs))
       dnsTimer.unref?.()
+      offCancel = cancelToken?.onCancel(() => reject(requestCanceledError()))
     }),
   ]).finally(() => {
     if (dnsTimer !== undefined) clearTimeout(dnsTimer)
+    offCancel?.()
   })
 }
 
-async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial = net.connect) {
+async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial = net.connect, cancelToken = null) {
+  cancelToken?.throwIfCanceled()
   if (remainingMs <= 0) throw new Error('Connection timed out')
   if (addresses.length === 1 && dial === net.connect) {
-    return connectSocket({ host: addresses[0].address, port: targetPort, family: addresses[0].family }, remainingMs)
+    return connectSocket({ host: addresses[0].address, port: targetPort, family: addresses[0].family }, remainingMs, false, cancelToken)
   }
   // Staggered Happy Eyeballs across ALL verified non-metadata addresses (both dual-stack
   // IPv6+IPv4 and multi-A/AAAA records) under the remaining unified `timeoutMs` deadline.
   const staggerMs = Math.min(250, Math.max(20, Math.floor(remainingMs / 4)))
   return new Promise((resolve, reject) => {
+    if (cancelToken?.isCanceled()) {
+      reject(requestCanceledError())
+      return
+    }
     let settled = false
     let nextIndex = 0
     let lastError = null
     let staggerTimer = null
+    let offCancel
     const pending = new Set()
 
     const clearStagger = () => {
@@ -127,6 +204,7 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
     const overallTimer = setTimeout(() => {
       if (settled) return
       settled = true
+      offCancel?.()
       clearStagger()
       destroyPending()
       reject(new Error('Connection timed out'))
@@ -137,14 +215,17 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
       if (settled) return
       settled = true
       clearTimeout(overallTimer)
+      offCancel?.()
       clearStagger()
       destroyPending()
       reject(error ?? new Error('Connection failed'))
     }
 
+    offCancel = cancelToken?.onCancel(() => finishReject(requestCanceledError()))
+
     const scheduleNext = () => {
       clearStagger()
-      if (settled || nextIndex >= addresses.length) return
+      if (settled || cancelToken?.isCanceled() || nextIndex >= addresses.length) return
       staggerTimer = setTimeout(() => {
         staggerTimer = null
         startNext()
@@ -153,18 +234,30 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
     }
 
     const startNext = () => {
-      if (settled || nextIndex >= addresses.length) {
-        if (!settled && pending.size === 0) finishReject(lastError)
+      if (settled || cancelToken?.isCanceled() || nextIndex >= addresses.length) {
+        if (!settled && pending.size === 0) {
+          finishReject(cancelToken?.isCanceled() ? requestCanceledError() : lastError)
+        }
         return
       }
       const addr = addresses[nextIndex++]
       const socket = dial({ host: addr.address, port: targetPort, family: addr.family })
+      try {
+        cancelToken?.trackPendingSocket(socket)
+      } catch (error) {
+        finishReject(error)
+        return
+      }
       pending.add(socket)
       const onError = (error) => {
         pending.delete(socket)
         socket.off('connect', onConnect)
         socket.destroy()
         if (settled) return
+        if (cancelToken?.isCanceled()) {
+          finishReject(requestCanceledError())
+          return
+        }
         lastError = error
         if (nextIndex < addresses.length && pending.size === 0) {
           clearStagger()
@@ -176,12 +269,14 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
       const onConnect = () => {
         pending.delete(socket)
         socket.off('error', onError)
-        if (settled) {
+        if (settled || cancelToken?.isCanceled()) {
           socket.destroy()
+          if (!settled) finishReject(requestCanceledError())
           return
         }
         settled = true
         clearTimeout(overallTimer)
+        offCancel?.()
         clearStagger()
         destroyPending(socket)
         attachPreHandoffGuard(socket)
@@ -197,14 +292,22 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
   })
 }
 
-async function connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, { blockLoopback = false } = {}) {
+async function connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, { blockLoopback = false, cancelToken = null } = {}) {
+  cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const addresses = await resolvePinnedAddressesWithTimeout(targetHost, dnsLookup, timeoutMs, { blockLoopback })
-  return connectPinnedAddresses(addresses, targetPort, deadline - Date.now(), dial)
+  const addresses = await resolvePinnedAddressesWithTimeout(targetHost, dnsLookup, timeoutMs, { blockLoopback, cancelToken })
+  cancelToken?.throwIfCanceled()
+  return connectPinnedAddresses(addresses, targetPort, deadline - Date.now(), dial, cancelToken)
 }
 
-function connectTlsOverSocket(rawSocket, targetHost, timeoutMs) {
+function connectTlsOverSocket(rawSocket, targetHost, timeoutMs, cancelToken = null) {
   return new Promise((resolve, reject) => {
+    if (cancelToken?.isCanceled()) {
+      detachPreHandoffGuard(rawSocket)
+      rawSocket.destroy()
+      reject(requestCanceledError())
+      return
+    }
     try {
       assertPreHandoffHealthy(rawSocket)
     } catch (error) {
@@ -215,6 +318,15 @@ function connectTlsOverSocket(rawSocket, targetHost, timeoutMs) {
     }
     detachPreHandoffGuard(rawSocket)
     const tlsSocket = tls.connect(tlsTargetOptions(rawSocket, targetHost))
+    try {
+      cancelToken?.trackPendingSocket(tlsSocket)
+    } catch (error) {
+      tlsSocket.on('error', () => {})
+      tlsSocket.destroy()
+      rawSocket.destroy()
+      reject(error)
+      return
+    }
     const timer = setTimeout(() => {
       cleanup()
       tlsSocket.on('error', () => {})
@@ -223,9 +335,22 @@ function connectTlsOverSocket(rawSocket, targetHost, timeoutMs) {
       reject(new Error('TLS handshake timed out'))
     }, Math.max(1, timeoutMs))
     timer.unref?.()
-    const onSecureConnect = () => {
-      attachPreHandoffGuard(tlsSocket)
+    const offCancel = cancelToken?.onCancel(() => {
       cleanup()
+      tlsSocket.on('error', () => {})
+      tlsSocket.destroy()
+      rawSocket.destroy()
+      reject(requestCanceledError())
+    })
+    const onSecureConnect = () => {
+      cleanup()
+      if (cancelToken?.isCanceled()) {
+        tlsSocket.destroy()
+        rawSocket.destroy()
+        reject(requestCanceledError())
+        return
+      }
+      attachPreHandoffGuard(tlsSocket)
       tlsSocket.setNoDelay(true)
       resolve(tlsSocket)
     }
@@ -234,16 +359,17 @@ function connectTlsOverSocket(rawSocket, targetHost, timeoutMs) {
       tlsSocket.on('error', () => {})
       tlsSocket.destroy()
       rawSocket.destroy()
-      reject(error)
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : error)
     }
     const onClose = () => {
       cleanup()
       tlsSocket.destroy()
       rawSocket.destroy()
-      reject(new Error('TLS socket closed before the handshake completed'))
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('TLS socket closed before the handshake completed'))
     }
     function cleanup() {
       clearTimeout(timer)
+      offCancel?.()
       tlsSocket.off('secureConnect', onSecureConnect)
       tlsSocket.off('error', onError)
       tlsSocket.off('close', onClose)
@@ -254,19 +380,26 @@ function connectTlsOverSocket(rawSocket, targetHost, timeoutMs) {
   })
 }
 
-async function resolveProxyAddresses(candidate, timeoutMs, dnsLookup, { bridgePort = 0 } = {}) {
+async function resolveProxyAddresses(candidate, timeoutMs, dnsLookup, { bridgePort = 0, cancelToken = null } = {}) {
+  cancelToken?.throwIfCanceled()
   const blockSelfLoop = bridgePort > 0 && Number(candidate.port) === bridgePort
   return resolvePinnedAddressesWithTimeout(
     candidate.host,
     dnsLookup,
     timeoutMs,
-    { blockLoopback: blockSelfLoop },
+    { blockLoopback: blockSelfLoop, cancelToken },
   )
 }
 
-async function connectProxySocket(candidate, proxyAddresses, timeoutMs) {
+async function connectProxySocket(candidate, proxyAddresses, timeoutMs, cancelToken = null) {
+  cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const rawSocket = await connectPinnedAddresses(proxyAddresses, candidate.port, deadline - Date.now(), net.connect)
+  const rawSocket = await connectPinnedAddresses(proxyAddresses, candidate.port, deadline - Date.now(), net.connect, cancelToken)
+  if (cancelToken?.isCanceled()) {
+    detachPreHandoffGuard(rawSocket)
+    rawSocket.destroy()
+    throw requestCanceledError()
+  }
   if (candidate.type !== 'https') return rawSocket
   const remainingMs = deadline - Date.now()
   if (remainingMs <= 0) {
@@ -274,7 +407,7 @@ async function connectProxySocket(candidate, proxyAddresses, timeoutMs) {
     rawSocket.destroy()
     throw new Error('TLS handshake timed out')
   }
-  return connectTlsOverSocket(rawSocket, candidate.host, remainingMs)
+  return connectTlsOverSocket(rawSocket, candidate.host, remainingMs, cancelToken)
 }
 
 const DNS_NOT_FOUND_CODES = new Set(['ENOTFOUND', 'EAI_NONAME', 'ENODATA'])
@@ -292,7 +425,9 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   blockLoopback = false,
   allowTimeoutFallback = false,
   allowNotFoundFallback = true,
+  cancelToken = null,
 } = {}) {
+  cancelToken?.throwIfCanceled()
   const bare = stripBrackets(rawTargetHost)
   if (!bare || isMetadataHost(bare)) throw metadataBlockedError()
   if (blockLoopback && isLoopbackHost(bare)) throw loopbackBlockedError()
@@ -302,10 +437,12 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   }
   const dnsBudgetMs = Math.min(Math.max(1, Math.floor(timeoutMs / 2)), PROXY_LOCAL_DNS_TIMEOUT_MS)
   try {
-    const addresses = await resolvePinnedAddressesWithTimeout(rawTargetHost, dnsLookup, dnsBudgetMs, { blockLoopback })
+    const addresses = await resolvePinnedAddressesWithTimeout(rawTargetHost, dnsLookup, dnsBudgetMs, { blockLoopback, cancelToken })
     return { pinnedAddresses: addresses, pinnedHost: addresses[0].address, isLiteralIp: false }
   } catch (error) {
-    if (isSecurityBlockedError(error)) throw error
+    if (isSecurityBlockedError(error) || isCanceledError(error) || cancelToken?.isCanceled()) {
+      throw isSecurityBlockedError(error) ? error : requestCanceledError()
+    }
     if (allowTimeoutFallback) return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false }
     if (allowNotFoundFallback && DNS_NOT_FOUND_CODES.has(error?.code)) {
       return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false }
@@ -395,13 +532,21 @@ function parseConnectAuthority(raw) {
 // plus socket.unshift() here: on a socket that has entered flowing mode, unshifted bytes are
 // reordered past or silently dropped by Node's HTTP parser (llhttp consumes the internal buffer,
 // not the streams2 unshift queue), corrupting or hanging the forwarded response.
-function readExact(socket, count, timeoutMs) {
+function readExact(socket, count, timeoutMs, cancelToken = null) {
   return new Promise((resolve, reject) => {
+    if (cancelToken?.isCanceled()) {
+      reject(requestCanceledError())
+      return
+    }
     let buffered = Buffer.alloc(0)
     const timer = setTimeout(() => {
       cleanup()
       reject(new Error('Proxy handshake timed out'))
     }, timeoutMs)
+    const offCancel = cancelToken?.onCancel(() => {
+      cleanup()
+      reject(requestCanceledError())
+    })
     const drain = () => {
       let chunk
       while (buffered.length < count && (chunk = socket.read(count - buffered.length)) !== null) {
@@ -412,11 +557,12 @@ function readExact(socket, count, timeoutMs) {
         resolve(buffered)
       }
     }
-    const onError = (error) => { cleanup(); reject(error) }
-    const onClose = () => { cleanup(); reject(new Error('Proxy connection closed during handshake')) }
-    const onEnd = () => { cleanup(); reject(new Error('Proxy connection closed during handshake')) }
+    const onError = (error) => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : error) }
+    const onClose = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake')) }
+    const onEnd = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Proxy connection closed during handshake')) }
     function cleanup() {
       clearTimeout(timer)
+      offCancel?.()
       socket.off('readable', drain)
       socket.off('error', onError)
       socket.off('close', onClose)
@@ -433,14 +579,22 @@ function readExact(socket, count, timeoutMs) {
 // Reads one byte at a time in paused mode into a preallocated growing buffer (avoiding
 // O(H^2) Buffer.concat copies while never pulling a single byte of the tunneled protocol
 // out of the socket's internal buffer and never touching socket.unshift()).
-function readHeaderBlock(socket, timeoutMs) {
+function readHeaderBlock(socket, timeoutMs, cancelToken = null) {
   return new Promise((resolve, reject) => {
+    if (cancelToken?.isCanceled()) {
+      reject(requestCanceledError())
+      return
+    }
     let buf = Buffer.allocUnsafe(2048)
     let len = 0
     const timer = setTimeout(() => {
       cleanup()
       reject(new Error('Upstream proxy CONNECT timed out'))
     }, timeoutMs)
+    const offCancel = cancelToken?.onCancel(() => {
+      cleanup()
+      reject(requestCanceledError())
+    })
     const drain = () => {
       let chunk
       while ((chunk = socket.read(1)) !== null) {
@@ -465,11 +619,12 @@ function readHeaderBlock(socket, timeoutMs) {
         }
       }
     }
-    const onError = (error) => { cleanup(); reject(error) }
-    const onClose = () => { cleanup(); reject(new Error('Upstream proxy closed before CONNECT completed')) }
-    const onEnd = () => { cleanup(); reject(new Error('Upstream proxy closed before CONNECT completed')) }
+    const onError = (error) => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : error) }
+    const onClose = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed')) }
+    const onEnd = () => { cleanup(); reject(cancelToken?.isCanceled() ? requestCanceledError() : new Error('Upstream proxy closed before CONNECT completed')) }
     function cleanup() {
       clearTimeout(timer)
+      offCancel?.()
       socket.off('readable', drain)
       socket.off('error', onError)
       socket.off('close', onClose)
@@ -483,9 +638,19 @@ function readHeaderBlock(socket, timeoutMs) {
   })
 }
 
-function connectSocket(options, timeoutMs, useTls = false) {
+function connectSocket(options, timeoutMs, useTls = false, cancelToken = null) {
   return new Promise((resolve, reject) => {
+    if (cancelToken?.isCanceled()) {
+      reject(requestCanceledError())
+      return
+    }
     const socket = useTls ? tls.connect(options) : net.connect(options)
+    try {
+      cancelToken?.trackPendingSocket(socket)
+    } catch (error) {
+      reject(error)
+      return
+    }
     const event = useTls ? 'secureConnect' : 'connect'
     const timer = setTimeout(() => {
       cleanup()
@@ -493,9 +658,20 @@ function connectSocket(options, timeoutMs, useTls = false) {
       socket.destroy()
       reject(new Error('Connection timed out'))
     }, timeoutMs)
-    const onConnect = () => {
-      attachPreHandoffGuard(socket)
+    const offCancel = cancelToken?.onCancel(() => {
       cleanup()
+      socket.on('error', () => {})
+      socket.destroy()
+      reject(requestCanceledError())
+    })
+    const onConnect = () => {
+      cleanup()
+      if (cancelToken?.isCanceled()) {
+        socket.destroy()
+        reject(requestCanceledError())
+        return
+      }
+      attachPreHandoffGuard(socket)
       socket.setNoDelay(true)
       resolve(socket)
     }
@@ -503,10 +679,11 @@ function connectSocket(options, timeoutMs, useTls = false) {
       cleanup()
       socket.on('error', () => {})
       socket.destroy()
-      reject(error)
+      reject(cancelToken?.isCanceled() ? requestCanceledError() : error)
     }
     function cleanup() {
       clearTimeout(timer)
+      offCancel?.()
       socket.off(event, onConnect)
       socket.off('error', onError)
     }
@@ -526,22 +703,27 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
   bridgePort = 0,
   resolvedTarget = null,
   proxyAddresses = null,
+  cancelToken = null,
 } = {}) {
+  cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
   const targetInfo = resolvedTarget ?? await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     allowTimeoutFallback: false,
     allowNotFoundFallback: true,
+    cancelToken,
   })
+  cancelToken?.throwIfCanceled()
   const targetHosts = targetInfo.pinnedAddresses?.length
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
   if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
   const resolvedProxyAddresses = proxyAddresses
-    ?? await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort })
+    ?? await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, cancelToken })
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
+    cancelToken?.throwIfCanceled()
     const dialTargetHost = targetHosts[i]
     const setupRemainingMs = deadline - Date.now()
     if (setupRemainingMs <= 0) {
@@ -551,8 +733,9 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
     // Budget proxy TCP/TLS setup against the full remaining candidate deadline so
     // multi-address DNS records never cut proxy connection setup short; proxy TCP/TLS
     // failure means the upstream proxy itself is unreachable and ends this candidate.
-    const socket = await connectProxySocket(candidate, resolvedProxyAddresses, setupRemainingMs)
+    const socket = await connectProxySocket(candidate, resolvedProxyAddresses, setupRemainingMs, cancelToken)
     try {
+      cancelToken?.throwIfCanceled()
       const destRemainingTotal = deadline - Date.now()
       if (destRemainingTotal <= 0) throw new Error('Upstream proxy CONNECT timed out')
       const remainingAttempts = targetHosts.length - i
@@ -565,7 +748,8 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
       if (auth) lines.push(`Proxy-Authorization: ${auth}`)
       lines.push('Proxy-Connection: Keep-Alive', '', '')
       socket.write(lines.join('\r\n'))
-      const { headerText } = await readHeaderBlock(socket, headerTimeoutMs)
+      const { headerText } = await readHeaderBlock(socket, headerTimeoutMs, cancelToken)
+      cancelToken?.throwIfCanceled()
       const statusLine = headerText.split('\r\n')[0] ?? ''
       const match = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/u)
       const status = match ? Number(match[1]) : 0
@@ -578,31 +762,39 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
       return { socket }
     } catch (error) {
       socket.destroy()
+      if (isCanceledError(error) || cancelToken?.isCanceled()) {
+        throw requestCanceledError()
+      }
       if (error?.proxyConnectStatus === 407 || error?.proxyConnectStatus === 405 || error?.proxyConnectStatus === 501) {
         throw error
       }
       lastError = error
     }
   }
+  cancelToken?.throwIfCanceled()
   throw lastError ?? new Error('Connection timed out')
 }
 
-async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLookup, { blockLoopback = false, bridgePort = 0 } = {}) {
+async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLookup, { blockLoopback = false, bridgePort = 0, cancelToken = null } = {}) {
+  cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
   const preferRemoteDns = candidate.protocol === 'socks5h:' || candidate.protocol === 'socks:' || !candidate.protocol
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     allowTimeoutFallback: preferRemoteDns,
     allowNotFoundFallback: true,
+    cancelToken,
   })
+  cancelToken?.throwIfCanceled()
   const targetHosts = (!preferRemoteDns && targetInfo.pinnedAddresses?.length)
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
   if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
-  const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort })
+  const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, cancelToken })
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
+    cancelToken?.throwIfCanceled()
     const dialTargetHost = targetHosts[i]
     const setupRemainingMs = deadline - Date.now()
     if (setupRemainingMs <= 0) {
@@ -612,9 +804,10 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
     // Budget proxy connect + SOCKS5 greeting/auth against the full remaining candidate
     // deadline so multi-address DNS never cuts proxy setup short; failures before auth
     // completes are terminal for this candidate.
-    const socket = await connectProxySocket(candidate, proxyAddresses, setupRemainingMs)
+    const socket = await connectProxySocket(candidate, proxyAddresses, setupRemainingMs, cancelToken)
     let authCompleted = false
     try {
+      cancelToken?.throwIfCanceled()
       const setupBudget = () => {
         const left = deadline - Date.now()
         if (left <= 0) throw new Error('Proxy handshake timed out')
@@ -622,7 +815,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
       }
       const hasAuth = Boolean(candidate.username || candidate.password)
       socket.write(hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]))
-      const greeting = await readExact(socket, 2, setupBudget())
+      const greeting = await readExact(socket, 2, setupBudget(), cancelToken)
       if (greeting[0] !== 0x05) throw new Error('Invalid SOCKS5 greeting version')
       const method = greeting[1]
       if (method === 0x02) {
@@ -631,12 +824,13 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
         const passBuf = Buffer.from(candidate.password, 'utf8')
         if (userBuf.length > 255 || passBuf.length > 255) throw new Error('SOCKS5 credentials exceed 255 bytes')
         socket.write(Buffer.concat([Buffer.from([0x01, userBuf.length]), userBuf, Buffer.from([passBuf.length]), passBuf]))
-        const authReply = await readExact(socket, 2, setupBudget())
+        const authReply = await readExact(socket, 2, setupBudget(), cancelToken)
         if (authReply[0] !== 0x01 || authReply[1] !== 0x00) throw new Error('SOCKS5 authentication failed')
       } else if (method !== 0x00) {
         throw new Error(`SOCKS5 proxy selected unsupported auth method ${String(method)}`)
       }
       authCompleted = true
+      cancelToken?.throwIfCanceled()
 
       // Slice only the time remaining AFTER proxy setup among remaining destination attempts.
       const destRemainingTotal = deadline - Date.now()
@@ -667,7 +861,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
       portBuf.writeUInt16BE(targetPort, 0)
       socket.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), addrPart, portBuf]))
 
-      const headReply = await readExact(socket, 4, destBudget())
+      const headReply = await readExact(socket, 4, destBudget(), cancelToken)
       if (headReply[0] !== 0x05 || headReply[1] !== 0x00) {
         throw new Error(`SOCKS5 CONNECT failed with code ${String(headReply[1])}`)
       }
@@ -676,30 +870,36 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
       if (atyp === 0x01) remaining = 4 + 2
       else if (atyp === 0x04) remaining = 16 + 2
       else if (atyp === 0x03) {
-        const lenReply = await readExact(socket, 1, destBudget())
+        const lenReply = await readExact(socket, 1, destBudget(), cancelToken)
         remaining = lenReply[0] + 2
       } else {
         throw new Error(`Unsupported SOCKS5 address type ${String(atyp)}`)
       }
-      await readExact(socket, remaining, destBudget())
+      await readExact(socket, remaining, destBudget(), cancelToken)
+      cancelToken?.throwIfCanceled()
       return { socket }
     } catch (error) {
       socket.destroy()
+      if (isCanceledError(error) || cancelToken?.isCanceled()) throw requestCanceledError()
       if (!authCompleted) throw error
       lastError = error
     }
   }
+  cancelToken?.throwIfCanceled()
   throw lastError ?? new Error('Connection timed out')
 }
 
-async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLookup, { blockLoopback = false, bridgePort = 0 } = {}) {
+async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLookup, { blockLoopback = false, bridgePort = 0, cancelToken = null } = {}) {
+  cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
   const allowRemoteDns = candidate.protocol === 'socks4a:' || !candidate.protocol
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     allowTimeoutFallback: allowRemoteDns,
     allowNotFoundFallback: allowRemoteDns,
+    cancelToken,
   })
+  cancelToken?.throwIfCanceled()
   const bareHost = stripBrackets(targetHost)
   const ipv4Targets = (targetInfo.pinnedAddresses ?? [])
     .filter(entry => isIP(entry.address) === 4)
@@ -711,12 +911,13 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   const targetHosts = !allowRemoteDns ? ipv4Targets : [bareHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
   if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
-  const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort })
+  const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, cancelToken })
   const portBuf = Buffer.alloc(2)
   portBuf.writeUInt16BE(targetPort, 0)
   const userBuf = Buffer.from(candidate.username || '', 'utf8')
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
+    cancelToken?.throwIfCanceled()
     const dialTargetHost = targetHosts[i]
     const setupRemainingMs = deadline - Date.now()
     if (setupRemainingMs <= 0) {
@@ -725,8 +926,9 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
     }
     // Budget proxy connect against the full remaining candidate deadline; slice only the
     // destination-specific SOCKS4 reply timeout across remaining IPv4 targets.
-    const socket = await connectProxySocket(candidate, proxyAddresses, setupRemainingMs)
+    const socket = await connectProxySocket(candidate, proxyAddresses, setupRemainingMs, cancelToken)
     try {
+      cancelToken?.throwIfCanceled()
       const destRemainingTotal = deadline - Date.now()
       if (destRemainingTotal <= 0) throw new Error('Proxy handshake timed out')
       const remainingAttempts = targetHosts.length - i
@@ -738,18 +940,22 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
         ? Buffer.concat([Buffer.from([0x04, 0x01]), portBuf, Buffer.from([0x00, 0x00, 0x00, 0x01]), userBuf, Buffer.from([0x00]), Buffer.from(dialTargetHost, 'utf8'), Buffer.from([0x00])])
         : Buffer.concat([Buffer.from([0x04, 0x01]), portBuf, Buffer.from(dialTargetHost.split('.').map(Number)), userBuf, Buffer.from([0x00])])
       socket.write(payload)
-      const reply = await readExact(socket, 8, replyTimeoutMs)
+      const reply = await readExact(socket, 8, replyTimeoutMs, cancelToken)
+      cancelToken?.throwIfCanceled()
       if (reply[0] !== 0x00 || reply[1] !== 0x5a) throw new Error(`SOCKS4 CONNECT failed with code ${String(reply[1])}`)
       return { socket }
     } catch (error) {
       socket.destroy()
+      if (isCanceledError(error) || cancelToken?.isCanceled()) throw requestCanceledError()
       lastError = error
     }
   }
+  cancelToken?.throwIfCanceled()
   throw lastError ?? new Error('Connection timed out')
 }
 
 async function dialCandidate(candidate, targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, options = {}) {
+  options.cancelToken?.throwIfCanceled()
   if (candidate.type === 'direct') {
     const socket = await connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial, options)
     return { socket }
@@ -769,13 +975,17 @@ async function dialCandidate(candidate, targetHost, targetPort, timeoutMs, dnsLo
 async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, options = {}) {
   let lastError
   for (const candidate of candidates) {
+    options.cancelToken?.throwIfCanceled()
     try {
       return await dialCandidate(candidate, targetHost, targetPort, timeoutMs, dnsLookup, dial, options)
     } catch (error) {
-      if (isSecurityBlockedError(error)) throw error
+      if (isSecurityBlockedError(error) || isCanceledError(error) || options.cancelToken?.isCanceled()) {
+        throw isSecurityBlockedError(error) ? error : requestCanceledError()
+      }
       lastError = error
     }
   }
+  options.cancelToken?.throwIfCanceled()
   throw lastError ?? new Error('No proxy candidate succeeded')
 }
 
@@ -963,10 +1173,12 @@ export async function createProxyBridge({
   const expectedAuth = `Basic ${Buffer.from(`dsbot:${secret}`).toString('base64')}`
   const activeSockets = new Set()
   const activeDispatchers = new Set()
+  const activeRequestCancels = new Set()
   let bridgePort = 0
   let closed = false
 
   const trackSocket = (socket) => {
+    if (activeSockets.has(socket)) return socket
     activeSockets.add(socket)
     // Keep a lifecycle fallback error guard on every bridge-owned socket until close:
     // once ClientRequest detaches its own error listener after response completion, a late
@@ -980,6 +1192,22 @@ export async function createProxyBridge({
       activeSockets.delete(socket)
     })
     return socket
+  }
+
+  const createRequestCancelScope = () => {
+    const cancelToken = createCancelToken(trackSocket)
+    if (closed) {
+      cancelToken.cancel()
+      return { cancelToken, release: () => {} }
+    }
+    activeRequestCancels.add(cancelToken.cancel)
+    return {
+      cancelToken,
+      release: () => {
+        activeRequestCancels.delete(cancelToken.cancel)
+        cancelToken.release()
+      },
+    }
   }
 
   const isAuthorized = (req) => safeEqual(req.headers['proxy-authorization'] ?? '', expectedAuth)
@@ -1259,9 +1487,11 @@ export async function createProxyBridge({
       res.writeHead(502, { connection: 'close' }).end('Bad Gateway')
     }
 
+    const { cancelToken, release: releaseCancelScope } = createRequestCancelScope()
     const onClientSocketClose = () => {
       if (!req.complete && !uploadFinished) {
         uploadFailed = true
+        cancelToken.cancel()
         destroyUpstream()
       } else {
         detachClientCloseGuard()
@@ -1278,25 +1508,31 @@ export async function createProxyBridge({
         return
       }
       aborted = true
+      cancelToken.cancel()
       destroyUpstream()
       if (!res.destroyed) res.destroy()
     })
     req.once('close', () => {
       if (!req.complete && !uploadFinished) {
         uploadFailed = true
+        cancelToken.cancel()
         destroyUpstream()
       }
     })
     res.on('close', () => {
       if (!res.writableFinished) {
         aborted = true
+        cancelToken.cancel()
         destroyUpstream()
       }
     })
 
     void (async () => {
       const candidates = await resolveCandidates(target.href, targetHost, targetPort, target.protocol)
-      if (closed || aborted || res.destroyed) return
+      if (closed || aborted || res.destroyed || cancelToken.isCanceled()) {
+        releaseCancelScope()
+        return
+      }
       const headers = cleanForwardHeaders(req.headers, target.host, {
         keepExpect: expectContinue,
         closeUpstream: !hasIncomingRequestBody(req.headers),
@@ -1381,64 +1617,22 @@ export async function createProxyBridge({
       }
 
       const blockLoopback = !allowLoopbackTargets || targetPort === bridgePort
-      const dialOptions = { blockLoopback, bridgePort }
+      const dialOptions = { blockLoopback, bridgePort, cancelToken }
       let lastError
-      for (const candidate of candidates) {
-        if (closed || aborted || res.destroyed) return
-        try {
-          if (candidate.type === 'direct') {
-            const socket = await connectDirectPinned(rawTargetHost, targetPort, timeoutMs, dnsLookup, dialDirect, dialOptions)
-            if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
-            upstreamSocket = trackSocket(socket)
-            assertPreHandoffHealthy(socket)
-            // `agent` must stay unset: with `agent: false` Node constructs a throwaway Agent
-            // whose createSocket ignores options.createConnection entirely, silently discarding
-            // the pre-dialed socket and opening a second, direct connection (bypassing the
-            // tunnel and leaking DNS). With no agent at all, ClientRequest invokes
-            // createConnection exactly once and never pools into globalAgent.
-            upstreamReq = transport.request({
-              host: targetHost,
-              port: targetPort,
-              method: req.method,
-              path: `${target.pathname}${target.search}`,
-              headers,
-              createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
-            })
-            break
-          }
-          if ((candidate.type === 'http' || candidate.type === 'https') && target.protocol === 'http:') {
-            const candidateDeadline = Date.now() + timeoutMs
-            const resolvedTarget = await resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
-              ...dialOptions,
-              allowTimeoutFallback: false,
-              allowNotFoundFallback: true,
-            })
-            if (closed || aborted || res.destroyed) return
-            const remainingProxyMs = candidateDeadline - Date.now()
-            if (remainingProxyMs <= 0) throw new Error('Connection timed out')
-            const proxyAddresses = await resolveProxyAddresses(candidate, remainingProxyMs, dnsLookup, { bridgePort })
-            if (closed || aborted || res.destroyed) return
-            if (!resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
-              // Pin locally-resolved hostnames via IP-pinned CONNECT so the upstream HTTP/HTTPS
-              // proxy cannot re-resolve DNS into a cloud metadata or blocked loopback address
-              // while preserving the original Host header for virtual hosting.
-              // Intentionally do NOT fall back to absolute-form HTTP for hostnames when CONNECT
-              // is refused: RFC 9112 §3.2.2 requires forward proxies to overwrite Host from the
-              // absolute-URI authority, so an IP-authority URI would silently misroute virtual
-              // hosts (and an unpinned hostname URI would reopen DNS rebinding SSRF). Matches
-              // `ds-bot/src/host/browser/proxy.js`'s IP-pinned CONNECT contract: refusal fails
-              // this candidate cleanly for candidate fallback or 502, while literal-IP targets
-              // keep absolute-form HTTP below.
-              const connectBudgetMs = candidateDeadline - Date.now()
-              if (connectBudgetMs <= 0) throw new Error('Connection timed out')
-              const { socket } = await dialHttpConnect(candidate, rawTargetHost, targetPort, connectBudgetMs, dnsLookup, {
-                ...dialOptions,
-                resolvedTarget,
-                proxyAddresses,
-              })
-              if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
+      try {
+        for (const candidate of candidates) {
+          if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
+          try {
+            if (candidate.type === 'direct') {
+              const socket = await connectDirectPinned(rawTargetHost, targetPort, timeoutMs, dnsLookup, dialDirect, dialOptions)
+              if (closed || aborted || res.destroyed || cancelToken.isCanceled()) { detachPreHandoffGuard(socket); socket.destroy(); return }
               upstreamSocket = trackSocket(socket)
               assertPreHandoffHealthy(socket)
+              // `agent` must stay unset: with `agent: false` Node constructs a throwaway Agent
+              // whose createSocket ignores options.createConnection entirely, silently discarding
+              // the pre-dialed socket and opening a second, direct connection (bypassing the
+              // tunnel and leaking DNS). With no agent at all, ClientRequest invokes
+              // createConnection exactly once and never pools into globalAgent.
               upstreamReq = transport.request({
                 host: targetHost,
                 port: targetPort,
@@ -1449,57 +1643,104 @@ export async function createProxyBridge({
               })
               break
             }
-            const forwardBudgetMs = candidateDeadline - Date.now()
-            if (forwardBudgetMs <= 0) throw new Error('Connection timed out')
-            const useTls = candidate.type === 'https'
-            const socket = await connectProxySocket(candidate, proxyAddresses, forwardBudgetMs)
-            if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
+            if ((candidate.type === 'http' || candidate.type === 'https') && target.protocol === 'http:') {
+              const candidateDeadline = Date.now() + timeoutMs
+              const resolvedTarget = await resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
+                ...dialOptions,
+                allowTimeoutFallback: false,
+                allowNotFoundFallback: true,
+              })
+              if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
+              const remainingProxyMs = candidateDeadline - Date.now()
+              if (remainingProxyMs <= 0) throw new Error('Connection timed out')
+              const proxyAddresses = await resolveProxyAddresses(candidate, remainingProxyMs, dnsLookup, { bridgePort, cancelToken })
+              if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
+              if (!resolvedTarget.isLiteralIp && resolvedTarget.pinnedAddresses?.length) {
+                // Pin locally-resolved hostnames via IP-pinned CONNECT so the upstream HTTP/HTTPS
+                // proxy cannot re-resolve DNS into a cloud metadata or blocked loopback address
+                // while preserving the original Host header for virtual hosting.
+                // Intentionally do NOT fall back to absolute-form HTTP for hostnames when CONNECT
+                // is refused: RFC 9112 §3.2.2 requires forward proxies to overwrite Host from the
+                // absolute-URI authority, so an IP-authority URI would silently misroute virtual
+                // hosts (and an unpinned hostname URI would reopen DNS rebinding SSRF). Matches
+                // `ds-bot/src/host/browser/proxy.js`'s IP-pinned CONNECT contract: refusal fails
+                // this candidate cleanly for candidate fallback or 502, while literal-IP targets
+                // keep absolute-form HTTP below.
+                const connectBudgetMs = candidateDeadline - Date.now()
+                if (connectBudgetMs <= 0) throw new Error('Connection timed out')
+                const { socket } = await dialHttpConnect(candidate, rawTargetHost, targetPort, connectBudgetMs, dnsLookup, {
+                  ...dialOptions,
+                  resolvedTarget,
+                  proxyAddresses,
+                })
+                if (closed || aborted || res.destroyed || cancelToken.isCanceled()) { detachPreHandoffGuard(socket); socket.destroy(); return }
+                upstreamSocket = trackSocket(socket)
+                assertPreHandoffHealthy(socket)
+                upstreamReq = transport.request({
+                  host: targetHost,
+                  port: targetPort,
+                  method: req.method,
+                  path: `${target.pathname}${target.search}`,
+                  headers,
+                  createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
+                })
+                break
+              }
+              const forwardBudgetMs = candidateDeadline - Date.now()
+              if (forwardBudgetMs <= 0) throw new Error('Connection timed out')
+              const useTls = candidate.type === 'https'
+              const socket = await connectProxySocket(candidate, proxyAddresses, forwardBudgetMs, cancelToken)
+              if (closed || aborted || res.destroyed || cancelToken.isCanceled()) { detachPreHandoffGuard(socket); socket.destroy(); return }
+              upstreamSocket = trackSocket(socket)
+              assertPreHandoffHealthy(socket)
+              const proxyTransport = useTls ? https : http
+              const proxyAuth = basicAuthHeader(candidate.username, candidate.password)
+              upstreamReq = proxyTransport.request({
+                host: candidate.host,
+                port: candidate.port,
+                method: req.method,
+                path: target.href,
+                headers: proxyAuth ? { ...headers, 'proxy-authorization': proxyAuth } : headers,
+                createConnection: () => socket,
+              })
+              break
+            }
+            const { socket } = await dialCandidate(candidate, rawTargetHost, targetPort, timeoutMs, dnsLookup, dialDirect, dialOptions)
+            if (closed || aborted || res.destroyed || cancelToken.isCanceled()) { detachPreHandoffGuard(socket); socket.destroy(); return }
             upstreamSocket = trackSocket(socket)
             assertPreHandoffHealthy(socket)
-            const proxyTransport = useTls ? https : http
-            const proxyAuth = basicAuthHeader(candidate.username, candidate.password)
-            upstreamReq = proxyTransport.request({
-              host: candidate.host,
-              port: candidate.port,
+            upstreamReq = transport.request({
+              host: targetHost,
+              port: targetPort,
               method: req.method,
-              path: target.href,
-              headers: proxyAuth ? { ...headers, 'proxy-authorization': proxyAuth } : headers,
-              createConnection: () => socket,
+              path: `${target.pathname}${target.search}`,
+              headers,
+              createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
             })
             break
+          } catch (error) {
+            // The socket is pre-dialed before the request adopts it, so a throw after the dial
+            // (e.g. request construction) must not leak it; the error handler below would only
+            // destroy it once every candidate has failed.
+            clearTlsHandshakeTimer()
+            if (upstreamTlsSocket) {
+              upstreamTlsSocket.destroy()
+              upstreamTlsSocket = undefined
+            }
+            if (upstreamSocket) {
+              detachPreHandoffGuard(upstreamSocket)
+              upstreamSocket.destroy()
+              upstreamSocket = undefined
+            }
+            if (isCanceledError(error) || closed || aborted || res.destroyed || cancelToken.isCanceled()) return
+            if (isSecurityBlockedError(error)) throw error
+            lastError = error
           }
-          const { socket } = await dialCandidate(candidate, rawTargetHost, targetPort, timeoutMs, dnsLookup, dialDirect, dialOptions)
-          if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
-          upstreamSocket = trackSocket(socket)
-          assertPreHandoffHealthy(socket)
-          upstreamReq = transport.request({
-            host: targetHost,
-            port: targetPort,
-            method: req.method,
-            path: `${target.pathname}${target.search}`,
-            headers,
-            createConnection: (_opts, oncreate) => createTargetConnection(socket, oncreate),
-          })
-          break
-        } catch (error) {
-          // The socket is pre-dialed before the request adopts it, so a throw after the dial
-          // (e.g. request construction) must not leak it; the error handler below would only
-          // destroy it once every candidate has failed.
-          clearTlsHandshakeTimer()
-          if (upstreamTlsSocket) {
-            upstreamTlsSocket.destroy()
-            upstreamTlsSocket = undefined
-          }
-          if (upstreamSocket) {
-            detachPreHandoffGuard(upstreamSocket)
-            upstreamSocket.destroy()
-            upstreamSocket = undefined
-          }
-          if (isSecurityBlockedError(error)) throw error
-          lastError = error
         }
+      } finally {
+        releaseCancelScope()
       }
-      if (closed || aborted || res.destroyed) { destroyUpstream(); return }
+      if (closed || aborted || res.destroyed || cancelToken.isCanceled()) { destroyUpstream(); return }
       if (!upstreamReq) {
         invalidateSystemProxyCache(candidates._systemProxyCacheKey)
         throw lastError ?? new Error('No proxy candidate succeeded')
@@ -1646,7 +1887,9 @@ export async function createProxyBridge({
         startBodyUpload(false)
       }
     })().catch((error) => {
+      releaseCancelScope()
       destroyUpstream()
+      if (isCanceledError(error) || closed || aborted || res.destroyed) return
       if (isSecurityBlockedError(error)) {
         if (!responseReceived && !res.headersSent && !res.destroyed) {
           const reason = error.code === 'LOOPBACK_BLOCKED' ? 'Loopback target refused' : 'Metadata target refused'
@@ -1690,31 +1933,58 @@ export async function createProxyBridge({
       clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
+    const { cancelToken, release: releaseCancelScope } = createRequestCancelScope()
+    const onClientAbort = () => {
+      cancelToken.cancel()
+      if (!clientSocket.destroyed) clientSocket.destroy()
+    }
+    clientSocket.once('end', onClientAbort)
+    clientSocket.once('close', onClientAbort)
+    clientSocket.once('error', onClientAbort)
+    const detachClientAbort = () => {
+      clientSocket.off('end', onClientAbort)
+      clientSocket.off('close', onClientAbort)
+      clientSocket.off('error', onClientAbort)
+      releaseCancelScope()
+    }
+    if (clientSocket.destroyed || clientSocket.readableEnded || closed) {
+      cancelToken.cancel()
+      detachClientAbort()
+      return
+    }
     void (async () => {
-      const targetUrl = `https://${formatHost(authority.host)}:${String(authority.port)}`
-      const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:')
-      const blockLoopback = !allowLoopbackTargets || authority.port === bridgePort
       let upstream
       try {
-        ;({ socket: upstream } = await dialWithFallback(
-          candidates,
-          rawConnectHost,
-          authority.port,
-          timeoutMs,
-          dnsLookup,
-          dialDirect,
-          { blockLoopback, bridgePort },
-        ))
-      } catch (error) {
-        if (!isSecurityBlockedError(error)) invalidateSystemProxyCache(candidates._systemProxyCacheKey)
-        throw error
+        const targetUrl = `https://${formatHost(authority.host)}:${String(authority.port)}`
+        const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:')
+        if (closed || clientSocket.destroyed || cancelToken.isCanceled()) return
+        const blockLoopback = !allowLoopbackTargets || authority.port === bridgePort
+        try {
+          ;({ socket: upstream } = await dialWithFallback(
+            candidates,
+            rawConnectHost,
+            authority.port,
+            timeoutMs,
+            dnsLookup,
+            dialDirect,
+            { blockLoopback, bridgePort, cancelToken },
+          ))
+        } catch (error) {
+          if (!isSecurityBlockedError(error) && !isCanceledError(error) && !cancelToken.isCanceled()) {
+            invalidateSystemProxyCache(candidates._systemProxyCacheKey)
+          }
+          throw error
+        }
+        trackSocket(upstream)
+        if (closed || clientSocket.destroyed || cancelToken.isCanceled()) {
+          detachPreHandoffGuard(upstream)
+          upstream.destroy()
+          return
+        }
+      } finally {
+        detachClientAbort()
       }
-      trackSocket(upstream)
-      if (closed || clientSocket.destroyed) {
-        detachPreHandoffGuard(upstream)
-        upstream.destroy()
-        return
-      }
+      if (!upstream) return
       try {
         assertPreHandoffHealthy(upstream)
       } catch (error) {
@@ -1737,6 +2007,8 @@ export async function createProxyBridge({
       clientSocket.pipe(upstream)
       upstream.pipe(clientSocket)
     })().catch((error) => {
+      detachClientAbort()
+      if (isCanceledError(error) || closed || clientSocket.destroyed) return
       if (isSecurityBlockedError(error)) {
         if (!clientSocket.destroyed) {
           clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
@@ -1856,6 +2128,9 @@ export async function createProxyBridge({
   const close = async () => {
     if (closed) return
     closed = true
+    const cancels = Array.from(activeRequestCancels)
+    activeRequestCancels.clear()
+    for (const cancel of cancels) cancel()
     for (const socket of activeSockets) socket.destroy()
     activeSockets.clear()
     badGatewayLogState.clear()
