@@ -2,6 +2,15 @@
 
 [English](known-issues.md) | 中文
 
+## Figma 远程 MCP 暂无法直接连接
+
+Figma 远程 MCP 服务（`https://mcp.figma.com/mcp`）目前仅向 Figma MCP Catalog 白名单内的客户端开放，对未收录客户端的动态注册（DCR）直接返回 `HTTP 403 Forbidden`（[#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)），自建 Figma OAuth 应用也无法申请 `mcp:connect` 权限。
+
+**替代用法（官方本地 MCP）：**
+
+1. 在 **Figma 桌面端**开启 Dev Mode 本地 MCP 服务（需要 Dev 或 Full 席位，默认监听 `http://127.0.0.1:3845/mcp`）。
+2. 在 DS Bot 中打开 **设置 → 连接器 → 设计 → Figma**，点击 **添加本地服务**（或在 **自定义 → 地址** 中填入 `http://127.0.0.1:3845/mcp`，保持 **登录** 开关关闭）。
+
 ## macOS 上 Kiro CLI 需要本地代理时，Bot 的模型列表不完整
 
 如果在终端给 `kiro-cli chat --list-models` 设置代理后才看到预期的模型，可以让 DS Bot 用同一个代理启动 Kiro（[#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)）。
