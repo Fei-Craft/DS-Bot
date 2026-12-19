@@ -4292,7 +4292,7 @@ export function install(rt) {
   }
 
   const ownSessionCard = (map, sessionId) => (
-    map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, sessionId)
+    map && typeof map === 'object' && Object.hasOwn(map, sessionId)
       ? map[sessionId]
       : undefined
   )

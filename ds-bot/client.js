@@ -31425,11 +31425,11 @@ var mergeIncoming = (entry, raw, storage, { fromEvent = false } = {}) => {
         continue;
       }
     }
-    if (Object.prototype.hasOwnProperty.call(entry.texts, key)) merged[key] = entry.texts[key];
+    if (Object.hasOwn(entry.texts, key)) merged[key] = entry.texts[key];
     else delete merged[key];
   }
   for (const key of entry.dirtyKeys) {
-    if (Object.prototype.hasOwnProperty.call(entry.texts, key)) merged[key] = entry.texts[key];
+    if (Object.hasOwn(entry.texts, key)) merged[key] = entry.texts[key];
     else delete merged[key];
   }
   entry.raw = raw;
@@ -38642,7 +38642,7 @@ function commitFailedSendOps(chatKeys = null, storage = globalThis.localStorage)
         }
       }
       if (nextList.length > 0) disk[key] = nextList;
-      else if (Object.prototype.hasOwnProperty.call(disk, key)) {
+      else if (Object.hasOwn(disk, key)) {
         delete disk[key];
         diskChanged = true;
       }
@@ -87491,7 +87491,7 @@ function validateBinding(binding, mac = isMacPlatform()) {
 function effectiveBinding(id, overrides = {}) {
   const def = SHORTCUT_BY_ID[id];
   if (!def) return null;
-  if (Object.prototype.hasOwnProperty.call(overrides, id)) {
+  if (Object.hasOwn(overrides, id)) {
     return overrides[id] ?? null;
   }
   return def.defaultBinding ?? null;
@@ -87523,7 +87523,7 @@ function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = 
     if (key) usedByExplicit.add(key);
   }
   for (const def of shortcutsForHost(host)) {
-    if (Object.prototype.hasOwnProperty.call(explicit, def.id)) continue;
+    if (Object.hasOwn(explicit, def.id)) continue;
     if (!def.defaultBinding) continue;
     const key = bindingKey(def.defaultBinding, mac);
     if (key && usedByExplicit.has(key)) effective[def.id] = null;
@@ -87623,7 +87623,7 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
       return () => listeners6.delete(listener);
     },
     bindingOf: (id) => effectiveBinding(id, effective),
-    isCustomized: (id) => Object.prototype.hasOwnProperty.call(explicit, id),
+    isCustomized: (id) => Object.hasOwn(explicit, id),
     hasCustomizations: () => Object.keys(explicit).length > 0,
     setBinding(id, binding, { replaceConflict = false } = {}) {
       const def = SHORTCUT_BY_ID[id];
@@ -87654,7 +87654,7 @@ function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
     resetBinding(id, { replaceConflict = false } = {}) {
       const def = SHORTCUT_BY_ID[id];
       if (!isDesktopDef(def)) return { ok: true };
-      if (!Object.prototype.hasOwnProperty.call(effective, id) && !Object.prototype.hasOwnProperty.call(explicit, id)) {
+      if (!Object.hasOwn(effective, id) && !Object.hasOwn(explicit, id)) {
         return { ok: true };
       }
       const nextExplicit = { ...explicit };
@@ -104846,7 +104846,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const binding = effectiveBinding(def.id, overrides);
         const caps = formatBindingCaps(binding, mac);
         const customized = store.isCustomized(def.id);
-        const suppressed = !customized && Object.prototype.hasOwnProperty.call(overrides, def.id);
+        const suppressed = !customized && Object.hasOwn(overrides, def.id);
         const isRecording = recordingId === def.id;
         const rowNotice = notice?.id === def.id ? notice : null;
         const label = labelForDef(def, classic);
@@ -109863,7 +109863,7 @@ function mergeSessionStatusAndPending(statusMap, pendingMap) {
 }
 function hasContextProperty(ctx, name) {
   const props = ctx?.reflect?.props;
-  return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
+  return Boolean(props && Object.hasOwn(props, name));
 }
 function readServiceMember(ctx, serviceName, propName) {
   const dotted = `${serviceName}.${propName}`;
