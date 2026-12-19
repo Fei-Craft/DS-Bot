@@ -17,11 +17,6 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHost } from '../src/host/api/auth.js'
-import { createBackupArchive, restoreBackupArchive } from '../src/host/backup.js'
-import { buildBackupTarget, pruneRetention } from '../src/host/backup-targets.js'
-import { BACKUP_CONFIG_FILE } from '../src/host/backup-scheduler.js'
-import { formatConversationExport, formatTimestamp, normalizeExportFormat } from '../src/shared/chat-export.js'
-import { createZipBuffer } from '../src/shared/zip.js'
 import { OFFLINE_REPAIR_DOCS_URL, buildOfflineRepairCommand } from '../src/shared/session-corruption.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -474,6 +469,15 @@ export async function main(argv) {
 
     try {
       if (command === 'backup') {
+        const [
+          { createBackupArchive },
+          { buildBackupTarget, pruneRetention },
+          { BACKUP_CONFIG_FILE },
+        ] = await Promise.all([
+          import('../src/host/backup.js'),
+          import('../src/host/backup-targets.js'),
+          import('../src/host/backup-scheduler.js'),
+        ])
         const { home, dshHome } = resolveBotHome()
         const includeSecrets = flags['with-secrets'] === true
         const includeSessions = flags['no-sessions'] !== true
@@ -546,6 +550,7 @@ export async function main(argv) {
       }
 
       if (command === 'restore') {
+        const { restoreBackupArchive } = await import('../src/host/backup.js')
         const archivePath = positional[0] || (typeof flags.in === 'string' ? flags.in : '')
         if (!archivePath) {
           console.error('ds-bot restore: specify an archive path (e.g. ds-bot restore backup.zip [--merge])')
@@ -573,6 +578,13 @@ export async function main(argv) {
       }
 
       if (command === 'export') {
+        const [
+          { formatConversationExport, formatTimestamp, normalizeExportFormat },
+          { createZipBuffer },
+        ] = await Promise.all([
+          import('../src/shared/chat-export.js'),
+          import('../src/shared/zip.js'),
+        ])
         const { home } = resolveBotHome()
         const format = normalizeExportFormat(typeof flags.format === 'string' ? flags.format : 'md')
         const stateFile = join(home, 'state.json')

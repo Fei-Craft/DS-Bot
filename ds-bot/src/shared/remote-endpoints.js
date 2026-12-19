@@ -99,6 +99,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Quota probing runs the CLI on this computer against its local credentials.
   'local-agent-quota',
   'local-agent-quotas',
+  // Full-conversation export bundles transcripts from this computer's local store.
+  'chat-export',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
@@ -125,6 +127,7 @@ export const COMPUTER_ONLY_PREFIXES = Object.freeze([
   'speech-',
   'telemetry-',
   'computer-',
+  'backup-',
 ])
 
 export function isTeamEndpoint(endpoint) {
@@ -154,6 +157,8 @@ export function computerOnlyError(endpoint) {
   if (endpoint.startsWith('plugins-')) return { code: 'bot/refused', message: 'Plugins are managed on the computer', details: {} }
   if (endpoint.startsWith('speech-')) return { code: 'bot/refused', message: 'Voice input settings and transcription are available on the computer', details: {} }
   if (endpoint.startsWith('telemetry-')) return { code: 'bot/refused', message: 'Privacy and telemetry settings are managed on the computer', details: {} }
+  if (endpoint.startsWith('backup-')) return { code: 'bot/refused', message: 'Backups and restores are managed on the computer', details: {} }
+  if (endpoint === 'chat-export') return { code: 'bot/refused', message: 'Conversation exports are created on the computer', details: {} }
   if (endpoint === 'folder-pick') return { code: 'bot/refused', message: 'Folders are chosen in a window on the computer', details: {} }
   if (endpoint === 'local-agent-accounts' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
   if (endpoint.startsWith('computer-')) return { code: 'bot/refused', message: 'Computer use is controlled on the computer', details: {} }

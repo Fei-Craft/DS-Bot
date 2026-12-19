@@ -175,7 +175,7 @@ function readFileAsBase64(file) {
   })
 }
 
-export function BackupPage({ roster, actions, run, Section = SettingSection, Row = SettingRow, readOnly = false }) {
+export function BackupPage({ roster, run, Section = SettingSection, Row = SettingRow, readOnly = false }) {
   const [status, setStatus] = useState(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -346,7 +346,6 @@ export function BackupPage({ roster, actions, run, Section = SettingSection, Row
         added: r.addedBots?.length ?? 0,
         skipped: r.skippedBots?.length ?? 0,
       }))
-      await actions?.reload?.()
       await refresh()
     } catch (err) {
       setError(err?.message ?? String(err))

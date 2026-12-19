@@ -89896,7 +89896,7 @@ function readFileAsBase64(file) {
     reader.readAsDataURL(file);
   });
 }
-function BackupPage({ roster, actions, run: run2, Section: Section2 = SettingSection, Row: Row4 = SettingRow, readOnly = false }) {
+function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row: Row4 = SettingRow, readOnly = false }) {
   const [status, setStatus] = (0, import_react78.useState)(null);
   const [busy, setBusy] = (0, import_react78.useState)("");
   const [error, setError] = (0, import_react78.useState)("");
@@ -90050,7 +90050,6 @@ function BackupPage({ roster, actions, run: run2, Section: Section2 = SettingSec
         added: r.addedBots?.length ?? 0,
         skipped: r.skippedBots?.length ?? 0
       }));
-      await actions?.reload?.();
       await refresh();
     } catch (err) {
       setError(err?.message ?? String(err));

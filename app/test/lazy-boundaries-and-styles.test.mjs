@@ -673,6 +673,7 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
               export const AboutPage = ok('about')
               export const ApiPage = ok('api')
               export const AppearancePage = ok('appearance')
+              export const BackupPage = ok('backup')
               export const BotModelsPage = ok('bot-models')
               export const BotSettingsForm = ok('bot-settings')
               export const BrowserPage = ok('browser')
