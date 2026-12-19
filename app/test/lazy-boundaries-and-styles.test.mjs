@@ -2452,11 +2452,10 @@ test('PR #4185 R2 P2-2: serveBrowserReads re-arms host polling when the browsers
     const posts = []
     const stop = serveBrowserReads({
       browsers: proxy,
-      post: (endpoint) => {
+      post: (endpoint, _body, signal) => {
         posts.push(endpoint)
         if (endpoint === 'browser-wait') {
-          return new Promise((resolve, reject) => {
-            const signal = arguments[2]
+          return new Promise((_resolve, reject) => {
             signal?.addEventListener?.('abort', () => reject(new Error('aborted')), { once: true })
           })
         }

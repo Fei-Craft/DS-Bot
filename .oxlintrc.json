@@ -1,0 +1,30 @@
+{
+  "env": { "browser": true, "node": true, "es2024": true },
+  "globals": {
+    "__DEV__": "readonly"
+  },
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**"
+  ],
+  "rules": {
+    "no-undef": "error",
+    "no-unused-vars": ["warn", { "ignoreRestSiblings": true, "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }]
+  },
+  "overrides": [
+    {
+      "files": [
+        "ds-bot/src/client/**/*.js",
+        "ds-bot/src/deep-view/react/**/*.js",
+        "app/ui/src/**/*.{js,jsx}",
+        "mobile/src/**/*.{ts,tsx}"
+      ],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "off"
+      }
+    }
+  ]
+}
