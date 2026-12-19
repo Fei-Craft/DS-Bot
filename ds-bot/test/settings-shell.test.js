@@ -31,7 +31,7 @@ const load = (text) => {
   return module.exports
 }
 const shell = load(await bundle("export * from './src/client/settings-shell.js'"))
-const { SettingsDialog } = load(await bundle("export { SettingsDialog } from './src/client/settings.js'"))
+const { SettingsDialog } = load(await bundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'"))
 
 const walk = (node, match, out = []) => {
   if (Array.isArray(node)) { node.forEach(child => walk(child, match, out)); return out }

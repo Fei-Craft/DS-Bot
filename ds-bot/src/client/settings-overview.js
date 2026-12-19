@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
-import { ChevronRightIcon, PlusIcon, SearchIcon } from './icons.js'
+import { ChevronRightIcon, PlusIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { KeyEditor, UsedBy, translated, usersOf } from './providers-page.js'
 import { modelLine } from './bot-models-page.js'
@@ -223,10 +223,9 @@ function HomeList({ groups, icons, status, onOpen }) {
         h(ChevronRightIcon))))))
 }
 
-export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onSearch }) {
+export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate }) {
   const [view, setView, loaded] = useProviders(actions)
   return [
-    h('button', { key: 'search', type: 'button', className: 'bt-ov-search', 'data-tour': 'search', onClick: onSearch }, h(SearchIcon), h('span', null, t('Search'))),
     h(Attention, { key: 'attention', roster, actions, run, view, setView, loaded, needsModel, keyMissing, onNavigate }),
     h(Team, { key: 'team', roster, actions, onNavigate }),
     h(Tiles, { key: 'tiles', roster, actions, icons, view, hasProviders, narrow, onNavigate }),

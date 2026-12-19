@@ -121,7 +121,7 @@ export const hasSectionTour = page => Object.hasOwn(SECTION_TOURS, page)
 export function stepsForTour(mode, { hasProviders = true } = {}) {
   if (mode === 'full') {
     return [
-      { page: 'overview', target: 'search', title: 'Search settings', cue: 'Click here to search any setting, Bot, or model.' },
+      { page: 'overview', target: 'search', title: 'Say what to change', cue: 'Type what you want to change in your own words, or the name of any setting, Bot, or model.' },
       hasProviders
         ? { page: 'models', target: 'provider-list', title: 'Models', cue: 'Click a provider to enter your API key, or click "+ Add a provider".' }
         : { page: 'bot-models', target: 'bm-bar', title: 'Bot models', cue: 'Select Bots below and pick a model here to switch them together.' },

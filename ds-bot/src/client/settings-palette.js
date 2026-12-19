@@ -1,14 +1,9 @@
-import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { BotAvatar, RoomAvatar } from './mark.js'
-import { LayersIcon, SearchIcon, SwitchIcon } from './icons.js'
-import { IconSettingsOutlineMedium } from './dsh-primitives.js'
+// What can be found in Settings, for the window's input (settings-intent.js): every page
+// and control, the Bots, group chats and models, and the match of a few words on them.
 import { modelLine, modelName } from './bot-models-page.js'
 import { isLocalRoute } from './agent-routes.js'
-import { isImeComposing } from './enter-key.js'
-import { ESCAPE_PRIORITY, topEscapePriority } from './overlay-hooks.js'
 import { shortcutsForHost } from './shortcuts-model.js'
 import { layoutOf } from './themes.js'
-import { Dialog } from './ui/dialog.js'
 import { t } from './i18n.js'
 
 // Every Settings page and real setting control, with English and Chinese keywords and
@@ -206,7 +201,6 @@ const ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
   { id: 'engine:subagent', label: 'Subagents', page: 'plugins', target: 'diagnostics:subagent', icon: 'bot-models', surfaceMode: 'agent', keywords: 'subagents subagent max depth active models 子代理 子智能体 深度' },
 ]
 
-const QUICK_IDS = ['general', 'appearance', 'models', 'bots', 'plugins', 'connectors', 'usage']
 const PER_KIND = 6
 const MAX_SETTING_HITS = 16
 
@@ -389,22 +383,8 @@ function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
   })
 }
 
-function quickHits({ roster, pageAvailable = () => true, hasSurface = false }) {
-  const settings = QUICK_IDS
-    .map(id => SEARCH_ENTRIES.find(entry => entry.id === id))
-    .filter(entry => entry && pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface))
-    .map(entry => ({ ...entry, kind: 'setting', title: t(entry.label), meta: t(entry.group) }))
-  const bots = (roster.bots ?? []).slice(0, 4).map(bot => ({
-    id: `bot:${bot.id}`, kind: 'bot', bot, title: bot.name, meta: modelLine(bot, roster), page: 'bots', target: bot.id,
-  }))
-  return [...settings, ...bots]
-}
-
-// The hits for one query, in the order the list shows them: settings (exact/title hits before
-// keyword-only hits), Bots, group chats, then models with the batch switch beside each one.
-export function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
-  const plan = buildQueryPlan(query)
-  if (plan.tokens.length === 0) return []
+// Every setting and settings page this window can open right now, in rail order.
+export function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
   const dshSections = dsh?.sections ?? []
   const dshItems = dsh?.items ?? []
   const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0
@@ -494,13 +474,16 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
     ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster })
     : []
 
-  const scoredSettings = [
-    ...baseSettings,
-    ...dshExtraEntries,
-    ...dshGeneralEntries,
-    ...engineEntries,
-    ...shortcutEntries,
-  ]
+  return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries]
+}
+
+// The hits for one query, in the order the list shows them: settings (exact/title hits before
+// keyword-only hits), Bots, group chats, then models with the batch switch beside each one.
+export function searchHits(query, context) {
+  const plan = buildQueryPlan(query)
+  if (plan.tokens.length === 0) return []
+  const { roster } = context
+  const scoredSettings = settingEntries(context)
     .map((entry, order) => ({ entry, score: matchSetting(entry, plan), order }))
     .filter(item => item.score >= 0)
     .sort((a, b) => (b.score - a.score) || (a.order - b.order))
@@ -531,146 +514,3 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
     })
   return [...scoredSettings, ...bots, ...rooms, ...models]
 }
-
-const KIND_TITLES = { setting: 'Settings', bot: 'Bots', room: 'Group chats', model: 'Models', action: 'Models' }
-
-// Highlights matched query terms inside a search result title without altering its text content.
-function highlightTitle(text, plan) {
-  if (!text || !plan || plan.tokens.length === 0) return text
-  const needles = [...new Set([
-    ...(plan.raw.length >= 1 ? [plan.raw] : []),
-    ...plan.tokens,
-    ...(plan.core ? [plan.core] : []),
-    ...plan.chunks,
-  ].filter(s => s.length >= 1))].sort((a, b) => b.length - a.length)
-  if (needles.length === 0) return text
-  const lower = text.toLowerCase()
-  const ranges = []
-  for (const needle of needles) {
-    let from = 0
-    while (from < lower.length) {
-      const at = lower.indexOf(needle, from)
-      if (at < 0) break
-      const end = at + needle.length
-      if (!ranges.some(([s, e]) => at < e && end > s)) ranges.push([at, end])
-      from = end
-    }
-  }
-  if (ranges.length === 0) return text
-  ranges.sort((a, b) => a[0] - b[0])
-  const out = []
-  let cursor = 0
-  for (const [start, end] of ranges) {
-    if (start > cursor) out.push(text.slice(cursor, start))
-    out.push(h('mark', { key: `${start}:${end}`, className: 'bt-set-search-mark' }, text.slice(start, end)))
-    cursor = end
-  }
-  if (cursor < text.length) out.push(text.slice(cursor))
-  return h(Fragment, null, ...out)
-}
-
-// Search over Settings, opened from the rail or with ⌘K / Ctrl+K.
-// Focus comes back to what opened it when it closes. Tab stays on the field: the list is
-// read through aria-activedescendant.
-export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface, onPick, onClose, returnFocus = false }) {
-  const [query, setQuery] = useState('')
-  const [index, setIndex] = useState(0)
-  const listRef = useRef(null)
-  const inputRef = useRef(null)
-  useEffect(() => {
-    if (!returnFocus || typeof document === 'undefined') return undefined
-    const opener = document.activeElement
-    return () => { if (opener && typeof opener.focus === 'function' && opener.isConnected !== false) opener.focus({ preventScroll: true }) }
-  }, [])
-  const empty = query.trim() === ''
-  const queryPlan = useMemo(() => (empty ? null : buildQueryPlan(query)), [empty, query])
-  const hits = useMemo(
-    () => (empty ? quickHits({ roster, pageAvailable, hasSurface }) : searchHits(query, { roster, extra, dsh, pageAvailable, hasSurface })),
-    [empty, query, roster, extra, dsh, pageAvailable, hasSurface],
-  )
-  useEffect(() => { setIndex(0) }, [query])
-  useEffect(() => { inputRef.current?.focus?.({ preventScroll: true }) }, [])
-  useEffect(() => {
-    listRef.current?.querySelector?.('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
-  }, [index, query])
-  const pick = (hit) => { if (hit) onPick(hit) }
-  const icon = (hit) => {
-    if (hit.kind === 'bot') return h(BotAvatar, { bot: hit.bot, size: 22, badge: false, live: false })
-    if (hit.kind === 'room') return h(RoomAvatar, { room: hit.room, roster, size: 22 })
-    if (hit.kind === 'action') return h('span', { className: 'bt-set-hit-icon', 'data-tone': 'accent' }, h(SwitchIcon))
-    if (hit.dshRow) {
-      return h('span', { className: 'bt-set-hit-icon' }, dsh?.renderSlot?.('settings.section.icon', { size: 15, active: false }, {
-        only: hit.dshRow.id, fallback: h(IconSettingsOutlineMedium, { size: 15 }),
-      }) ?? h(IconSettingsOutlineMedium, { size: 15 }))
-    }
-    const Icon = icons[hit.icon] ?? LayersIcon
-    return h('span', { className: 'bt-set-hit-icon' }, h(Icon))
-  }
-  const rows = []
-  hits.forEach((hit, at) => {
-    const title = KIND_TITLES[hit.kind]
-    if (at === 0 || KIND_TITLES[hits[at - 1].kind] !== title) rows.push(h('div', { key: `head:${title}`, className: 'bt-set-palette-group', role: 'presentation' }, t(title)))
-    rows.push(h('button', {
-      key: hit.id,
-      id: `bt-set-hit-${at}`,
-      type: 'button',
-      tabIndex: -1,
-      role: 'option',
-      'aria-selected': at === index,
-      className: 'bt-set-search-hit',
-      'data-active': at === index || undefined,
-      onMouseMove: () => { if (at !== index) setIndex(at) },
-      onClick: () => pick(hit),
-    },
-    icon(hit),
-    h('span', { className: 'bt-set-search-title' }, empty ? hit.title : highlightTitle(hit.title, queryPlan)),
-    hit.meta && hit.meta !== hit.title ? h('span', { className: 'bt-set-search-meta' }, hit.meta) : null))
-  })
-  return h(Dialog, {
-    variant: 'palette',
-    local: true,
-    label: t('Search settings'),
-    onClose,
-    className: 'bt-set-palette',
-  },
-      h('div', { className: 'bt-set-palette-head' },
-        h(SearchIcon),
-        h('input', {
-          ref: inputRef,
-          type: 'text',
-          className: 'bt-set-search-input',
-          value: query,
-          placeholder: t('Search settings'),
-          'aria-label': t('Search settings'),
-          role: 'combobox',
-          'aria-expanded': hits.length > 0,
-          'aria-controls': 'bt-set-hits',
-          'aria-activedescendant': hits.length > 0 ? `bt-set-hit-${index}` : undefined,
-          autoComplete: 'off',
-          spellCheck: false,
-          onChange: event => setQuery(event.target.value),
-          onKeyDown: (event) => {
-            if (isImeComposing(event)) return
-            if (event.key === 'Tab') { event.preventDefault(); return }
-            if (event.key === 'Escape') {
-              if (topEscapePriority() > ESCAPE_PRIORITY.PALETTE) return
-              event.preventDefault()
-              event.stopPropagation()
-              event.nativeEvent?.stopPropagation?.()
-              onClose()
-              return
-            }
-            if (hits.length === 0) return
-            if (event.key === 'ArrowDown') { event.preventDefault(); setIndex(at => (at + 1) % hits.length) }
-            else if (event.key === 'ArrowUp') { event.preventDefault(); setIndex(at => (at - 1 + hits.length) % hits.length) }
-            else if (event.key === 'Enter') { event.preventDefault(); pick(hits[index] ?? hits[0]) }
-          },
-        }),
-        h('kbd', { className: 'bt-set-kbd' }, 'Esc')),
-      hits.length > 0 || !empty
-        ? h('div', { ref: listRef, id: 'bt-set-hits', className: 'bt-set-search-list', role: 'listbox', 'aria-label': t('Search settings') },
-            hits.length === 0 ? h('div', { className: 'bt-set-search-empty' }, t('No matching settings')) : rows)
-        : null)
-}
-
-export const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? navigator.userAgent ?? '')

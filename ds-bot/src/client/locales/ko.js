@@ -1,6 +1,19 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Now {value}': '현재 {value}',
+  'What would you like to change?': '무엇을 바꿀까요?',
+  'Apply': '적용',
+  'Apply {count}': '{count}개 적용',
+  'Changed back': '되돌렸습니다',
+  '1 setting changed': '설정 1개를 바꿨습니다',
+  '{count} settings changed': '설정 {count}개를 바꿨습니다',
+  'All settings': '모든 설정',
+  'Bot settings': 'Bot 설정',
+  'That looks like a key, so it was not sent to a model. Add it here:': '키로 보여서 모델에 보내지 않았습니다. 여기에서 추가하세요:',
+  'Add a model and you can ask in your own words.': '모델을 추가하면 평소 말투로 요청할 수 있습니다.',
+  'No setting matches that yet.': '아직 맞는 설정이 없습니다.',
+  'On': '켜짐',
   'Image too large for {provider}. Send a smaller image or switch models.': '이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.',
   'Sign in to DeepSeek to use cloud speech recognition': '클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요',
   'Session is busy. Try again shortly.': '세션이 사용 중입니다. 잠시 후 다시 시도하세요.',
@@ -2597,8 +2610,6 @@ export const KO = {
   Motion: '모션',
   'Allow action': '작업 허용',
   'Phone online': '휴대폰 온라인',
-  'Search settings': '설정 검색',
-  'No matching settings': '일치하는 설정이 없습니다',
   'Show QR code': 'QR 코드 표시',
   'Turn on & pair': '켜고 페어링',
   'Waiting for connection…': '연결 대기 중…',
@@ -2798,7 +2809,8 @@ export const KO = {
   "connected": "개 연결됨",
   "models": "개 모델",
   "{provider} needs an API key": "{provider}에 API 키가 필요합니다",
-  "Click here to search any setting, Bot, or model.": "여기를 눌러 설정, Bot, 모델을 검색하세요.",
+  "Say what to change": "바꾸고 싶은 것을 말하세요",
+  "Type what you want to change in your own words, or the name of any setting, Bot, or model.": "바꾸고 싶은 것을 자유롭게 쓰거나 설정, Bot, 모델의 이름을 입력하세요.",
   // Appearance (appearance-page.js)
   "Render": "렌더",
   "Tablet": "태블릿",
@@ -3931,6 +3943,10 @@ export const KO = {
 }
 
 export const HOST_ERRORS_KO = [
+  [/^No model is available yet\. Add one in Settings\.$/, '아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요.'],
+  [/^The request contains a saved secret$/, '저장된 비밀 값이 있어 모델에 보내지 않았습니다.'],
+  [/^The model did not finish its answer$/, '모델이 답변을 끝내지 못했습니다.'],
+  [/^The model returned an answer Settings cannot read$/, '모델의 답변을 읽을 수 없습니다.'],
   [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
   [/^The agent preset "(.+)" is not available in this DeepSeek Harness\. Pick another preset in the Bot's settings\.$/, 'Agent 프리셋 "$1"은(는) 현재 DeepSeek Harness에서 사용할 수 없습니다. Bot 설정에서 다른 프리셋을 선택하세요.'],
   [/^The agent preset "(.+)" cannot run: (.+)\. Pick another preset in the Bot's settings\.$/, 'Agent 프리셋 "$1"을(를) 실행할 수 없습니다: $2. Bot 설정에서 다른 프리셋을 선택하세요.'],

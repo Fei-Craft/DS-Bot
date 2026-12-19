@@ -49,7 +49,7 @@ See [`docker/README.md`](docker/README.md).
 
 The easiest way to set up other bots and group chats is to just talk to your Main Bot.
 
-**Settings** opens on an **Overview** console showing items that need attention, your team, last 7 days' usage, and quick cards for every area. Press `⌘K` / `Ctrl+K` (or use the top search bar) to jump straight to any setting, bot, group chat, or model. **General** switches between **General** and **Shortcuts** tabs, while other multi-section domains scroll as one page with top anchors:
+**Settings** opens as one input: say what you want to change in your own words, see every change listed, and apply or undo them together. The button beside it opens every page under the same input, starting on an **Overview** of items that need attention, your team, and last 7 days' usage. Press `⌘K` / `Ctrl+K` to return to the input from any page and go straight to a setting, bot, group chat, or model. **General** switches between **General** and **Shortcuts** tabs, while other multi-section domains scroll as one page with top anchors:
 
 - **Account**: DS Bot Cloud Account and DSH account
 - **General** & **Appearance** (General · Shortcuts; live preview, 8 UI languages, themes, layout and motion)

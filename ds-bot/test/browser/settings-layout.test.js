@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'; export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'",
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -18,12 +18,20 @@ runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: () => ({ createContext: () => ({}) }),
 })
-const { SHELL_CSS, UI_CSS, botOwnCss } = module.exports
+const { SETTINGS_INTENT_CSS, SHELL_CSS, UI_CSS, botOwnCss } = module.exports
 
-// Match SettingsDialog and DSH's boxless slot wrapper. The plugin styles are a
+// The window of settings-intent.js with a page open: the input on top, then the page, in a
+// sheet as tall as the pane.
+const sheet = main => `<div class="bt-ui-dialog-mask" data-bt-dialog-mask="" data-variant="console" data-layer="CONSOLE"><div class="bt-ui-dialog bt-intent" data-variant="console" data-pages="">
+  <div class="bt-intent-sheet bt-settings" style="height:min(780px, 100vh - 64px)">
+    <form class="bt-intent-ask" style="width:100%;translate:-50% 0"><input class="bt-intent-input"></form>
+    ${main}
+  </div>
+</div></div>`
+// Match DSH's boxless slot wrapper. The plugin styles are a
 // minimal size-contained / self-scrolling page, not a third-party plugin copy.
 const fixture = (content, error = '', after = '') => `<!doctype html><style>
-  ${botOwnCss(UI_CSS + SHELL_CSS)}
+  ${botOwnCss(UI_CSS + SHELL_CSS)}${SETTINGS_INTENT_CSS}
   *{animation:none!important;transition:none!important}
   [data-slot]{display:contents}
   .plugin-page{height:100%;min-height:0;display:flex;flex-direction:column;container-type:size}
@@ -31,15 +39,13 @@ const fixture = (content, error = '', after = '') => `<!doctype html><style>
   .plugin-actions{flex:none;height:32px}
   .plugin-panel{height:1200px}
 </style>
-<div class="bt-ui-dialog-mask" data-bt-dialog-mask="" data-variant="console" data-layer="CONSOLE"><div class="bt-ui-dialog bt-settings" data-variant="console">
-  <nav class="bt-settings-nav">Settings</nav>
+${sheet(`<div class="bt-settings-rail"><nav class="bt-settings-nav">Settings</nav></div>
   <div class="bt-settings-main">
     <div class="bt-settings-head"><h2>Plugin settings</h2></div>
     <div class="bt-settings-scroll bt-settings-page">${error}
       <div class="bt-dsh-section"><div data-slot="settings.section">${content}</div></div>${after}
     </div>
-  </div>
-</div></div>`
+  </div>`)}`
 
 const fullHeightPage = `<div class="plugin-page">
   <div class="plugin-body">
@@ -227,11 +233,10 @@ test('DSH settings pages keep usable height and scrolling (#1359)', async (t) =>
       const page = await browser.newPage({ viewport: { width: 800, height: 420 } })
       try {
         await page.setContent(`<!doctype html><style>
-          ${botOwnCss(UI_CSS + SHELL_CSS)}
+          ${botOwnCss(UI_CSS + SHELL_CSS)}${SETTINGS_INTENT_CSS}
           *{animation:none!important;transition:none!important}
         </style>
-        <div class="bt-ui-dialog-mask" data-bt-dialog-mask="" data-variant="console" data-layer="CONSOLE"><div class="bt-ui-dialog bt-settings" data-variant="console">
-          <nav class="bt-settings-nav">Settings</nav>
+        ${sheet(`<div class="bt-settings-rail"><nav class="bt-settings-nav">Settings</nav></div>
           <div class="bt-settings-main">
             <div class="bt-settings-head"><h2>Models</h2></div>
             <div class="bt-settings-scroll bt-settings-page">
@@ -240,8 +245,7 @@ test('DSH settings pages keep usable height and scrolling (#1359)', async (t) =>
                 <button type="button" class="bt-set-row" id="advanced-btn"><span class="bt-set-copy"><span>Advanced settings</span></span></button>
               </div>
             </div>
-          </div>
-        </div></div>`)
+          </div>`)}`)
         await page.locator('.bt-settings-scroll').evaluate(node => { node.scrollTop = node.scrollHeight })
         const layout = await page.evaluate(() => {
           const scroll = document.querySelector('.bt-settings-scroll')

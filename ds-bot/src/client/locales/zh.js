@@ -1,6 +1,19 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  'Now {value}': '现在：{value}',
+  'What would you like to change?': '想改什么？',
+  'Apply': '应用',
+  'Apply {count}': '应用 {count} 项',
+  'Changed back': '已改回',
+  '1 setting changed': '改好了 1 项',
+  '{count} settings changed': '改好了 {count} 项',
+  'All settings': '全部设置',
+  'Bot settings': 'Bot 设置',
+  'That looks like a key, so it was not sent to a model. Add it here:': '这看起来是密钥，没有发给模型。在这里添加：',
+  'Add a model and you can ask in your own words.': '添加模型后，可以直接用自己的话说。',
+  'No setting matches that yet.': '还没有对应的设置。',
+  'On': '开',
   'Image too large for {provider}. Send a smaller image or switch models.': '图片超出 {provider} 限制。请发送更小的图片或切换模型。',
   'Sign in to DeepSeek to use cloud speech recognition': '请登录 DeepSeek 账号以使用云端语音识别',
   'Session is busy. Try again shortly.': '当前会话正在运行中，请稍后再试。',
@@ -1120,8 +1133,6 @@ export const ZH = {
   Motion: '动效',
   'Allow action': '允许操作',
   'Phone online': '手机已在线',
-  'Search settings': '搜索设置',
-  'No matching settings': '没有匹配的设置',
   'Show QR code': '显示二维码',
   'Turn on & pair': '开启并配对',
   'Waiting for connection…': '等待连接…',
@@ -2583,7 +2594,8 @@ export const ZH = {
   "connected": "已连接",
   "models": "个模型",
   "{provider} needs an API key": "{provider} 需要 API key",
-  "Click here to search any setting, Bot, or model.": "点这里搜索设置项、Bot 或模型。",
+  "Say what to change": "直接说想改什么",
+  "Type what you want to change in your own words, or the name of any setting, Bot, or model.": "用自己的话说想改什么，或输入设置项、Bot、模型的名字。",
   // Appearance (appearance-page.js)
   "Safe appearance: the background and your stylesheet are off in this window. Turn them back on in Settings → Appearance.": "安全外观：这个窗口关掉了背景和自定义样式表。到 设置 → 外观 可以重新打开。",
   "The file could not be read": "文件读不了",
@@ -3416,6 +3428,10 @@ export const ZH = {
 // Host errors stay English, since Bots read them too; they are translated where the
 // interface shows them. Static ones go through ZH, these carry names or numbers.
 export const HOST_ERRORS = [
+  [/^No model is available yet\. Add one in Settings\.$/, '还没有可用的模型，请在设置里添加。'],
+  [/^The request contains a saved secret$/, '这句话里有已保存的密钥，没有发给模型。'],
+  [/^The model did not finish its answer$/, '模型没有答完。'],
+  [/^The model returned an answer Settings cannot read$/, '模型的回答读不懂，请再试一次。'],
   [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
   [/^Plugin disabled by the kill list: (.+)$/, '插件已被安全拦截列表停用：$1'],
   [/^Plugin disabled by the kill list\.$/, '插件已被安全拦截列表停用。'],

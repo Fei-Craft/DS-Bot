@@ -1,6 +1,8 @@
 # Settings reference
 
-Open **Settings** from the sidebar. Settings opens on **Overview** and groups domains in the left rail; multi-part domains scroll as one page with top anchor links, and Settings search (⌘K / Ctrl+K) jumps straight to any setting, Bot, group chat or model. Other references abbreviate paths to the page name. DSH and other plugins can add more pages. A page's presence does not mean every service on it is available on this host.
+Open **Settings** from the sidebar. Settings opens as one input: the user types what they want to change in their own words, presses Enter to see every change listed, and presses Enter again (or **Apply**) to save them; **Undo** takes them back. Typing a setting's name shows its control without a model. The **All settings** button beside the input opens the pages below in the same window, starting on **Overview**; the input stays on top of every page, and typing there shows what was found over the page until the words are cleared. Bot permissions, accounts, keys and pairing are only set on their pages.
+
+The pages group domains in the left rail; multi-part domains scroll as one page with top anchor links, and ⌘K / Ctrl+K goes to the input, where a name finds any setting, Bot, group chat or model. Other references abbreviate paths to the page name. DSH and other plugins can add more pages. A page's presence does not mean every service on it is available on this host.
 
 | Page | Use it for | Who configures it |
 | --- | --- | --- |
@@ -36,4 +38,4 @@ For any setting not exposed by these supported tools, explain the UI steps. Do n
 
 The UI may be translated. These are the English source labels, not a promise that the user's current language shows English. Plugin-provided pages can differ from the standalone app. If a page or option is missing, ask which host/version is running and inspect its current capabilities rather than inventing a menu.
 
-Sources: src/client/settings.js (NAV_GROUPS), settings-overview.js, settings-palette.js, bot-settings.js; src/host/tools.js, connectors/index.js, secrets.js, api/index.js.
+Sources: src/client/settings-home.js, settings-intent.js; src/host/settings-intent.js; src/client/settings.js (NAV_GROUPS), settings-overview.js, settings-palette.js, bot-settings.js; src/host/tools.js, connectors/index.js, secrets.js, api/index.js.
