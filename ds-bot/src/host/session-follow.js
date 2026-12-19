@@ -423,13 +423,15 @@ export function install(rt) {
       const openingPhase = await new Promise((resolve, reject) => {
         // Keep the timer ref'd while the opening phase is pending so Node 22 does not exit
         // the event loop prematurely if the underlying iterator stalls; cleared on settle/abort.
-        openingTimer = setTimeout(() => {
-          openingTimer = null
-          openingTimedOut = true
-          const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
-          followStop.abort(err)
-          reject(err)
-        }, openingTimeoutMs)
+        if (!followStop.signal.aborted) {
+          openingTimer = setTimeout(() => {
+            openingTimer = null
+            openingTimedOut = true
+            const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+            followStop.abort(err)
+            reject(err)
+          }, openingTimeoutMs)
+        }
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }

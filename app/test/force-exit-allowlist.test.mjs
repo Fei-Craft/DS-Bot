@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
+  normalizeTestPath,
   parseCliArgs,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
@@ -76,11 +77,14 @@ test('app test runner splits allowlisted files and supports --no-force-exit stri
   assert.equal(parsed.strict, true)
   assert.equal(parsed.timeoutMs, 5000)
   assert.deepEqual(parsed.explicitFiles, ['test/host.test.mjs'])
+
+  const externalPath = resolve(tmpdir(), 'dsb-app-outside-root.test.mjs')
+  assert.equal(normalizeTestPath(externalPath), externalPath)
 })
 
 test('non-allowlisted app test fails if it leaves an open handle behind', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-app-leak-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
   const leakingFile = join(dir, 'leaking.test.mjs')
   writeFileSync(leakingFile, [
@@ -95,6 +99,8 @@ test('non-allowlisted app test fails if it leaves an open handle behind', (t) =>
     cwd: APP_ROOT,
     env: childEnv,
     encoding: 'utf8',
+    timeout: 30_000,
   })
+  assert.equal(res.error, undefined, `runner spawn failed: ${res.error?.message}`)
   assert.notEqual(res.status, 0, 'non-allowlisted leaking test must fail without --test-force-exit')
 })

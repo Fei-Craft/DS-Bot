@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
+  normalizeTestPath,
   parseCliArgs,
   splitByForceExitAllowlist,
 } from '../scripts/run-tests.mjs'
@@ -77,13 +78,16 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   assert.deepEqual(parsed.shard, { index: 2, total: 3 })
   assert.equal(parsed.timeoutMs, 5000)
   assert.deepEqual(parsed.explicitFiles, ['test/session-pool.test.js'])
+
+  const externalPath = resolve(tmpdir(), 'dsb-outside-root.test.mjs')
+  assert.equal(normalizeTestPath(externalPath), externalPath)
 })
 
 test('non-allowlisted ds-bot test fails if it leaves an open handle behind', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-bot-leak-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
-  const leakingFile = join(dir, 'leaking.test.js')
+  const leakingFile = join(dir, 'leaking.test.mjs')
   writeFileSync(leakingFile, [
     "import { test } from 'node:test'",
     "test('leaks an unrefed interval', () => { setInterval(() => {}, 60_000) })",
@@ -96,6 +100,8 @@ test('non-allowlisted ds-bot test fails if it leaves an open handle behind', (t)
     cwd: PLUGIN_ROOT,
     env: childEnv,
     encoding: 'utf8',
+    timeout: 30_000,
   })
+  assert.equal(res.error, undefined, `runner spawn failed: ${res.error?.message}`)
   assert.notEqual(res.status, 0, 'non-allowlisted leaking test must fail without --test-force-exit')
 })

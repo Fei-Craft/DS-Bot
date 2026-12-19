@@ -231,6 +231,13 @@ function main(argv) {
   process.exit(exitCode)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isEntrypoint(argvPath, moduleUrl) {
+  if (!argvPath) return false
+  const a = resolve(argvPath)
+  const b = fileURLToPath(moduleUrl)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   main(process.argv.slice(2))
 }

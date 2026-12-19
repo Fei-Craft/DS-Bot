@@ -3,7 +3,7 @@
 // Usage: node scripts/run-tests.mjs [--no-force-exit] [--timeout <ms>] [--concurrency <n>] [--list] [files...] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -16,7 +16,9 @@ function compareAscii(a, b) {
 
 export function normalizeTestPath(file, root = APP_ROOT) {
   const abs = resolve(root, file)
-  return relative(root, abs).split('\\').join('/')
+  const rel = relative(root, abs)
+  if (isAbsolute(rel) || rel.startsWith('..')) return abs
+  return rel.split('\\').join('/')
 }
 
 export function readForceExitAllowlist(allowlistPath = ALLOWLIST_PATH) {
@@ -166,6 +168,13 @@ function main(argv) {
   process.exit(exitCode)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isEntrypoint(argvPath, moduleUrl) {
+  if (!argvPath) return false
+  const a = resolve(argvPath)
+  const b = fileURLToPath(moduleUrl)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   main(process.argv.slice(2))
 }

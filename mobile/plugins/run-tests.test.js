@@ -31,7 +31,7 @@ test('discoverMobileTestFiles recursively finds *.test.ts and *.test.js across s
       'src/screens/nested/Deep.test.ts',
     ])
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
