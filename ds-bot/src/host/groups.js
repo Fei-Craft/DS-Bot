@@ -3778,6 +3778,7 @@ export function install(rt) {
           dispatch: 'pending',
         }, references)
         noteSessionClaimedSeq(room.id, rec.seq)
+        options.recoveryState?.selfCreatedSeqs?.add?.(rec.seq)
         options.recoveryState?.baseline?.add?.(rec.seq)
         const write = lineWrites.get(lineWriteKey(room, rec.seq)) ?? rt.ledger.written?.(book)
         try {
@@ -8445,6 +8446,10 @@ export function install(rt) {
   // pending work appeared during the pass.
   const withRecoveryRead = async (recoveryState, work) => {
     if (recoveryState === undefined) return work()
+    if (!recoveryState.hadReads) {
+      recoveryState.hadReads = true
+      recoveryState.ensureBaseline?.()
+    }
     recoveryState.reads += 1
     try {
       return await work()
@@ -13444,14 +13449,29 @@ export function install(rt) {
       }
     }
   }
-  const captureRecoveryInputs = (roomId, candidateAgent) => {
+  const ledgerQuickState = (roomId) => {
+    const book = bookOf(roomId)
+    const missing = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)
+    const records = missing ? null : (rt.ledger?.records?.(book) ?? null)
+    return {
+      ref: records,
+      len: records?.length ?? 0,
+      persistedGen: rt.ledger?.persistedGen?.(book) ?? 0,
+    }
+  }
+  const sameLedgerQuickState = (a, b) => (
+    a.ref === b.ref && a.len === b.len && a.persistedGen === b.persistedGen
+  )
+  const captureRecoveryInputs = (roomId, candidateAgent, { includeLiveEvents = false } = {}) => {
     const targetRoom = rt.roomOf(roomId)
     if (targetRoom === undefined) {
       return { handovers: new Set(), liveSessionId: '', liveEventsLen: -1, memberKey: '', inboxLen: 0, laterLen: 0 }
     }
     const roomSid = rt.sessionOfRoom(targetRoom) ?? ''
     const liveSession = candidateAgent?.session ?? liveSessionOf(roomSid)
-    const liveEvents = typeof liveSession?.snapshotEvents === 'function' ? liveSession.snapshotEvents() : undefined
+    const liveEvents = includeLiveEvents && typeof liveSession?.snapshotEvents === 'function'
+      ? liveSession.snapshotEvents()
+      : undefined
     const handovers = new Set(failedRoomLedgerHandovers.get(roomId) ?? [])
     const memberKey = [
       roomSid,
@@ -13493,10 +13513,11 @@ export function install(rt) {
         existing.agent = agent
         existing.rerun = true
       } else {
+        existing.ensureBaseline?.()
         const pendingNow = persistedPendingRoomLedgerSeqs(roomId)
-        const inputsNow = captureRecoveryInputs(roomId, existing.agent)
+        const inputsNow = captureRecoveryInputs(roomId, existing.agent, { includeLiveEvents: true })
         if (
-          [...pendingNow].some(seq => !existing.baseline.has(seq))
+          [...pendingNow].some(seq => !existing.baseline.has(seq) && !existing.selfCreatedSeqs.has(seq))
           || hasNewRecoveryInputs(existing.inputs, inputsNow)
         ) {
           existing.rerun = true
@@ -13509,8 +13530,12 @@ export function install(rt) {
       promise: undefined,
       rerun: false,
       allowRerun: true,
+      hadReads: false,
       baseline: undefined,
+      selfCreatedSeqs: new Set(),
+      ledgerBefore: undefined,
       inputs: undefined,
+      ensureBaseline: undefined,
       reads: 0,
       signal: evidenceReadSignal(),
       agent: inheritedAgent,
@@ -13522,14 +13547,26 @@ export function install(rt) {
       let total = 0
       try {
         while (true) {
-          entry.baseline = persistedPendingRoomLedgerSeqs(roomId)
+          entry.hadReads = false
+          entry.baseline = undefined
+          entry.selfCreatedSeqs.clear()
+          entry.ledgerBefore = ledgerQuickState(roomId)
           entry.inputs = captureRecoveryInputs(roomId, entry.agent)
+          entry.ensureBaseline = () => {
+            if (entry.baseline !== undefined) return
+            entry.baseline = persistedPendingRoomLedgerSeqs(roomId)
+            entry.inputs = captureRecoveryInputs(roomId, entry.agent, { includeLiveEvents: true })
+          }
           entry.rerun = false
           total += await recoverPendingRoomLedgerDispatchesInner(roomId, entry.agent, {
             recoverySignal: entry.signal,
             recoveryState: entry,
           })
-          const hasNewPending = [...persistedPendingRoomLedgerSeqs(roomId)].some(seq => !entry.baseline.has(seq))
+          const hasNewPending = entry.hadReads
+            && !sameLedgerQuickState(entry.ledgerBefore, ledgerQuickState(roomId))
+            && [...persistedPendingRoomLedgerSeqs(roomId)].some(
+              seq => !entry.baseline.has(seq) && !entry.selfCreatedSeqs.has(seq),
+            )
           const hasNewHandover = [...(failedRoomLedgerHandovers.get(roomId) ?? [])].some(key => !entry.inputs.handovers.has(key))
           const needMore = entry.rerun || hasNewPending || hasNewHandover
           if (!needMore) break
@@ -13620,6 +13657,7 @@ export function install(rt) {
       dispatch: 'pending',
     })
     noteSessionClaimedSeq(room.id, rec.seq)
+    recoveryState?.selfCreatedSeqs?.add?.(rec.seq)
     recoveryState?.baseline?.add?.(rec.seq)
     const write = lineWrites.get(lineWriteKey(room, rec.seq)) ?? rt.ledger.written?.(book)
     const task = (async () => {
