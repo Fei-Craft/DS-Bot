@@ -1,0 +1,2139 @@
+// Recycle bin. Off unless config.recycleBin is true. While it is on, a Bot's
+// delete does not unlink a file the Bot is allowed to change: the file moves
+// into <home>/trash. The move runs in the host process, so it only accepts a
+// path inside the Session's working folder or its extra folders. Anything
+// outside stays put, and a delete whose paths cannot be read literally is
+// refused instead of being handed to the real tool.
+import { randomBytes } from 'node:crypto'
+import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { expandHome, within } from './folders.js'
+import { unquote } from './text.js'
+
+// Older DSH releases lack @deepseek-ai/dsh-fs-patch; patch parsing then falls
+// back to the header scanner in splitPatchDeletes.
+const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
+
+const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'terminal_send', 'terminal_open'])
+const SHELL_FIELDS = {
+  bash: ['command', 'cmd', 'script'],
+  pwsh: ['command', 'cmd', 'script'],
+  vault_shell: ['command'],
+  terminal_send: ['text', 'input', 'command', 'cmd'],
+  terminal_open: ['command', 'cmd', 'script'],
+}
+const DELETE_VERBS = new Set(['rm', 'unlink', 'rmdir', 'del', 'erase', 'rd', 'remove-item', 'ri'])
+const PS_VERBS = new Set(['remove-item', 'ri'])
+const CMD_VERBS = new Set(['del', 'erase', 'rd'])
+const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
+const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
+const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item|unlink|rmdir)\b/
+// Same prefixes parsePatch matches. The space after the colon is part of the
+// prefix, so a hunk line that merely mentions the words does not qualify.
+const PATCH_ADD = '*** Add File: '
+const PATCH_DELETE = '*** Delete File: '
+const PATCH_UPDATE = '*** Update File: '
+// parsePatch trims with Unicode White_Space, not JavaScript \s.
+const PATCH_WHITE = /\p{White_Space}/u
+const MAX_SHELL_DEPTH = 4
+const MAX_PARENT_DEPTH = 16
+const CONTROL_PREFIXES = new Set(['if', 'while', 'until', 'then', 'do', 'else', 'elif', '!'])
+const COMPOUND_STARTERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', '}', 'time'])
+// Reserved words that still leave the next word in command position. `((` there
+// is an arithmetic command, the same as at the start of a segment.
+const ARITH_INTRO = new Set(['time', 'coproc'])
+const LOOP_KEYWORDS = new Set(['for', 'while', 'until'])
+const TERMINATORS = new Set(['done', 'fi', 'esac'])
+
+const commandName = text => String(text ?? '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1|com)$/, '')
+const refuse = reason => ({ action: 'refuse', reason })
+const passthrough = () => ({ action: 'passthrough' })
+
+export const recycleBinEnabled = config => config?.recycleBin === true
+export const trashRootOf = home => join(home, 'trash')
+
+function hasGlob(value) {
+  return value.includes('*') || value.includes('?') || value.includes('[')
+}
+
+function takePath(paths, value) {
+  if (typeof value !== 'string' || value.trim() === '' || value === '-') return 'a delete is missing a path'
+  if (value.startsWith('~') && value !== '~' && !/^~[\\/]/.test(value)) return `cannot expand ${value}`
+  if (hasGlob(value)) return 'wildcards are not moved; pass one explicit path at a time'
+  if (/[$`]/.test(value)) return 'a delete path is not literal'
+  paths.push(value)
+  return undefined
+}
+
+function parseUnix(verb, rest) {
+  let recursive = false
+  let force = false
+  let dirOnly = verb === 'rmdir'
+  const paths = []
+  let ended = false
+  for (const token of rest) {
+    const value = token.text
+    if (!ended && value === '--') { ended = true; continue }
+    if (!ended && value.startsWith('-') && value !== '-') {
+      if (value.startsWith('--')) {
+        const flag = value.split('=')[0]
+        if (flag === '--recursive') recursive = true
+        else if (flag === '--force') force = true
+        else if (flag === '--dir') dirOnly = true
+        else if (flag === '--verbose' || flag === '--interactive' || flag === '--ignore-fail-on-non-empty') {
+          if (flag === '--ignore-fail-on-non-empty') force = true
+        } else return refuse(`unsupported option ${flag}`)
+        continue
+      }
+      if (!/^[rRfFidvI]+$/.test(value.slice(1))) return refuse(`unsupported option ${value}`)
+      if (/[rR]/.test(value)) recursive = true
+      if (value.includes('f')) force = true
+      if (value.includes('d')) dirOnly = true
+      continue
+    }
+    const problem = takePath(paths, value)
+    if (problem) return refuse(problem)
+  }
+  if (verb === 'unlink') dirOnly = false
+  return { action: 'trash', ops: [{ paths, recursive: verb === 'unlink' ? false : recursive, force, dirOnly }] }
+}
+
+function parseCmd(verb, rest) {
+  let recursive = false
+  let force = false
+  const paths = []
+  for (const token of rest) {
+    const value = token.text
+    if (/^\/[a-z]$/i.test(value)) {
+      const flag = value.slice(1).toLowerCase()
+      if (flag === 's') recursive = true
+      else if (flag === 'f' || flag === 'q') force = true
+      else if (flag === 'p') return refuse('an interactive delete was not run')
+      else if (flag !== 'a') return refuse(`unsupported option ${value}`)
+      continue
+    }
+    const problem = takePath(paths, value)
+    if (problem) return refuse(problem)
+  }
+  return { action: 'trash', ops: [{ paths, recursive, force, dirOnly: verb === 'rd' }] }
+}
+
+function parsePowerShell(rest) {
+  let recursive = false
+  let force = false
+  const paths = []
+  for (let i = 0; i < rest.length; i += 1) {
+    const value = rest[i].text
+    const lower = value.toLowerCase()
+    if (lower === '-recurse' || lower === '-r' || lower === '-rec') { recursive = true; continue }
+    if (lower === '-force' || lower === '-fo') { force = true; continue }
+    if (lower === '-whatif' || lower === '-confirm' || lower === '-wi' || lower === '-cf') return refuse('an interactive delete was not run')
+    if (lower === '-include' || lower === '-exclude' || lower === '-filter') return refuse('wildcards are not moved; pass one explicit path at a time')
+    if (lower === '-path' || lower === '-literalpath' || lower === '-lp') {
+      const next = rest[i + 1]
+      if (next === undefined) return refuse('a delete is missing a path')
+      i += 1
+      const problem = takePath(paths, next.text)
+      if (problem) return refuse(problem)
+      continue
+    }
+    const named = /^-(?:path|literalpath):(.*)$/i.exec(value)
+    if (named) {
+      const problem = takePath(paths, named[1])
+      if (problem) return refuse(problem)
+      continue
+    }
+    // -Verbose/-Debug are switches. They do not take the next path as a value.
+    if (lower === '-verbose' || lower === '-vb' || lower === '-debug' || lower === '-db') continue
+    if (lower.startsWith('-')) {
+      if (/^-(erroraction|ea|errorvariable|ev|warningaction|wa)$/i.test(lower)) {
+        const next = rest[i + 1]
+        if (next !== undefined && !next.text.startsWith('-')) i += 1
+        continue
+      }
+      return refuse(`unsupported option ${value}`)
+    }
+    const problem = takePath(paths, value)
+    if (problem) return refuse(problem)
+  }
+  return { action: 'trash', ops: [{ paths, recursive, force, dirOnly: false }] }
+}
+
+// Unquoted grouping is syntax. Quoted parentheses stay inside the token, so a
+// name like "backup (2026)" is one path. `{` `}` split only at a word edge:
+// `file{1}.txt` is still one path, while `{ rm x; }` is a group.
+function wordEdge(char) {
+  return char === undefined || /[\s;|&(){}<>#"'\\\n\r]/.test(char)
+}
+
+// POSIX backtick substitution unescapes `\\`, `\``, `\$`, backslash-newline,
+// and `\"` when the backticks sit inside double quotes.
+function unescapeBacktick(inner, inDoubleQuote) {
+  let out = ''
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] !== '\\') {
+      out += inner[i]
+      continue
+    }
+    const next = inner[i + 1]
+    if (next === '\\' || next === '`' || next === '$' || (inDoubleQuote && next === '"')) {
+      out += next
+      i += 1
+      continue
+    }
+    if (next === '\n') {
+      i += 1
+      continue
+    }
+    if (next === '\r') {
+      i += inner[i + 2] === '\n' ? 2 : 1
+      continue
+    }
+    out += '\\'
+  }
+  return out
+}
+
+function ansiSimple(char) {
+  switch (char) {
+    case 'a': return '\u0007'
+    case 'b': return '\b'
+    case 'e':
+    case 'E': return '\u001b'
+    case 'f': return '\f'
+    case 'n': return '\n'
+    case 'r': return '\r'
+    case 't': return '\t'
+    case 'v': return '\u000b'
+    case '\\': return '\\'
+    case "'": return "'"
+    case '"': return '"'
+    case '?': return '?'
+    default: return undefined
+  }
+}
+
+// $'...' becomes one single-quoted word. NUL and locale-dependent high bytes
+// (\NNN / \xHH above 127) are not a definite literal, so the token is opaque.
+function readAnsiEscape(text, index) {
+  const next = text[index + 1]
+  if (next === undefined) return { index, text: '', opaque: false, unclosed: true }
+  const simple = ansiSimple(next)
+  if (simple !== undefined) return { index: index + 1, text: simple, opaque: false, unclosed: false }
+  if (next >= '0' && next <= '7') {
+    let value = 0
+    let end = index + 1
+    let count = 0
+    while (count < 3 && end < text.length && text[end] >= '0' && text[end] <= '7') {
+      value = (value * 8) + (text.charCodeAt(end) - 48)
+      end += 1
+      count += 1
+    }
+    const byte = value & 0xff
+    if (byte === 0 || byte > 127) return { index: end - 1, text: '', opaque: true, unclosed: false }
+    return { index: end - 1, text: String.fromCharCode(byte), opaque: false, unclosed: false }
+  }
+  if (next === 'x' || next === 'u' || next === 'U') {
+    const max = next === 'x' ? 2 : next === 'u' ? 4 : 8
+    let end = index + 2
+    let hex = ''
+    while (hex.length < max && end < text.length && /[0-9a-fA-F]/.test(text[end])) {
+      hex += text[end]
+      end += 1
+    }
+    if (hex.length === 0) return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+    const value = Number.parseInt(hex, 16)
+    if (next === 'x') {
+      if (value === 0 || value > 127) return { index: end - 1, text: '', opaque: true, unclosed: false }
+      return { index: end - 1, text: String.fromCharCode(value), opaque: false, unclosed: false }
+    }
+    if (value === 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
+      return { index: end - 1, text: '', opaque: true, unclosed: false }
+    }
+    return { index: end - 1, text: String.fromCodePoint(value), opaque: false, unclosed: false }
+  }
+  if (next === 'c' || next === 'C') {
+    const ctrl = text[index + 2]
+    // The closing quote is not the control operand. \c at the end of $'...' is a literal.
+    if (ctrl === undefined || ctrl === "'") return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+    // \c\\ is control-backslash (0x1c). \c\<char> is that control plus the escaped
+    // character; consuming the character keeps it from being read as a quote again.
+    if (ctrl === '\\') {
+      const escaped = text[index + 3]
+      if (escaped === undefined) return { index, text: '', opaque: false, unclosed: true }
+      if (escaped === '\\') return { index: index + 3, text: '\x1c', opaque: false, unclosed: false }
+      return { index: index + 3, text: `\x1c${escaped}`, opaque: false, unclosed: false }
+    }
+    if (ctrl === '?') return { index: index + 2, text: '\u007f', opaque: false, unclosed: false }
+    const code = ctrl.charCodeAt(0) & 0x1f
+    if (code === 0) return { index: index + 2, text: '', opaque: true, unclosed: false }
+    return { index: index + 2, text: String.fromCharCode(code), opaque: false, unclosed: false }
+  }
+  return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+}
+
+// Arithmetic decodes $'...' and then expands the result. A decoded '$' or
+// backtick can rebuild $(...), ${...}, or `...` that the source never spelled.
+function noteAnsiEscape(text, index, into) {
+  const decoded = readAnsiEscape(text, index)
+  if (decoded.unclosed) return -1
+  if (decoded.opaque || decoded.text.includes('$') || decoded.text.includes('`')) into.opaque = true
+  return decoded.index
+}
+
+// bash treats `\` as an escape. pwsh and cmd do not: `\` is a path separator.
+// pwsh escapes with a backtick outside single quotes, and `<# ... #>` ends at `#>`.
+function scanCommand(command, tool = 'bash') {
+  const powershell = tool === 'pwsh' || tool === 'powershell'
+  const windows = powershell || tool === 'cmd'
+  const segments = []
+  let current = { tokens: [], redirections: [] }
+  let token = ''
+  let quote = null
+  let tokenQuoted = false
+  let tokenSingleQuoted = true
+  let tokenCommands = []
+  let tokenOpen = false
+  let tokenOpaque = false
+  let tokenArithmetic = false
+  let tokenAssignment = false
+  let escapedFrom = null
+  let redirecting = false
+  const resetToken = () => {
+    token = ''
+    tokenQuoted = false
+    tokenSingleQuoted = true
+    tokenCommands = []
+    tokenOpen = false
+    tokenOpaque = false
+    tokenArithmetic = false
+    tokenAssignment = false
+  }
+  const takeSubstitution = (start, inDoubleQuote) => {
+    const end = substitutionEnd(command, start, { windows, powershell })
+    tokenSingleQuoted = false
+    if (end === -1 || end <= start) {
+      tokenOpen = true
+      token += command.slice(start)
+      return command.length - 1
+    }
+    token += command.slice(start, end + 1)
+    const tick = command[start] === '`'
+    let inner = command.slice(start + (tick ? 1 : 2), end)
+    if (tick) inner = unescapeBacktick(inner, inDoubleQuote)
+    tokenCommands.push(inner)
+    return end
+  }
+  const adopt = (span) => {
+    tokenCommands.push(...(span.commands ?? []))
+    if (span.open) tokenOpen = true
+    if (span.opaque) tokenOpaque = true
+  }
+  // ${...} is scanned once, with the surrounding double-quote state. A second
+  // scan of the sliced text would treat ' as a quote again and miss a delete.
+  const takeParam = (start, inDoubleQuote) => {
+    const span = scanParam(command, start, { windows, powershell, inDoubleQuote })
+    tokenSingleQuoted = false
+    if (span.end === -1 || span.end <= start) {
+      tokenOpen = true
+      token += command.slice(start)
+      return command.length - 1
+    }
+    token += command.slice(start, span.end + 1)
+    adopt(span)
+    return span.end
+  }
+  // $(( is arithmetic only when a depth-zero )) closes it. Otherwise it is
+  // $( (...) ... ): a command substitution whose script starts with a subshell.
+  const takeArith = (start, inDoubleQuote) => {
+    const span = arithSpan(command, start, { windows, powershell, inDoubleQuote })
+    tokenSingleQuoted = false
+    if (span.kind === 'sub') return takeSubstitution(start, inDoubleQuote)
+    if (span.kind !== 'arith') {
+      tokenOpen = true
+      token += command.slice(start)
+      return command.length - 1
+    }
+    token += command.slice(start, span.end + 1)
+    adopt(span)
+    return span.end
+  }
+  const pushToken = () => {
+    if (token === '' && !tokenQuoted && !tokenOpen && !tokenOpaque) return
+    const built = {
+      text: token,
+      substitution: tokenOpen || tokenOpaque || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
+      commands: tokenCommands,
+      open: tokenOpen,
+      opaque: tokenOpaque,
+    }
+    if (tokenArithmetic) built.arithmetic = true
+    if (tokenAssignment) built.assignment = true
+    resetToken()
+    if (redirecting) {
+      current.redirections.push(built)
+      redirecting = false
+      return
+    }
+    current.tokens.push(built)
+  }
+  const pushSegment = () => {
+    pushToken()
+    if (current.tokens.length > 0 || current.redirections.length > 0) segments.push(current)
+    current = { tokens: [], redirections: [] }
+    redirecting = false
+  }
+  const skipBreak = (index) => {
+    const next = command[index + 1]
+    if (next === '\n') return index + 1
+    if (next === '\r') return command[index + 2] === '\n' ? index + 2 : index + 1
+    return undefined
+  }
+  const plainWord = (item) => item.substitution !== true && item.open !== true && item.opaque !== true && (item.commands?.length ?? 0) === 0
+  const introducesCommand = (word) => CONTROL_PREFIXES.has(word) || ARITH_INTRO.has(word)
+  // `((` is the arithmetic command only where a command word is legal, and
+  // after `for` where it is the loop header. `echo ((` is still an argument.
+  const arithmeticHere = () => {
+    if (tokenQuoted || tokenOpen || tokenOpaque || tokenCommands.length > 0) return false
+    const words = []
+    for (const item of current.tokens) {
+      if (!plainWord(item)) return false
+      words.push(item.text)
+    }
+    if (token !== '') words.push(token)
+    if (words.length === 0) return true
+    const head = words.slice(0, -1)
+    if (!head.every(introducesCommand)) return false
+    const last = words[words.length - 1]
+    return last === 'for' || introducesCommand(last)
+  }
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]
+    if (escapedFrom !== null) {
+      token += char
+      if (escapedFrom !== "'") tokenSingleQuoted = false
+      quote = escapedFrom
+      escapedFrom = null
+      continue
+    }
+    if (quote !== null) {
+      if (quote === "$'") {
+        if (char === "'") { quote = null; tokenQuoted = true; continue }
+        if (char !== '\\') { token += char; continue }
+        const decoded = readAnsiEscape(command, i)
+        if (decoded.unclosed) { tokenOpen = true; break }
+        i = decoded.index
+        if (decoded.opaque) tokenOpaque = true
+        else token += decoded.text
+        continue
+      }
+      if (char === quote) { quote = null; tokenQuoted = true; continue }
+      if (powershell && char === '`' && quote !== "'") {
+        const skipped = skipBreak(i)
+        tokenSingleQuoted = false
+        if (skipped !== undefined) { i = skipped; continue }
+        escapedFrom = quote
+        quote = null
+        continue
+      }
+      // Inside bash double quotes only `$`, backtick, `"`, `\` and newline are escaped.
+      if (!windows && quote === '"' && char === '\\') {
+        const next = command[i + 1]
+        const skipped = skipBreak(i)
+        tokenSingleQuoted = false
+        if (skipped !== undefined) { i = skipped; continue }
+        if (next === '$' || next === '`' || next === '"' || next === '\\') {
+          escapedFrom = quote
+          quote = null
+          continue
+        }
+        token += char
+        continue
+      }
+      // $(...) and `...` keep their own quotes. An inner " must not close the
+      // outer string, or the substitution is split and a delete inside it is missed.
+      // ${...} is the same: a quote or ) inside the expansion belongs to it.
+      if (!windows && quote === '"' && char === '$' && command[i + 1] === '{') {
+        i = takeParam(i, true)
+        continue
+      }
+      if (!windows && quote === '"' && char === '$' && command[i + 1] === '(' && command[i + 2] === '(') {
+        i = takeArith(i, true)
+        continue
+      }
+      if (quote === '"' && ((char === '$' && command[i + 1] === '(') || (!windows && char === '`'))) {
+        i = takeSubstitution(i, true)
+        continue
+      }
+      token += char
+      if (quote === '"') tokenSingleQuoted = false
+      continue
+    }
+    if (char === '\r' || char === '\n') { pushSegment(); continue }
+    if (powershell && char === '<' && command[i + 1] === '#') {
+      pushToken()
+      i += 2
+      while (i < command.length && !(command[i] === '#' && command[i + 1] === '>')) i += 1
+      if (i < command.length && command[i] === '#' && command[i + 1] === '>') i += 1
+      continue
+    }
+    if (char === '#' && token === '' && !tokenQuoted) {
+      while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (!windows && char === '$' && command[i + 1] === "'") {
+      quote = "$'"
+      tokenQuoted = true
+      i += 1
+      continue
+    }
+    // $"..." is a localized string. It quotes like "...", without a leading '$'.
+    if (!windows && char === '$' && command[i + 1] === '"') {
+      quote = '"'
+      tokenQuoted = true
+      tokenSingleQuoted = false
+      i += 1
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; tokenQuoted = true; if (char === '"') tokenSingleQuoted = false; continue }
+    if (powershell && char === '`') {
+      const skipped = skipBreak(i)
+      tokenSingleQuoted = false
+      if (skipped !== undefined) { i = skipped; continue }
+      i += 1
+      if (i < command.length) token += command[i]
+      continue
+    }
+    if (!windows && char === '\\') {
+      const skipped = skipBreak(i)
+      tokenSingleQuoted = false
+      if (skipped !== undefined) { i = skipped; continue }
+      i += 1
+      if (i < command.length) token += command[i]
+      continue
+    }
+    // Unquoted backticks are one substitution, spaces included. pwsh uses ` as an escape.
+    if (!windows && char === '`') {
+      i = takeSubstitution(i, false)
+      continue
+    }
+    if ((!windows || powershell) && char === '$' && command[i + 1] === '(') {
+      i = !windows && command[i + 2] === '(' ? takeArith(i, false) : takeSubstitution(i, false)
+      continue
+    }
+    if (!windows && char === '$' && command[i + 1] === '{') {
+      i = takeParam(i, false)
+      continue
+    }
+    if (/[\s]/.test(char)) { pushToken(); continue }
+    if (char === '>' || char === '<') {
+      if (!tokenQuoted && /^\d+$/.test(token)) resetToken()
+      else pushToken()
+      redirecting = true
+      continue
+    }
+    if (!windows && char === '(' && command[i + 1] === '(' && arithmeticHere()) {
+      if (token !== '') pushToken()
+      const span = arithSpan(command, i - 1, { windows, powershell, inDoubleQuote: false })
+      tokenSingleQuoted = false
+      if (span.kind === 'arith') {
+        token += command.slice(i, span.end + 1)
+        adopt(span)
+        tokenArithmetic = true
+        i = span.end
+      } else {
+        tokenOpen = true
+        token += command.slice(i)
+        adopt(span)
+        i = command.length - 1
+      }
+      pushToken()
+      continue
+    }
+    if (char === ';' || char === '|' || char === '&' || char === '(' || char === ')') { pushSegment(); continue }
+    if (char === '{' && token === '' && !tokenQuoted) { pushSegment(); continue }
+    if (char === '}' && wordEdge(command[i + 1])) { pushSegment(); continue }
+    // a[sub]= and a[sub]+= evaluate sub as arithmetic. echo foo[bar does not.
+    if (!windows && char === '[' && !tokenQuoted && tokenCommands.length === 0 && !tokenOpen && !tokenOpaque
+      && /^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) {
+      const sub = skipSubscript(command, i, { windows, powershell, inDoubleQuote: false })
+      if (sub.end !== -1) {
+        const plus = command.startsWith('+=', sub.end)
+        if (plus || command[sub.end] === '=') {
+          const op = plus ? 2 : 1
+          token += command.slice(i, sub.end + op)
+          adopt(sub)
+          tokenSingleQuoted = false
+          tokenAssignment = true
+          i = sub.end + op - 1
+          continue
+        }
+      }
+    }
+    tokenSingleQuoted = false
+    token += char
+  }
+  if (quote !== null) tokenOpen = true
+  pushSegment()
+  return segments
+}
+
+// `NAME=`, `NAME+=`, and `a[sub]=` / `a[sub]+=` are prefixes, not the command.
+function assignmentPrefix(token) {
+  return token?.assignment === true || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(token?.text ?? '')
+}
+
+function peel(tokens) {
+  let i = 0
+  while (i < tokens.length) {
+    const text = tokens[i].text
+    if (assignmentPrefix(tokens[i])) { i += 1; continue }
+    const name = commandName(text)
+    if (CONTROL_PREFIXES.has(name)) { i += 1; continue }
+    if (name === 'sudo') {
+      i += 1
+      while (i < tokens.length && tokens[i].text.startsWith('-')) {
+        i += /^-(u|g|C|h|p|r|t|T|U)$/.test(tokens[i].text) ? 2 : 1
+      }
+      continue
+    }
+    if (name === 'command' || name === 'builtin' || name === 'nohup' || name === 'exec') {
+      i += 1
+      while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') i += 1
+      continue
+    }
+    if (name === 'nice' || name === 'time') {
+      i += 1
+      while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
+        i += name === 'nice' && tokens[i].text === '-n' ? 2 : 1
+      }
+      continue
+    }
+    if (name === 'timeout') {
+      const start = i
+      i += 1
+      while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
+        i += /^(-k|--kill-after|-s|--signal)$/.test(tokens[i].text) ? 2 : 1
+      }
+      if (i >= tokens.length || !/^[0-9]/.test(tokens[i].text)) return { name: 'timeout', rest: tokens.slice(start + 1) }
+      i += 1
+      continue
+    }
+    if (name === 'env') {
+      i += 1
+      let chdir = false
+      let sawSplit = false
+      let splitText = ''
+      while (i < tokens.length) {
+        const item = tokens[i].text
+        if (item === '--') { i += 1; break }
+        if (item === '-C' || item === '--chdir') { chdir = true; i += 2; continue }
+        if (item === '-S' || item === '--split-string') {
+          sawSplit = true
+          splitText = tokens[i + 1]?.text ?? ''
+          i += 2
+          continue
+        }
+        const chdirArg = /^--chdir=(.*)$/.exec(item)
+        if (chdirArg) { chdir = true; i += 1; continue }
+        const splitArg = /^--split-string=(.*)$/.exec(item)
+        if (splitArg) { sawSplit = true; splitText = splitArg[1]; i += 1; continue }
+        if (item.startsWith('-') && item !== '-') {
+          if (item.startsWith('-C') && item.length > 2) { chdir = true; i += 1; continue }
+          if (item.startsWith('-S') && item.length > 2) { sawSplit = true; splitText = item.slice(2); i += 1; continue }
+          i += item === '-u' || item === '--unset' ? 2 : 1
+          continue
+        }
+        if (assignmentPrefix(tokens[i])) { i += 1; continue }
+        break
+      }
+      // -C runs in another directory and -S re-parses a string. Either one hides
+      // the path this module would resolve, so the caller refuses a delete there.
+      if (sawSplit) return { name: 'env', wrap: 'split', splitText, rest: tokens.slice(i), token: tokens[i] }
+      if (chdir) return { name: 'env', wrap: 'chdir', rest: tokens.slice(i), token: tokens[i] }
+      continue
+    }
+    return { name, rest: tokens.slice(i + 1), token: tokens[i] }
+  }
+  return { name: undefined, rest: [], token: undefined }
+}
+
+function nestedScriptToken(name, rest) {
+  if (name === 'cmd') {
+    const at = rest.findIndex(token => /^\/[cC]$/.test(token.text))
+    if (at === -1) return undefined
+    const parts = rest.slice(at + 1)
+    if (parts.length === 0) return undefined
+    return {
+      text: parts.map(token => token.text).join(' '),
+      open: parts.some(token => token.open === true),
+      opaque: parts.some(token => token.opaque === true),
+    }
+  }
+  if (name === 'pwsh' || name === 'powershell') {
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i]
+      if (/^(-c|-Command)$/i.test(token.text)) return rest[i + 1]
+      const named = /^(-c|-Command):(.*)$/i.exec(token.text)
+      if (named) return { ...token, text: named[2] }
+    }
+    return undefined
+  }
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]
+    if (token.text === '-c' || token.text === '--command') return rest[i + 1]
+    if (token.text.startsWith('-') && !token.text.startsWith('--') && token.text.includes('c')) return rest[i + 1]
+  }
+  return undefined
+}
+
+// A nested script whose command word is only a command substitution is the
+// substitution's output. That text is not the literal that was classified.
+function literalCommandWords(script, tool) {
+  for (const segment of scanCommand(script, tool)) {
+    const tokens = segment.tokens ?? []
+    if (tokens.length === 0 || isSyntaxMarker(tokens)) continue
+    const command = peel(tokens).token
+    if (command === undefined || command.arithmetic === true) continue
+    if (command.open === true || command.opaque === true || (command.commands?.length ?? 0) > 0) return false
+  }
+  return true
+}
+
+function shellStyle(tool, verb, rest) {
+  if (tool === 'pwsh' || tool === 'powershell' || PS_VERBS.has(verb)) return 'ps'
+  if (rest.some(token => /^-(force|fo|recurse|rec|literalpath|lp|erroraction|ea)$/i.test(token.text))) return 'ps'
+  if (tool === 'cmd' || CMD_VERBS.has(verb)) return 'cmd'
+  return 'unix'
+}
+
+const PARAM_SPECIAL = new Set(['*', '@', '#', '?', '-', '$', '!', '0'])
+const PARAM_SAFE_TWO = new Set([':-', ':=', ':?', ':+'])
+const PARAM_SENSITIVE_TWO = new Set(['##', '%%', '//', '^^', ',,'])
+
+function expansionCtx(ctx, inDoubleQuote) {
+  return {
+    windows: ctx?.windows === true,
+    powershell: ctx?.powershell === true,
+    inDoubleQuote: inDoubleQuote === true,
+    expandInQuotes: ctx?.expandInQuotes === true,
+  }
+}
+
+function pushSpan(into, span) {
+  if (span.commands) into.commands.push(...span.commands)
+  if (span.open) into.open = true
+  if (span.opaque) into.opaque = true
+}
+
+function readCommandSubst(text, start, ctx) {
+  const end = substitutionEnd(text, start, ctx)
+  if (end === -1 || end <= start) return { end: -1, commands: [], open: true, opaque: false }
+  const tick = text[start] === '`'
+  let inner = text.slice(start + (tick ? 1 : 2), end)
+  if (tick) inner = unescapeBacktick(inner, ctx.inDoubleQuote === true)
+  return { end, commands: [inner], open: false, opaque: false }
+}
+
+// ${...}, $(...), $((...)), and backticks. Null when `start` is not one of those.
+function absorbExpansion(text, start, ctx) {
+  if (ctx.windows) return null
+  const char = text[start]
+  if (char === '`') return readCommandSubst(text, start, ctx)
+  if (char !== '$') return null
+  if (text[start + 1] === '{') return scanParam(text, start, ctx)
+  if (text[start + 1] !== '(') return null
+  if (text[start + 2] !== '(') return readCommandSubst(text, start, ctx)
+  const span = arithSpan(text, start, ctx)
+  if (span.kind === 'sub') return readCommandSubst(text, start, ctx)
+  if (span.kind !== 'arith') return { end: -1, commands: span.commands ?? [], open: true, opaque: span.opaque === true }
+  return { end: span.end, commands: span.commands, open: span.open, opaque: span.opaque }
+}
+
+function absorbInto(text, index, ctx, into) {
+  const nested = absorbExpansion(text, index, ctx)
+  if (!nested) return null
+  pushSpan(into, nested)
+  if (nested.end === -1 || nested.end <= index) return -1
+  return nested.end
+}
+
+// $((expr)) closes on a doubled ) at parenthesis depth zero. A single ) there
+// is $( (...) ... ), not arithmetic. `case` is an arithmetic name, not a shell case.
+// Quotes in the expression follow double-quote rules: '...' and $'...' still expand.
+function arithSpan(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  let depth = 0
+  let quote = null
+  const nestedCtx = (inDoubleQuote) => ({ ...expansionCtx(ctx, inDoubleQuote), expandInQuotes: true })
+  for (let j = start + 3; j < text.length; j += 1) {
+    const char = text[j]
+    if (quote === "$'") {
+      if (char === '\\') {
+        const at = noteAnsiEscape(text, j, into)
+        if (at === -1) return { kind: 'open', ...into, open: true }
+        j = at
+        continue
+      }
+      const at = absorbInto(text, j, nestedCtx(false), into)
+      if (at === -1) return { kind: 'open', ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === "'") {
+      const at = absorbInto(text, j, nestedCtx(false), into)
+      if (at === -1) return { kind: 'open', ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        const next = text[j + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') j += 1
+        continue
+      }
+      const at = absorbInto(text, j, nestedCtx(true), into)
+      if (at === -1) return { kind: 'open', ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === '"') quote = null
+      continue
+    }
+    if (char === '\\') { j += 1; continue }
+    if (char === '$' && text[j + 1] === "'") { quote = "$'"; j += 1; continue }
+    const at = absorbInto(text, j, nestedCtx(false), into)
+    if (at === -1) return { kind: 'open', ...into, open: true }
+    if (at !== null) { j = at; continue }
+    if (char === '"' || char === "'") { quote = char; continue }
+    if (char === '(') { depth += 1; continue }
+    if (char === ')') {
+      if (depth > 0) { depth -= 1; continue }
+      if (text[j + 1] === ')') return { kind: 'arith', end: j + 1, ...into }
+      return { kind: 'sub' }
+    }
+  }
+  return { kind: 'open', ...into, open: true }
+}
+
+function isParamNameChar(char) {
+  return char !== undefined && /[A-Za-z0-9_]/.test(char)
+}
+
+// [subscript] is arithmetic. Quotes hide `]`, but $(...) still runs inside them,
+// and $'...' is decoded before that expansion.
+function skipSubscript(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  let quote = null
+  let depth = 1
+  const nested = (inDoubleQuote) => ({ ...expansionCtx(ctx, inDoubleQuote), expandInQuotes: true })
+  for (let j = start + 1; j < text.length; j += 1) {
+    const char = text[j]
+    if (quote === "$'") {
+      if (char === '\\') {
+        const at = noteAnsiEscape(text, j, into)
+        if (at === -1) return { end: -1, ...into, open: true }
+        j = at
+        continue
+      }
+      const at = absorbInto(text, j, nested(false), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === "'") {
+      const at = absorbInto(text, j, nested(false), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        const next = text[j + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') j += 1
+        continue
+      }
+      const at = absorbInto(text, j, nested(true), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === '"') quote = null
+      continue
+    }
+    if (char === '\\') { j += 1; continue }
+    if (char === '$' && text[j + 1] === "'") { quote = "$'"; j += 1; continue }
+    if (char === '"' || char === "'") { quote = char; continue }
+    const at = absorbInto(text, j, nested(ctx.inDoubleQuote === true), into)
+    if (at === -1) return { end: -1, ...into, open: true }
+    if (at !== null) { j = at; continue }
+    if (char === '[') { depth += 1; continue }
+    if (char === ']') {
+      depth -= 1
+      if (depth === 0) return { end: j + 1, ...into }
+    }
+  }
+  return { end: -1, ...into, open: true }
+}
+
+// ${ cmd; } and ${|cmd;} (bash 5.3, ksh) are scripts. `}` closes only in command
+// position, same as substitutionEnd: after a separator, a compound word, or
+// fi/done/esac, and not inside a case pattern. `{` `}` groups nest only there,
+// and a case pattern's `)` does not close a subshell.
+function balancedBrace(text, start) {
+  let paren = 0
+  let quote = null
+  let word = ''
+  let wordComplex = false
+  let commandStart = true
+  const cases = []
+  const braces = []
+  const ctx = { windows: false, powershell: false }
+  const topCase = () => cases[cases.length - 1]
+  const finishWord = () => {
+    if (word === '' && !wordComplex) return 0
+    const value = { text: word, complex: wordComplex }
+    word = ''
+    wordComplex = false
+    const top = topCase()
+    if (!value.complex && value.text === 'case' && commandStart && (top === undefined || top.depth !== paren || top.phase === 'body')) {
+      cases.push({ phase: 'subject', depth: paren, started: false })
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && top.phase === 'subject') {
+      top.phase = 'need-in'
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && top.phase === 'need-in') {
+      if (value.complex || value.text !== 'in') return -1
+      top.phase = 'pattern'
+      top.started = false
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && !value.complex && value.text === 'esac'
+      && ((top.phase === 'pattern' && !top.started) || (top.phase === 'body' && commandStart))) {
+      cases.pop()
+      commandStart = true
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && top.phase === 'pattern') {
+      top.started = true
+      commandStart = false
+      return 0
+    }
+    if (commandStart && !value.complex && COMPOUND_STARTERS.has(value.text)
+      && (top === undefined || top.depth !== paren || top.phase === 'body')) {
+      commandStart = true
+      return 0
+    }
+    if (commandStart && !value.complex && TERMINATORS.has(value.text)
+      && (top === undefined || top.depth !== paren || top.phase === 'body')) {
+      commandStart = true
+      return 0
+    }
+    commandStart = false
+    return 0
+  }
+  const commandWord = () => commandStart && word === '' && !wordComplex
+  // After `;;` commandStart is true, but the next word is a pattern: `{` and `}`
+  // there are patterns (`{)`, `})`), not a group.
+  const inPattern = () => {
+    const top = topCase()
+    return top !== undefined && top.depth === paren && top.phase === 'pattern'
+  }
+  let begin = start
+  if (text[begin] === '|') begin += 1
+  for (let i = begin; i < text.length; i += 1) {
+    const char = text[i]
+    if (quote === "$'") {
+      if (char === '\\') { i += 1; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === "'") {
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        const next = text[i + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') i += 1
+        continue
+      }
+      if (char === '$' && text[i + 1] === '{') {
+        const end = paramEnd(text, i, { ...ctx, inDoubleQuote: true })
+        if (end === -1 || end <= i) return -1
+        i = end
+        continue
+      }
+      if ((char === '$' && text[i + 1] === '(') || char === '`') {
+        const end = substitutionEnd(text, i, ctx)
+        if (end === -1 || end <= i) return -1
+        i = end
+        continue
+      }
+      if (char === '"') quote = null
+      continue
+    }
+    if (char === '\\') { wordComplex = true; i += 1; continue }
+    if (char === '#' && word === '' && !wordComplex && wordEdge(text[i - 1])) {
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (char === '$' && text[i + 1] === "'") { quote = "$'"; wordComplex = true; i += 1; continue }
+    if (char === '$' && text[i + 1] === '"') { quote = '"'; wordComplex = true; i += 1; continue }
+    if (char === '$' && text[i + 1] === '{') {
+      const end = paramEnd(text, i, { ...ctx, inDoubleQuote: false })
+      if (end === -1 || end <= i) return -1
+      i = end
+      wordComplex = true
+      continue
+    }
+    if ((char === '$' && text[i + 1] === '(') || char === '`') {
+      const end = substitutionEnd(text, i, ctx)
+      if (end === -1 || end <= i) return -1
+      i = end
+      wordComplex = true
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
+    if (/[\s]/.test(char)) {
+      if (finishWord() === -1) return -1
+      if (char === '\n' || char === '\r') {
+        const top = topCase()
+        if (top === undefined || top.phase === 'body' || top.depth !== paren) commandStart = true
+      }
+      continue
+    }
+    if (char === ';') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'body' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+        if (text[i + 1] === ';' && text[i + 2] === '&') i += 2
+        else i += 1
+        top.phase = 'pattern'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      commandStart = true
+      continue
+    }
+    if (char === '|') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'pattern') continue
+      if (text[i + 1] === '|') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '&') {
+      if (finishWord() === -1) return -1
+      if (text[i + 1] === '&') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '<' || char === '>') {
+      if (finishWord() === -1) return -1
+      continue
+    }
+    if (char === '(') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'pattern' && !top.started) {
+        top.started = true
+        continue
+      }
+      paren += 1
+      commandStart = true
+      continue
+    }
+    if (char === ')') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'pattern') {
+        top.phase = 'body'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      if (paren > 0) paren -= 1
+      commandStart = true
+      continue
+    }
+    if (char === '{' && commandWord() && !inPattern() && wordEdge(text[i + 1])) {
+      braces.push(paren)
+      commandStart = true
+      continue
+    }
+    if (char === '}' && commandWord() && wordEdge(text[i + 1])) {
+      if (!inPattern() && braces.length > 0 && braces[braces.length - 1] === paren) {
+        braces.pop()
+        commandStart = true
+        continue
+      }
+      if (braces.length === 0 && paren === 0 && cases.length === 0) return i
+    }
+    word += char
+  }
+  if (finishWord() === -1) return -1
+  return -1
+}
+
+function paramHead(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  let i = start
+  if ((text[i] === '#' || text[i] === '!') && (isParamNameChar(text[i + 1]) || PARAM_SPECIAL.has(text[i + 1]))) i += 1
+  const nameAt = i
+  if (text[i] >= '0' && text[i] <= '9') {
+    while (text[i] >= '0' && text[i] <= '9') i += 1
+  } else if (isParamNameChar(text[i])) {
+    while (isParamNameChar(text[i])) i += 1
+  } else if (PARAM_SPECIAL.has(text[i])) {
+    i += 1
+  }
+  if (i === nameAt && (text[i] === '|' || /[\s]/.test(text[i] ?? ''))) {
+    const close = balancedBrace(text, i)
+    if (close === -1) return { at: -1, kind: 'none', ...into, open: true }
+    let script = text.slice(i, close)
+    if (script.startsWith('|')) script = script.slice(1)
+    into.commands.push(script)
+    return { at: close, kind: 'none', ...into }
+  }
+  if (text[i] === '[') {
+    const sub = skipSubscript(text, i, ctx)
+    pushSpan(into, sub)
+    if (sub.end === -1) return { at: -1, kind: 'none', ...into, open: true }
+    i = sub.end
+  }
+  const two = text.slice(i, i + 2)
+  if (PARAM_SAFE_TWO.has(two)) return { at: i + 2, kind: 'safe', ...into }
+  if (PARAM_SENSITIVE_TWO.has(two)) return { at: i + 2, kind: 'sensitive', ...into }
+  const one = text[i]
+  if (one === '-' || one === '=' || one === '?' || one === '+') return { at: i + 1, kind: 'safe', ...into }
+  if (one === ':') return { at: i + 1, kind: 'sensitive', arith: true, ...into }
+  if (one === '#' || one === '%' || one === '/' || one === '^' || one === ',' || one === '@') {
+    return { at: i + 1, kind: 'sensitive', ...into }
+  }
+  return { at: i, kind: 'none', ...into }
+}
+
+// Inside double quotes, ' is literal for ${parameter:-word} and the other
+// default/alternate operators, so it neither hides $(...) nor the closing }.
+// # % / and the other pattern operators quote ' differently in bash and POSIX
+// sh; an unescaped ' fails closed. Substring :offset:length is arithmetic, so
+// quotes there do not hide $(...). Those quotes still hide }.
+function scanParam(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  if (text[start] !== '$' || text[start + 1] !== '{') return { end: -1, ...into, open: true }
+  const head = paramHead(text, start + 2, ctx)
+  pushSpan(into, head)
+  if (head.at === -1) return { end: -1, ...into, open: true }
+  const inDoubleQuote = ctx.inDoubleQuote === true
+  const expandInQuotes = ctx.expandInQuotes === true || head.arith === true
+  const literalSingle = inDoubleQuote && head.kind !== 'sensitive'
+  const nested = (inDouble) => ({ ...expansionCtx(ctx, inDouble), expandInQuotes })
+  let quote = null
+  for (let i = head.at; i < text.length; i += 1) {
+    const char = text[i]
+    if (quote === "$'") {
+      if (char === '\\') {
+        if (expandInQuotes) {
+          const at = noteAnsiEscape(text, i, into)
+          if (at === -1) return { end: -1, ...into, open: true }
+          i = at
+          continue
+        }
+        i += 1
+        continue
+      }
+      if (expandInQuotes) {
+        const at = absorbInto(text, i, nested(false), into)
+        if (at === -1) return { end: -1, ...into, open: true }
+        if (at !== null) { i = at; continue }
+      }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === "'") {
+      if (expandInQuotes) {
+        const at = absorbInto(text, i, nested(false), into)
+        if (at === -1) return { end: -1, ...into, open: true }
+        if (at !== null) { i = at; continue }
+      }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (!ctx.windows && char === '\\') { i += 1; continue }
+      const at = absorbInto(text, i, nested(true), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { i = at; continue }
+      if (char === '"') quote = null
+      continue
+    }
+    if (!ctx.windows && char === '\\') {
+      if (inDoubleQuote && head.kind === 'sensitive' && text[i + 1] === "'") into.opaque = true
+      i += 1
+      continue
+    }
+    if (!inDoubleQuote && !ctx.windows && char === '$' && text[i + 1] === "'") {
+      quote = "$'"
+      i += 1
+      continue
+    }
+    if (char === '"') { quote = '"'; continue }
+    if (char === "'") {
+      if (literalSingle) continue
+      if (inDoubleQuote && head.kind === 'sensitive') { into.opaque = true; continue }
+      quote = "'"
+      continue
+    }
+    const at = absorbInto(text, i, nested(inDoubleQuote), into)
+    if (at === -1) return { end: -1, ...into, open: true }
+    if (at !== null) { i = at; continue }
+    if (char === '}') return { end: i, ...into }
+  }
+  return { end: -1, ...into, open: true }
+}
+
+// ${...} keeps its own quotes, escapes, and nested substitutions. A ) or " inside
+// it must not close the surrounding $(...) or double quote. An unclosed ${ fails closed.
+function paramEnd(text, start, ctx) {
+  return scanParam(text, start, ctx ?? {}).end
+}
+
+// A `)` inside quotes, a comment, a case pattern, or behind an escape does not
+// close `$(...)`. An unclosed case or PowerShell block comment fails closed.
+function substitutionEnd(text, start, { windows, powershell }) {
+  if (text[start] === '`') {
+    for (let i = start + 1; i < text.length; i += 1) {
+      if (!windows && text[i] === '\\') { i += 1; continue }
+      if (text[i] === '`') return i
+    }
+    return -1
+  }
+  let depth = 1
+  let quote = null
+  let word = ''
+  let wordComplex = false
+  let commandStart = true
+  const cases = []
+  const topCase = () => cases[cases.length - 1]
+  const finishWord = () => {
+    if (word === '' && !wordComplex) return 0
+    const value = { text: word, complex: wordComplex }
+    word = ''
+    wordComplex = false
+    if (windows) {
+      commandStart = false
+      return 0
+    }
+    const top = topCase()
+    if (!value.complex && value.text === 'case' && commandStart && (top === undefined || top.depth !== depth || top.phase === 'body')) {
+      cases.push({ phase: 'subject', depth, started: false })
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && top.phase === 'subject') {
+      top.phase = 'need-in'
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && top.phase === 'need-in') {
+      if (value.complex || value.text !== 'in') return -1
+      top.phase = 'pattern'
+      top.started = false
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && !value.complex && value.text === 'esac'
+      && ((top.phase === 'pattern' && !top.started) || (top.phase === 'body' && commandStart))) {
+      cases.pop()
+      commandStart = true
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && top.phase === 'pattern') {
+      top.started = true
+      commandStart = false
+      return 0
+    }
+    if (commandStart && !value.complex && COMPOUND_STARTERS.has(value.text)
+      && (top === undefined || top.depth !== depth || top.phase === 'body')) {
+      commandStart = true
+      return 0
+    }
+    commandStart = false
+    return 0
+  }
+  const closed = (index) => {
+    if (cases.length > 0) return -1
+    return index
+  }
+  for (let i = start + 2; i < text.length && depth > 0; i += 1) {
+    const char = text[i]
+    if (quote === "$'") {
+      if (char === '\\') { i += 1; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === "'") {
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (powershell && char === '`') { i += 1; continue }
+      if (!windows && char === '\\') {
+        const next = text[i + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') i += 1
+        continue
+      }
+      // An inner substitution keeps its own quotes. Its " must not close this one.
+      if (!windows && char === '$' && text[i + 1] === '{') {
+        const end = paramEnd(text, i, { windows, powershell, inDoubleQuote: true })
+        if (end === -1 || end <= i) return -1
+        i = end
+        continue
+      }
+      if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
+        const end = substitutionEnd(text, i, { windows, powershell })
+        if (end === -1) return -1
+        i = end
+        continue
+      }
+      if (char === '"') quote = null
+      continue
+    }
+    if (powershell && char === '`') { wordComplex = true; i += 1; continue }
+    if (!windows && char === '\\') { wordComplex = true; i += 1; continue }
+    if (powershell && char === '<' && text[i + 1] === '#') {
+      if (finishWord() === -1) return -1
+      i += 2
+      while (i < text.length && !(text[i] === '#' && text[i + 1] === '>')) i += 1
+      if (i >= text.length) return -1
+      i += 1
+      continue
+    }
+    if (char === '#' && word === '' && !wordComplex && wordEdge(text[i - 1])) {
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (!windows && char === '$' && text[i + 1] === "'") {
+      quote = "$'"
+      wordComplex = true
+      i += 1
+      continue
+    }
+    if (!windows && char === '$' && text[i + 1] === '{') {
+      const end = paramEnd(text, i, { windows, powershell, inDoubleQuote: false })
+      if (end === -1 || end <= i) return -1
+      i = end
+      wordComplex = true
+      continue
+    }
+    if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
+      const end = substitutionEnd(text, i, { windows, powershell })
+      if (end === -1) return -1
+      i = end
+      wordComplex = true
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
+    if (/[\s]/.test(char)) {
+      if (finishWord() === -1) return -1
+      if (char === '\n' || char === '\r') {
+        const top = topCase()
+        if (top === undefined || top.phase === 'body' || top.depth !== depth) commandStart = true
+      }
+      continue
+    }
+    if (char === ';') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'body' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+        if (text[i + 1] === ';' && text[i + 2] === '&') i += 2
+        else i += 1
+        top.phase = 'pattern'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      commandStart = true
+      continue
+    }
+    if (char === '|') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern') continue
+      if (text[i + 1] === '|') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '&') {
+      if (finishWord() === -1) return -1
+      if (text[i + 1] === '&') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '<' || char === '>') {
+      if (finishWord() === -1) return -1
+      continue
+    }
+    if (char === '(') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern' && !top.started) {
+        top.started = true
+        continue
+      }
+      depth += 1
+      commandStart = true
+      continue
+    }
+    if (char === ')') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern') {
+        top.phase = 'body'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      depth -= 1
+      commandStart = true
+      if (depth === 0) return closed(i)
+      continue
+    }
+    word += char
+  }
+  if (finishWord() === -1) return -1
+  return -1
+}
+
+// Substitutions are recorded while scanCommand still has quote state.
+// Re-scanning the dequoted token text would pair quotes that were never together.
+function segmentParts(segment) {
+  return [...(segment?.tokens ?? []), ...(segment?.redirections ?? [])]
+}
+
+function refuseSubstitutions(tokens, tool, depth) {
+  for (const token of tokens ?? []) {
+    if (token.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
+    if (token.substitution !== true) continue
+    if (token.open === true) return refuse('a command substitution was not closed, so it was not run')
+    for (const sub of token.commands ?? []) {
+      const inner = classifyCommand(sub, { tool }, depth + 1)
+      if (inner.action !== 'passthrough') return refuse('a command substitution contains a delete, so it was not run')
+    }
+  }
+  return undefined
+}
+
+function passthroughOrSubstitution(segment, tool, depth) {
+  return refuseSubstitutions(segmentParts(segment), tool, depth) ?? passthrough()
+}
+
+function classifySegment(segment, tool, depth) {
+  const tokens = segment.tokens ?? []
+  if (tokens.length === 0) return passthroughOrSubstitution(segment, tool, depth)
+  if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
+  const peeled = peel(tokens)
+  if (peeled.wrap === 'split') {
+    const inner = classifyCommand(peeled.splitText ?? '', { tool }, depth + 1)
+    if (inner.action !== 'passthrough') return refuse('env -S around a delete was not run')
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (peeled.wrap === 'chdir') {
+    const inner = classifySegment({ tokens: peeled.rest, redirections: segment.redirections }, tool, depth + 1)
+    if (inner.action !== 'passthrough') return refuse('env -C around a delete was not run')
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if ((segment.redirections ?? []).length > 0 && DELETE_VERBS.has(peeled.name)) {
+    return refuse('a delete that also redirects was not run')
+  }
+  const { name, rest } = peeled
+  if (name === undefined) return passthroughOrSubstitution(segment, tool, depth)
+  if (name === 'timeout' || name === 'xargs') {
+    if (rest.some(token => DELETE_VERBS.has(commandName(token.text)) || commandName(token.text) === 'shred')) {
+      return refuse('this delete was not a single explicit command, so it was not run')
+    }
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (name === 'find') {
+    const texts = rest.map(token => token.text)
+    if (texts.includes('-delete')) return refuse('find -delete was not run')
+    for (let i = 0; i < texts.length; i += 1) {
+      if (texts[i] === '-exec' || texts[i] === '-execdir' || texts[i] === '-ok' || texts[i] === '-okdir') {
+        const next = commandName(texts[i + 1])
+        if (DELETE_VERBS.has(next) || next === 'shred' || next === 'git') return refuse('find -exec of a delete was not run')
+      }
+    }
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (name === 'git') {
+    let j = 0
+    const texts = rest.map(token => token.text)
+    while (j < texts.length && texts[j].startsWith('-')) {
+      j += texts[j] === '-C' || texts[j] === '-c' || texts[j] === '--git-dir' || texts[j] === '--work-tree' ? 2 : 1
+    }
+    if (texts[j] === 'clean') return refuse('git clean was not run')
+    if (texts[j] === 'rm' && !texts.slice(j + 1).includes('--cached')) return refuse('git rm was not run; git rm --cached leaves the file in place')
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
+  if (INTERPRETERS.has(name)) {
+    const blob = [name, ...rest.map(token => token.text)].join('\n')
+    if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
+    if (rest.some(token => token.opaque === true)) return refuse('a quoted string could not be read literally, so it was not run')
+    if (rest.some(token => token.open === true)) return refuse('a command substitution was not closed, so it was not run')
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (NESTED_SHELLS.has(name)) {
+    const scriptToken = nestedScriptToken(name, rest)
+    if (scriptToken?.text === undefined) return passthroughOrSubstitution(segment, tool, depth)
+    if (scriptToken.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
+    if (scriptToken.open === true) return refuse('a command substitution was not closed, so it was not run')
+    const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
+    const inner = classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1)
+    if (inner.action !== 'passthrough') return inner
+    if (nestedTool !== 'cmd' && !literalCommandWords(scriptToken.text, nestedTool)) {
+      return refuse('a nested shell script is not literal, so it was not run')
+    }
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (tokens.some(token => token.substitution) && DELETE_VERBS.has(name)) {
+    return refuse('a delete command uses substitution, so its paths are not literal')
+  }
+  const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)
+  if (hidden !== undefined) return hidden
+  if (!DELETE_VERBS.has(name)) return passthrough()
+  const style = shellStyle(tool, name, rest)
+  if (style === 'ps') return parsePowerShell(rest)
+  if (style === 'cmd') return parseCmd(name, rest)
+  return parseUnix(name, rest)
+}
+
+function isSyntaxMarker(tokens) {
+  if (tokens.length === 0) return true
+  return tokens.every((token) => {
+    const text = token.text
+    if (/^[(){}]+$/.test(text)) return true
+    const name = commandName(text)
+    return CONTROL_PREFIXES.has(name) || TERMINATORS.has(name)
+  })
+}
+
+// A loop is refused only when some segment inside it actually deletes, or when
+// the command word itself is expanded (`do "$cmd"`). A read such as
+// `for f in a.txt; do echo "$f"; done` stays on the real shell.
+function refuseLoop(segments, tool, depth) {
+  let depthLoop = 0
+  for (const segment of segments) {
+    const tokens = segment.tokens ?? []
+    if (tokens.length === 0) continue
+    const first = commandName(tokens[0].text)
+    const opens = LOOP_KEYWORDS.has(first)
+    if (opens) depthLoop += 1
+    if (depthLoop > 0) {
+      const decision = classifySegment(segment, tool, depth)
+      if (decision.action === 'trash' || decision.action === 'refuse') {
+        return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
+      }
+      const command = peel(tokens).token
+      // `(( ... ))` is arithmetic, not a command name. Substitutions inside it
+      // were already refused by classifySegment.
+      if (command !== undefined && command.arithmetic !== true && command.substitution === true) {
+        return refuse('a loop command is not a literal name, so it was not run')
+      }
+    }
+    if (depthLoop > 0 && commandName(peel(tokens).name) === 'done') depthLoop -= 1
+  }
+  return undefined
+}
+
+// What a shell command would delete. `passthrough` keeps the real tool.
+// `trash` is only explicit paths. `refuse` is a delete this module will not run.
+export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
+  if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
+  if (typeof command !== 'string' || command.trim() === '') return passthrough()
+  const segments = scanCommand(command, tool)
+  if (segments.length === 0) return passthrough()
+  const loop = refuseLoop(segments, tool, depth)
+  if (loop !== undefined) return loop
+  const ops = []
+  let other = false
+  for (const segment of segments) {
+    const tokens = segment.tokens ?? []
+    if (isSyntaxMarker(tokens) && (segment.redirections ?? []).length === 0) continue
+    const decision = classifySegment(segment, tool, depth)
+    if (decision.action === 'refuse') return decision
+    if (decision.action === 'trash') ops.push(...decision.ops)
+    else other = true
+  }
+  if (ops.length === 0) return passthrough()
+  if (other) return refuse('a delete is mixed with other commands; run the delete on its own so it can go to the recycle bin')
+  return { action: 'trash', ops }
+}
+
+function trimPatchEnd(value) {
+  let end = value.length
+  while (end > 0 && PATCH_WHITE.test(value.charAt(end - 1))) end -= 1
+  return value.slice(0, end)
+}
+
+function trimPatch(value) {
+  let start = 0
+  while (start < value.length && PATCH_WHITE.test(value.charAt(start))) start += 1
+  return trimPatchEnd(value.slice(start))
+}
+
+// Delete File sections of an apply_patch body, and the patch with those
+// sections removed. parsePatch allows an indented header only at a block
+// boundary: inside an Update File it keeps the leading whitespace (a context
+// line starts with a space), and an Add File body is only the `+` lines. A
+// `*** Delete File:` matched outside those bodies is removed. `stripped` is how
+// many such lines were removed; the caller refuses the patch when that count
+// disagrees with `deletes`, so a delete line is never handed to apply_patch.
+export function splitPatchDeletes(input, operations) {
+  const lines = String(input ?? '').split(/\r?\n/)
+  const textDeletes = []
+  const kept = []
+  let stripped = 0
+  let sawOther = false
+  let op
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    const header = op === 'update' && index !== lines.length - 1 ? trimPatchEnd(line) : trimPatch(line)
+    if (header.startsWith(PATCH_ADD)) {
+      op = 'add'
+      sawOther = true
+      kept.push(line)
+      continue
+    }
+    if (header.startsWith(PATCH_DELETE)) {
+      op = 'delete'
+      stripped += 1
+      const path = unquote(header.slice(PATCH_DELETE.length))
+      if (path !== '') textDeletes.push(path)
+      continue
+    }
+    if (header.startsWith(PATCH_UPDATE)) {
+      op = 'update'
+      sawOther = true
+      kept.push(line)
+      continue
+    }
+    if (op === 'add' && line.startsWith('+')) {
+      kept.push(line)
+      continue
+    }
+    if (op === 'update') {
+      kept.push(line)
+      continue
+    }
+    kept.push(line)
+  }
+  const parsed = Array.isArray(operations)
+    ? operations.filter(item => item?.kind === 'delete').map(item => item.path).filter(path => typeof path === 'string' && path !== '')
+    : undefined
+  const hasOtherOps = Array.isArray(operations)
+    ? operations.some(item => item?.kind !== 'delete')
+    : sawOther
+  return { deletes: parsed ?? textDeletes, input: kept.join('\n'), hasOtherOps, stripped }
+}
+
+// A text fallback is only for a whole patch. Anything else is apply_patch's
+// syntax error: a missing End Patch must not move files into the trash.
+function patchEnvelopeOk(input) {
+  const text = trimPatch(String(input ?? ''))
+  const lines = text.split(/\r?\n/)
+  if (lines.length < 3) return false
+  if (trimPatch(lines[0]) !== '*** Begin Patch') return false
+  if (trimPatch(lines[lines.length - 1]) !== '*** End Patch') return false
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    if (trimPatch(lines[i]) !== '') return true
+  }
+  return false
+}
+
+// parsePatch when available: a patch it rejects is handed to apply_patch
+// unchanged, which reports the syntax error instead of a partial trash move.
+// Tests pass `parser` so the missing-parser path can run where parsePatch exists.
+export function parsePatchOperations(input, parser = parsePatch) {
+  if (typeof parser !== 'function') return patchEnvelopeOk(input) ? undefined : null
+  try {
+    return parser(input)
+  } catch {
+    return null
+  }
+}
+
+function commandText(name, args) {
+  const fields = SHELL_FIELDS[name]
+  if (fields === undefined || args === null || typeof args !== 'object') return undefined
+  for (const field of fields) {
+    const value = args[field]
+    if (typeof value === 'string' && value.trim() !== '') return value
+  }
+  return undefined
+}
+
+function sessionIds(exec) {
+  return [exec?.agent?.id, exec?.agent?.session?.id].filter(id => typeof id === 'string')
+}
+
+function ownsBot(rt, id) {
+  return typeof id === 'string' && id !== '' && rt.isBotSession?.(id) === true
+}
+
+async function sessionHeader(rt, sessionId) {
+  if (typeof rt.readSessionHeader === 'function') {
+    const header = await rt.readSessionHeader(sessionId).catch(() => undefined)
+    if (header !== undefined && header !== null) return header
+  }
+  if (typeof rt.resolveAgent === 'function') {
+    const agent = await rt.resolveAgent(sessionId).catch(() => undefined)
+    const header = agent?.session?.header
+    if (header !== undefined && header !== null) return header
+  }
+  return undefined
+}
+
+// The Bot a call speaks for. A subagent is not on the roster; walk origin
+// subagent parents, with a cycle and depth cap, until the owning Bot session.
+async function rootBotSessionId(rt, exec) {
+  const session = exec?.agent?.session
+  let id = session?.id ?? exec?.agent?.id
+  let header = session?.header
+  const seen = new Set()
+  for (let depth = 0; depth < MAX_PARENT_DEPTH; depth += 1) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) return undefined
+    seen.add(id)
+    if (ownsBot(rt, id)) return id
+    if (depth === 0 && ownsBot(rt, exec?.agent?.id) && exec.agent.id !== id) return exec.agent.id
+    if (header === undefined) header = await sessionHeader(rt, id)
+    if (header?.origin !== 'subagent') return undefined
+    const parent = header.parentSession
+    if (typeof parent !== 'string' || parent === '') return undefined
+    id = parent
+    header = undefined
+  }
+  return undefined
+}
+
+async function isBotExec(rt, exec) {
+  return (await rootBotSessionId(rt, exec)) !== undefined
+}
+
+// Where a relative delete resolves. The live folder the host tracks for the
+// Session (rt.sessionFolder follows working_directory changes) outranks the
+// static cwd written when the Session was created; the header is only the
+// fallback. A shell workdir or cwd is resolved from that base, after ~ expansion,
+// the way the shell tool resolves a relative workdir. A persistent terminal runs
+// its own shell with its own current directory, which the host cannot observe,
+// so terminal_send refuses relative delete paths instead of guessing.
+function cwdOf(rt, exec) {
+  const session = exec.agent?.session
+  const id = session?.id ?? exec.agent?.id
+  const folder = rt.sessionFolder?.(session ?? { id })
+  const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd !== '' ? session.header.cwd : undefined
+  const base = (typeof folder === 'string' && folder !== '' ? folder : undefined) ?? headerCwd
+  if (!SHELL_TOOLS.has(exec?.name)) return base
+  const args = exec.arguments ?? {}
+  const raw = typeof args.workdir === 'string' && args.workdir !== ''
+    ? args.workdir
+    : typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : undefined
+  if (raw === undefined) return base
+  const expanded = expandHome(raw)
+  if (isAbsolute(expanded)) return expanded
+  return base ? resolve(base, expanded) : undefined
+}
+
+// Trusted delete roots. A local agent's own folder wins over the sandbox
+// workspace: DSH creates that Session in the shared team directory, so
+// workspaceRoot and header.cwd are not the Bot's folder. Otherwise the sandbox
+// workspace, then the cwd the session was created with. A stale header cwd is
+// not a root of its own, and a tool workdir only resolves relative paths.
+async function rootsFor(rt, exec) {
+  const session = exec.agent?.session ?? { id: exec.agent?.id }
+  const id = session.id ?? exec.agent?.id
+  const ownerId = (await rootBotSessionId(rt, exec)) ?? id
+  const extras = typeof rt.extraDirsOfSession === 'function' ? rt.extraDirsOfSession(ownerId) : []
+  const extraList = Array.isArray(extras) ? extras : []
+  let workspaceRoot
+  try {
+    workspaceRoot = rt.ctx?.get?.('sandboxPolicy')?.resolve?.({ session: exec.agent?.session })?.workspaceRoot
+  } catch {
+    workspaceRoot = undefined
+  }
+  const folder = rt.sessionFolder?.(session)
+  const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd !== '' ? session.header.cwd : undefined
+  const primaryPath = rt.isLocalAgentSession?.(ownerId) === true
+    ? folder
+    : typeof workspaceRoot === 'string' && workspaceRoot !== ''
+      ? workspaceRoot
+      : headerCwd ?? folder
+  const candidates = [primaryPath, folder, ...extraList]
+  const roots = []
+  let primary
+  for (const path of candidates) {
+    if (typeof path !== 'string' || path === '') continue
+    const real = await realpath(path).catch(() => undefined)
+    if (real === undefined) continue
+    if (path === primaryPath) primary = real
+    if (roots.includes(real)) continue
+    roots.push(real)
+  }
+  return { roots, primary }
+}
+
+function insideRoot(entry, roots) {
+  const path = resolve(entry)
+  return roots.some(root => path !== resolve(root) && within(path, root))
+}
+
+function resultOf(text, { error = false, exitCode = error ? 1 : 0 } = {}) {
+  return {
+    isError: error,
+    ...(error ? { error: { message: text } } : {}),
+    value: { kind: 'foreground', exitCode, stdout: { text: error ? '' : text }, stderr: { text: error ? text : '' } },
+    content: [{ type: 'text', text: error ? `Error: ${text}` : text }],
+  }
+}
+
+async function place(absPath, { trashRoot, now, tool, sessionId }) {
+  const stamp = now.toISOString().replace(/[:.]/g, '')
+  const dir = join(trashRoot, `${stamp}-${randomBytes(3).toString('hex')}`)
+  const dest = join(dir, 'payload', basename(absPath))
+  // Trash entries carry deleted private files, so the directory is not
+  // group/other-readable on platforms that honor POSIX modes.
+  await mkdir(join(dir, 'payload'), { recursive: true, mode: 0o700 })
+  await writeFile(join(dir, 'entry.json'), `${JSON.stringify({
+    from: absPath,
+    to: dest,
+    at: now.toISOString(),
+    tool,
+    ...(sessionId === undefined ? {} : { sessionId }),
+  }, null, 2)}\n`)
+  try {
+    await rename(absPath, dest)
+  } catch (error) {
+    if (error?.code !== 'EXDEV') {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+    await cp(absPath, dest, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+    await rm(absPath, { recursive: true })
+  }
+  return dest
+}
+
+// Validate one delete path without touching the file. A mixed apply_patch
+// moves only after every path is accepted, and puts the files back if the
+// rest of the patch fails.
+async function validatePath(token, op, { cwd, roots, trashRoot }) {
+  const absPath = resolve(cwd, expandHome(token))
+  let parentReal
+  try {
+    parentReal = await realpath(dirname(absPath))
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      if (op.force) return { missing: true, from: absPath, force: true }
+      throw new Error(`cannot remove ${token}: No such file or directory`)
+    }
+    throw error
+  }
+  const entry = join(parentReal, basename(absPath))
+  // trashRoot is join(home, 'trash'); home itself may be a symlink.
+  const realTrash = await realpath(trashRoot).catch(() => resolve(trashRoot))
+  if (insideRoot(entry, [realTrash]) || resolve(entry) === resolve(realTrash)) {
+    throw new Error(`${token} is already in the recycle bin`)
+  }
+  if (!insideRoot(entry, roots)) throw new Error(`${token} is outside the working folders, so it was not moved`)
+  let info
+  try {
+    info = await lstat(absPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      if (op.force) return { missing: true, from: absPath, force: true }
+      throw new Error(`cannot remove ${token}: No such file or directory`)
+    }
+    throw error
+  }
+  if (info.isDirectory() && !info.isSymbolicLink()) {
+    if (!op.recursive && !op.dirOnly) throw new Error(`cannot remove ${token}: Is a directory`)
+    if (op.dirOnly && !op.recursive) {
+      const names = await readdir(absPath)
+      if (names.length > 0) {
+        if (op.force) return { skipped: true, from: absPath, force: true }
+        throw new Error(`cannot remove ${token}: Directory not empty`)
+      }
+    }
+  } else if (op.dirOnly && !op.recursive) {
+    throw new Error(`cannot remove ${token}: Not a directory`)
+  }
+  return { from: absPath, entry, force: op.force === true }
+}
+
+// Everything validatePath accepts, for approval and pre-commit inspection.
+export async function validateOps(ops, context) {
+  const targets = []
+  for (const op of ops) {
+    if (op.paths.length === 0) throw new Error('a delete is missing a path')
+    for (const token of op.paths) targets.push(await validatePath(token, op, context))
+  }
+  return targets
+}
+
+function movedAncestor(from, placed) {
+  const path = resolve(from)
+  return placed.some(dir => path !== dir && within(path, dir))
+}
+
+async function commitTargets(targets, { trashRoot, tool, sessionId, now }) {
+  const moved = []
+  const placed = []
+  for (const target of targets) {
+    if (target.missing === true || target.skipped === true || target.to !== undefined) {
+      moved.push(target)
+      continue
+    }
+    try {
+      const to = await place(target.from, { trashRoot, now, tool, sessionId })
+      moved.push({ ...target, to })
+      placed.push(resolve(target.from))
+    } catch (error) {
+      // Validation saw the path, then an earlier place in this batch removed it:
+      // `rm -f dup dup`, or `rm -rf parent parent/child` after parent is gone.
+      if (error?.code === 'ENOENT' && (target.force === true || movedAncestor(target.from, placed))) {
+        moved.push({ ...target, missing: true })
+        continue
+      }
+      throw error
+    }
+  }
+  return moved
+}
+
+function reportMoved(moved) {
+  const lines = moved.filter(item => item.to !== undefined).map(item => `- ${item.from} → ${item.to}`)
+  if (lines.length === 0) return 'Nothing was removed. The recycle bin is on; missing paths were left as the delete command would leave them.'
+  return ['Moved to the recycle bin:', ...lines].join('\n')
+}
+
+async function restoreFile(from, to) {
+  await mkdir(dirname(from), { recursive: true })
+  try {
+    await rename(to, from)
+  } catch (error) {
+    if (error?.code !== 'EXDEV') throw error
+    await cp(to, from, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+    await rm(to, { recursive: true })
+  }
+}
+
+// Reverse order: a child moved before its parent has to land back inside the
+// restored parent. Each place() call uses its own trash/<stamp>-<id> directory.
+async function rollbackMoved(moved) {
+  const placed = moved.filter(item => typeof item.to === 'string')
+  for (let i = placed.length - 1; i >= 0; i -= 1) {
+    const item = placed[i]
+    await restoreFile(item.from, item.to)
+    await rm(dirname(dirname(item.to)), { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+// Read-only windows of the host: a Session in read-only sandbox mode, the
+// read-only span of a scheduled check, or a host that does not hold state.lock.
+// In any of them a delete belongs to the real tool, which refuses it with the
+// original error instead of the recycle bin writing around the boundary.
+function writableNow(rt, exec) {
+  if (rt.readOnly?.() !== undefined) return false
+  if (rt.inScheduledCheck?.() === true) return false
+  try {
+    const session = exec?.agent?.session
+    const mode = rt.ctx?.get?.('sandboxPolicy')?.resolve?.(session === undefined ? {} : { session })?.mode
+    if (mode === 'read-only') return false
+  } catch {
+    return false
+  }
+  return true
+}
+
+function realDelete(target) {
+  return target.entry !== undefined && target.missing !== true && target.skipped !== true
+}
+
+// A shell delete into an extra folder asks the user, the same approval the
+// real shell tool would raise for writing outside the workspace. Targets in
+// the primary root (or already missing) are covered by the existing boundary.
+// A missing primary root is not a pass: every real target asks.
+function outsidePrimary(targets, primaryRoot) {
+  if (primaryRoot === undefined) return targets.filter(realDelete)
+  const root = resolve(primaryRoot)
+  return targets.filter((target) => {
+    // Canonical real paths on both sides: a symlinked workspace would read as
+    // outside itself otherwise.
+    if (!realDelete(target)) return false
+    const path = resolve(target.entry)
+    return !within(path, root) || path === root
+  })
+}
+
+function needsExtraApproval(targets, primaryRoot) {
+  return outsidePrimary(targets, primaryRoot).length > 0
+}
+
+async function askApproval(rt, exec, targets, primaryRoot) {
+  const approval = rt.ctx?.get?.('approval')
+  const agent = exec.agent
+  const list = outsidePrimary(targets, primaryRoot).map(target => target.from)
+  const reason = `Delete ${list.length === 1 ? list[0] : `${list.length} paths`} outside the working folder into the recycle bin?`
+  if (approval === undefined || agent?.session === undefined) {
+    throw new Error(`${reason.slice(0, -1)}, and there is no way to ask for approval, so it was not run.`)
+  }
+  const request = {
+    agent,
+    toolName: exec.name,
+    ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+    reason,
+    displayReason: { en: reason, zh: `把工作文件夹外的 ${list.length === 1 ? list[0] : `${list.length} 个路径`} 删除并移入回收站吗？` },
+    ...(exec.signal ? { signal: exec.signal } : {}),
+  }
+  const evidence = { kind: 'recycle-bin-delete', paths: list, arguments: exec.arguments }
+  // Full access otherwise pins this on a local approval card. The same option
+  // is what a shell delete outside the workspace uses when the recycle bin is off.
+  const outcome = await (rt.requestActionApproval ?? (item => approval.request(item)))(request, evidence, { allowFullAccess: true })
+  if (outcome === 'allowed-once') return
+  throw new Error(outcome === 'rejected'
+    ? 'The delete was not allowed, so nothing was moved.'
+    : outcome === 'cancelled'
+      ? 'The approval was cancelled, so nothing was moved.'
+      : 'The delete needs approval, and no one could answer, so nothing was moved.')
+}
+
+// Absolute, or a literal ~/ path: anything else in a terminal depends on the
+// terminal's own current directory, which the host cannot observe.
+function literalAbsolute(token) {
+  return isAbsolute(expandHome(token))
+}
+
+const RECYCLE_BIN_PROMPT = [
+  '## Recycle bin',
+  'Deleting a file moves it into the recycle bin. It leaves its original path.',
+  'Delete an explicit path with rm, rmdir, unlink, del, Remove-Item, or an apply_patch Delete File line, inside your working folder.',
+  'Wildcards, find -delete, git clean, git rm, and a delete mixed with other commands are refused. Do not delete the working folder itself.',
+].join('\n')
+
+// PromptSection.text is synchronous. A direct subagent already carries its parent
+// id; deeper parents are resolved on the execute path, which is what moves the file.
+function promptFor(rt, context) {
+  if (!recycleBinEnabled(rt.config)) return ''
+  const agent = context?.agent
+  if (ownsBot(rt, agent?.session?.id) || ownsBot(rt, agent?.id)) return RECYCLE_BIN_PROMPT
+  const header = agent?.session?.header
+  if (header?.origin === 'subagent' && ownsBot(rt, header.parentSession)) return RECYCLE_BIN_PROMPT
+  return ''
+}
+
+export function install(rt, { platform = process.platform } = {}) {
+  const { ctx } = rt
+  const trashRoot = () => trashRootOf(rt.home)
+
+  ctx.on('tools/execute', async function recycleBinExecute(exec, next) {
+    if (!recycleBinEnabled(rt.config) || !(await isBotExec(rt, exec))) return next()
+    const name = exec?.name
+    try {
+      if (name === 'apply_patch') {
+        const input = exec.arguments?.input
+        if (typeof input !== 'string' || input === '') return next()
+        const operations = parsePatchOperations(input)
+        // A patch the real parser cannot read is apply_patch's error to give.
+        if (operations === null) return next()
+        const split = splitPatchDeletes(input, operations ?? undefined)
+        if (split.stripped !== split.deletes.length) {
+          return resultOf('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.', { error: true })
+        }
+        if (split.deletes.length === 0) return next()
+        if (!writableNow(rt, exec)) return next()
+        const cwd = cwdOf(rt, exec)
+        if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
+        const { roots } = await rootsFor(rt, exec)
+        if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
+        const context = {
+          cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
+        }
+        const targets = await validateOps([{ paths: split.deletes, recursive: true, force: false, dirOnly: false }], context)
+        if (!split.hasOtherOps) {
+          const moved = await commitTargets(targets, context)
+          return resultOf(reportMoved(moved))
+        }
+        // Move first. A later Add or Move to the same path would otherwise
+        // overwrite the file, or fail because it is still there. Put the
+        // files back if apply_patch throws or reports an error.
+        const moved = await commitTargets(targets, context)
+        exec.arguments = { ...exec.arguments, input: split.input }
+        let result
+        try {
+          result = await next()
+        } catch (error) {
+          await rollbackMoved(moved)
+          throw error
+        }
+        if (result !== null && typeof result === 'object' && result.isError === true) {
+          await rollbackMoved(moved)
+          return result
+        }
+        const text = reportMoved(moved)
+        if (result !== null && typeof result === 'object' && Array.isArray(result.content)) {
+          return { ...result, content: [...result.content, { type: 'text', text }] }
+        }
+        return result
+      }
+      if (!SHELL_TOOLS.has(name)) return next()
+      const command = commandText(name, exec.arguments)
+      if (command === undefined) return next()
+      // vault_shell and the terminal tools run PowerShell on Windows. An
+      // explicit bash tool stays bash.
+      const tool = name === 'pwsh' || (name !== 'bash' && platform === 'win32') ? 'pwsh' : 'bash'
+      const decision = classifyCommand(command, { tool })
+      if (decision.action === 'passthrough') return next()
+      if (decision.action === 'refuse') {
+        return resultOf(`The recycle bin is on, so this delete was not run. ${decision.reason}.`, { error: true })
+      }
+      if (!writableNow(rt, exec)) return next()
+      if (name === 'terminal_send') {
+        const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token)))
+        if (relative) {
+          return resultOf('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.', { error: true })
+        }
+      }
+      const cwd = cwdOf(rt, exec)
+      if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
+      const { roots, primary } = await rootsFor(rt, exec)
+      if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
+      const context = {
+        cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
+      }
+      const targets = await validateOps(decision.ops, context)
+      // A shell delete that lands outside the session workspace asks the user,
+      // as the real shell tool would for writing outside the workspace.
+      if (needsExtraApproval(targets, primary)) await askApproval(rt, exec, targets, primary)
+      const moved = await commitTargets(targets, context)
+      return resultOf(reportMoved(moved))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, { error: true })
+    }
+  })
+
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'bot-recycle-bin',
+    order: 10316,
+    interpolate: false,
+    text: context => promptFor(rt, context),
+  }), 'ds-bot: recycle bin section')
+}
