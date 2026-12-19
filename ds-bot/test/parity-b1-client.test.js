@@ -126,8 +126,13 @@ test('CommandPalette uses ESCAPE_PRIORITY.PALETTE and ReleaseNotesDialog uses re
   assert.equal(rnSrc.includes('savedInert'), false)
 
   const dialogSrc = readFileSync(new URL('../src/client/ui/dialog.js', import.meta.url), 'utf8')
+  assert.match(dialogSrc, /const mask = [^=>]*=>\s*\(\{[^}]*trap:\s*true/)
+  assert.match(dialogSrc, /const trapEffective = focusTrap \?\? \(cfg\.trap \|\| ariaModalEffective\)/)
   assert.match(dialogSrc, /palette:\s*mask\([^)]*ESCAPE_PRIORITY\.PALETTE\)/)
   assert.match(dialogSrc, /useModalFocusTrap\(/)
+
+  const userMsgSrc = readFileSync(new URL('../src/client/user-message.js', import.meta.url), 'utf8')
+  assert.equal(userMsgSrc.includes('popupRoot !== popupRoot.ownerDocument.body'), false)
 
   const hooksSrc = readFileSync(new URL('../src/client/overlay-hooks.js', import.meta.url), 'utf8')
   assert.match(hooksSrc, /acquireInert\(el\)/)

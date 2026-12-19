@@ -47655,10 +47655,19 @@ function activeModalsIn(doc) {
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
   if (modals.length === 0) return false;
-  let selfIdx = -1;
+  let selfIdx = modals.indexOf(container);
+  if (selfIdx >= 0) {
+    for (let i = selfIdx + 1; i < modals.length; i += 1) {
+      const modal = modals[i];
+      if (modal === container) continue;
+      if (typeof container.contains === "function" && container.contains(modal) && modal.getAttribute?.("aria-modal") !== "true") continue;
+      return true;
+    }
+    return false;
+  }
   for (let i = 0; i < modals.length; i += 1) {
     const modal = modals[i];
-    if (modal === container || typeof container.contains === "function" && container.contains(modal)) {
+    if (typeof container.contains === "function" && container.contains(modal)) {
       selfIdx = i;
     }
   }
@@ -49323,7 +49332,7 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 var import_react11 = require("react");
 var import_react_dom3 = require("react-dom");
 init_i18n();
-var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mask: true, trap: false, ariaModal: true, autoFocus: true, escapePriority, dismiss: "escape+backdrop" });
+var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mask: true, trap: true, ariaModal: true, autoFocus: true, escapePriority, dismiss: "escape+backdrop" });
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
@@ -49405,7 +49414,7 @@ function Dialog({
   const dismissMode = dismiss ?? cfg.dismiss;
   const ariaModalEffective = ariaModal ?? cfg.ariaModal;
   const autoFocusEffective = autoFocus ?? cfg.autoFocus;
-  const trapEffective = focusTrap ?? cfg.trap;
+  const trapEffective = focusTrap ?? (cfg.trap || ariaModalEffective);
   const escapePriorityEffective = escapePriority ?? cfg.escapePriority ?? ESCAPE_PRIORITY.DIALOG;
   const hasMask = cfg.mask;
   const backdropEnabled = dismiss !== void 0 ? dismiss.includes("backdrop") : closeOnBackdrop;
@@ -80585,7 +80594,6 @@ function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, 
       dialogRef: dialog,
       label: alt,
       onClose,
-      focusTrap: popupRoot !== popupRoot.ownerDocument.body,
       initialFocusRef: closeButton,
       className: "bt-lightbox"
     },
@@ -104426,6 +104434,7 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
       variant: "palette",
       local: true,
       label: t("Search settings"),
+      initialFocusRef: inputRef,
       onClose,
       className: "bt-set-palette"
     },
