@@ -22,23 +22,34 @@ export const UI_SLOT_APPROVED_LABEL = 'ui-slot-approved'
 export const COMPOSER_SLOT_ALLOWLIST_FILE = 'ds-bot/test/composer-slot-allowlist.json'
 export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
 export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
+export const RT_CONTRACT_BASELINE_FILE = 'ds-bot/test/rt-contract-baseline.json'
 export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
-  // Guard scripts, shared AST parser/facts, guard tests, and merge-guard
-  // workflow. Debt/allowlist JSONs already have dedicated increase-only
-  // checks (`composer-slot-allowlist-expansion` / `ui-debt-increase`), so
-  // shrinking debt or allowlists stays frictionless while weakening any
-  // guard still requires maintainer `ui-slot-approved`.
+  // Guard scripts, shared AST parser/facts, guard tests, ownership rules,
+  // and guard workflows. Debt/allowlist/baseline JSONs have dedicated
+  // increase-only checks (`ui-slot-allowlist-expansion`, `ui-debt-increase`,
+  // `style-debt-increase`, `rt-contract-baseline-expansion`), so shrinking
+  // debt or baselines stays frictionless while weakening any guard still
+  // requires maintainer `ui-slot-approved`.
   'ds-bot/scripts/ui-architecture-guard.mjs',
   'ds-bot/scripts/composer-slot-guard.mjs',
   'ds-bot/scripts/style-debt.mjs',
+  'ds-bot/scripts/rt-contract.mjs',
+  'ds-bot/scripts/host-cycles.mjs',
   'ds-bot/scripts/lib/acorn.mjs',
   'ds-bot/scripts/lib/ast-facts.mjs',
   'ds-bot/test/ui-architecture-guard.test.js',
   'ds-bot/test/composer-slot-guard.test.js',
   'ds-bot/test/style-debt.test.js',
+  'ds-bot/test/rt-contract.test.js',
+  'ds-bot/test/host-cycles.test.js',
   'app/test/composer-slot-guard.test.mjs',
+  'app/test/ui-cycles.test.mjs',
+  'scripts/check-desktop-selectors.mjs',
   'scripts/check-release-milestone.mjs',
+  'mobile/src/ui/architecture-guard.test.ts',
   '.github/workflows/pr-merge-guard.yml',
+  '.github/workflows/pr-triage-labels.yml',
+  '.github/CODEOWNERS',
 ])
 export const RELEASE_BLOCKER_LABEL = 'release-blocker'
 export const P0_LABEL = 'p0'
@@ -1107,6 +1118,10 @@ export function evaluateUiGuardChanges({
   baseStyleDebtError = false,
   headStyleDebt = null,
   styleDebtTouched = false,
+  baseRtContractBaseline = null,
+  baseRtContractBaselineError = false,
+  headRtContractBaseline = null,
+  rtContractBaselineTouched = false,
   uiSlotApprovedVerified = null,
   labels = [],
 } = {}) {
@@ -1120,6 +1135,7 @@ export function evaluateUiGuardChanges({
   const expandedSlots = []
   const increasedDebt = []
   const increasedStyleDebt = []
+  const expandedRtContractBaseline = []
 
   if (truncatedFileList) {
     reasons.push({
@@ -1280,6 +1296,84 @@ export function evaluateUiGuardChanges({
     bucket: increasedStyleDebt,
   })
 
+  if (rtContractBaselineTouched || files.has(RT_CONTRACT_BASELINE_FILE)) {
+    if (baseRtContractBaselineError) {
+      reasons.push({
+        code: 'ui-guard-read-error',
+        message: `Failed to read base ${RT_CONTRACT_BASELINE_FILE}; refusing fail-open merge.`,
+      })
+    } else if (
+      !headRtContractBaseline
+      || typeof headRtContractBaseline !== 'object'
+      || Array.isArray(headRtContractBaseline)
+      || !headRtContractBaseline.overwrites
+      || typeof headRtContractBaseline.overwrites !== 'object'
+      || Array.isArray(headRtContractBaseline.overwrites)
+      || !headRtContractBaseline.externalHooks
+      || typeof headRtContractBaseline.externalHooks !== 'object'
+      || Array.isArray(headRtContractBaseline.externalHooks)
+    ) {
+      reasons.push({
+        code: 'rt-contract-baseline-expansion',
+        message: `${RT_CONTRACT_BASELINE_FILE} was deleted or has an invalid schema; restore a valid baseline.`,
+      })
+    } else {
+      const baseOverwrites = (
+        baseRtContractBaseline?.overwrites
+        && typeof baseRtContractBaseline.overwrites === 'object'
+        && !Array.isArray(baseRtContractBaseline.overwrites)
+      ) ? baseRtContractBaseline.overwrites : {}
+      const baseHooks = (
+        baseRtContractBaseline?.externalHooks
+        && typeof baseRtContractBaseline.externalHooks === 'object'
+        && !Array.isArray(baseRtContractBaseline.externalHooks)
+      ) ? baseRtContractBaseline.externalHooks : {}
+      let invalidSchema = false
+
+      for (const [key, headProviders] of Object.entries(headRtContractBaseline.overwrites)) {
+        if (!Array.isArray(headProviders) || headProviders.some(p => typeof p !== 'string' || p.trim() === '')) {
+          invalidSchema = true
+          expandedRtContractBaseline.push(`overwrites:${key}:<invalid-schema>`)
+          continue
+        }
+        const baseProviders = Object.hasOwn(baseOverwrites, key) && Array.isArray(baseOverwrites[key])
+          ? new Set(baseOverwrites[key])
+          : null
+        if (!baseProviders) {
+          expandedRtContractBaseline.push(`overwrites:${key} (new: ${headProviders.join(', ')})`)
+        } else {
+          const addedProviders = [...new Set(headProviders.filter(p => !baseProviders.has(p)))]
+          if (addedProviders.length > 0) {
+            expandedRtContractBaseline.push(`overwrites:${key} (+${addedProviders.join(', ')})`)
+          }
+        }
+      }
+
+      for (const [key, headDesc] of Object.entries(headRtContractBaseline.externalHooks)) {
+        if (typeof headDesc !== 'string' || headDesc.trim() === '') {
+          invalidSchema = true
+          expandedRtContractBaseline.push(`externalHooks:${key}:<invalid-schema>`)
+          continue
+        }
+        if (!Object.hasOwn(baseHooks, key)) {
+          expandedRtContractBaseline.push(`externalHooks:${key}`)
+        }
+      }
+
+      if (invalidSchema) {
+        reasons.push({
+          code: 'rt-contract-baseline-expansion',
+          message: `${RT_CONTRACT_BASELINE_FILE} contains invalid entries (${expandedRtContractBaseline.join(', ')}); fix the schema before merging.`,
+        })
+      } else if (expandedRtContractBaseline.length > 0 && !hasUiSlotApproved) {
+        reasons.push({
+          code: 'rt-contract-baseline-expansion',
+          message: `PR expands host rt contract baseline (${expandedRtContractBaseline.join(', ')}). Adding new overwrites or externalHooks in ${RT_CONTRACT_BASELINE_FILE} requires maintainer-verified "${UI_SLOT_APPROVED_LABEL}" label.`,
+        })
+      }
+    }
+  }
+
   const touchedEnforcement = UI_GUARD_ENFORCEMENT_FILES.filter(f => files.has(f))
   if (touchedEnforcement.length > 0 && !hasUiSlotApproved) {
     reasons.push({
@@ -1294,6 +1388,7 @@ export function evaluateUiGuardChanges({
     expandedSlots,
     increasedDebt,
     increasedStyleDebt,
+    expandedRtContractBaseline,
     touchedEnforcement,
     reasons,
   }
@@ -1669,10 +1764,11 @@ export async function runPrMergeGuard({
     const allowlistTouched = changedFiles.includes(COMPOSER_SLOT_ALLOWLIST_FILE)
     const debtTouched = changedFiles.includes(UI_ARCH_DEBT_FILE)
     const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE)
+    const rtContractBaselineTouched = changedFiles.includes(RT_CONTRACT_BASELINE_FILE)
     const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some(f => changedFiles.includes(f))
 
     let uiGuard = null
-    if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || enforcementTouched) {
+    if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || rtContractBaselineTouched || enforcementTouched) {
       const baseRef = String(pr?.base?.sha || pr?.base?.ref || 'dev')
       const headRepoSlug = pr?.head?.repo?.full_name || repo
       const headRef = String(pr?.head?.sha || '')
@@ -1694,6 +1790,12 @@ export async function runPrMergeGuard({
       const headSD = styleDebtTouched && headRef
         ? await fetchRepoJsonContent({ base, repoSlug: headRepoSlug, filePath: STYLE_DEBT_FILE, ref: headRef, token, allowedOrigin, fetchImpl })
         : { value: null, error: false }
+      const baseRt = rtContractBaselineTouched
+        ? await fetchRepoJsonContent({ base, repoSlug: repo, filePath: RT_CONTRACT_BASELINE_FILE, ref: baseRef, token, allowedOrigin, fetchImpl })
+        : { value: null, error: false }
+      const headRt = rtContractBaselineTouched && headRef
+        ? await fetchRepoJsonContent({ base, repoSlug: headRepoSlug, filePath: RT_CONTRACT_BASELINE_FILE, ref: headRef, token, allowedOrigin, fetchImpl })
+        : { value: null, error: false }
       uiGuard = {
         changedFiles,
         truncatedFileList,
@@ -1709,6 +1811,10 @@ export async function runPrMergeGuard({
         baseStyleDebt: baseSD.value,
         baseStyleDebtError: baseSD.error,
         headStyleDebt: headSD.error ? null : headSD.value,
+        rtContractBaselineTouched,
+        baseRtContractBaseline: baseRt.value,
+        baseRtContractBaselineError: baseRt.error,
+        headRtContractBaseline: headRt.error ? null : headRt.value,
       }
     }
 

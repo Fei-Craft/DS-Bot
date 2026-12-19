@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import * as milestoneGuard from '../../scripts/check-release-milestone.mjs'
 import {
+  RT_CONTRACT_BASELINE_FILE,
+  STYLE_DEBT_FILE,
+  UI_GUARD_ENFORCEMENT_FILES,
   collectClosingIssuesFromGit,
   collectGitRangeState,
   compareSemver,
@@ -2101,5 +2105,433 @@ describe('closing keyword sanitization across HTML comments and HTML code elemen
     const allUndone = collectGitRangeState({ baseRef: baseSha, headRef: 'HEAD', repo: 'Fei-Craft/DS-Bot', cwd: dir })
     assert.ok(!allUndone.revertedShas.has(fixSha))
     assert.deepEqual([...allUndone.closingIssues], [701])
+  })
+})
+
+describe('PR merge guard baselines, enforcement files, workflow parity, and CODEOWNERS', () => {
+  const openMilestones = [{ number: 1, title: 'v0.4.2', state: 'open' }]
+
+  it('protects all host, desktop, mobile, triage, and ownership enforcement files against unapproved edits or renames', () => {
+    const newlyProtected = [
+      'ds-bot/scripts/rt-contract.mjs',
+      'ds-bot/test/rt-contract.test.js',
+      'ds-bot/scripts/host-cycles.mjs',
+      'ds-bot/test/host-cycles.test.js',
+      'app/test/ui-cycles.test.mjs',
+      'scripts/check-desktop-selectors.mjs',
+      'mobile/src/ui/architecture-guard.test.ts',
+      '.github/workflows/pr-triage-labels.yml',
+      '.github/CODEOWNERS',
+    ]
+
+    for (const filePath of newlyProtected) {
+      assert.ok(
+        UI_GUARD_ENFORCEMENT_FILES.includes(filePath),
+        `UI_GUARD_ENFORCEMENT_FILES must include ${filePath}`,
+      )
+
+      const blockedDirect = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: [],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: { changedFiles: [filePath] },
+      })
+      assert.equal(blockedDirect.ok, false, `direct edit to ${filePath} must be blocked`)
+      assert.equal(blockedDirect.reasons[0].code, 'ui-guard-enforcement-modified')
+
+      const blockedRename = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: [],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: {
+          changedFiles: [{ filename: 'docs/renamed-guard.txt', previous_filename: filePath }],
+        },
+      })
+      assert.equal(blockedRename.ok, false, `rename of ${filePath} must be blocked`)
+      assert.equal(blockedRename.reasons[0].code, 'ui-guard-enforcement-modified')
+
+      const approved = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: ['ui-slot-approved'],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: { changedFiles: [filePath], uiSlotApprovedVerified: true },
+      })
+      assert.equal(approved.ok, true, `verified ui-slot-approved must unblock ${filePath}`)
+    }
+  })
+
+  it('enforces ratchet-down checks on ds-bot/test/rt-contract-baseline.json', () => {
+    const baseBaseline = {
+      overwrites: {
+        load: ['src/host/btw.js', 'src/host/side.js', 'src/host/store.js'],
+        refresh: ['src/host/btw.js', 'src/host/side.js'],
+      },
+      externalHooks: {
+        dshSpawn: 'test spawn override in dsh-update.js',
+        pushFetch: 'test/host fetch override in phone.js',
+      },
+    }
+
+    // Shrinking overwrites (removing a key or provider) and removing externalHooks passes freely.
+    const shrunkOk = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: {
+            load: ['src/host/btw.js', 'src/host/store.js'],
+          },
+          externalHooks: {
+            dshSpawn: 'updated description for existing hook',
+          },
+        },
+      },
+    })
+    assert.equal(shrunkOk.ok, true)
+
+    // Adding a new externalHooks key fails without ui-slot-approved.
+    const addedHookBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, newHook: 'brand new hook' },
+        },
+      },
+    })
+    assert.equal(addedHookBlocked.ok, false)
+    assert.equal(addedHookBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Adding a new overwrites key fails without ui-slot-approved.
+    const addedOverwriteKeyBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: { ...baseBaseline.overwrites, extra: ['src/host/a.js', 'src/host/b.js'] },
+          externalHooks: baseBaseline.externalHooks,
+        },
+      },
+    })
+    assert.equal(addedOverwriteKeyBlocked.ok, false)
+    assert.equal(addedOverwriteKeyBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Adding a new provider file to an existing overwrites key fails without ui-slot-approved.
+    const addedProviderBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: {
+            ...baseBaseline.overwrites,
+            refresh: ['src/host/btw.js', 'src/host/side.js', 'src/host/new-provider.js'],
+          },
+          externalHooks: baseBaseline.externalHooks,
+        },
+      },
+    })
+    assert.equal(addedProviderBlocked.ok, false)
+    assert.equal(addedProviderBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Prototype property names (e.g. toString) are treated as new keys, never inherited.
+    const protoKeyBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, toString: 'prototype key' },
+        },
+      },
+    })
+    assert.equal(protoKeyBlocked.ok, false)
+    assert.equal(protoKeyBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Verified maintainer ui-slot-approved unblocks intentional expansion; unverified label does not.
+    const approvedExpansion = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, newHook: 'approved hook' },
+        },
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(approvedExpansion.ok, true)
+
+    const unverifiedExpansion = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, newHook: 'unverified hook' },
+        },
+        uiSlotApprovedVerified: false,
+      },
+    })
+    assert.equal(unverifiedExpansion.ok, false)
+    assert.equal(unverifiedExpansion.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Base read error and invalid/deleted head JSON fail closed even with verified ui-slot-approved.
+    const baseReadErrBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: null,
+        baseRtContractBaselineError: true,
+        headRtContractBaseline: baseBaseline,
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(baseReadErrBlocked.ok, false)
+    assert.equal(baseReadErrBlocked.reasons[0].code, 'ui-guard-read-error')
+
+    for (const badHead of [
+      null,
+      {},
+      { overwrites: [], externalHooks: {} },
+      { overwrites: { load: 'not-an-array' }, externalHooks: {} },
+      { overwrites: { load: [''] }, externalHooks: {} },
+      { overwrites: {}, externalHooks: { dshSpawn: 123 } },
+      { overwrites: {}, externalHooks: { dshSpawn: '   ' } },
+    ]) {
+      const invalidHeadBlocked = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: ['ui-slot-approved'],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: {
+          changedFiles: [RT_CONTRACT_BASELINE_FILE],
+          rtContractBaselineTouched: true,
+          baseRtContractBaseline: baseBaseline,
+          headRtContractBaseline: badHead,
+          uiSlotApprovedVerified: true,
+        },
+      })
+      assert.equal(invalidHeadBlocked.ok, false)
+      assert.equal(invalidHeadBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+    }
+  })
+
+  it('runPrMergeGuard fetches and evaluates style-debt.json and rt-contract-baseline.json', async () => {
+    const encodeJson = (obj) => ({ content: Buffer.from(JSON.stringify(obj), 'utf8').toString('base64') })
+    const makeFetch = ({ files, baseContents, headContents, labels = [] }) => async (url) => {
+      const u = new URL(String(url))
+      if (u.pathname === '/repos/acme/ds-bot/pulls/42') {
+        return new Response(JSON.stringify({
+          number: 42,
+          state: 'open',
+          changed_files: files.length,
+          labels: labels.map(name => ({ name })),
+          milestone: { title: 'v0.4.2' },
+          base: { ref: 'dev', sha: 'base-sha' },
+          head: { sha: 'head-sha', repo: { full_name: 'acme/ds-bot' } },
+        }), { status: 200 })
+      }
+      if (u.pathname === '/repos/acme/ds-bot/milestones') {
+        return new Response(JSON.stringify(openMilestones), { status: 200 })
+      }
+      if (u.pathname === '/repos/acme/ds-bot/pulls/42/files') {
+        return new Response(JSON.stringify(files.map(filename => ({ filename }))), { status: 200 })
+      }
+      if (u.pathname.startsWith('/repos/acme/ds-bot/contents/')) {
+        const relPath = decodeURIComponent(u.pathname.replace('/repos/acme/ds-bot/contents/', ''))
+        const ref = u.searchParams.get('ref')
+        const map = ref === 'head-sha' ? headContents : baseContents
+        if (Object.hasOwn(map, relPath)) {
+          return new Response(JSON.stringify(encodeJson(map[relPath])), { status: 200 })
+        }
+        return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 })
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+
+    // Standalone rt-contract-baseline.json expansion blocks; reduction passes.
+    const rtExpanded = await runPrMergeGuard({
+      prNumber: 42,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      fetchImpl: makeFetch({
+        files: [RT_CONTRACT_BASELINE_FILE],
+        baseContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a' } } },
+        headContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a', b: 'hook b' } } },
+      }),
+    })
+    assert.equal(rtExpanded.ok, false)
+    assert.equal(rtExpanded.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    const rtShrunk = await runPrMergeGuard({
+      prNumber: 42,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      fetchImpl: makeFetch({
+        files: [RT_CONTRACT_BASELINE_FILE],
+        baseContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a', b: 'hook b' } } },
+        headContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a' } } },
+      }),
+    })
+    assert.equal(rtShrunk.ok, true)
+
+    // Co-edit of style-debt.json (lowered) + enforcement file with ui-slot-approved evaluates real JSON.
+    const coEditOk = await runPrMergeGuard({
+      prNumber: 42,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      fetchImpl: makeFetch({
+        files: [STYLE_DEBT_FILE, 'ds-bot/scripts/style-debt.mjs'],
+        labels: ['ui-slot-approved'],
+        baseContents: { [STYLE_DEBT_FILE]: { importants: { 'styles.js': { '!important': 10 } } } },
+        headContents: { [STYLE_DEBT_FILE]: { importants: { 'styles.js': { '!important': 9 } } } },
+      }),
+    })
+    assert.equal(coEditOk.ok, true)
+  })
+
+  it('keeps .github/workflows/pr-merge-guard.yml in parity with every exported baseline constant and failure code', () => {
+    const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'pr-merge-guard.yml'), 'utf8')
+    const baselineConstants = Object.keys(milestoneGuard).filter(key => key.endsWith('_FILE')).sort()
+    assert.ok(baselineConstants.length >= 4, `expected at least 4 *_FILE exports, got ${baselineConstants.join(', ')}`)
+    assert.ok(baselineConstants.includes('STYLE_DEBT_FILE'))
+    assert.ok(baselineConstants.includes('RT_CONTRACT_BASELINE_FILE'))
+
+    const importBlockMatch = workflow.match(/const\s*\{([\s\S]*?)\}\s*=\s*await import\(pathToFileURL\(guardPath\)\.href\)/)
+    assert.ok(importBlockMatch, 'pr-merge-guard.yml must destructure exports from check-release-milestone.mjs')
+    const importBlock = importBlockMatch[1]
+
+    for (const constantName of baselineConstants) {
+      assert.match(
+        importBlock,
+        new RegExp(`\\b${constantName}\\b`),
+        `pr-merge-guard.yml must import ${constantName}`,
+      )
+      assert.match(
+        workflow,
+        new RegExp(`changedFiles\\.includes\\(${constantName}\\)`),
+        `pr-merge-guard.yml must check changedFiles.includes(${constantName})`,
+      )
+      assert.match(
+        workflow,
+        new RegExp(`readRepoJson\\(owner,\\s*repo,\\s*${constantName},\\s*baseRef\\)`),
+        `pr-merge-guard.yml must fetch base ${constantName} via readRepoJson`,
+      )
+      assert.match(
+        workflow,
+        new RegExp(`readRepoJson\\(headOwner,\\s*headRepo,\\s*${constantName},\\s*headRef\\)`),
+        `pr-merge-guard.yml must fetch head ${constantName} via readRepoJson`,
+      )
+    }
+
+    // Milestone refresh recheck filter must match ui-*, style-debt-increase, and rt-contract-baseline-expansion.
+    const recheckRegexMatch = workflow.match(/existingStatus\.state !== 'success' && (\/[^/]+\/)\.test\(String\(existingStatus\.description \|\| ''\)\)/)
+    assert.ok(recheckRegexMatch, 'pr-merge-guard.yml must define a milestone refresh recheck regex')
+    const recheckRegex = new RegExp(recheckRegexMatch[1].slice(1, -1))
+    for (const code of [
+      'ui-slot-allowlist-expansion: PR expands composer-slot allowlist',
+      'ui-debt-increase: PR increases UI architecture debt',
+      'ui-guard-enforcement-modified: PR modifies UI guard enforcement files',
+      'style-debt-increase: PR increases style debt',
+      'rt-contract-baseline-expansion: PR expands host rt contract baseline',
+    ]) {
+      assert.ok(recheckRegex.test(code), `milestone refresh regex must match "${code}"`)
+    }
+    assert.equal(recheckRegex.test('future-milestone: PR targets dev'), false)
+  })
+
+  it('maintains a valid .github/CODEOWNERS covering all protected enforcement files and baselines', () => {
+    const raw = readFileSync(join(REPO_ROOT, '.github', 'CODEOWNERS'), 'utf8')
+    const rules = raw
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line.length > 0 && !line.startsWith('#'))
+
+    assert.ok(rules.length > 0, '.github/CODEOWNERS must define ownership rules')
+    const patterns = []
+    for (const rule of rules) {
+      const parts = rule.split(/\s+/)
+      assert.ok(parts.length >= 2, `invalid CODEOWNERS line (missing owner): ${rule}`)
+      const [pattern, ...owners] = parts
+      for (const owner of owners) {
+        assert.match(owner, /^@[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/, `invalid CODEOWNERS handle "${owner}" in "${rule}"`)
+      }
+      patterns.push(pattern)
+    }
+
+    const isCoveredByCodeowners = (relPath) => {
+      const anchored = `/${relPath}`
+      return patterns.some((pattern) => {
+        if (pattern === anchored || pattern === relPath) return true
+        if (pattern.endsWith('/') && anchored.startsWith(pattern)) return true
+        return false
+      })
+    }
+
+    const baselinePaths = Object.entries(milestoneGuard)
+      .filter(([key]) => key.endsWith('_FILE'))
+      .map(([, value]) => value)
+
+    for (const protectedPath of [...UI_GUARD_ENFORCEMENT_FILES, ...baselinePaths]) {
+      assert.ok(
+        isCoveredByCodeowners(protectedPath),
+        `.github/CODEOWNERS must cover protected file ${protectedPath}`,
+      )
+    }
   })
 })
