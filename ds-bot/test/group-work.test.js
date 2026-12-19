@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterRound, loopTurn } from './relay-rows.js'
 import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -5761,6 +5761,26 @@ test('a relative file link is checked in the member\'s own folder (#977)', async
   await waitRound(first)
   const reply = first().replies.find(row => row.name === 'Writer')
   assert.equal(reply.claims, undefined)
+})
+
+test('group-rows replays file URL pathnames without false missing-file claims (#4047)', async (t) => {
+  const host = await start(t)
+  const file = join(host.home, 'ticket\u30004047\u00a0a.ts')
+  writeFileSync(file, 'ok')
+  // On Windows URL.pathname starts with /C:/, but the clickable drive path starts with C:/.
+  const pathname = pathToFileURL(file).pathname
+  const target = file.replace(/\\/g, '/')
+  const round = host.round('claims-drive', host.say('@Writer check files'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', `[ticket](${pathname}#L1) [gone](${pathname}.gone)`)
+  await waitRound(round)
+  await rt.ledger.flush()
+  const { from, anchor } = round()
+  const view = (await host.call('group-rows', { roomId: 'r1', from, anchor })).value
+  const replay = view.rows.find(row => row.botId === 'b' && row.text)
+  assert.deepEqual(replay.claims, { missingFiles: [`${target}.gone`] })
+  assert.equal(decodeURIComponent(replay.text), `[ticket](${target}#L1) [gone](${target}.gone)`)
 })
 
 test('a late reply and post_to_group keep missing-file claims when opening a group round', async (t) => {
