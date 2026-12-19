@@ -1,6 +1,7 @@
 // The Agent preset a Bot runs on: the profile's preset directory, and the choice a
 // Bot keeps. Plain helpers, kept free of React so tests can load them.
 import { hostText, presetText, t } from './i18n.js'
+import { defaultPresetDescription, defaultPresetName, presetFallbackDescription } from './brand.js'
 
 const PRESET_COPY = new Map([
   ['standard', {
@@ -130,9 +131,7 @@ export function defaultPreset(presets, dsBotDefault) {
     }
     return {
       name,
-      description: fallbackReason
-        ? t('Standard is unavailable ({reason}); DeepSeek Harness will choose the preset.', { reason: cleanReason(fallbackReason) })
-        : t('Standard is unavailable; DeepSeek Harness will choose the preset.'),
+      description: presetFallbackDescription(fallbackReason ? cleanReason(fallbackReason) : ''),
       fallback: true,
       error: false,
     }
@@ -144,8 +143,8 @@ export function defaultPreset(presets, dsBotDefault) {
   // Older hosts omit dsBotDefault, so the client cannot know whether DSH will
   // pick a usable fallback or reject it; keep the generic copy from dev.
   return {
-    name: t('DSH default'),
-    description: t('The default for new tasks in DeepSeek Harness.'),
+    name: defaultPresetName(),
+    description: defaultPresetDescription(),
     fallback: false,
     error: false,
   }

@@ -1,0 +1,204 @@
+// Shared human-readable tool label registry for approval cards and tool surfaces.
+// Maps built-in and MCP tool IDs to plain action phrases, formats unknown snake_case
+// or namespaced IDs into readable words, and exposes the raw tool ID separately for
+// collapsible technical details.
+import { t } from './i18n.js'
+
+const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'shell', 'run_command', 'execute_command', 'terminal'])
+const FILE_EDIT_TOOLS = new Set(['write', 'edit', 'apply_patch', 'write_file', 'edit_file', 'create_file', 'str_replace', 'str_replace_editor', 'notebook_edit'])
+const FILE_READ_TOOLS = new Set(['read', 'read_file', 'view_file', 'cat', 'open_file'])
+const FILE_SEARCH_TOOLS = new Set(['glob', 'grep', 'find_files', 'search_files', 'list_dir', 'ls', 'ripgrep'])
+const WEB_SEARCH_TOOLS = new Set(['web_search', 'web_search_v2', 'search_web', 'google_search', 'bing_search', 'tavily_search'])
+const WEB_FETCH_TOOLS = new Set(['fetch', 'web_fetch', 'fetch_url', 'http_fetch', 'http_request', 'download_url'])
+const BROWSER_TOOLS = new Set(['browser', 'open_url', 'navigate', 'browser_navigate', 'browser_click', 'browser_type', 'browser_screenshot', 'browser_eval', 'browser_open'])
+const COMPUTER_TOOLS = new Set(['computer', 'computer_use', 'screenshot', 'mouse_click', 'keyboard_type'])
+const CODE_RUN_TOOLS = new Set(['code_mode', 'run_code', 'eval_js', 'execute_code', 'python'])
+const MAIL_READ_TOOLS = new Set(['read_email', 'list_emails', 'search_emails', 'get_email', 'mail_read', 'mail_search', 'mail_list'])
+const MAIL_SEND_TOOLS = new Set(['send_email', 'reply_email', 'draft_email', 'mail_send'])
+const MEMORY_TOOLS = new Set(['memory', 'save_memory', 'read_memory', 'search_memory', 'update_memory'])
+const SCHEDULE_TOOLS = new Set(['schedule', 'schedule_task', 'create_schedule', 'delete_schedule'])
+
+const ACRONYMS = new Map([
+  ['api', 'API'],
+  ['cli', 'CLI'],
+  ['cpu', 'CPU'],
+  ['csv', 'CSV'],
+  ['db', 'DB'],
+  ['dns', 'DNS'],
+  ['dom', 'DOM'],
+  ['fs', 'FS'],
+  ['git', 'Git'],
+  ['github', 'GitHub'],
+  ['gitlab', 'GitLab'],
+  ['html', 'HTML'],
+  ['http', 'HTTP'],
+  ['https', 'HTTPS'],
+  ['id', 'ID'],
+  ['imap', 'IMAP'],
+  ['ip', 'IP'],
+  ['js', 'JS'],
+  ['json', 'JSON'],
+  ['llm', 'LLM'],
+  ['mcp', 'MCP'],
+  ['ocr', 'OCR'],
+  ['os', 'OS'],
+  ['pdf', 'PDF'],
+  ['pr', 'PR'],
+  ['rpc', 'RPC'],
+  ['smtp', 'SMTP'],
+  ['sql', 'SQL'],
+  ['ssh', 'SSH'],
+  ['ts', 'TS'],
+  ['ui', 'UI'],
+  ['uri', 'URI'],
+  ['url', 'URL'],
+  ['xml', 'XML'],
+  ['yaml', 'YAML'],
+])
+
+function cleanText(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : ''
+}
+
+/**
+ * Extracts the raw tool identifier from an approval object or string.
+ */
+export function rawToolId(approvalOrTool) {
+  if (typeof approvalOrTool === 'string') return cleanText(approvalOrTool)
+  return cleanText(approvalOrTool?.tool) || cleanText(approvalOrTool?.toolName)
+}
+
+/**
+ * Strips MCP / namespace prefixes and trailing version suffixes to get the core tool key.
+ */
+function stripNamespace(toolId) {
+  const raw = cleanText(toolId)
+  if (!raw) return { namespace: '', local: '' }
+  // `mcp__server__tool_name`
+  const mcpDouble = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i)
+  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2] }
+  // `server__tool_name`
+  const doubleIdx = raw.indexOf('__')
+  if (doubleIdx > 0 && doubleIdx < raw.length - 2) {
+    return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2) }
+  }
+  // `server:tool`, `server/tool`, `server.tool`
+  const sepMatch = raw.match(/^([^:/.]+)[:/.](.+)$/)
+  if (sepMatch) return { namespace: sepMatch[1], local: sepMatch[2] }
+  return { namespace: '', local: raw }
+}
+
+function splitWords(segment) {
+  return String(segment ?? '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\bv\d+\b$/i, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+}
+
+function formatWord(word, capitalizeFirst) {
+  const lower = word.toLowerCase()
+  if (ACRONYMS.has(lower)) return ACRONYMS.get(lower)
+  if (capitalizeFirst) return lower.charAt(0).toUpperCase() + lower.slice(1)
+  return lower
+}
+
+/**
+ * Formats an unknown or namespaced tool identifier into plain readable words.
+ * Examples:
+ *   `web_search_v2` -> `web search`
+ *   `mcp__github__create_issue` -> `GitHub: create issue`
+ *   `slack:postMessage` -> `Slack: post message`
+ */
+export function humanizeToolId(toolId) {
+  const raw = cleanText(toolId)
+  if (!raw) return ''
+  const { namespace, local } = stripNamespace(raw)
+  const localWords = splitWords(local)
+  const localText = localWords.map(w => formatWord(w, false)).join(' ')
+  if (!namespace || namespace.toLowerCase() === 'mcp' || namespace.toLowerCase() === 'builtin' || namespace.toLowerCase() === 'default') {
+    return localText || raw
+  }
+  const nsWords = splitWords(namespace)
+  const nsText = nsWords.map((w, i) => formatWord(w, i === 0)).join(' ')
+  if (!nsText) return localText || raw
+  if (!localText) return nsText
+  return `${nsText}: ${localText}`
+}
+
+function classifyTool(toolId) {
+  const raw = cleanText(toolId)
+  if (!raw) return null
+  const { namespace, local } = stripNamespace(raw)
+  const key = local.toLowerCase().replace(/_v\d+$/, '')
+  const ns = namespace.toLowerCase()
+
+  if (SHELL_TOOLS.has(key)) return 'shell'
+  if (FILE_EDIT_TOOLS.has(key)) return 'file-edit'
+  if (FILE_READ_TOOLS.has(key)) return 'file-read'
+  if (FILE_SEARCH_TOOLS.has(key)) return 'file-search'
+  if (WEB_SEARCH_TOOLS.has(key)) return 'web-search'
+  if (WEB_FETCH_TOOLS.has(key)) return 'web-fetch'
+  if (BROWSER_TOOLS.has(key) || key.startsWith('browser_') || ns === 'browser') return 'browser'
+  if (COMPUTER_TOOLS.has(key) || key.startsWith('computer_')) return 'computer'
+  if (CODE_RUN_TOOLS.has(key)) return 'code-run'
+  if (MAIL_SEND_TOOLS.has(key)) return 'mail-send'
+  if (MAIL_READ_TOOLS.has(key)) return 'mail-read'
+  if (MEMORY_TOOLS.has(key)) return 'memory'
+  if (SCHEDULE_TOOLS.has(key)) return 'schedule'
+  return null
+}
+
+/**
+ * Returns a plain-language localized approval question title for a tool call.
+ */
+export function formatToolApprovalTitle(toolId, botName = '') {
+  const raw = cleanText(toolId)
+  const name = cleanText(botName)
+  const kind = classifyTool(raw)
+
+  switch (kind) {
+    case 'shell':
+      return name ? t('Allow {name} to run this command?', { name }) : t('Allow running this command?')
+    case 'file-edit':
+      return name ? t('Allow {name} to edit this file?', { name }) : t('Allow editing this file?')
+    case 'file-read':
+      return name ? t('Allow {name} to read files?', { name }) : t('Allow reading files?')
+    case 'file-search':
+      return name ? t('Allow {name} to search files?', { name }) : t('Allow searching files?')
+    case 'web-search':
+      return name ? t('Allow {name} to search the web?', { name }) : t('Allow searching the web?')
+    case 'web-fetch':
+      return name ? t('Allow {name} to fetch a web page?', { name }) : t('Allow fetching a web page?')
+    case 'browser':
+      return name ? t('Allow {name} to use the browser?', { name }) : t('Allow using the browser?')
+    case 'computer':
+      return name ? t('Allow {name} to control the computer?', { name }) : t('Allow controlling the computer?')
+    case 'code-run':
+      return name ? t('Allow {name} to run code?', { name }) : t('Allow running code?')
+    case 'mail-send':
+      return name ? t('Allow {name} to send an email?', { name }) : t('Allow sending an email?')
+    case 'mail-read':
+      return name ? t('Allow {name} to read emails?', { name }) : t('Allow reading emails?')
+    case 'memory':
+      return name ? t('Allow {name} to update memory?', { name }) : t('Allow updating memory?')
+    case 'schedule':
+      return name ? t('Allow {name} to manage scheduled tasks?', { name }) : t('Allow managing scheduled tasks?')
+    default:
+      break
+  }
+
+  if (raw) {
+    const label = humanizeToolId(raw)
+    return name
+      ? t('Allow {name} to use {tool}?', { name, tool: label })
+      : t('Allow using {tool}?', { tool: label })
+  }
+
+  return name
+    ? t('Allow {name} to continue?', { name })
+    : t('Waiting for approval')
+}

@@ -23,6 +23,7 @@ import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
+import { composerSendQueuedPlaceholder } from '../../../ds-bot/src/client/copy.js'
 import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
@@ -2945,13 +2946,9 @@ export const Composer = memo(function Composer({
     && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
-    ? (enterToSend
-      ? t('Press Enter to steer queued messages')
-      : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+    ? composerSendQueuedPlaceholder({ running: true, enterToSend, shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' })
     : canSendQueuedEmpty
-      ? (enterToSend
-        ? t('Press Enter to send queued messages')
-        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+      ? composerSendQueuedPlaceholder({ running: false, enterToSend, shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' })
       : placeholder
 
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },

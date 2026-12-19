@@ -16,6 +16,16 @@ import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
 import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
+import {
+  agentDisplayName,
+  botUpdateInstalledLabel,
+  botUpdateRestartText,
+  engineAvailableLabel,
+  engineInstalledRestartText,
+  engineUpdateDialogLabel,
+  engineUpdatingLabel,
+  engineVersionHeading,
+} from './brand.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
@@ -368,8 +378,9 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const running = sessions.some(session => session.running)
   const unread = sessions.some(session => session.unread) || (marked && !active)
   useMarkedUnread(agent.id, active, marked, actions)
+  const agentLabel = agentDisplayName()
   const preview = sessions[0] === undefined ? t('New session') : agentSessionTitle(sessions[0])
-  const label = ['DSH Agent', running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const label = [agentLabel, running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const open = active && wide
   const pinned = agent.pinned === true
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
@@ -377,7 +388,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   return h('div', { className: 'bt-agent' },
     h('button', {
       type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-agent-id': agent.id, title: wide ? undefined : 'DSH Agent',
+      'data-agent-id': agent.id, title: wide ? undefined : agentLabel,
       'data-dragging': dragging ? 'true' : undefined,
       'data-drop-pos': dropPos || undefined,
       draggable: draggable ? true : undefined,
@@ -390,7 +401,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
     },
     h('span', { className: `bt-agent-ava${running ? ' bt-run' : ''}` }, h(FishLogo, { size: wide ? 22 : 24 })),
     wide ? h('span', { className: 'bt-row-body' },
-      h('span', { className: 'bt-row-name' }, 'DSH Agent'),
+      h('span', { className: 'bt-row-name' }, agentLabel),
       preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
     wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && unread && !active ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
@@ -1694,16 +1705,16 @@ function UpdateButton({ useUpdate, actions }) {
     void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
   }
   const label = phase === 'installing' ? t('Updating DS Bot…')
-    : dshPhase === 'installing' ? t('Updating DSH…')
-      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: update.installed ?? update.latest })
+    : dshPhase === 'installing' ? engineUpdatingLabel()
+      : phase === 'installed' ? botUpdateInstalledLabel(update.installed ?? update.latest)
         : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
-        : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
+        : dshPhase === 'installed' ? engineInstalledRestartText(dsh.installed ?? dsh.verified)
           : update?.available ? t('DS Bot {version} is available', { version: update.latest })
-            : t('DSH {version} is available', { version: dsh?.verified })
+            : engineAvailableLabel(dsh?.verified)
   const message = error || (phase === 'failed' ? update.error : '')
   const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
   const dshText = dshPhase === 'installed'
-    ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
+    ? engineInstalledRestartText(dsh.installed ?? dsh.verified)
     : dsh?.available === false && dsh?.blockedBy
       ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
       : t('You have {version}.', { version: dsh?.current })
@@ -1712,11 +1723,11 @@ function UpdateButton({ useUpdate, actions }) {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
       'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
+    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : engineUpdateDialogLabel(), style: box, className: 'bt-update-pop' },
       update?.available || phase !== 'idle' ? h(Fragment, null,
         h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('DS Bot {version}', { version: update.latest })),
         h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? t('Restart DSH to start using DS Bot {version}.', { version: update.installed ?? update.latest })
+          ? botUpdateRestartText(update.installed ?? update.latest)
           : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
             : t('You have {version}.', { version: update.current })),
         message ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: message })) : null,
@@ -1726,7 +1737,7 @@ function UpdateButton({ useUpdate, actions }) {
             type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
           }, phase === 'installing' ? t('Updating…') : phase === 'failed' ? t('Try again') : t('Update')))) : null,
       dshRow ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DSH {version}', { version: dsh.verified })),
+        h('div', { className: 'bt-update-title' }, engineVersionHeading(dsh.verified)),
         h('div', { className: 'bt-update-text' }, dshText),
         dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: dshMessage })) : null,
         h('div', { className: 'bt-update-actions' },

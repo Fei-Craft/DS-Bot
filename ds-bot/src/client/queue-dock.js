@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useSta
 import { maskSecrets } from '../shared/secret-mask.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
+import { queueSendNowError, queueSendNowLabel, queueSendNowTitle } from './copy.js'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, PaperclipIcon, PencilIcon, QueueIcon, TrashIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
 
@@ -206,14 +207,14 @@ export function QueueDockPresenter({
                   h(RowButton, { label: t('Edit queued message'), title: text === null ? t('Contains non-text content, so editing is not supported yet') : undefined, disabled: busy !== null || text === null, onClick: () => { if (text !== null) setEditing({ id: row.id, text }) } }, h(PencilIcon)),
                   h(RowButton, { label: t('Delete queued message'), disabled: busy !== null, onClick: () => { void applyAction(row.id, { kind: 'remove' }, t('Couldn’t delete the queued message — it may have started already.')) } }, h(TrashIcon)),
                   h(RowButton, {
-                    label: running || !canSendIdle ? t('Steer queued message') : t('Send queued message'),
-                    title: running || canSendIdle ? undefined : t('Only while a turn is running'),
+                    label: queueSendNowLabel(running, canSendIdle),
+                    title: queueSendNowTitle(running, canSendIdle),
                     disabled: busy !== null || (!running && !canSendIdle),
                     onClick: () => {
                       void applyAction(
                         row.id,
                         { kind: running ? 'steer' : 'send' },
-                        running ? t('Couldn’t steer the queued message. Try again.') : t('Couldn’t send the queued message. Try again.'),
+                        queueSendNowError(running),
                       )
                     },
                   }, h(ArrowUpIcon)))))
@@ -230,7 +231,7 @@ export function QueueDockPresenter({
             typeof onWithdraw === 'function' && h(RowButton, { label: t('Withdraw to input'), title: t('Sending…'), disabled: true }, h(WithdrawIcon)),
             h(RowButton, { label: t('Edit queued message'), title: t('Sending…'), disabled: true }, h(PencilIcon)),
             h(RowButton, { label: t('Delete queued message'), title: t('Sending…'), disabled: true }, h(TrashIcon)),
-            h(RowButton, { label: running || !canSendIdle ? t('Steer queued message') : t('Send queued message'), title: t('Sending…'), disabled: true }, h(ArrowUpIcon))))))))
+            h(RowButton, { label: queueSendNowLabel(running, canSendIdle), title: t('Sending…'), disabled: true }, h(ArrowUpIcon))))))))
 }
 
 // One item renders directly; several default to a collapsible count header; an

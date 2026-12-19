@@ -3,17 +3,16 @@
 // transcript tail (`RequestTail`), the group island, member details, Inbox, and the
 // background task deck — draws it here on DeepView with the exact same clean layout
 // and button bar as Computer Use's AppAccessCard.
-import { createElement as h, useCallback, useLayoutEffect, useRef } from 'react'
+import { createElement as h, useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { alwaysAllowScopeLabel, cleanApprovalReason } from './approval-helpers.js'
 import { approvalNoteKeys, approvalViewOf } from './approval-match.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
+import { ChevronRightIcon } from './icons.js'
 import { hasEscapeLayer } from './overlay-hooks.js'
+import { formatToolApprovalTitle, rawToolId } from './tool-labels.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewCode, useCardAction } from './ui/deep-view-blocks.js'
-
-const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'shell'])
-const FILE_EDIT_TOOLS = new Set(['write', 'edit', 'apply_patch'])
 
 function isEditableElement(node) {
   if (!node || typeof node !== 'object') return false
@@ -80,26 +79,7 @@ const textOf = value => (typeof value === 'string' && value.trim() !== '' ? valu
  * Natural question title for a tool approval, matching AppAccessCard's exact phrasing.
  */
 export function approvalQuestionTitle(approval, botName = '') {
-  const tool = textOf(approval?.tool) || textOf(approval?.toolName)
-  const name = textOf(botName)
-  if (SHELL_TOOLS.has(tool)) {
-    return name
-      ? t('Allow {name} to run this command?', { name })
-      : t('Allow running this command?')
-  }
-  if (FILE_EDIT_TOOLS.has(tool)) {
-    return name
-      ? t('Allow {name} to edit this file?', { name })
-      : t('Allow editing this file?')
-  }
-  if (tool) {
-    return name
-      ? t('Allow {name} to use {tool}?', { name, tool })
-      : t('Allow using {tool}?', { tool })
-  }
-  return name
-    ? t('Allow {name} to continue?', { name })
-    : t('Waiting for approval')
+  return formatToolApprovalTitle(rawToolId(approval), botName)
 }
 
 /**
@@ -126,6 +106,9 @@ export function ToolApprovalCard({
   const cardRef = useRef(null)
   const composingRef = useRef(false)
   const compositionEndedRef = useRef(false)
+  const [techOpen, setTechOpen] = useState(false)
+  const techId = useId()
+  const rawTool = rawToolId(approval)
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly
   const answerable = approval.answerable !== false
   const allowShortcuts = Boolean(shortcuts) && !readOnly && answerable
@@ -192,6 +175,30 @@ export function ToolApprovalCard({
   },
   code ? h(DeepViewCode, { label: null, text: code, copyable: false }) : null,
   reason ? h('p', { className: 'bt-approval-reason' }, reason) : null,
+  rawTool ? h('details', {
+    className: 'bt-tech-details',
+    open: techOpen || undefined,
+    onToggle: event => {
+      if (event?.currentTarget && typeof event.currentTarget.open === 'boolean') {
+        setTechOpen(event.currentTarget.open)
+      }
+    },
+  },
+    h('summary', {
+      className: 'bt-tech-toggle',
+      'aria-expanded': techOpen,
+      'aria-controls': techId,
+      'data-open': techOpen ? '' : undefined,
+      onClick: event => {
+        event?.preventDefault?.()
+        setTechOpen(open => !open)
+      },
+    },
+    h('span', { className: 'bt-tech-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
+    t('Technical details')),
+    techOpen ? h('div', { id: techId, className: 'bt-tech-panel' },
+      h('span', { className: 'bt-tech-label' }, t('Tool')),
+      h('code', { className: 'bt-tech-code' }, rawTool)) : null) : null,
   reviewNote ? h('p', { className: 'bt-approval-review', role: 'status' }, reviewNote) : null,
   scopeText ? h('p', { className: 'bt-approval-scope' }, scopeText) : null)
 }
@@ -272,6 +279,17 @@ export const APPROVAL_CARD_CSS = `
 .bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-approval-scope{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-tech-details{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.bt-tech-toggle{display:inline-flex;align-items:center;gap:4px;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:17px;font-weight:500;cursor:pointer;list-style:none;transition:color .12s ease,background-color .12s ease}
+.bt-tech-toggle::-webkit-details-marker{display:none}
+.bt-tech-toggle:hover{color:var(--bt-ink-2);background:var(--bt-hover)}
+.bt-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-tech-chev{display:inline-flex;align-items:center;transition:transform .14s ease}
+.bt-tech-chev svg{width:13px;height:13px}
+.bt-tech-toggle[data-open] .bt-tech-chev{transform:rotate(90deg)}
+.bt-tech-panel{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;background:var(--bt-main);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-tech-label{color:var(--bt-ink-3)}
+.bt-tech-code{font-family:var(--bt-mono);font-size:11px;padding:1px 5px;border-radius:4px;background:var(--bt-hover);color:var(--bt-ink)}
 .bt-approval .bt-card-kbd{display:none}
 .bt-approval:focus-within .bt-card-kbd{display:inline-flex}
 .bt-approval .bt-q-btn:disabled,.bt-approval .bt-q-submit:disabled{opacity:.5;cursor:default}

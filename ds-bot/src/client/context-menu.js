@@ -8,6 +8,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
+import { agentDisplayName, removeAgentLabel } from './brand.js'
 
 const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 const SUBMENU_CLOSE_MS = 150
@@ -470,7 +471,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
           moveEntry,
         ],
         [
-          [t('Remove DSH Agent'), TrashIcon, () => actions.removeAgent(agent.id), true],
+          [removeAgentLabel(), TrashIcon, () => actions.removeAgent(agent.id), true],
         ],
       ].map(group => group.filter(Boolean)).filter(group => group.length > 0)
     : [
@@ -484,7 +485,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
           [t('Archive'), TrashIcon, () => actions.archiveAgentSession(agent.id, menu.id), true],
         ],
       ]
-  const mainMenu = h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': menu.kind === 'agent' ? 'DSH Agent' : t('Session actions'), style: place, 'data-leaving': leaving || undefined },
+  const mainMenu = h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': menu.kind === 'agent' ? agentDisplayName() : t('Session actions'), style: place, 'data-leaving': leaving || undefined },
     groups.map((group, index) => h(Fragment, { key: index },
       index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       group.map((item) => {

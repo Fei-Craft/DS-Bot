@@ -16,6 +16,7 @@
 import { quietly } from './diagnostics.js'
 import { ClockIcon, RefreshIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
+import { freshConversationDescription, freshConversationLabel } from './copy.js'
 import { NEW_PART_ALIASES } from './new-part-syntax.js'
 import { currentPart } from './text.js'
 
@@ -59,8 +60,8 @@ export function commandEntries({ roster, actions }) {
       },
     }, {
       name: NEW_PART,
-      label: () => t('Start a new part'),
-      description: () => t('Start a clean conversation part; earlier messages stay searchable'),
+      label: () => freshConversationLabel(),
+      description: () => freshConversationDescription(false),
       aliases: [...NEW_PART_ALIASES],
       icon: RefreshIcon,
       available: session => canStartNewPart(session?.sessionId),

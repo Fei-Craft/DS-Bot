@@ -423,7 +423,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   assert.deepEqual(plain(ran), [
     ['newPart', 'b1', 'b1', { manual: true, clean: true }],
     ['groupNewPart', 'r1', null],
-    ['notice', 'Started a clean part for Chief, Writer', { tone: 'success' }],
+    ['notice', 'Started a fresh conversation for Chief, Writer', { tone: 'success' }],
     ['goal', 'r1'],
     ['settings', 'schedules', 'room:r1'],
     ['shortcuts'],
@@ -1186,7 +1186,7 @@ test('group chat composer intercepts /new-part @Bot and preserves draft on valid
     await tick()
     await tick()
     assert.deepEqual(plain(groupCalls), [['r1', { botIds: ['b2'] }]])
-    assert.deepEqual(plain(notices), [['Started a clean part for Writer', { tone: 'success' }]])
+    assert.deepEqual(plain(notices), [['Started a fresh conversation for Writer', { tone: 'success' }]])
     assert.deepEqual(sent, [])
     assert.equal(composerInput(inst.render()).props.value, '')
 
@@ -1208,7 +1208,7 @@ test('group chat composer intercepts /new-part @Bot and preserves draft on valid
     await tick()
     tree = inst.render()
     assert.equal(composerInput(tree).props.value, '/new-part @Chief', 'draft must stay when all targets are busy')
-    assert.match(textOf(tree), /Wait for Chief to finish before starting a new part/)
+    assert.match(textOf(tree), /Wait for Chief to finish before starting a fresh conversation/)
     assert.deepEqual(sent, [])
 
     // 4. Selecting `/new-part` from the `/` menu with trailing `@Writer` after caret preserves args and targets only b2.
@@ -1234,7 +1234,7 @@ test('group chat composer intercepts /new-part @Bot and preserves draft on valid
     await tick()
     tree = inst.render()
     assert.equal(composerInput(tree).props.value, '/new', 'menu selection must preserve draft when all Bots are busy')
-    assert.match(textOf(tree), /Wait for Chief to finish before starting a new part/)
+    assert.match(textOf(tree), /Wait for Chief to finish before starting a fresh conversation/)
 
     // 6. Selecting `/new-part` from the `/` menu while a file is attached refuses without calling host or clearing draft.
     const callsBeforeAttach = groupCalls.length

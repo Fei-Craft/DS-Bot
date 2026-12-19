@@ -1042,7 +1042,7 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
 
     // Empty composer while running with queued items displays the Enter-to-steer cue and guards double-Enter.
     const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
-    assert.equal(ta().props.placeholder, 'Press Enter to steer queued messages')
+    assert.equal(ta().props.placeholder, 'Press Enter to send queued messages now')
     ta().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
     ta().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
     assert.equal(steerAllCalls.length, 1, 'rapid double-Enter does not double-fire steerSessionQueue')
@@ -1081,9 +1081,9 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
     await tick()
     assert.deepEqual(plain(queueCalls[1]), { sid: 'b1', itemId: 'q2', action: { kind: 'edit', text: 'queued second edited' } })
 
-    // Unified steer button label (`Steer queued message`).
+    // Unified send-now button label (`Send now`) still dispatches `{ kind: 'steer' }`.
     tree = inst.render()
-    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Steer queued message')[1].props.onClick()
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Send now')[1].props.onClick()
     await tick()
     assert.deepEqual(plain(queueCalls[2]), { sid: 'b1', itemId: 'q2', action: { kind: 'steer' } })
 

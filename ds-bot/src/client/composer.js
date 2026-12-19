@@ -5,6 +5,7 @@ import { canSetGoal } from './goal-model.js'
 import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
+import { composerSendQueuedPlaceholder } from './copy.js'
 import { insertComposerNewline, sendsOnEnter } from './enter-key.js'
 import { syncHostAncestors } from './chat-room.js'
 import { emptyAccelQueueKey, enterSteers, steerable } from './enter-steer.js'
@@ -493,7 +494,7 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
     syncHostAncestors(button.current)
     const card = button.current?.closest('[data-bt-composer]')
     if (!ready || (!running && isRoom) || card === null || card === undefined) return undefined
-    const next = JSON.stringify(running ? t('Press Enter to steer queued messages') : t('Press Enter to send queued messages'))
+    const next = JSON.stringify(composerSendQueuedPlaceholder({ running, enterToSend: true }))
     if (card.style.getPropertyValue('--bt-placeholder') !== next) card.style.setProperty('--bt-placeholder', next)
     return () => {
       if (card.style.getPropertyValue('--bt-placeholder') === next) card.style.removeProperty('--bt-placeholder')

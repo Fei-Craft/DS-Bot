@@ -4,6 +4,13 @@ import { createElement as h, useEffect, useState } from 'react'
 import { GitHubMark } from './connector-marks.js'
 import { whenText } from './feedback.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import {
+  botUpdateRestartText,
+  engineAvailableLabel,
+  engineInstalledRestartText,
+  engineRowLabel,
+  engineUpdatingLabel,
+} from './brand.js'
 import { CompassIcon, StarLineIcon } from './icons.js'
 import { SPRING_POP } from './motion.js'
 import { SelectMenu } from './select-menu.js'
@@ -19,7 +26,7 @@ const starCount = count => new Intl.NumberFormat(dateLocale(), { notation: 'comp
 
 function botHint(update) {
   if (update.phase === 'installing') return t('Updating DS Bot…')
-  if (update.phase === 'installed') return t('Restart DSH to start using DS Bot {version}.', { version: update.installed ?? update.latest })
+  if (update.phase === 'installed') return botUpdateRestartText(update.installed ?? update.latest)
   if (update.phase === 'updated') return t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
   if (update.phase === 'failed') return t('The update did not finish: {reason}', { reason: hostText(update.error ?? '') })
   if (update.available) return t('DS Bot {version} is available', { version: update.latest })
@@ -54,11 +61,11 @@ export function ownAppRow(ownApp) {
 }
 
 function dshHint(dsh, shown) {
-  if (dsh.phase === 'installing') return t('Updating DSH…')
-  if (dsh.phase === 'installed') return t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
+  if (dsh.phase === 'installing') return engineUpdatingLabel()
+  if (dsh.phase === 'installed') return engineInstalledRestartText(dsh.installed ?? dsh.verified)
   if (dsh.phase === 'failed') return t('The update did not finish: {reason}', { reason: hostText(dsh.error ?? '') })
   if (dsh.available === false && dsh.blockedBy) return t('Update DS Bot {version} first.', { version: dsh.blockedBy })
-  if (shown) return t('DSH {version} is available', { version: dsh.verified })
+  if (shown) return engineAvailableLabel(dsh.verified)
   return t('Version {version}', { version: dsh.current })
 }
 
@@ -153,7 +160,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
               },
             }))
         : null,
-      dsh?.current ? h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown) }, dshControl) : null),
+      dsh?.current ? h(Row, { label: engineRowLabel(), hint: dshHint(dsh, dshShown) }, dshControl) : null),
     h(Section, { key: 'links', title: t('Links') },
       onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: onStartTour }, h(CompassIcon), t('Start'))) : null,
       repo ? h(Row, { label: t('Source code'), hint: repo.replace(/^https:\/\//, '') }, h('a', linkProps(repo), h(GitHubMark), t('Open'))) : null,
