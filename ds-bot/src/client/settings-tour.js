@@ -1,7 +1,8 @@
 // Interactive step-by-step spotlight walkthrough for Settings.
 // Highlights actual controls inside `.bt-settings` (`[data-tour="..."]`) and gives one
-// concise action cue telling the user where to click. Runs once automatically on first
-// open, can be replayed from About DS Bot, and every section has its own focused guide.
+// concise action cue telling the user where to click. Offered via a dismissible first-visit
+// banner on Overview, replayed from Overview's Guide button or About DS Bot, and every
+// section has its own focused guide.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CloseIcon } from './icons.js'
 import { ESCAPE_PRIORITY, acquireInert, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'

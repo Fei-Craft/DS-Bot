@@ -14,7 +14,7 @@ import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
-import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
+import { SettingsTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
@@ -591,7 +591,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null }
     setSearchSpot(null)
   }, [])
-  const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
+  const [tour, setTour] = useState(null)
   const dialogRef = useRef(null)
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
@@ -650,6 +650,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     closeActiveQuotaPopover()
     setPalette(false)
     clearSearchHighlight()
+    if (mode === 'full') markTourSeen()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
   }, [clearSearchHighlight])
@@ -1278,8 +1279,8 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const topGroups = groups.filter(group => group.section === 'top')
   const mainGroups = groups.filter(group => group.section === 'main')
   const lastGroups = groups.filter(group => group.section === 'last')
-  const guideKey = activePart ?? shown
-  const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey)
+  const guideKey = atHome ? 'full' : (activePart ?? shown)
+  const showSectionGuide = !section && depth === 0 && !usageFocus && (atHome || hasSectionTour(guideKey))
 
   // Phone width: Overview's list of pages, in the rail's order.
   const homeGroups = [
@@ -1376,6 +1377,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
           onHomeOpen: item => (item.page === 'dsh' ? goUser('dsh', item.id) : goUser(item.page)),
           onNavigate: goUser,
           onSearch: openPalette,
+          onStartTour: () => startTour('full'),
           narrow: narrowNav,
           keyMissing,
         }) : null,

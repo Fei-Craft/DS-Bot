@@ -799,7 +799,7 @@ test('Settings search opens as a palette from the rail or ⌘K, finds settings, 
   })
 })
 
-test('SettingsTour auto-runs once on first open, catches Escape before Settings, and replays from About and per-section header', async () => {
+test('SettingsTour stays opt-in on first open, offers a dismissible Overview banner below Attention, catches Escape before Settings, and launches from Overview Guide, About, and per-section header', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'; export { TOUR_SEEN_KEY, placeCard, stepsForTour } from './src/client/settings-tour.js'")
   await withGlobals(async (listeners) => {
     const store = new Map()
@@ -816,7 +816,8 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
 
     let closed = 0
     const opened = []
-    let currentPage = 'general'
+    let currentPage = 'overview'
+    let roster = baseRoster
     const actions = {
       openSettings: (page, id) => { opened.push([page, id ?? null]); currentPage = page },
       closeSettings: () => { closed += 1 },
@@ -829,13 +830,44 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
       setPrefs: () => Promise.resolve(),
     }
     const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
-      page: currentPage, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      page: currentPage, id: null, roster, actions, useUpdate: sel => sel({}),
     }))
 
-    // First open: full walkthrough starts automatically with a top-right Close (×) button.
+    // First open on Overview with empty localStorage: does NOT auto-start a blocking tour,
+    // and renders the inline first-visit tour banner below Attention alerts.
+    roster = { ...baseRoster, models: [] }
     let tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'full walkthrough must not auto-start on first open')
+    const overviewSections = findAll(tree, n => n.type === 'section' && (n.props?.className === 'bt-ov-attention' || n.props?.className === 'bt-ov-tour'))
+    assert.deepEqual(overviewSections.map(n => n.props.className), ['bt-ov-attention', 'bt-ov-tour'], 'first-visit tour banner must render below Attention alerts')
+
+    // Clicking Dismiss hides the banner, persists TOUR_SEEN_KEY, and keeps it hidden on subsequent opens.
+    const dismissBtn = findAll(overviewSections[1], n => n.type === 'button' && textOf(n) === 'Dismiss')[0]
+    assert.ok(dismissBtn, 'tour banner must expose a Dismiss button')
+    dismissBtn.props.onClick()
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'dismissing the tour banner persists seen flag')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'dismissing the tour banner hides it immediately')
+    harness.unmount()
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'tour banner stays hidden on subsequent opens after dismissal')
+
+    // Reset seen flag: clicking "Take a quick tour" hides the banner, persists TOUR_SEEN_KEY, and launches the 5-step full tour.
+    store.clear()
+    roster = baseRoster
+    harness.unmount()
+    currentPage = 'overview'
+    tree = draw()
+    const tourBanner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    assert.ok(tourBanner, 'tour banner renders on Overview when TOUR_SEEN_KEY is unset')
+    const takeTourBtn = findAll(tourBanner, n => n.type === 'button' && textOf(n) === 'Take a quick tour')[0]
+    assert.ok(takeTourBtn, 'tour banner must expose Take a quick tour button')
+    takeTourBtn.props.onClick()
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'starting tour from banner persists seen flag')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'starting tour from banner hides the banner')
     let tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
-    assert.ok(tourLayer, 'full walkthrough should auto-start on first open')
+    assert.ok(tourLayer, 'Take a quick tour launches the full walkthrough')
     assert.equal(tourLayer.props['data-tour-mode'], 'full')
     assert.equal(tourLayer.props['data-tour-step'], 'search')
     const tourCloseBtn = findAll(tourLayer, n => n.type === 'button' && n.props?.className === 'bt-tour-close')[0]
@@ -858,7 +890,20 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
 
-    // Re-mounting Settings on General does NOT auto-start a second time.
+    // Header Guide button on Overview starts the full 5-step walkthrough on demand.
+    harness.unmount()
+    currentPage = 'overview'
+    tree = draw()
+    const overviewGuide = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
+    assert.ok(overviewGuide, 'Overview page should have header Guide button')
+    overviewGuide.props.onClick()
+    tree = draw()
+    tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
+    assert.ok(tourLayer, 'Overview Guide button starts the full walkthrough')
+    assert.equal(tourLayer.props['data-tour-mode'], 'full')
+    assert.equal(tourLayer.props['data-tour-step'], 'search')
+
+    // Re-mounting Settings on General does NOT auto-start a tour.
     harness.unmount()
     currentPage = 'general'
     tree = draw()
@@ -934,7 +979,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     ))
     const { SettingsDialog, SettingsTour, TOUR_SEEN_KEY } = mod.exports
 
-    let currentPage = 'general'
+    let currentPage = 'overview'
     const opened = []
     const actions = {
       openSettings: (page, id) => { opened.push([page, id ?? null]); currentPage = page },
@@ -951,8 +996,11 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
       page: currentPage, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
     }))
 
-    // First-run full tour starts on step 0 (search).
+    // Launch the full tour explicitly from Overview's Guide button (starts on step 0: search).
     let tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'tour does not auto-start before user opts in')
+    findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0].props.onClick()
+    tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'search')
 
     // The search step's target opens the search palette; the walkthrough ends there (and is

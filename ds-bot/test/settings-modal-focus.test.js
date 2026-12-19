@@ -388,10 +388,18 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // First open without TOUR_SEEN_KEY starts SettingsTour automatically.
+    // First open without TOUR_SEEN_KEY must NOT auto-start SettingsTour or inert background siblings.
     renderTour(false)
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
-    assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'SettingsTour auto-starts on first open')
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null, 'SettingsTour must not auto-start on first open')
+    assert.equal(Boolean(sibling.inert), false, 'background siblings remain interactive when Settings opens')
+
+    // Explicitly starting the tour from the Overview banner activates SettingsTour and inerts background siblings.
+    const startBannerBtn = dom.window.document.querySelector('.bt-ov-tour .bt-send')
+    assert.ok(startBannerBtn, 'Overview first-visit banner renders Take a quick tour button')
+    act(() => { startBannerBtn.click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'Take a quick tour starts SettingsTour')
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour marks non-settings body siblings inert')
 
     // Mount ShortcutsDialog over Settings + SettingsTour -> tour yields inertness!
@@ -511,8 +519,14 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open Settings -> SettingsTour auto-starts at step 1 and marks background inert.
+    // 1. Open Settings -> no auto-start tour and background stays interactive until user clicks Guide.
     renderAll()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null, 'SettingsTour does not auto-start on open')
+    assert.equal(Boolean(bgShell.inert), false, 'main shell stays interactive on first open')
+    const guideBtn = dom.window.document.querySelector('.bt-tour-trigger')
+    assert.ok(guideBtn, 'Overview header renders Guide button')
+    act(() => { guideBtn.click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     const initialStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(initialStep && initialStep.startsWith('1 /'), `tour starts at step 1 (got ${initialStep})`)
