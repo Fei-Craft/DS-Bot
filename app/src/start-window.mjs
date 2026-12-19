@@ -857,13 +857,16 @@ export class StartWindow {
       note(`refused the act ${typeof name === 'string' ? name.slice(0, 40) : typeof name} in ${this.#state.view}`)
       return false
     }
+    // The reply is the renderer `invoke` result: 〔保存日志…〕 replies after the log
+    // write finishes, so a caller can wait for the completion instead of a boolean
+    // returned while the write is still in flight (#4034); other acts reply at once.
     if (name === 'handoffShow') this.#handoffShow(payload)
     else if (name === 'handoffDone') note(`handoffDone at handoffShow + ${String(Date.now() - this.#showAt)} ms`)
     else if (name === 'retry') this.#retry()
     else if (name === 'wait') this.#wait()
     else if (name === 'reloadView') this.#reload()
     else if (name === 'copyDetails') this.#copyDetails()
-    else if (name === 'saveLog') void this.#saveLog()
+    else if (name === 'saveLog') return this.#saveLog().then(() => true)
     else if (name === 'painted') this.#showStart('painted')
     else if (name === 'pick') this.#o.onPick?.(valueOf(payload))
     else if (name === 'answer') this.#o.onAnswer?.(valueOf(payload))

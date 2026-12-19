@@ -318,7 +318,7 @@ function startWindow(t, { effects = 'full' } = {}) {
   }
 }
 
-test('the start window takes acts only from its own page, each in its own view', (t) => {
+test('the start window takes acts only from its own page, each in its own view', async (t) => {
   const s = startWindow(t)
   s.start.open('first')
   const own = s.win()
@@ -330,7 +330,7 @@ test('the start window takes acts only from its own page, each in its own view',
   own.webContents.mainFrame.url = loaded.replace('first', 'later')
   assert.equal(s.act('saveLog', undefined, ownFrame), false)
   own.webContents.mainFrame.url = loaded
-  assert.equal(s.act('saveLog', undefined, ownFrame), true)
+  assert.equal(await s.act('saveLog', undefined, ownFrame), true)
   assert.equal(s.act('retry', undefined, ownFrame), false)
   assert.equal(s.act('freshStart', undefined, ownFrame), false)
   assert.equal(s.calls.retry, 0)
@@ -385,15 +385,14 @@ test('〔保存日志…〕 writes the log where the app\'s picker says, and not
   s.start.fail(new Error('The DSH Host stopped (exit 1)'))
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-log-'))
   t.after(() => { rmSync(dir, { recursive: true, force: true }) })
-  assert.equal(s.act('saveLog'), true)
-  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(await s.act('saveLog'), true)
   assert.deepEqual(s.calls.saveAs, ['DS-Bot-log.txt'])
   assert.deepEqual(readdirSync(dir), [])
   s.calls.saveTo = join(dir, 'log.txt')
-  s.act('saveLog')
-  const saved = () => (readdirSync(dir).length > 0 ? readFileSync(join(dir, 'log.txt'), 'utf8') : '')
-  for (let i = 0; i < 500 && !saved().includes('a log line'); i += 1) await new Promise(resolve => setImmediate(resolve))
-  assert.match(saved(), /^DS Bot 0\.0\.0 \([\s\S]*a log line/u)
+  // The act replies only once the write landed: awaiting it is the completion
+  // signal, not a fixed count of setImmediate turns a slow disk can outlast.
+  assert.equal(await s.act('saveLog'), true)
+  assert.match(readFileSync(join(dir, 'log.txt'), 'utf8'), /^DS Bot 0\.0\.0 \([\s\S]*a log line/u)
 })
 
 test('a dialog of the start window turns it opaque while it waits see-through', (t) => {
@@ -1041,7 +1040,7 @@ test('a move from a later start turns the start window into the move\'s and drop
   assert.equal('place' in m.state(), false)
   assert.match(m.win().webContents.mainFrame.url, /\?start=moving$/u)
   assert.equal(m.act('pick', { value: 'changePlace' }), false)
-  assert.equal(m.act('saveLog'), true)
+  assert.equal(await m.act('saveLog'), true)
   m.tick(WATCHDOG_MS)
   assert.equal(m.state().view, 'moving')
   // A move that does not go through asks on a card of the moving page; the clock stands still
