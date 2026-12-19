@@ -405,108 +405,117 @@ export function install(rt) {
     return run
   }
 
-  async function keepResultAsync(id, text, { stage = false } = {}) {
+  function keepResultAsync(id, text, { stage = false } = {}) {
     if (typeof rt.keepResultFile === 'function' && rt.keepResultFile !== keepResult) {
-      return rt.keepResultFile(id, text)
+      return Promise.resolve(rt.keepResultFile(id, text))
     }
     const body = String(text ?? '')
-    if (body.length <= TEXT_KEPT || !writes()) return undefined
-    const name = resultName(id)
-    const path = resultPath(name)
-    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    let deepestExisting = resultsDir
-    while (true) {
+    if (body.length <= TEXT_KEPT || disposed || !writes()) return Promise.resolve(undefined)
+    const run = (async () => {
+      const name = resultName(id)
+      const path = resultPath(name)
+      const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      let deepestExisting = resultsDir
+      while (true) {
+        try {
+          await access(deepestExisting)
+          break
+        } catch {
+          const parent = dirname(deepestExisting)
+          if (parent === deepestExisting) break
+          deepestExisting = parent
+        }
+      }
+      if (disposed || !writes()) return undefined
+      if (deepestExisting !== resultsDir) {
+        for (let dir = homeDir; ;) {
+          syncedDirs.delete(dir)
+          pendingSyncDirs.add(dir)
+          if (dir === deepestExisting) break
+          const parent = dirname(dir)
+          if (parent === dir) break
+          dir = parent
+        }
+      }
+      let createdDir
       try {
-        await access(deepestExisting)
-        break
-      } catch {
-        const parent = dirname(deepestExisting)
-        if (parent === deepestExisting) break
-        deepestExisting = parent
+        createdDir = await mkdir(resultsDir, { recursive: true })
+      } catch (error) {
+        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+        if (!stage) setUnbackedWhole(id, body)
+        return undefined
       }
-    }
-    if (!writes()) return undefined
-    if (deepestExisting !== resultsDir) {
-      for (let dir = homeDir; ;) {
-        syncedDirs.delete(dir)
-        pendingSyncDirs.add(dir)
-        if (dir === deepestExisting) break
-        const parent = dirname(dir)
-        if (parent === dir) break
-        dir = parent
+      if (createdDir !== undefined) {
+        const stop = dirname(resolve(createdDir))
+        for (let dir = homeDir; ;) {
+          syncedDirs.delete(dir)
+          pendingSyncDirs.add(dir)
+          if (dir === stop) break
+          const parent = dirname(dir)
+          if (parent === dir) break
+          dir = parent
+        }
       }
-    }
-    let createdDir
-    try {
-      createdDir = await mkdir(resultsDir, { recursive: true })
-    } catch (error) {
-      rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
-      if (!stage) setUnbackedWhole(id, body)
-      return undefined
-    }
-    if (createdDir !== undefined) {
-      const stop = dirname(resolve(createdDir))
-      for (let dir = homeDir; ;) {
-        syncedDirs.delete(dir)
-        pendingSyncDirs.add(dir)
-        if (dir === stop) break
-        const parent = dirname(dir)
-        if (parent === dir) break
-        dir = parent
+      if (!ancestorChainSeeded) {
+        ancestorChainSeeded = true
+        for (let dir = homeDir; ;) {
+          if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
+          const parent = dirname(dir)
+          if (parent === dir) break
+          dir = parent
+        }
+      } else if (!syncedDirs.has(homeDir)) {
+        pendingSyncDirs.add(homeDir)
       }
-    }
-    if (!ancestorChainSeeded) {
-      ancestorChainSeeded = true
-      for (let dir = homeDir; ;) {
-        if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
-        const parent = dirname(dir)
-        if (parent === dir) break
-        dir = parent
+      for (const dir of [...pendingSyncDirs]) {
+        if (!pendingSyncDirs.has(dir)) continue
+        try {
+          const proven = await syncDir(dir)
+          if (proven === true || process.platform === 'win32') {
+            pendingSyncDirs.delete(dir)
+            syncedDirs.add(dir)
+          } else {
+            rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+        }
       }
-    } else if (!syncedDirs.has(homeDir)) {
-      pendingSyncDirs.add(homeDir)
-    }
-    for (const dir of [...pendingSyncDirs]) {
-      if (!pendingSyncDirs.has(dir)) continue
+      if (disposed || !writes()) return undefined
+      // Protect the target filename before publishing so concurrent orphan pruning
+      // cannot delete it between replaceFile and the subsequent SQLite commit.
+      retainStagedResult(name)
       try {
-        const proven = await syncDir(dir)
-        if (proven === true || process.platform === 'win32') {
-          pendingSyncDirs.delete(dir)
-          syncedDirs.add(dir)
-        } else {
-          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+        await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
+        await replaceFile(temp, path)
+      } catch (error) {
+        releaseStagedResult(name)
+        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+        try { await rm(temp, { force: true }) } catch {}
+        if (!stage) setUnbackedWhole(id, body)
+        return undefined
+      }
+      try {
+        const resultsProven = await syncDir(resultsDir)
+        if (resultsProven !== true && process.platform !== 'win32') {
+          rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
         }
       } catch (error) {
-        rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
       }
-    }
-    // Protect the target filename before publishing so concurrent orphan pruning
-    // cannot delete it between replaceFile and the subsequent SQLite commit.
-    retainStagedResult(name)
-    try {
-      await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
-      await replaceFile(temp, path)
-    } catch (error) {
-      releaseStagedResult(name)
-      rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
-      try { await rm(temp, { force: true }) } catch {}
-      if (!stage) setUnbackedWhole(id, body)
-      return undefined
-    }
-    try {
-      const resultsProven = await syncDir(resultsDir)
-      if (resultsProven !== true && process.platform !== 'win32') {
-        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
+      if (!startupSweepDone) uncommittedStartupResults.add(name)
+      if (!stage) {
+        setWhole(id, body)
+        releaseStagedResult(name)
       }
-    } catch (error) {
-      rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
-    }
-    if (!startupSweepDone) uncommittedStartupResults.add(name)
-    if (!stage) {
-      setWhole(id, body)
-      releaseStagedResult(name)
-    }
-    return name
+      return name
+    })()
+    activeResultWrites.add(run)
+    run.then(
+      () => activeResultWrites.delete(run),
+      () => activeResultWrites.delete(run),
+    )
+    return run
   }
 
   function keepResult(id, text) {
@@ -718,8 +727,10 @@ export function install(rt) {
   }
 
   async function waitForResultPrunes() {
-    if (activeResultWrites.size > 0) await Promise.allSettled(activeResultWrites)
-    if (activePrunes.size > 0) await Promise.allSettled(activePrunes)
+    while (activeResultWrites.size > 0 || activePrunes.size > 0) {
+      if (activeResultWrites.size > 0) await Promise.allSettled([...activeResultWrites])
+      if (activePrunes.size > 0) await Promise.allSettled([...activePrunes])
+    }
   }
 
   // --- Coordination DB helpers ---

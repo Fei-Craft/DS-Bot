@@ -14,10 +14,15 @@ import { install as installLedger } from '../src/host/ledger.js'
 
 const LONG_BODY = 'A'.repeat(2500) + '\n--END--'
 
-function makeTempHome(t, label) {
-  const home = mkdtempSync(join(tmpdir(), `ds-bot-async-result-${label}-`))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
-  return home
+function makeTempHome(label) {
+  return mkdtempSync(join(tmpdir(), `ds-bot-async-result-${label}-`))
+}
+
+async function waitUntil(predicate, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate() && Date.now() < deadline) {
+    await delay(10)
+  }
 }
 
 function keptIn(home) {
@@ -40,7 +45,7 @@ function makeFakeAgent(sessionId) {
 }
 
 function makeAdapterHost(t, label) {
-  const home = makeTempHome(t, label)
+  const home = makeTempHome(label)
   const bots = {
     main: { id: 'main', name: 'Chief', role: 'main', sessionId: 'sess-main' },
     mid: { id: 'mid', name: 'Lead', role: 'member', sessionId: 'sess-mid' },
@@ -107,6 +112,7 @@ function makeAdapterHost(t, label) {
     await rt.waitForResultPrunes?.()
     await ctx.dispose?.()
     rt.coordDb?.close?.()
+    rmSync(home, { recursive: true, force: true })
   })
   return { rt, ctx, home, agentsMap, sessionController }
 }
@@ -153,9 +159,8 @@ function seedNestedDelegation(rt, { parentId = 'w-parent-task', childId = 'w-chi
 }
 
 test('keepResultAsync preserves 0o600 mode, skips short text, and protects staged files from concurrent pruneOrphanResultFiles', async (t) => {
-  const home = makeTempHome(t, 'mode-prune')
+  const home = makeTempHome('mode-prune')
   const db = openCoordinationDb({ home })
-  t.after(() => db.close())
   let settledListener
   const rt = {
     home,
@@ -171,6 +176,11 @@ test('keepResultAsync preserves 0o600 mode, skips short text, and protects stage
     },
   }
   installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
 
   // Short text (<= TEXT_KEPT) must not write a result file.
   assert.equal(await rt.keepResultAsync('w-short', 'short reply', { stage: true }), undefined)
@@ -266,9 +276,7 @@ test('primary turn settlement runs keepResultAsync before rt.coordDb.transaction
   })
 
   // Wait for async pre-staging + transaction commit to complete.
-  for (let i = 0; i < 50 && rt.coordDb.getWork(childWork.workId).status !== 'done'; i += 1) {
-    await delay(10)
-  }
+  await waitUntil(() => rt.coordDb.getWork(childWork.workId).status === 'done')
 
   assert.equal(rt.coordDb.getWork(childWork.workId).status, 'done')
   assert.deepEqual(syncOpsInsideTx, [], 'no sync file writes, renames, or fsyncs may run inside SQLite transaction')
@@ -324,9 +332,7 @@ test('primary turn settlement cleans up staged file and does not poison cache on
   gate.resolve()
 
   // Wait for async settlement rejection and staged file cleanup.
-  for (let i = 0; i < 50 && existsSync(stagedPath); i += 1) {
-    await delay(10)
-  }
+  await waitUntil(() => !existsSync(stagedPath) && rt.isPendingAttachWork?.(childWork.workId) !== true)
   await rt.waitForResultPrunes()
 
   assert.equal(rt.coordDb.getWork(childWork.workId).status, 'paused', 'stale claim must not settle paused work')
@@ -409,11 +415,15 @@ test('delivery reconciliation pre-stages via keepResultAsync before latestDb.tra
 })
 
 test('closeWorkAsync pre-stages result files asynchronously and closeWork asyncPersist backs unbackedWhole until async flush finishes', async (t) => {
-  const home = makeTempHome(t, 'close-work-async')
+  const home = makeTempHome('close-work-async')
   const db = openCoordinationDb({ home })
-  t.after(() => db.close())
   const rt = { home, coordDb: db, state: {}, botOf: () => undefined, readOnly: () => undefined, warn() {}, save: async () => {} }
   installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
 
   // 1) closeWorkAsync pre-stages before settleWork
   rt.openWork('parent1', { from: 'a', to: 'b' })
