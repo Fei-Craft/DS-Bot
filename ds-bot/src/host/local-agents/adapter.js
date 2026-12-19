@@ -19,6 +19,7 @@ import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HE
 import { textOf } from '../text.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
+import { normalizeCliEffort } from './claude.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
 
@@ -1141,6 +1142,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         const needsToolRefresh = canRecycleForTools
           && toolSignature(this.deps.toolsFor?.(options, sessionId)) !== servedSig
         const currentPreset = resolvePreset()
+        const effortChanged = existing.spec?.kind === 'claude'
+          && existing.engineSession?.engine?.noEffort !== true
+          && normalizeCliEffort(existing.effort) !== normalizeCliEffort(options.reasoningEffort)
         const envOrArgsChanged = existing.secretsStale === true
           || supportsSecretEnv(existing.spec) !== supportsSecretEnv(spec)
           || !isDeepStrictEqual(existing.secrets, resolveSecrets())
@@ -1148,7 +1152,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           || !isDeepStrictEqual(existing.spec?.env ?? {}, spec.env ?? {})
           || !isDeepStrictEqual(existing.spec?.args ?? [], spec.args ?? [])
         if (!envOrArgsChanged) {
-          if ((existing.model === options.model && existing.preset === currentPreset && !needsToolRefresh) || existing.state !== 'idle') {
+          if ((existing.model === options.model && existing.preset === currentPreset && !needsToolRefresh && !effortChanged) || existing.state !== 'idle') {
             if (this.closingRoutes.get(route) !== undefined || this.hasRouteGate(route) || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
               continue
             }
@@ -4498,6 +4502,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.spec.kind === 'acp') {
           if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
           live.effort = live.engineSession.effort
+        } else if (live.spec.kind === 'claude') {
+          // Claude has no effort event: the flag in the spawn args is the truth.
+          live.effort = options.reasoningEffort
         }
         const discovered = live.engine.discoveredModels?.(live.engineSession)
         if (Array.isArray(discovered) && discovered.length > 0) {
@@ -4743,6 +4750,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.spec.kind === 'acp') {
         if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
         live.effort = live.engineSession.effort
+      } else if (live.spec.kind === 'claude') {
+        // Claude has no effort event: the flag in the spawn args is the truth.
+        live.effort = options.reasoningEffort
       }
       this.startEventPump(live)
     } finally {
