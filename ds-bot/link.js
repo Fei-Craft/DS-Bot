@@ -11491,6 +11491,85 @@ function constantTimeEqual(left, right) {
   return different === 0;
 }
 
+// src/transport.ts
+var BaseTransport = class {
+  handlers = /* @__PURE__ */ new Set();
+  closeHandlers = /* @__PURE__ */ new Set();
+  onMessage(cb) {
+    this.handlers.add(cb);
+    return () => this.handlers.delete(cb);
+  }
+  onClose(cb) {
+    this.closeHandlers.add(cb);
+    return () => this.closeHandlers.delete(cb);
+  }
+  emit(data) {
+    for (const handler of this.handlers) handler(data);
+  }
+  emitClose() {
+    for (const handler of this.closeHandlers) handler();
+  }
+};
+var nextSends = /* @__PURE__ */ new WeakMap();
+async function waitForRelayCapacity(socket, wireBytes = 0) {
+  const started = Date.now();
+  let waitMs = 25;
+  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
+    const elapsed = Date.now() - started;
+    if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
+    const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+    waitMs = Math.min(waitMs * 2, 200);
+  }
+  if (wireBytes > 0) {
+    const now = Date.now();
+    const due = Math.max(now, nextSends.get(socket) ?? now);
+    const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
+    nextSends.set(socket, due + interval);
+    if (due > now) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now)));
+  }
+  if (socket.readyState !== 1) throw new Error("Relay transport closed");
+}
+
+// src/socket-close.ts
+var closeStates = /* @__PURE__ */ new WeakMap();
+function closeSocketWithHardDeadline(socket, code, reason, timeoutMs) {
+  let state = closeStates.get(socket);
+  if (state?.closing === true) return;
+  state = { closing: true };
+  closeStates.set(socket, state);
+  const finish = () => {
+    const current = closeStates.get(socket);
+    if (current !== state) return;
+    closeStates.delete(socket);
+    if (current.timer !== void 0) clearTimeout(current.timer);
+    socket.removeEventListener?.("close", finish);
+  };
+  if (typeof socket.once === "function") socket.once("close", finish);
+  else socket.addEventListener?.("close", finish, { once: true });
+  try {
+    if (socket.readyState >= 3) {
+      finish();
+      return;
+    }
+    if (socket.readyState <= 1) socket.close(code, reason.slice(0, 120));
+    state.timer = setTimeout(() => {
+      try {
+        socket.terminate?.();
+      } catch {
+      }
+      finish();
+    }, timeoutMs);
+    state.timer.unref?.();
+  } catch {
+    try {
+      socket.terminate?.();
+    } catch {
+    }
+    finish();
+  }
+}
+
 // src/pairing.ts
 var BINARY_RPC_FEATURE = "binary-rpc";
 var MAX_NAME = 64;
@@ -11645,96 +11724,224 @@ function sameText(a, b) {
   return diff === 0;
 }
 
-// src/transport.ts
-var BaseTransport = class {
-  handlers = /* @__PURE__ */ new Set();
-  closeHandlers = /* @__PURE__ */ new Set();
-  onMessage(cb) {
-    this.handlers.add(cb);
-    return () => this.handlers.delete(cb);
-  }
-  onClose(cb) {
-    this.closeHandlers.add(cb);
-    return () => this.closeHandlers.delete(cb);
-  }
-  emit(data) {
-    for (const handler of this.handlers) handler(data);
-  }
-  emitClose() {
-    for (const handler of this.closeHandlers) handler();
-  }
-};
-var nextSends = /* @__PURE__ */ new WeakMap();
-async function waitForRelayCapacity(socket, wireBytes = 0) {
-  const started = Date.now();
-  let waitMs = 25;
-  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
-    const elapsed = Date.now() - started;
-    if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
-    const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
-    await new Promise((resolve) => setTimeout(resolve, sleepMs));
-    waitMs = Math.min(waitMs * 2, 200);
-  }
-  if (wireBytes > 0) {
-    const now = Date.now();
-    const due = Math.max(now, nextSends.get(socket) ?? now);
-    const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
-    nextSends.set(socket, due + interval);
-    if (due > now) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now)));
-  }
-  if (socket.readyState !== 1) throw new Error("Relay transport closed");
-}
-
-// src/socket-close.ts
-var closeStates = /* @__PURE__ */ new WeakMap();
-function closeSocketWithHardDeadline(socket, code, reason, timeoutMs) {
-  let state = closeStates.get(socket);
-  if (state?.closing === true) return;
-  state = { closing: true };
-  closeStates.set(socket, state);
-  const finish = () => {
-    const current = closeStates.get(socket);
-    if (current !== state) return;
-    closeStates.delete(socket);
-    if (current.timer !== void 0) clearTimeout(current.timer);
-    socket.removeEventListener?.("close", finish);
-  };
-  if (typeof socket.once === "function") socket.once("close", finish);
-  else socket.addEventListener?.("close", finish, { once: true });
-  try {
-    if (socket.readyState >= 3) {
-      finish();
-      return;
-    }
-    if (socket.readyState <= 1) socket.close(code, reason.slice(0, 120));
-    state.timer = setTimeout(() => {
-      try {
-        socket.terminate?.();
-      } catch {
-      }
-      finish();
-    }, timeoutMs);
-    state.timer.unref?.();
-  } catch {
-    try {
-      socket.terminate?.();
-    } catch {
-    }
-    finish();
-  }
-}
-
-// src/host.ts
+// src/tunnel-pool.ts
 var MAX_CALLS_PER_TUNNEL = 32;
 var MAX_EMIT_PENDING = 256;
+var HANDSHAKE_TIMEOUT_MS = 15e3;
+var DEFAULT_MAX_TUNNELS = 16;
+var DEFAULT_MAX_PENDING_TUNNELS = 32;
+var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4;
+function positiveLimit(value, fallback) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+var TunnelPool = class {
+  pending = /* @__PURE__ */ new Map();
+  ready = /* @__PURE__ */ new Map();
+  statusWaiters = /* @__PURE__ */ new Set();
+  currentStatus = "stopped";
+  hooks;
+  constructor(hooks) {
+    this.hooks = hooks;
+  }
+  get status() {
+    return this.currentStatus;
+  }
+  setStatus(status) {
+    if (status === this.currentStatus) return;
+    this.currentStatus = status;
+    for (const waiter of [...this.statusWaiters]) waiter();
+    this.statusWaiters.clear();
+    this.hooks.onStatus?.(status);
+  }
+  waitStatusChange(timeoutMs) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.statusWaiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      this.statusWaiters.add(done);
+    });
+  }
+  /** Phones with a finished handshake. */
+  connectedDevices() {
+    return [...new Set([...this.ready.values()].map((tunnel) => tunnel.deviceId))];
+  }
+  /** Ends every link of a device, for example when the user removes it. */
+  disconnect(deviceId) {
+    for (const tunnel of [...this.pending.values(), ...this.ready.values()]) {
+      if (tunnel.deviceId === deviceId) this.hooks.dropTunnel(tunnel, "DEVICE_REVOKED");
+    }
+  }
+  /** Tells every connected phone that something changed. */
+  emit(event, data, forDevice) {
+    let shared;
+    for (const tunnel of this.ready.values()) {
+      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
+        this.hooks.dropTunnel(tunnel, "SEND_FAILED");
+        continue;
+      }
+      const message = forDevice === void 0 ? shared ??= encodeMessage(createMessage("event", { event, data })) : encodeMessage(createMessage("event", { event, data: forDevice(tunnel.deviceId) }));
+      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
+      void this.hooks.sendSecure(tunnel, message).catch(() => this.hooks.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
+        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
+      });
+    }
+  }
+  tunnelFor(connectionId) {
+    return this.pending.get(connectionId) ?? this.ready.get(connectionId);
+  }
+  readyLimit() {
+    return positiveLimit(this.hooks.maxTunnels, DEFAULT_MAX_TUNNELS);
+  }
+  readyReservationUnion() {
+    const devices = new Set([...this.ready.values()].map((tunnel) => tunnel.deviceId));
+    for (const tunnel of this.pending.values()) {
+      if (tunnel.readyReserved === true) devices.add(tunnel.deviceId);
+    }
+    return devices;
+  }
+  reserveReadySlot(tunnel) {
+    const devices = this.readyReservationUnion();
+    if (!devices.has(tunnel.deviceId) && devices.size >= this.readyLimit()) return false;
+    tunnel.readyReserved = true;
+    return true;
+  }
+  releaseReadySlot(tunnel) {
+    tunnel.readyReserved = void 0;
+  }
+  notifyReadyCount() {
+    try {
+      this.hooks.onReadyCount?.(this.connectedDevices().length);
+    } catch {
+    }
+  }
+  makePendingRoom(deviceId) {
+    const perDevice = positiveLimit(this.hooks.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE);
+    const sameDevice = [...this.pending.values()].filter((tunnel) => tunnel.deviceId === deviceId);
+    for (let index = 0; index <= sameDevice.length - perDevice; index += 1) {
+      this.hooks.dropTunnel(sameDevice[index], "PENDING_EVICTED");
+    }
+    const maxPending = positiveLimit(this.hooks.maxPendingTunnels, DEFAULT_MAX_PENDING_TUNNELS);
+    while (this.pending.size >= maxPending) {
+      const oldest = this.pending.values().next().value;
+      if (oldest === void 0) break;
+      this.hooks.dropTunnel(oldest, "PENDING_EVICTED");
+    }
+  }
+  detachTunnel(tunnel, onDetached) {
+    const wasPending = this.pending.get(tunnel.connectionId) === tunnel;
+    const wasReady = this.ready.get(tunnel.connectionId) === tunnel;
+    if (!wasPending && !wasReady) return false;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    this.releaseReadySlot(tunnel);
+    if (wasPending) this.pending.delete(tunnel.connectionId);
+    if (wasReady) this.ready.delete(tunnel.connectionId);
+    onDetached?.();
+    if (wasReady) this.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    return true;
+  }
+  async handleHandshake(tunnel, payload) {
+    try {
+      if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
+        throw this.hooks.createError("INVALID_MESSAGE", "Handshake out of order.");
+      }
+      tunnel.stage = "handshake";
+      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
+      if (!this.reserveReadySlot(tunnel)) {
+        throw this.hooks.createError("HOST_BUSY", "The computer has no free phone slot.");
+      }
+      let allowed;
+      try {
+        if (this.pending.get(tunnel.connectionId) !== tunnel) return;
+        allowed = await this.hooks.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch (error) {
+        this.hooks.dropTunnel(tunnel, "HANDSHAKE_FAILED");
+        throw error;
+      }
+      if (this.pending.get(tunnel.connectionId) !== tunnel) return;
+      if (!allowed) throw this.hooks.createError("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.hooks.name === void 0 ? {} : { name: this.hooks.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
+      const replacing = [...this.ready.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
+      this.pending.delete(tunnel.connectionId);
+      this.releaseReadySlot(tunnel);
+      tunnel.stage = "ready";
+      this.ready.set(tunnel.connectionId, tunnel);
+      this.notifyReadyCount();
+      this.hooks.sendHandshakeReply(tunnel, {
+        connectionId: tunnel.connectionId,
+        targetDeviceId: tunnel.deviceId,
+        step: 2,
+        data: toBase64Url(reply)
+      });
+      for (const existing of replacing) this.hooks.dropTunnel(existing, "CONNECTION_REPLACED");
+    } catch (error) {
+      this.hooks.dropTunnel(tunnel, this.hooks.errorCode(error, "HANDSHAKE_FAILED"));
+    }
+  }
+  async serve(tunnel, message, binary) {
+    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
+    const { method, params } = message.payload;
+    const requestId = message.id;
+    let reply;
+    let replyBinary;
+    if (typeof method !== "string" || method.length === 0) {
+      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
+    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
+      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
+    } else {
+      const controller = new AbortController();
+      tunnel.calls.set(requestId, controller);
+      try {
+        const rawResult = await this.hooks.handle(method, params, {
+          deviceId: tunnel.deviceId,
+          signal: controller.signal,
+          ...binary !== void 0 ? { binary } : {},
+          supportsBinary: tunnel.binaryRpc
+        });
+        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
+          reply = createMessage("rpc.response", { requestId, result: rawResult.value ?? null });
+          replyBinary = rawResult.binary;
+        } else {
+          reply = createMessage("rpc.response", { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null });
+        }
+      } catch (error) {
+        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
+        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
+      } finally {
+        tunnel.calls.delete(requestId);
+      }
+      if (controller.signal.aborted) return;
+    }
+    if (this.tunnelFor(tunnel.connectionId) !== tunnel) return;
+    await this.hooks.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.hooks.dropTunnel(tunnel, "SEND_FAILED"));
+  }
+};
+
+// src/host.ts
 var SERVER_SILENCE_MS = 75e3;
 var HOST_WATCHDOG_INTERVAL_MS = 1e4;
 var HOST_PROBE_SILENCE_MS = 35e3;
 var HOST_PROBE_TIMEOUT_MS = 15e3;
-var HANDSHAKE_TIMEOUT_MS = 15e3;
 var SOCKET_CLOSE_DEADLINE_MS = 1e3;
-var DEFAULT_MAX_PENDING_TUNNELS = 32;
-var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4;
 var TunnelError = class extends Error {
   code;
   constructor(code, message) {
@@ -11744,8 +11951,8 @@ var TunnelError = class extends Error {
 };
 var HostLink = class {
   options;
-  pendingTunnels = /* @__PURE__ */ new Map();
-  readyTunnels = /* @__PURE__ */ new Map();
+  pool;
+  statusWaiters;
   tunnelsByHex = /* @__PURE__ */ new Map();
   socket;
   limits = {};
@@ -11754,20 +11961,34 @@ var HostLink = class {
   loopDone;
   wake;
   endAttempt;
-  currentStatus = "stopped";
   lastError;
   lastAuthError;
   forceRefreshNext = false;
   immediateReconnect = false;
-  statusWaiters = /* @__PURE__ */ new Set();
   constructor(options) {
     if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
       throw new Error("The computer's device id does not match its identity key.");
     }
     this.options = options;
+    this.pool = new TunnelPool({
+      name: options.name,
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      authorize: (deviceId, identityKey, hello) => options.authorize(deviceId, identityKey, hello),
+      handle: (method, params, request) => options.handle(method, params, request),
+      onStatus: options.onStatus,
+      onReadyCount: options.onReadyCount,
+      sendSecure: (tunnel, data) => this.sendSecure(tunnel, data),
+      sendHandshakeReply: (_tunnel, payload) => this.sendControl("secure.handshake", payload),
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
+      createError: (code, message) => new TunnelError(code, message),
+      errorCode: (error, fallback) => error instanceof TunnelError ? error.code : fallback
+    });
+    this.statusWaiters = this.pool.statusWaiters;
   }
   get status() {
-    return this.currentStatus;
+    return this.pool.status;
   }
   /** Why the last connect attempt failed, kept for surfaces that show 'offline'. */
   get error() {
@@ -11805,92 +12026,29 @@ var HostLink = class {
   }
   async waitOnline(timeoutMs = 1e4) {
     const started = Date.now();
-    while (this.currentStatus !== "online") {
+    while (this.pool.status !== "online") {
       const left = timeoutMs - (Date.now() - started);
       if (left <= 0) throw new Error("The computer did not reach the Server in time.");
-      await new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(timer);
-          this.statusWaiters.delete(done);
-          resolve();
-        };
-        const timer = setTimeout(done, left);
-        this.statusWaiters.add(done);
-      });
+      await this.pool.waitStatusChange(left);
     }
   }
   /** Phones with a finished handshake. */
   connectedDevices() {
-    return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
+    return this.pool.connectedDevices();
   }
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId) {
-    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
-      if (tunnel.deviceId === deviceId) this.dropTunnel(tunnel, "DEVICE_REVOKED");
-    }
+    this.pool.disconnect(deviceId);
   }
   /** Tells every connected phone that something changed. */
   emit(event, data, forDevice) {
-    let shared;
-    for (const tunnel of this.readyTunnels.values()) {
-      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        this.dropTunnel(tunnel, "SEND_FAILED");
-        continue;
-      }
-      const message = forDevice === void 0 ? shared ??= encodeMessage(createMessage("event", { event, data })) : encodeMessage(createMessage("event", { event, data: forDevice(tunnel.deviceId) }));
-      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
-      void this.sendSecure(tunnel, message).catch(() => this.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
-        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
-      });
-    }
+    this.pool.emit(event, data, forDevice);
   }
   tunnelFor(connectionId) {
-    return this.pendingTunnels.get(connectionId) ?? this.readyTunnels.get(connectionId);
-  }
-  readyLimit() {
-    return positiveLimit(this.options.maxTunnels, 16);
-  }
-  readyReservationUnion() {
-    const devices = new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId));
-    for (const tunnel of this.pendingTunnels.values()) {
-      if (tunnel.readyReserved === true) devices.add(tunnel.deviceId);
-    }
-    return devices;
-  }
-  reserveReadySlot(tunnel) {
-    const devices = this.readyReservationUnion();
-    if (!devices.has(tunnel.deviceId) && devices.size >= this.readyLimit()) return false;
-    tunnel.readyReserved = true;
-    return true;
-  }
-  releaseReadySlot(tunnel) {
-    tunnel.readyReserved = void 0;
-  }
-  notifyReadyCount() {
-    try {
-      this.options.onReadyCount?.(this.connectedDevices().length);
-    } catch {
-    }
-  }
-  makePendingRoom(deviceId) {
-    const perDevice = positiveLimit(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE);
-    const sameDevice = [...this.pendingTunnels.values()].filter((tunnel) => tunnel.deviceId === deviceId);
-    for (let index = 0; index <= sameDevice.length - perDevice; index += 1) {
-      this.dropTunnel(sameDevice[index], "PENDING_EVICTED");
-    }
-    const maxPending = positiveLimit(this.options.maxPendingTunnels, DEFAULT_MAX_PENDING_TUNNELS);
-    while (this.pendingTunnels.size >= maxPending) {
-      const oldest = this.pendingTunnels.values().next().value;
-      if (oldest === void 0) break;
-      this.dropTunnel(oldest, "PENDING_EVICTED");
-    }
+    return this.pool.tunnelFor(connectionId);
   }
   setStatus(status) {
-    if (status === this.currentStatus) return;
-    this.currentStatus = status;
-    for (const waiter of [...this.statusWaiters]) waiter();
-    this.statusWaiters.clear();
-    this.options.onStatus?.(status);
+    this.pool.setStatus(status);
   }
   async loop() {
     const [min, max] = this.options.retryMs ?? [1e3, 6e4];
@@ -12108,7 +12266,7 @@ var HostLink = class {
       const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
       if (plain === void 0) return;
       const { message, binary } = decodeMessageWithBinary(plain);
-      void this.serve(tunnel, message, binary);
+      void this.pool.serve(tunnel, message, binary);
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
     }
@@ -12133,7 +12291,7 @@ var HostLink = class {
     if (tunnel === void 0) return;
     try {
       if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
-      if (frame.type === "secure.handshake") void this.handshake(tunnel, payload);
+      if (frame.type === "secure.handshake") void this.pool.handleHandshake(tunnel, payload);
       else this.relay(tunnel, payload);
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
@@ -12156,7 +12314,7 @@ var HostLink = class {
       reject("NOT_PAIRED");
       return;
     }
-    this.makePendingRoom(clientDeviceId);
+    this.pool.makePendingRoom(clientDeviceId);
     const { identity } = this.options;
     const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(connectionId) : void 0;
     const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
@@ -12191,54 +12349,9 @@ var HostLink = class {
       }, handshakeTimeoutMs);
       tunnel.handshakeTimer.unref?.();
     }
-    this.pendingTunnels.set(connectionId, tunnel);
+    this.pool.pending.set(connectionId, tunnel);
     if (idHex !== void 0) this.tunnelsByHex.set(idHex, tunnel);
     this.sendControl("connect.accepted", { connectionId, ...tunnel.binaryRelay ? { binary: true } : {} });
-  }
-  async handshake(tunnel, payload) {
-    try {
-      if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
-        throw new TunnelError("INVALID_MESSAGE", "Handshake out of order.");
-      }
-      tunnel.stage = "handshake";
-      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
-      if (!this.reserveReadySlot(tunnel)) throw new TunnelError("HOST_BUSY", "The computer has no free phone slot.");
-      let allowed;
-      try {
-        if (this.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
-      } catch (error) {
-        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
-        throw error;
-      }
-      if (this.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-      if (!allowed) throw new TunnelError("NOT_PAIRED", "The phone is not paired.");
-      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
-      const replyHello = {
-        ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
-      };
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
-      if (tunnel.handshakeTimer !== void 0) {
-        clearTimeout(tunnel.handshakeTimer);
-        tunnel.handshakeTimer = void 0;
-      }
-      const replacing = [...this.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
-      this.pendingTunnels.delete(tunnel.connectionId);
-      this.releaseReadySlot(tunnel);
-      tunnel.stage = "ready";
-      this.readyTunnels.set(tunnel.connectionId, tunnel);
-      this.notifyReadyCount();
-      this.sendControl("secure.handshake", {
-        connectionId: tunnel.connectionId,
-        targetDeviceId: tunnel.deviceId,
-        step: 2,
-        data: toBase64Url(reply)
-      });
-      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
-    } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "HANDSHAKE_FAILED");
-    }
   }
   relay(tunnel, payload) {
     if (tunnel.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
@@ -12248,44 +12361,7 @@ var HostLink = class {
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
     if (plain === void 0) return;
     const { message, binary } = decodeMessageWithBinary(plain);
-    void this.serve(tunnel, message, binary);
-  }
-  async serve(tunnel, message, binary) {
-    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
-    const { method, params } = message.payload;
-    const requestId = message.id;
-    let reply;
-    let replyBinary;
-    if (typeof method !== "string" || method.length === 0) {
-      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
-    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
-      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
-    } else {
-      const controller = new AbortController();
-      tunnel.calls.set(requestId, controller);
-      try {
-        const rawResult = await this.options.handle(method, params, {
-          deviceId: tunnel.deviceId,
-          signal: controller.signal,
-          ...binary !== void 0 ? { binary } : {},
-          supportsBinary: tunnel.binaryRpc
-        });
-        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
-          reply = createMessage("rpc.response", { requestId, result: rawResult.value ?? null });
-          replyBinary = rawResult.binary;
-        } else {
-          reply = createMessage("rpc.response", { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null });
-        }
-      } catch (error) {
-        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
-        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
-      } finally {
-        tunnel.calls.delete(requestId);
-      }
-      if (controller.signal.aborted) return;
-    }
-    if (this.tunnelFor(tunnel.connectionId) !== tunnel) return;
-    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.dropTunnel(tunnel, "SEND_FAILED"));
+    void this.pool.serve(tunnel, message, binary);
   }
   /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
   sendSecure(tunnel, data) {
@@ -12321,23 +12397,10 @@ var HostLink = class {
     return run;
   }
   dropTunnel(tunnel, code) {
-    const wasPending = this.pendingTunnels.get(tunnel.connectionId) === tunnel;
-    const wasReady = this.readyTunnels.get(tunnel.connectionId) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.releaseReadySlot(tunnel);
-    if (wasPending) this.pendingTunnels.delete(tunnel.connectionId);
-    if (wasReady) this.readyTunnels.delete(tunnel.connectionId);
-    if (tunnel.connectionIdHex !== void 0) this.tunnelsByHex.delete(tunnel.connectionIdHex);
-    if (wasReady) this.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
+    const detached = this.pool.detachTunnel(tunnel, () => {
+      if (tunnel.connectionIdHex !== void 0) this.tunnelsByHex.delete(tunnel.connectionIdHex);
+    });
+    if (!detached) return;
     if (code !== void 0) {
       try {
         this.sendControl("connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
@@ -12346,7 +12409,7 @@ var HostLink = class {
     }
   }
   dropAll() {
-    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) this.dropTunnel(tunnel, void 0);
+    for (const tunnel of [...this.pool.pending.values(), ...this.pool.ready.values()]) this.dropTunnel(tunnel, void 0);
   }
   sendControl(type, payload) {
     if (this.socket?.readyState !== 1) throw new Error("The Server connection is not open.");
@@ -12358,9 +12421,6 @@ function toUint8Array(raw) {
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
   return void 0;
-}
-function positiveLimit(value, fallback) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
 // node_modules/@noble/ciphers/esm/_arx.js
@@ -14163,15 +14223,10 @@ function rejectUpgradeSocket(socket, response, tracked, timeoutMs) {
 
 // src/direct-host.ts
 var SERVER_VERSION = "ds-bot-direct/0.1.0";
-var MAX_CALLS_PER_TUNNEL2 = 32;
-var MAX_EMIT_PENDING2 = 256;
 var HEARTBEAT_MS = 25e3;
 var HELLO_TIMEOUT_MS = 1e4;
 var CONNECT_TIMEOUT_MS = 15e3;
-var HANDSHAKE_TIMEOUT_MS2 = 15e3;
 var SOCKET_CLOSE_DEADLINE_MS2 = 250;
-var DEFAULT_MAX_PENDING_TUNNELS2 = 32;
-var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE2 = 4;
 var LIMITS = {
   maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
   maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES
@@ -14185,25 +14240,23 @@ var DirectError = class extends Error {
 };
 var DirectHostLink = class {
   options;
+  pool;
+  statusWaiters;
   upgradeRejector;
   server;
   wss;
   heartbeat;
   peers = /* @__PURE__ */ new Set();
-  pendingTunnels = /* @__PURE__ */ new Map();
-  readyTunnels = /* @__PURE__ */ new Map();
   socketsByAddr = /* @__PURE__ */ new Map();
   physicalSockets = /* @__PURE__ */ new Set();
   admissionOverdrafts = 0;
   generation = 0;
   running = false;
-  currentStatus = "stopped";
   lastError;
   boundHost;
   boundPort;
   startPromise;
   stopPromise;
-  statusWaiters = /* @__PURE__ */ new Set();
   constructor(options) {
     if (typeof options.host !== "string" || options.host.trim() === "") {
       throw new Error("DirectHostLink requires an explicit bind host (e.g. 127.0.0.1 or a Tailscale IP).");
@@ -14212,10 +14265,26 @@ var DirectHostLink = class {
       throw new Error("The computer's device id does not match its identity key.");
     }
     this.options = { ...options, host: options.host.trim() };
+    this.pool = new TunnelPool({
+      name: this.options.name,
+      maxTunnels: this.options.maxTunnels,
+      maxPendingTunnels: this.options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: this.options.maxPendingTunnelsPerDevice,
+      authorize: (deviceId, identityKey, hello) => this.options.authorize(deviceId, identityKey, hello),
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onStatus: this.options.onStatus,
+      onReadyCount: this.options.onReadyCount,
+      sendSecure: (tunnel, data) => this.sendSecure(tunnel, data),
+      sendHandshakeReply: (tunnel, payload) => this.sendControl(tunnel.ws, "secure.handshake", payload),
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
+      createError: (code, message) => new DirectError(code, message),
+      errorCode: (error, fallback) => error instanceof DirectError ? error.code : fallback
+    });
+    this.statusWaiters = this.pool.statusWaiters;
     this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs);
   }
   get status() {
-    return this.currentStatus;
+    return this.pool.status;
   }
   get error() {
     return this.lastError;
@@ -14247,21 +14316,13 @@ var DirectHostLink = class {
   }
   async waitOnline(timeoutMs = 1e4) {
     const started = Date.now();
-    while (this.currentStatus !== "online") {
-      if (this.currentStatus === "offline" || this.currentStatus === "stopped") {
+    while (this.pool.status !== "online") {
+      if (this.pool.status === "offline" || this.pool.status === "stopped") {
         throw new Error(this.lastError ?? "The direct listener could not start.");
       }
       const left = timeoutMs - (Date.now() - started);
       if (left <= 0) throw new Error("The direct listener did not start in time.");
-      await new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(timer);
-          this.statusWaiters.delete(done);
-          resolve();
-        };
-        const timer = setTimeout(done, left);
-        this.statusWaiters.add(done);
-      });
+      await this.pool.waitStatusChange(left);
     }
   }
   async stop() {
@@ -14370,83 +14431,28 @@ var DirectHostLink = class {
     }
   }
   connectedDevices() {
-    return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
+    return this.pool.connectedDevices();
   }
   disconnect(deviceId) {
-    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
-      if (tunnel.deviceId === deviceId) this.dropTunnel(tunnel, "DEVICE_REVOKED");
-    }
+    this.pool.disconnect(deviceId);
   }
   emit(event, data, forDevice) {
-    let shared;
-    for (const tunnel of this.readyTunnels.values()) {
-      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING2) {
-        this.dropTunnel(tunnel, "SEND_FAILED");
-        continue;
-      }
-      const message = forDevice === void 0 ? shared ??= encodeMessage(createMessage("event", { event, data })) : encodeMessage(createMessage("event", { event, data: forDevice(tunnel.deviceId) }));
-      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
-      void this.sendSecure(tunnel, message).catch(() => this.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
-        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
-      });
-    }
+    this.pool.emit(event, data, forDevice);
   }
   tunnelFor(connectionId) {
-    return this.pendingTunnels.get(connectionId) ?? this.readyTunnels.get(connectionId);
-  }
-  readyLimit() {
-    return positiveLimit2(this.options.maxTunnels, 16);
-  }
-  readyReservationUnion() {
-    const devices = new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId));
-    for (const tunnel of this.pendingTunnels.values()) {
-      if (tunnel.readyReserved === true) devices.add(tunnel.deviceId);
-    }
-    return devices;
-  }
-  reserveReadySlot(tunnel) {
-    const devices = this.readyReservationUnion();
-    if (!devices.has(tunnel.deviceId) && devices.size >= this.readyLimit()) return false;
-    tunnel.readyReserved = true;
-    return true;
-  }
-  releaseReadySlot(tunnel) {
-    tunnel.readyReserved = void 0;
-  }
-  notifyReadyCount() {
-    try {
-      this.options.onReadyCount?.(this.connectedDevices().length);
-    } catch {
-    }
-  }
-  makePendingRoom(deviceId) {
-    const perDevice = positiveLimit2(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE2);
-    const sameDevice = [...this.pendingTunnels.values()].filter((tunnel) => tunnel.deviceId === deviceId);
-    for (let index = 0; index <= sameDevice.length - perDevice; index += 1) {
-      this.dropTunnel(sameDevice[index], "PENDING_EVICTED");
-    }
-    const maxPending = positiveLimit2(this.options.maxPendingTunnels, DEFAULT_MAX_PENDING_TUNNELS2);
-    while (this.pendingTunnels.size >= maxPending) {
-      const oldest = this.pendingTunnels.values().next().value;
-      if (oldest === void 0) break;
-      this.dropTunnel(oldest, "PENDING_EVICTED");
-    }
+    return this.pool.tunnelFor(connectionId);
   }
   setStatus(status) {
-    if (status === this.currentStatus) return;
-    this.currentStatus = status;
-    for (const waiter of [...this.statusWaiters]) waiter();
-    this.statusWaiters.clear();
-    this.options.onStatus?.(status);
+    this.pool.setStatus(status);
   }
   maxPhysicalSockets() {
-    return this.readyLimit() * 4;
+    return this.pool.readyLimit() * 4;
   }
   maxAdmissionOverdrafts() {
     return Math.min(4, this.maxPhysicalSockets());
   }
   admitPhysicalSocket(address) {
-    const maxPerAddr = positiveLimit2(this.options.maxSocketsPerAddress, 32);
+    const maxPerAddr = positiveLimit(this.options.maxSocketsPerAddress, 32);
     const totalFull = this.physicalSockets.size >= this.maxPhysicalSockets();
     const addressFull = (this.socketsByAddr.get(address) ?? 0) >= maxPerAddr;
     if (!totalFull && !addressFull) return true;
@@ -14475,7 +14481,7 @@ var DirectHostLink = class {
     for (const peer of this.peers) {
       if (peer.retired || address !== void 0 && peer.address !== address) continue;
       const tunnel = peer.tunnel;
-      const pending = tunnel !== void 0 && this.pendingTunnels.get(tunnel.connectionId) === tunnel;
+      const pending = tunnel !== void 0 && this.pool.pending.get(tunnel.connectionId) === tunnel;
       if (tunnel !== void 0 && !pending) continue;
       const weight = tunnel === void 0 ? 0 : 1;
       if (best === void 0 || weight < bestWeight || weight === bestWeight && peer.acceptedAt < best.acceptedAt) {
@@ -14761,7 +14767,7 @@ Connection: close\r
       throw new DirectError("INVALID_MESSAGE", "Frame targets another host.");
     }
     if (frame.type === "secure.handshake") {
-      void this.handleHandshake(tunnel, frame.payload);
+      void this.pool.handleHandshake(tunnel, frame.payload);
       return;
     }
     if (frame.type === "relay") {
@@ -14790,7 +14796,7 @@ Connection: close\r
       clearTimeout(peer.connectTimer);
       peer.connectTimer = void 0;
     }
-    this.makePendingRoom(clientDeviceId);
+    this.pool.makePendingRoom(clientDeviceId);
     const { identity } = this.options;
     const idBytes = peer.binaryRelay ? uuidToBytes(connectionId) : void 0;
     const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
@@ -14818,7 +14824,7 @@ Connection: close\r
       sendTail: Promise.resolve(),
       calls: /* @__PURE__ */ new Map()
     };
-    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS2;
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
     if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
       tunnel.handshakeTimer = setTimeout(() => {
         tunnel.handshakeTimer = void 0;
@@ -14827,53 +14833,8 @@ Connection: close\r
       tunnel.handshakeTimer.unref();
     }
     peer.tunnel = tunnel;
-    this.pendingTunnels.set(connectionId, tunnel);
+    this.pool.pending.set(connectionId, tunnel);
     this.sendControl(peer.ws, "connect.accepted", { connectionId, ...tunnel.binaryRelay ? { binary: true } : {} });
-  }
-  async handleHandshake(tunnel, payload) {
-    try {
-      if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
-        throw new DirectError("INVALID_MESSAGE", "Handshake out of order.");
-      }
-      tunnel.stage = "handshake";
-      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
-      if (!this.reserveReadySlot(tunnel)) throw new DirectError("HOST_BUSY", "The computer has no free phone slot.");
-      let allowed;
-      try {
-        if (this.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
-      } catch (error) {
-        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
-        throw error;
-      }
-      if (this.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
-      if (!allowed) throw new DirectError("NOT_PAIRED", "The phone is not paired.");
-      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
-      const replyHello = {
-        ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
-      };
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
-      if (tunnel.handshakeTimer !== void 0) {
-        clearTimeout(tunnel.handshakeTimer);
-        tunnel.handshakeTimer = void 0;
-      }
-      const replacing = [...this.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
-      this.pendingTunnels.delete(tunnel.connectionId);
-      this.releaseReadySlot(tunnel);
-      tunnel.stage = "ready";
-      this.readyTunnels.set(tunnel.connectionId, tunnel);
-      this.notifyReadyCount();
-      this.sendControl(tunnel.ws, "secure.handshake", {
-        connectionId: tunnel.connectionId,
-        targetDeviceId: tunnel.deviceId,
-        step: 2,
-        data: toBase64Url(reply)
-      });
-      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
-    } catch (error) {
-      this.dropTunnel(tunnel, error instanceof DirectError ? error.code : "HANDSHAKE_FAILED");
-    }
   }
   handleBinaryRelay(tunnel, bytes) {
     if (tunnel.stage !== "ready" || tunnel.connectionIdHex === void 0) {
@@ -14887,7 +14848,7 @@ Connection: close\r
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext));
     if (plain === void 0) return;
     const { message, binary } = decodeMessageWithBinary(plain);
-    void this.serve(tunnel, message, binary);
+    void this.pool.serve(tunnel, message, binary);
   }
   handleRelay(tunnel, payload) {
     if (tunnel.stage !== "ready" || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
@@ -14897,44 +14858,7 @@ Connection: close\r
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
     if (plain === void 0) return;
     const { message, binary } = decodeMessageWithBinary(plain);
-    void this.serve(tunnel, message, binary);
-  }
-  async serve(tunnel, message, binary) {
-    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
-    const { method, params } = message.payload;
-    const requestId = message.id;
-    let reply;
-    let replyBinary;
-    if (typeof method !== "string" || method.length === 0) {
-      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
-    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL2) {
-      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
-    } else {
-      const controller = new AbortController();
-      tunnel.calls.set(requestId, controller);
-      try {
-        const rawResult = await this.options.handle(method, params, {
-          deviceId: tunnel.deviceId,
-          signal: controller.signal,
-          ...binary !== void 0 ? { binary } : {},
-          supportsBinary: tunnel.binaryRpc
-        });
-        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
-          reply = createMessage("rpc.response", { requestId, result: rawResult.value ?? null });
-          replyBinary = rawResult.binary;
-        } else {
-          reply = createMessage("rpc.response", { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null });
-        }
-      } catch (error) {
-        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
-        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
-      } finally {
-        tunnel.calls.delete(requestId);
-      }
-      if (controller.signal.aborted) return;
-    }
-    if (this.tunnelFor(tunnel.connectionId) !== tunnel) return;
-    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.dropTunnel(tunnel, "SEND_FAILED"));
+    void this.pool.serve(tunnel, message, binary);
   }
   sendSecure(tunnel, data) {
     const run = tunnel.sendTail.then(async () => {
@@ -14970,25 +14894,12 @@ Connection: close\r
     return run;
   }
   dropTunnel(tunnel, code) {
-    const wasPending = this.pendingTunnels.get(tunnel.connectionId) === tunnel;
-    const wasReady = this.readyTunnels.get(tunnel.connectionId) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.releaseReadySlot(tunnel);
-    if (wasPending) this.pendingTunnels.delete(tunnel.connectionId);
-    if (wasReady) this.readyTunnels.delete(tunnel.connectionId);
-    for (const peer of this.peers) {
-      if (peer.tunnel === tunnel) peer.tunnel = void 0;
-    }
-    if (wasReady) this.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
+    const detached = this.pool.detachTunnel(tunnel, () => {
+      for (const peer of this.peers) {
+        if (peer.tunnel === tunnel) peer.tunnel = void 0;
+      }
+    });
+    if (!detached) return;
     if (code !== void 0 && tunnel.ws.readyState === import_websocket.default.OPEN) {
       try {
         this.sendControl(tunnel.ws, "connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
@@ -15038,9 +14949,6 @@ function rawToUint8Array(raw) {
   if (raw instanceof Uint8Array) return raw;
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   return Buffer.concat(raw);
-}
-function positiveLimit2(value, fallback) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 export {
   BINARY_RELAY_HEADER_BYTES,

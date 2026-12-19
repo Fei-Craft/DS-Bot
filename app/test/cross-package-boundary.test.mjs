@@ -99,7 +99,6 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/new-part-syntax.js',
   'ds-bot/src/client/notification-watcher.js',
   'ds-bot/src/client/notifications.js',
-  'ds-bot/src/client/opening-model.js',
   'ds-bot/src/client/opening.js',
   'ds-bot/src/client/overlay-boundary.js',
   'ds-bot/src/client/overlay-hooks.js',
