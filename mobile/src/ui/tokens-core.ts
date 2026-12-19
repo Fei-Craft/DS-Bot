@@ -47,7 +47,7 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     tagBg: tokens.tagBg, tagInk: tokens.tagInk,
     warn: tokens.warn,
     knob: '#ffffff',
-    danger: '#e02135', green: '#00c972', star: '#ff9800',
+    danger: tokens.danger, green: tokens.green, star: tokens.star,
   }
 }
 

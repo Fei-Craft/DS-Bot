@@ -183,7 +183,8 @@ export function themeVars(mode, dark, accent = mode.accent) {
     '--bt-accent': tokens.accent, '--bt-accent-ink': tokens.accentInk,
     '--bt-user': tokens.user, '--bt-user-ink': tokens.userInk,
     '--bt-tag-bg': tokens.tagBg, '--bt-tag-ink': tokens.tagInk,
-    '--bt-warn': tokens.warn,
+    '--bt-green': tokens.green, '--bt-star': tokens.star,
+    '--bt-danger': tokens.danger, '--bt-warn': tokens.warn,
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')

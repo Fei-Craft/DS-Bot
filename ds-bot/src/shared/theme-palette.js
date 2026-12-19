@@ -11,8 +11,8 @@ import { cleanTheme, contrast, USER_THEME } from './appearance.js'
 export const BUILT_IN_THEMES = {
   deepseek: {
     label: 'DeepSeek',
-    light: { bg: '#fcfcfc', sidebar: '#f7f7f7', bubble: '#eeeeee', card: '#ffffff', text: '#141414', user: '#070707', userText: '#fcfcfc', accent: '#4d6bfe' },
-    dark: { bg: '#141414', sidebar: '#1b1b1b', bubble: '#262626', card: '#1f1f1f', text: '#f2f2f2', user: '#f2f2f2', userText: '#141414', accent: '#4d6bfe' },
+    light: { bg: '#fcfcfc', sidebar: '#f7f7f7', bubble: '#eeeeee', card: '#ffffff', text: '#141414', user: '#070707', userText: '#fcfcfc', accent: '#4663f7' },
+    dark: { bg: '#141414', sidebar: '#1b1b1b', bubble: '#262626', card: '#1f1f1f', text: '#f2f2f2', user: '#f2f2f2', userText: '#141414', accent: '#4663f7' },
   },
   mono: {
     label: 'Mono',
@@ -31,16 +31,16 @@ export const BUILT_IN_THEMES = {
   },
   fei: {
     label: 'Fei',
-    light: { bg: '#faf6ee', sidebar: '#f3ede2', bubble: '#efe8db', card: '#fdfbf7', text: '#211f1b', user: '#e2eeec', userText: '#163f46', accent: '#1e8294' },
+    light: { bg: '#faf6ee', sidebar: '#f3ede2', bubble: '#efe8db', card: '#fdfbf7', text: '#211f1b', user: '#e2eeec', userText: '#163f46', accent: '#1d8092' },
     dark: { bg: '#1d1c19', sidebar: '#23221e', bubble: '#2d2b26', card: '#27251f', text: '#f2ede3', user: '#1f4a51', userText: '#e6f1f0', accent: '#3fa9ba' },
   },
 }
 
-// Text on the accent: prefer crisp white whenever it reads cleanly (>= 4.2:1, e.g.
+// Text on the accent: prefer crisp white whenever it meets WCAG AA (>= 4.5:1, e.g.
 // DeepSeek blue); fall back to near-black only on genuinely bright accents (such as
 // Mono dark #f4f4f4). One rule for desktop and phone alike.
 export const DARK_INK = '#141414'
-export const accentInk = accent => (contrast('#ffffff', accent) >= 4.2
+export const accentInk = accent => (contrast('#ffffff', accent) >= 4.5
   ? '#ffffff'
   : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : '#ffffff')
 
@@ -83,15 +83,22 @@ export function resolveInkColor(color, dark, fallback = 'gray') {
  */
 export function derivePaletteTokens(mode, dark, accent = mode.accent) {
   return {
-    ink: mode.text, ink2: rgba(mode.text, 0.6), ink3: rgba(mode.text, 0.36),
+    ink: mode.text,
+    ink2: rgba(mode.text, dark ? 0.74 : 0.78),
+    ink3: rgba(mode.text, dark ? 0.56 : 0.64),
     bubble: mode.bubble, sidebar: mode.sidebar, main: mode.bg, card: mode.card,
-    line: rgba(mode.text, 0.08), line2: rgba(mode.text, 0.15),
+    line: rgba(mode.text, dark ? 0.38 : 0.5),
+    line2: rgba(mode.text, dark ? 0.48 : 0.58),
     hover: dark ? 'rgba(160,160,160,.12)' : 'rgba(119,119,119,.09)',
     active: dark ? 'rgba(160,160,160,.2)' : 'rgba(119,119,119,.17)',
     accent, accentInk: accentInk(accent),
     user: mode.user, userInk: mode.userText,
-    tagBg: rgba(mode.text, dark ? 0.09 : 0.06), tagInk: rgba(mode.text, 0.58),
-    // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
+    tagBg: rgba(mode.text, dark ? 0.09 : 0.06),
+    tagInk: rgba(mode.text, dark ? 0.64 : 0.68),
+    // Mode-aware semantic status colors: WCAG 2.2 AA readable on main and card in both modes.
+    green: dark ? '#00c972' : '#007a45',
+    star: dark ? '#ff9800' : '#a65c00',
+    danger: dark ? '#ff6b72' : '#d41c30',
     warn: dark ? '#f0b84a' : '#8a5a00',
   }
 }

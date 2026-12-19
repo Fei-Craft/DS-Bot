@@ -57,6 +57,9 @@ test('derivePaletteTokens and the desktop themeVars carry the same colors for ev
       assert.equal(vars['--bt-user-ink'], tokens.userInk)
       assert.equal(vars['--bt-tag-bg'], tokens.tagBg)
       assert.equal(vars['--bt-tag-ink'], tokens.tagInk)
+      assert.equal(vars['--bt-green'], tokens.green, `${id}.${modeName} green`)
+      assert.equal(vars['--bt-star'], tokens.star, `${id}.${modeName} star`)
+      assert.equal(vars['--bt-danger'], tokens.danger, `${id}.${modeName} danger`)
       assert.equal(vars['--bt-warn'], tokens.warn, `${id}.${modeName} warn`)
       // The desktop wraps its surfaces in skin fallbacks; the colors inside them are the tokens'.
       assert.ok(vars['--bt-sidebar'].includes(tokens.sidebar))
@@ -67,10 +70,10 @@ test('derivePaletteTokens and the desktop themeVars carry the same colors for ev
 })
 
 test('accentInk keeps white text on readable accents and goes dark only on bright ones', () => {
-  // DeepSeek blue: white passes 4.2:1, so it stays white even though the luminance
+  // DeepSeek blue: white passes 4.5:1, so it stays white even though the luminance
   // heuristic alone would pick the dark ink.
-  assert.equal(accentInk('#4d6bfe'), '#ffffff')
-  assert.ok(contrast('#ffffff', '#4d6bfe') >= 4.2)
+  assert.equal(accentInk(BUILT_IN_THEMES.deepseek.light.accent), '#ffffff')
+  assert.ok(contrast('#ffffff', BUILT_IN_THEMES.deepseek.light.accent) >= 4.5)
   // Mono dark accent is genuinely bright: dark ink.
   assert.equal(accentInk('#f4f4f4'), DARK_INK)
   assert.equal(accentInk('#ff8a2e'), DARK_INK)

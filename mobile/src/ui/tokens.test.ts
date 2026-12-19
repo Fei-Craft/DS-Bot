@@ -4,13 +4,13 @@ import { inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPR
 import { accentIn, accentInk, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
 import { SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
-const deepseekTheme = { light: { accent: '#4d6bfe' }, dark: { accent: '#4d6bfe' } }
+const deepseekTheme = { light: { accent: '#4663f7' }, dark: { accent: '#4663f7' } }
 
-test('accentInk keeps 4.2 white contrast or falls back to dark ink, like the desktop', () => {
-  // Claude orange: white on it does not reach 4.2 and the orange is bright, so the ink flips dark.
+test('accentInk keeps 4.5 white contrast or falls back to dark ink, like the desktop', () => {
+  // Claude orange: white on it does not reach 4.5 and the orange is bright, so the ink flips dark.
   assert.equal(accentInk('#d97757'), DARK_INK)
-  // DeepSeek blue: white carries the contrast and stays.
-  assert.equal(accentInk('#4d6bfe'), '#ffffff')
+  // DeepSeek blue: white carries >= 4.5:1 contrast and stays.
+  assert.equal(accentInk('#4663f7'), '#ffffff')
 })
 
 test('darkAccent lifts only preset accents to their dark value, as on the desktop', () => {
@@ -24,7 +24,7 @@ test('darkAccent lifts only preset accents to their dark value, as on the deskto
   assert.equal(accentIn(deepseekTheme, 'dark', '#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(deepseekTheme, 'light', '#4D6BFE'), '#4D6BFE')
   // No accent picked: the theme's own wins.
-  assert.equal(accentIn(deepseekTheme, 'light', undefined), '#4d6bfe')
+  assert.equal(accentIn(deepseekTheme, 'light', undefined), '#4663f7')
 })
 
 const userThemeFixture = {
@@ -87,6 +87,12 @@ test('the palette carries every token the carrier and cards read', () => {
     assert.notEqual(p.ink, p.main)
     assert.notEqual(p.card, p.main)
   }
+  // Mode-aware semantic status tokens adapt between light and dark palettes.
+  const light = palette(false)
+  const dark = palette(true)
+  assert.notEqual(light.danger, dark.danger)
+  assert.notEqual(light.green, dark.green)
+  assert.notEqual(light.star, dark.star)
 })
 
 test('the phone no longer reads the desktop client theme module', async () => {
