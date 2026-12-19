@@ -1128,7 +1128,13 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
     id: seeded.id,
     prompt: 'Must not commit on Windows sync retry abort',
   }, { agent, signal: syncAbort.signal })
-  setTimeout(() => syncAbort.abort(), 15)
+  // Abort only after the first renameSync has actually hit EBUSY and entered the
+  // retry window. A fixed timer can expire before a slow runner reaches the write
+  // and rename (0 attempts), so wait on the attempt itself.
+  for (let i = 0; i < 5_000 && syncAttempts() === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+  syncAbort.abort()
   await assert.rejects(
     syncEdit,
     err => err?.code === 'bot/refused' && /cancelled/i.test(err.message),
