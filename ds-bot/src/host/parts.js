@@ -46,7 +46,7 @@ import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
-import { serviceOf } from './services.js'
+import { readSessionEventsPage, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { pageThinkingMs } from './thinking.js'
@@ -7689,7 +7689,7 @@ export function install(rt) {
 
   async function turnBefore(sessionId, beforeSeq, signal) {
     while (Number.isInteger(beforeSeq)) {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         beforeSeq,
         maxMessages: EARLIER_PAGE,
@@ -7720,7 +7720,7 @@ export function install(rt) {
     if (boundThroughSeq !== undefined && boundThroughSeq < 0) {
       return { items: [], cursor: index > 0 ? { part: index - 1 } : null }
     }
-    const page = await ctx.sessionController.page({
+    const page = await readSessionEventsPage(ctx.sessionController, {
       address: { kind: 'session', sessionId: part.sessionId },
       ...(throughSeq !== undefined ? { throughSeq } : {}),
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
@@ -8759,7 +8759,7 @@ export function install(rt) {
         hasMoreRemaining = false
         latestTurn = await projectionLatestTurn(sessionId)
         for (let pages = 0; pages < 10; pages += 1) {
-          const page = await ctx.sessionController.page({
+          const page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId },
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
             maxMessages: EARLIER_PAGE,

@@ -17,6 +17,7 @@ import { formatOwnChatBrief, isReplacementToolResult } from './context-pack.js'
 import { imChannelNameOfSource } from './context-messages.js'
 import { excerpt, textOf } from './text.js'
 import { isMissingSessionError } from './threads.js'
+import { readSessionEventsPage } from './services.js'
 
 const INDEX_VERSION = 8
 const VIA_SCANS_MAX = 100
@@ -345,7 +346,7 @@ export function install(rt) {
       }
       let page
       try {
-        page = await ctx.sessionController.page({
+        page = await readSessionEventsPage(ctx.sessionController, {
           address: { kind: 'session', sessionId },
           ...(throughSeq === undefined ? {} : { throughSeq }),
           ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -1232,7 +1233,7 @@ export function install(rt) {
       if (beforeSeq <= 0) {
         let hasLater = false
         try {
-          const probe = await ctx.sessionController.page({
+          const probe = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: part.sessionId },
             ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
             maxMessages: 1,
@@ -1247,7 +1248,7 @@ export function install(rt) {
         return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed }
       }
       try {
-        const probe = await ctx.sessionController.page({
+        const probe = await readSessionEventsPage(ctx.sessionController, {
           address: { kind: 'session', sessionId: part.sessionId },
           ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
           maxMessages: 1,
