@@ -33,6 +33,12 @@ import { createMcpClientLoader } from '../mcp-client-loader.js'
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
 
+// DS Bot manages Computer use under Settings → Tools → Computer use, while DSH's own
+// PTC-only bundle is managed in Engine plugins. Reject Bot-side registration so users
+// never end up with a hidden custom entry, while keeping existing custom entries removable.
+const RESERVED_CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle'
+const RESERVED_CUA_ERROR = 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).'
+
 // DSH core/management bundles that belong to the host shell itself and are never
 // shown or toggled as user-installable Bot plugins.
 const SYSTEM_BUNDLES = new Set([
@@ -47,6 +53,7 @@ const SYSTEM_BUNDLES = new Set([
   '@deepseek-ai/dsh-sdk-app',
   '@deepseek-ai/dsh-sdk-minimal',
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
+  RESERVED_CUA_BUNDLE,
 ])
 
 // Slot-bound DSH bundles previously shipped in DS Bot's bundled catalog and later retired.
@@ -173,14 +180,20 @@ function bundleMatchesCatalog(bundleName, catalogEntry) {
 
 function formatBundleError(error) {
   if (!error || typeof error !== 'object') return null
+  if (error.code === 'unsupported-platform') {
+    const diag = typeof error.diagnostic === 'string' ? error.diagnostic.trim() : ''
+    return diag && diag !== 'unsupported-platform' ? diag : 'Not supported on this platform.'
+  }
   if (typeof error.diagnostic === 'string' && error.diagnostic.trim() !== '') return error.diagnostic.trim()
-  if (error.code === 'incompatible-version' && Array.isArray(error.incompatible) && error.incompatible.length > 0) {
-    const item = error.incompatible[0]
-    const reqs = Object.entries(item?.requirements ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')
-    if (item?.name && item?.version && item?.runtimeVersion) {
-      return reqs
-        ? `Incompatible with DSH ${item.runtimeVersion}: ${item.name}@${item.version} requires ${reqs}`
-        : `Incompatible with DSH ${item.runtimeVersion}: ${item.name}@${item.version}`
+  if (error.code === 'incompatible-version') {
+    if (Array.isArray(error.incompatible) && error.incompatible.length > 0) {
+      const item = error.incompatible[0]
+      const reqs = Object.entries(item?.requirements ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')
+      if (item?.name && item?.version && item?.runtimeVersion) {
+        return reqs
+          ? `Incompatible with DSH ${item.runtimeVersion}: ${item.name}@${item.version} requires ${reqs}`
+          : `Incompatible with DSH ${item.runtimeVersion}: ${item.name}@${item.version}`
+      }
     }
     return 'Incompatible with the running DSH version.'
   }
@@ -1645,7 +1658,7 @@ function oversizedConsentMessage(hashError) {
           await activateFallback({
             status: 'error',
             desiredId: targetId,
-            error: res.error?.diagnostic || res.error?.code || `Could not enable "${backing.pkgName}".`,
+            error: formatBundleError(res.error) || `Could not enable "${backing.pkgName}".`,
           })
           return
         }
@@ -1812,7 +1825,7 @@ function oversizedConsentMessage(hashError) {
           await activateFallback({
             status: 'error',
             desiredId: targetId,
-            error: res.error?.diagnostic || res.error?.code || `Could not enable "${actualPkg}".`,
+            error: formatBundleError(res.error) || `Could not enable "${actualPkg}".`,
           })
           return
         }
@@ -3072,7 +3085,8 @@ function oversizedConsentMessage(hashError) {
         active,
         desired,
         status,
-        error: desired && stat?.status === 'error' ? stat.error : (bundle?.error?.diagnostic ?? null),
+        error: desired && stat?.status === 'error' ? stat.error : formatBundleError(bundle?.error),
+        unsupportedPlatform: bundle?.error?.code === 'unsupported-platform',
         restartReason: pending?.reason ?? null,
         builtin: false,
         custom: Boolean(entry.custom),
@@ -3169,6 +3183,8 @@ function oversizedConsentMessage(hashError) {
       const knownSlots = [...new Set([...slotDefaults.keys(), ...Object.keys(store.slots)])]
       const retired = findRetiredSlotBundle(bundle.name)
       const occupiedSlot = knownSlots.find(s => activeSlotTarget(s) === id || slotDesired(s) === id) ?? retired?.slot ?? null
+      const unsupportedPlatform = bundle.error?.code === 'unsupported-platform'
+      if (!installed && !bundle.enabled && !occupiedSlot && (bundle.listedByDefault === false || unsupportedPlatform)) continue
       const slotStatD = knownSlots
         .map(slot => runtimeStatus.get(`slot:${slot}`))
         .find(s => s?.desiredId === id) ?? null
@@ -3189,6 +3205,7 @@ function oversizedConsentMessage(hashError) {
         desired: occupiedSlot ? slotDesired(occupiedSlot) === id : Boolean(bundle.enabled),
         status: pending ? 'restart-required' : (occupiedSlot ? (isActiveD ? 'ready' : 'inactive') : (installed && bundle.enabled ? 'ready' : 'inactive')),
         error: formatBundleError(bundle.error),
+        unsupportedPlatform,
         restartReason: pending?.reason ?? null,
         builtin: false,
         custom: false,
@@ -3337,6 +3354,9 @@ function oversizedConsentMessage(hashError) {
             packageName: nextDshPkg,
             version: bundle.version ?? null,
           })
+          if (bundle.error?.code === 'unsupported-platform') {
+            throw Object.assign(new Error(formatBundleError(bundle.error)), { code: 'bot/refused' })
+          }
           const spec = securitySpecForTarget(id, { slot: cleanSlot }) ?? { activationKind: 'dsh', entry: catalogEntry, bundle, slot: cleanSlot }
           const gate = await activationSecurityCheck(id, spec)
           if (gate?.blocked) {
@@ -3352,7 +3372,7 @@ function oversizedConsentMessage(hashError) {
           const res = await pluginManager().setBundleEnabled(bundle.name, true)
           pmResult = res ?? null
           if (res?.application === 'failed' || res?.application === 'cancelled') {
-            throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || `Could not enable "${bundle.name}".`), { code: 'bot/refused' })
+            throw Object.assign(new Error(formatBundleError(res.error) || `Could not enable "${bundle.name}".`), { code: 'bot/refused' })
           }
           if (res?.application === 'restart-required') {
             pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
@@ -3459,6 +3479,9 @@ function oversizedConsentMessage(hashError) {
     // path/git/tarball installs are evaluated by the post-install reconcile, which
     // gates the actual activation with full content hashing.
     const specName = registrySpecPackageName(installSpec) ?? existingEntry?.install?.packageName ?? existingEntry?.packageName
+    if (specName === RESERVED_CUA_BUNDLE || installSpec === RESERVED_CUA_BUNDLE) {
+      throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
+    }
     const specPin = analyzePackageSpecPin(installSpec)
     await assertNotKilled({
       ids: [
@@ -3475,13 +3498,14 @@ function oversizedConsentMessage(hashError) {
     // residual (SECURITY_MODEL.md): pnpm fetching and lifecycle build scripts of the
     // package itself run during installation regardless — approval of build scripts is
     // the separate `approvedBuilds` mechanism, never implied.
+    const hadReservedBundleBefore = Boolean(cachedBundles.get(RESERVED_CUA_BUNDLE)?.installed)
     let result = await pm.installBundle(installSpec, {
       enabled: false,
       ...(Array.isArray(approvedBuilds) && approvedBuilds.length > 0 ? { approvedBuilds } : {}),
       ...(registry ? { registry } : {}),
     })
     if (result?.application === 'failed' || result?.application === 'cancelled') {
-      const detail = result.error?.diagnostic || result.packageResult?.output?.trim() || result.error?.code || 'Installation failed.'
+      const detail = formatBundleError(result.error) || result.packageResult?.output?.trim() || 'Installation failed.'
       const err = Object.assign(new Error(detail), {
         code: 'bot/refused',
         ...(Array.isArray(result.pendingBuilds) && result.pendingBuilds.length > 0 ? { details: { pendingBuilds: result.pendingBuilds } } : {}),
@@ -3490,6 +3514,15 @@ function oversizedConsentMessage(hashError) {
     }
 
     const actualPkg = result?.bundle || existingEntry?.install?.packageName || installSpec
+    if (actualPkg === RESERVED_CUA_BUNDLE) {
+      await refreshBundles()
+      const installedReserved = cachedBundles.get(actualPkg)
+      if (!hadReservedBundleBefore && installedReserved?.removable && typeof pm.removeBundle === 'function') {
+        try { await pm.removeBundle(actualPkg) } catch { /* best-effort rollback */ }
+        await refreshBundles()
+      }
+      throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
+    }
     if (result?.application === 'restart-required') {
       pendingRestartPackages.set(actualPkg, { action: 'install', reason: result.restartReason ?? 'no-hmr', spec: installSpec })
     } else if (result?.application === 'applied') {
@@ -3610,7 +3643,7 @@ function oversizedConsentMessage(hashError) {
               // as successful-but-dead — the view surfaces why it is not running.
               runtimeStatus.set(`plugin:${activeTargetId}`, {
                 status: 'error',
-                error: enableRes?.error?.diagnostic || enableRes?.error?.code || `Could not enable "${actualPkg}" after installation.`,
+                error: formatBundleError(enableRes?.error) || `Could not enable "${actualPkg}" after installation.`,
               })
             }
             await refreshBundles()
@@ -3678,6 +3711,9 @@ function oversizedConsentMessage(hashError) {
       const pm = pluginManager()
       const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.replace(/^dsh:/, ''))
       const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
+      if (pkgName === RESERVED_CUA_BUNDLE) {
+        throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
+      }
       if (!pm || typeof pm.setBundleEnabled !== 'function') {
         throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
       }
@@ -3689,6 +3725,9 @@ function oversizedConsentMessage(hashError) {
         if (!isBundleResolvable(bundle)) {
           throw Object.assign(new Error(`Plugin "${pkgName}" is not installed or cannot be verified.`), { code: 'bot/refused' })
         }
+        if (bundle?.error?.code === 'unsupported-platform') {
+          throw Object.assign(new Error(formatBundleError(bundle.error)), { code: 'bot/refused' })
+        }
         const spec = securitySpecForTarget(targetId) ?? { activationKind: 'dsh', entry, bundle }
         const gate = await activationSecurityCheck(targetId, spec)
         if (gate?.blocked) {
@@ -3699,7 +3738,7 @@ function oversizedConsentMessage(hashError) {
       }
       const res = await pm.setBundleEnabled(pkgName, Boolean(enabled))
       if (res?.application === 'failed' || res?.application === 'cancelled') {
-        throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || 'Could not update plugin state.'), { code: 'bot/refused' })
+        throw Object.assign(new Error(formatBundleError(res.error) || 'Could not update plugin state.'), { code: 'bot/refused' })
       }
       if (res?.application === 'restart-required') {
         pendingRestartPackages.set(pkgName, { action: enabled ? 'enable' : 'disable', reason: res.restartReason ?? 'no-hmr' })
@@ -3751,21 +3790,25 @@ function oversizedConsentMessage(hashError) {
           if (retired?.toolPrefixes?.length) prefixes = cleanPrefixes(retired.toolPrefixes)
         }
         const pm = pluginManager()
-        if (bundle?.removable && pm && typeof pm.removeBundle === 'function') {
-          removalResult = await pm.removeBundle(pkgName)
-          if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
-            throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not remove plugin.'), { code: 'bot/refused' })
-          }
-          if (removalResult?.application === 'restart-required') {
-            pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
-          }
-        } else if (bundle?.enabled && pm && typeof pm.setBundleEnabled === 'function' && !isPackageNeededByActiveUse(pkgName, { excludeSlot: entry?.slot ?? findRetiredSlotBundle(pkgName)?.slot ?? null })) {
-          removalResult = await pm.setBundleEnabled(pkgName, false)
-          if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
-            throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not disable plugin.'), { code: 'bot/refused' })
-          }
-          if (removalResult?.application === 'restart-required') {
-            pendingRestartPackages.set(pkgName, { action: 'disable', reason: removalResult.restartReason ?? 'no-hmr' })
+        // Removing a legacy Bot-side custom record for the reserved CUA bundle only
+        // cleans up Bot state and never disables or uninstalls the Engine-managed bundle.
+        if (pkgName !== RESERVED_CUA_BUNDLE) {
+          if (bundle?.removable && pm && typeof pm.removeBundle === 'function') {
+            removalResult = await pm.removeBundle(pkgName)
+            if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
+              throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not remove plugin.'), { code: 'bot/refused' })
+            }
+            if (removalResult?.application === 'restart-required') {
+              pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
+            }
+          } else if (bundle?.enabled && pm && typeof pm.setBundleEnabled === 'function' && !isPackageNeededByActiveUse(pkgName, { excludeSlot: entry?.slot ?? findRetiredSlotBundle(pkgName)?.slot ?? null })) {
+            removalResult = await pm.setBundleEnabled(pkgName, false)
+            if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
+              throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not disable plugin.'), { code: 'bot/refused' })
+            }
+            if (removalResult?.application === 'restart-required') {
+              pendingRestartPackages.set(pkgName, { action: 'disable', reason: removalResult.restartReason ?? 'no-hmr' })
+            }
           }
         }
       }
@@ -3784,7 +3827,7 @@ function oversizedConsentMessage(hashError) {
       if (removedPkg) delete store.managedBundles[removedPkg]
       if (custom) delete store.custom[targetId]
 
-      if (removedPkg && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
+      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
         store.knownPrefixes[removedPkg] = prefixes
       }
 
@@ -3843,7 +3886,7 @@ function oversizedConsentMessage(hashError) {
     if (wasEnabled && typeof pm.setBundleEnabled === 'function') {
       const pre = await pm.setBundleEnabled(bundle.name, false)
       if (pre?.application === 'failed' || pre?.application === 'cancelled') {
-        throw Object.assign(new Error(pre.error?.diagnostic || pre.error?.code || 'Could not prepare the plugin for a safe update.'), { code: 'bot/refused' })
+        throw Object.assign(new Error(formatBundleError(pre.error) || 'Could not prepare the plugin for a safe update.'), { code: 'bot/refused' })
       }
     }
 
@@ -3870,7 +3913,7 @@ function oversizedConsentMessage(hashError) {
           rt.warn?.('ds-bot: could not re-enable restored plugin %s: %s', bundle.name, reenableError?.message ?? reenableError)
         }
       }
-      throw Object.assign(new Error(res.result?.error?.diagnostic || res.result?.error?.code || 'Plugin update failed.'), { code: 'bot/refused' })
+      throw Object.assign(new Error(formatBundleError(res.result?.error) || 'Plugin update failed.'), { code: 'bot/refused' })
     }
     if (app === 'restart-required') {
       pendingRestartPackages.set(bundle.name, { action: 'update', reason: res.result.restartReason ?? 'no-hmr' })
@@ -4014,6 +4057,14 @@ function oversizedConsentMessage(hashError) {
       const spec = String(body.spec ?? body.packageName ?? '').trim()
       if (!spec) throw Object.assign(new Error('Enter an npm package, GitHub repo, or local path.'), { code: 'bot/invalid' })
       const packageName = String(body.packageName ?? spec).trim()
+      if (
+        packageName === RESERVED_CUA_BUNDLE
+        || spec === RESERVED_CUA_BUNDLE
+        || registrySpecPackageName(packageName) === RESERVED_CUA_BUNDLE
+        || registrySpecPackageName(spec) === RESERVED_CUA_BUNDLE
+      ) {
+        throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
+      }
       const id = `dsh:${packageName}`
       await hydrateCatalog()
       const catMatch = findCatalogEntry(id)

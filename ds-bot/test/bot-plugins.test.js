@@ -3290,3 +3290,182 @@ test('native slot provider re-enable during teardown avoids a writer-lock deadlo
   assert.equal(disposeCallsC, 1, 'a mount that resolves after stopped must be disposed')
   assert.equal(c.rt.plugins.getActiveMount('slot:browser') ?? null, null)
 })
+
+test('host plugins view excludes @deepseek-ai/dsh-cua-bundle, filters uninstalled unsupported/unlisted bundles, and formats unsupported-platform errors', async (t) => {
+  const pmCalls = []
+  const pm = {
+    async listBundles() {
+      return [
+        {
+          name: '@deepseek-ai/dsh-cua-bundle',
+          official: true,
+          availability: 'installation',
+          version: '0.2.2-rc.5',
+          enabled: false,
+          installed: true,
+          optional: true,
+          listedByDefault: false,
+          removable: false,
+          updatable: false,
+          meta: { title: 'Computer use', description: 'macOS CUA bundle' },
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        },
+        {
+          name: '@vendor/uninstalled-mac-bundle',
+          official: false,
+          availability: 'installation',
+          version: '1.0.0',
+          enabled: false,
+          installed: false,
+          optional: true,
+          listedByDefault: false,
+          removable: false,
+          updatable: false,
+          meta: { title: 'Uninstalled Mac Bundle' },
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        },
+        {
+          name: '@vendor/installed-mac-bundle',
+          official: false,
+          availability: 'profile',
+          version: '1.0.0',
+          enabled: false,
+          installed: true,
+          optional: false,
+          listedByDefault: false,
+          removable: true,
+          updatable: false,
+          meta: { title: 'Installed Mac Bundle' },
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        },
+      ]
+    },
+    async setBundleEnabled(name, enabled) {
+      pmCalls.push([name, enabled])
+      return { changed: false, application: 'failed', error: { code: 'unsupported-platform' } }
+    },
+  }
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    services: { pluginManager: pm },
+  })
+  t.after(() => h.stop())
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  const listRes = await h.call('plugins-list', {})
+  assert.equal(listRes.ok, true)
+  const view = listRes.value
+  const ids = view.plugins.map(p => p.id)
+  assert.equal(ids.includes('dsh:@deepseek-ai/dsh-cua-bundle'), false, 'DSH CUA bundle must never leak into Bot Plugins')
+  assert.equal(ids.includes('dsh:@vendor/uninstalled-mac-bundle'), false, 'uninstalled unsupported/unlisted bundle stays hidden')
+  const installedMac = view.plugins.find(p => p.id === 'dsh:@vendor/installed-mac-bundle')
+  assert.ok(installedMac, 'user-installed unsupported bundle stays visible so it can be inspected or removed')
+  assert.equal(installedMac.unsupportedPlatform, true)
+  assert.equal(installedMac.error, 'Not supported on this platform.')
+
+  // Summary count excludes @deepseek-ai/dsh-cua-bundle (2 built-in browser plugins + 1 user-installed bundle = 3).
+  assert.equal(h.rt.pluginsSummary().installedCount, 3)
+
+  // Enabling an unsupported-platform bundle fails with human-readable error before mutating consent or calling PM.
+  const toggleRes = await h.call('plugins-toggle', { id: 'dsh:@vendor/installed-mac-bundle', enabled: true })
+  assert.equal(toggleRes.ok, false)
+  assert.match(String(toggleRes.error?.message ?? toggleRes.error ?? ''), /Not supported on this platform\./)
+  assert.equal(pmCalls.length, 0, 'unsupported-platform bundle is refused before calling setBundleEnabled')
+  assert.equal(h.rt.state.plugins?.consent?.['dsh:@vendor/installed-mac-bundle'], undefined, 'no consent baseline written for unsupported bundle')
+
+  // Refusing Bot-side registration of @deepseek-ai/dsh-cua-bundle prevents creating unreachable custom entries.
+  const customSaveRes = await h.call('plugins-custom-save', {
+    kind: 'dsh',
+    name: 'Computer Use',
+    spec: '@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    packageName: '@deepseek-ai/dsh-cua-bundle',
+  })
+  assert.equal(customSaveRes.ok, false)
+  assert.match(String(customSaveRes.error?.message ?? customSaveRes.error ?? ''), /Settings → Tools → Computer use/)
+  assert.equal(h.rt.state.plugins?.custom?.['dsh:@deepseek-ai/dsh-cua-bundle'], undefined)
+
+  // Direct install (versioned spec and alias resolving to @deepseek-ai/dsh-cua-bundle) is refused cleanly
+  // without uninstalling an already-installed Engine copy of @deepseek-ai/dsh-cua-bundle.
+  const removedReserved = []
+  let cuaBundleRemovable = true
+  let cuaBundleInstalled = true
+  let cuaBundleEnabled = true
+  const baseListBundles = pm.listBundles.bind(pm)
+  pm.listBundles = async () => {
+    const list = await baseListBundles()
+    return list
+      .filter(b => b.name !== '@deepseek-ai/dsh-cua-bundle' || cuaBundleInstalled)
+      .map(b => (b.name === '@deepseek-ai/dsh-cua-bundle'
+        ? { ...b, installed: cuaBundleInstalled, enabled: cuaBundleEnabled, removable: cuaBundleRemovable, error: undefined }
+        : b))
+  }
+  pm.installBundle = async (spec) => {
+    if (spec === 'alias:cua-tarball') {
+      cuaBundleInstalled = true
+      return { application: 'applied', bundle: '@deepseek-ai/dsh-cua-bundle' }
+    }
+    return { application: 'applied', bundle: spec }
+  }
+  pm.removeBundle = async (name) => {
+    removedReserved.push(name)
+    return { application: 'applied' }
+  }
+  const directInstallRes = await h.call('plugins-install', {
+    spec: '@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    customMeta: { name: 'Named CUA' },
+  })
+  assert.equal(directInstallRes.ok, false)
+  assert.match(String(directInstallRes.error?.message ?? directInstallRes.error ?? ''), /Settings → Tools → Computer use/)
+  assert.equal(h.rt.state.plugins?.custom?.['dsh:@deepseek-ai/dsh-cua-bundle'], undefined)
+
+  // Existing removable Engine CUA bundle must NOT be uninstalled when an alias install is refused.
+  const existingAliasRes = await h.call('plugins-install', {
+    spec: 'alias:cua-tarball',
+    customMeta: { name: 'Alias CUA' },
+  })
+  assert.equal(existingAliasRes.ok, false)
+  assert.match(String(existingAliasRes.error?.message ?? existingAliasRes.error ?? ''), /Settings → Tools → Computer use/)
+  assert.deepEqual(removedReserved, [], 'refused install must not uninstall an already-installed Engine CUA bundle')
+
+  // Freshly created removable install (not installed beforehand) IS rolled back cleanly on refusal.
+  cuaBundleInstalled = false
+  const freshAliasRes = await h.call('plugins-install', {
+    spec: 'alias:cua-tarball',
+    customMeta: { name: 'Fresh Alias CUA' },
+  })
+  assert.equal(freshAliasRes.ok, false)
+  assert.deepEqual(removedReserved, ['@deepseek-ai/dsh-cua-bundle'], 'freshly installed reserved bundle is rolled back')
+
+  // Removing a legacy custom CUA entry cleans only Bot state without removing or disabling an enabled Engine CUA bundle.
+  cuaBundleInstalled = true
+  cuaBundleEnabled = true
+  cuaBundleRemovable = true
+  removedReserved.length = 0
+  pmCalls.length = 0
+  h.rt.state.plugins.custom['dsh:@deepseek-ai/dsh-cua-bundle'] = {
+    id: 'dsh:@deepseek-ai/dsh-cua-bundle',
+    name: 'Legacy CUA',
+    kind: 'dsh',
+    packageName: '@deepseek-ai/dsh-cua-bundle',
+    install: { spec: '@deepseek-ai/dsh-cua-bundle', packageName: '@deepseek-ai/dsh-cua-bundle' },
+  }
+  await h.rt.save()
+  const removeLegacyRes = await h.call('plugins-remove', { id: 'dsh:@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(removeLegacyRes.ok, true)
+  assert.equal(h.rt.state.plugins.custom['dsh:@deepseek-ai/dsh-cua-bundle'], undefined, 'legacy custom Bot entry deleted')
+  assert.deepEqual(removedReserved, [], 'removing legacy custom entry must not uninstall Engine CUA bundle')
+  assert.deepEqual(pmCalls, [], 'removing legacy custom entry must not disable Engine CUA bundle')
+})
