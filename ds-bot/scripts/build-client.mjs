@@ -9,7 +9,7 @@
 // shell-seeded platform modules (react, react-dom, ui-primitives, ...), which therefore
 // stay external.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { generateReleaseNotesModule, RELEASE_NOTES_OUTPUT } from './build-release-notes.mjs'
@@ -132,7 +132,7 @@ function writeIfChanged(path, content) {
   writeFileSync(path, content)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const releaseNotes = bundleReleaseNotes()
   if (process.argv.includes('--check')) {
     let currentNotes = null, current = null, currentRich = null, currentOffice = null

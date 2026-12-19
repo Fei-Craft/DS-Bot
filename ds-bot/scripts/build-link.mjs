@@ -6,7 +6,7 @@
 // link.js is gitignored and built on demand with its crypto libraries inside, so the
 // packaged plugin installs with no dependencies of its own. The build needs `npm ci` in ../link.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
@@ -34,7 +34,7 @@ export async function bundleLink() {
   return `// Generated from ../link/src by \`npm run build\` (scripts/build-link.mjs). Do not edit by hand.\n${result.outputFiles[0].text}`
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const next = await bundleLink()
   if (process.argv.includes('--check')) {
     let current = null

@@ -474,7 +474,7 @@ test('deep-view-assets serves /api/bot/deep-view-rich.js and /api/bot/deep-view-
 
   const built = await bundleDeepViewRich()
   const committed = readFileSync(DEEP_VIEW_RICH_FILE, 'utf8').replace(/\r\n/g, '\n')
-  assert.equal(committed, built, 'assets/deep-view-rich.js is stale: run `npm run build` in ds-bot and commit it')
+  assert.equal(committed, built, 'assets/deep-view-rich.js is missing or stale: run `npm run build` in ds-bot')
   assert.doesNotMatch(committed, /\.deps-cache/, 'deep-view-rich.js must not embed symlink cache paths')
 
   const routes = new Map()

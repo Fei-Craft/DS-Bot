@@ -11,7 +11,7 @@ test('bundleReleaseNotes builds a valid release-notes module from release-notes.
 
 test('bundleOffice builds a valid Node ESM CLI from src/office', async () => {
   const source = await bundleOffice()
-  assert.ok(source.startsWith('#!/usr/bin/env node\n'), 'office.js must start with a node shebang')
+  assert.match(source, /^#!\/usr\/bin\/env node\r?\n/u, 'office.js must start with a node shebang')
   assert.ok(source.length > 1000, 'office.js output must be non-empty')
 })
 
