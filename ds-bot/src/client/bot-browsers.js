@@ -181,6 +181,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       entry?.stop()
       views.delete(tabId)
       owner.delete(tabId)
+      const hadLiveStrip = tabs.getSnapshot()[botId] !== undefined
       tabs.set(snapshot => {
         const current = snapshot[botId]
         if (!current) return snapshot
@@ -189,7 +190,23 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         return { ...snapshot, [botId]: { ids, active: current.active === tabId ? ids.at(-1) : current.active } }
       })
       pages.set(snapshot => { const { [tabId]: _, ...rest } = snapshot; return rest })
-      persist(botId)
+      if (hadLiveStrip) {
+        persist(botId)
+      } else if (saved[botId]?.tabs?.some(item => item.id === tabId)) {
+        // The strip was never restored into this window (a close arriving during the
+        // lazy chunk's cold load, replayed before any ensureTabs): writing the empty
+        // live state here would erase every saved tab of the Bot, and doing nothing
+        // would resurrect the closed tab on the next restore. Remove exactly this tab
+        // from the persisted strip instead.
+        const strip = saved[botId]
+        const at = strip.tabs.findIndex(item => item.id === tabId)
+        const rest = strip.tabs.filter(item => item.id !== tabId)
+        save(botId, rest.length === 0 ? undefined : {
+          ...strip,
+          tabs: rest,
+          active: strip.active === tabId ? (rest[Math.min(at, rest.length - 1)]?.id ?? null) : strip.active,
+        })
+      }
       return
     }
     if (!owner.has(tabId)) owner.set(tabId, botId)

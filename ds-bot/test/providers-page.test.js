@@ -1567,3 +1567,94 @@ test('configured presets preserve saved models on edit and ChatGPT Plan redirect
   render()
   assert.equal(byClass('bt-pv-savebar').length, 0)
 })
+
+test('#4057: the Off level can be cancelled through the real pointer path and the save drops the key for good', async () => {
+  // A route whose stored model still carries `off: null` (written by hand or an older
+  // build): clicking Off through the full pointerdown/pointerup/click sequence must
+  // deselect it once, and the patch must omit the key entirely — never write it back.
+  let savedModels = [{ id: 'opus55', reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } }]
+  const detail = () => relayDetail({
+    models: {
+      ...relayDetail().models,
+      user: structuredClone(savedModels),
+      reasoningLevels: ['off', 'low', 'medium', 'high'],
+    },
+  })
+  const calls = await open('provider:relay', {
+    detail: detail(),
+    roster: teamRoster([]),
+    acts: {
+      saveProvider: async (body) => {
+        calls.save.push(structuredClone(body))
+        if (body.patch?.models) savedModels = structuredClone(body.patch.models)
+        return { ...detail(), revision: calls.revision + 1 }
+      },
+    },
+  })
+  click(byClass('bt-pv-model-main')[0])
+  const levelsBox = () => byClass('bt-pv-levels')[0]
+  const levelButtons = () => all(levelsBox()).filter(node => node.type === 'button')
+  const pressed = () => levelButtons().filter(node => node.props['aria-pressed']).map(textOf)
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  const offBtn = () => levelButtons().find(node => textOf(node) === 'Off')
+  // Real mouse path: pointerdown applies the toggle, pointerup finishes, the trailing
+  // click is suppressed — it must not re-select.
+  offBtn().props.onPointerDown({ button: 0, pointerId: 1, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  assert.deepEqual(pressed(), ['Low', 'Medium', 'High'])
+  levelsBox().props.onPointerUp({ pointerId: 1 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Low', 'Medium', 'High'])
+  click('Save')
+  await settle()
+  assert.deepEqual(plain(calls.save[0].patch.models), [{ id: 'opus55', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' } }])
+
+  // Cancelling Off is reversible: a second real click selects it again with the
+  // omission wire (`off: null`), and deselecting it yet again drops it.
+  offBtn().props.onPointerDown({ button: 0, pointerId: 2, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  levelsBox().props.onPointerUp({ pointerId: 2 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  offBtn().props.onPointerDown({ button: 0, pointerId: 3, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  levelsBox().props.onPointerUp({ pointerId: 3 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Low', 'Medium', 'High'])
+
+  // Clearing the Off API-value input keeps the level selected (omission is the valid
+  // wire) rather than silently resurrecting or deleting it — the chip alone decides.
+  offBtn().props.onPointerDown({ button: 0, pointerId: 4, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  levelsBox().props.onPointerUp({ pointerId: 4 })
+  render()
+  offBtn().props.onClick()
+  render()
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  const wire = all(byClass('bt-pv-wires')[0]).find(node => node.type === 'input' && node.props.placeholder === 'Omit')
+  type(wire, 'none')
+  type(all(byClass('bt-pv-wires')[0]).find(node => node.type === 'input' && node.props.placeholder === 'Omit'), '')
+  assert.deepEqual(pressed(), ['Off', 'Low', 'Medium', 'High'])
+  click('Save')
+  await settle()
+  assert.deepEqual(plain(calls.save[1].patch.models), [{ id: 'opus55', reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } }])
+
+  // Off alone can never be the only level: swiping everything else away refuses the
+  // commit instead of writing a config DSH rejects.
+  const highBtn = levelButtons().find(node => textOf(node) === 'High')
+  highBtn.props.onPointerDown({ button: 0, pointerId: 5, pointerType: 'mouse', clientX: 0, clientY: 0, preventDefault() {} })
+  render()
+  for (const label of ['Medium', 'Low']) {
+    levelButtons().find(node => textOf(node) === label).props.onPointerEnter({ pointerId: 5 })
+    render()
+  }
+  levelsBox().props.onPointerUp({ pointerId: 5 })
+  render()
+  assert.deepEqual(pressed().filter(label => label !== 'Off').length > 0, true)
+})

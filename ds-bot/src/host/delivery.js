@@ -6,7 +6,20 @@
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
+import {
+  DELIVERY_SLOW_LOG_MS,
+  DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS,
+  DISPATCH_ACTIVATION_TIMEOUT_MS,
+  DISPATCH_FLUSH_TIMEOUT_MS,
+  HISTORY_TIMEOUT_MS,
+  LONG_HEAD,
+  MESSAGE_INLINE_MAX,
+  READ_LINE_MAX,
+  SOURCE_KIND,
+  TEXT_KEPT,
+  TEXT_SHOW_MAX,
+} from './constants.js'
+import { boundedDispatchStage, formatDispatchTimings, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
 import { headOf, textOf } from './text.js'
 import { parseLogicalAddress, roomMemberAddress, sameConversation } from './threads.js'
 import { visibleCharCount } from '../shared/text-count.js'
@@ -14,9 +27,11 @@ import { visibleCharCount } from '../shared/text-count.js'
 export function install(rt) {
   const { ctx, state } = rt
 
-  const resolveAgent = async (sessionId) => {
+  const resolveAgent = async (sessionId, options) => {
     try {
-      const agent = await rt.resolveAgent(sessionId)
+      const agent = options === undefined
+        ? await rt.resolveAgent(sessionId)
+        : await rt.resolveAgent(sessionId, options)
       rt.clearCorruptSession?.(sessionId)
       return agent
     } catch (error) {
@@ -26,6 +41,15 @@ export function install(rt) {
       throw error
     }
   }
+
+  const activationTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationTimeoutMs, DISPATCH_ACTIVATION_TIMEOUT_MS)
+  const activationCancelTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationCancelTimeoutMs, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
+  const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
+  const slowLogMs = () => positiveTimeoutMs(rt.deliverySlowLogMs, DELIVERY_SLOW_LOG_MS)
+  let disposed = false
+  ctx.effect?.(() => () => {
+    disposed = true
+  }, 'ds-bot: delivery')
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
     const label = note ?? 'new message'
@@ -343,6 +367,8 @@ export function install(rt) {
     exchangeId = randomUUID(),
     transferId,
     idempotencyKey,
+    callId,
+    rootCallId,
     steer = false,
     wake = true,
     deferred = false,
@@ -379,6 +405,7 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
@@ -441,6 +468,8 @@ export function install(rt) {
       exchangeId,
       ...(resolvedTransferId ? { transferId: resolvedTransferId } : {}),
       idempotencyKey: idemKey,
+      ...(typeof callId === 'string' && callId !== '' ? { callId } : {}),
+      ...(typeof rootCallId === 'string' && rootCallId !== '' ? { rootCallId } : {}),
       senderName: fromName,
       ...(wake === false ? { silent: true } : {}),
       ...(work ? { work } : {}),
@@ -496,6 +525,17 @@ export function install(rt) {
     })
 
     let enqueued = false
+    const safeRole = typeof role === 'string' && role !== '' ? role : 'message'
+    const elapsedSince = startedAt => Math.max(0, Math.round(performance.now() - startedAt))
+    const timings = {
+      leaseMs: undefined,
+      capabilitiesMs: undefined,
+      resolveAgentMs: undefined,
+      injectMs: undefined,
+      flushMs: undefined,
+    }
+    const timedOutStages = []
+    let dispatchStartedAt
     try {
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
@@ -515,48 +555,219 @@ export function install(rt) {
         await rt.ledger.written(book)
       }
 
-      if (wake === false) {
-        if (typeof rt.dispatchNote === 'function') {
-          const noteRes = await rt.dispatchNote(effectiveLogicalAddress ?? targetSessionId, message, {
+      dispatchStartedAt = performance.now()
+      if (wake === false && typeof rt.dispatchNote === 'function') {
+        timings.leaseMs = 0
+        timings.capabilitiesMs = 0
+        const actTimeoutMs = activationTimeoutMs()
+        const flTimeoutMs = flushTimeoutMs()
+        const noteBaseBudgetMs = actTimeoutMs + flTimeoutMs
+        const noteHeadroomMs = Math.min(5_000, Math.max(50, Math.round(noteBaseBudgetMs * 0.25)))
+        const noteTimeoutMs = noteBaseBudgetMs + noteHeadroomMs
+        const noteRes = await boundedDispatchStage(
+          () => rt.dispatchNote(effectiveLogicalAddress ?? targetSessionId, message, {
             idempotencyKey: idemKey,
             dedupKey: idemKey,
             sessionId: targetSessionId,
             senderBotId: fromId,
             bodyPreview: renderedText.slice(0, 400),
             payload: { renderedText, role, exchangeId },
-          })
-          enqueued = noteRes === undefined
-            ? true
-            : (noteRes === true || noteRes?.delivered === true || noteRes?.queuedInDb === true)
-        } else {
+          }),
+          'dispatch note',
+          targetSessionId,
+          noteTimeoutMs,
+          {
+            onTimeout: ({ elapsedMs, timeoutMs }) => {
+              timedOutStages.push('dispatch note')
+              timings.injectMs = elapsedMs
+              rt.warn?.(
+                'ds-bot: delivery stage timed out stage=%s sessionId=%s messageId=%s role=%s wake=%s elapsedMs=%d budgetMs=%d',
+                'dispatch note',
+                targetSessionId,
+                exchangeId,
+                safeRole,
+                false,
+                elapsedMs,
+                Math.round(timeoutMs),
+              )
+            },
+            onLateRejection: (lateError, { elapsedMs }) => {
+              rt.warn?.(
+                'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                'dispatch note',
+                targetSessionId,
+                exchangeId,
+                elapsedMs,
+                safeDispatchErrorCode(lateError),
+              )
+            },
+            onComplete: ({ elapsedMs }) => {
+              if (timings.injectMs === undefined) timings.injectMs = elapsedMs
+            },
+          },
+        )
+        enqueued = noteRes === undefined
+          ? true
+          : (noteRes === true || noteRes?.delivered === true || noteRes?.queuedInDb === true)
+      } else {
+        const leaseStartedAt = performance.now()
+        const actTimeoutMs = activationTimeoutMs()
+        const actCancelTimeoutMs = activationCancelTimeoutMs()
+        const activationOpts = { activationTimeoutMs: actTimeoutMs, activationCancelTimeoutMs: actCancelTimeoutMs }
+        const flTimeoutMs = flushTimeoutMs()
+        try {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
-            await rt.ensureCapabilities?.(targetSessionId)
-            const agent = await resolveAgent(targetSessionId)
-            if (shouldEnqueue?.(agent) === false) return exchangeId
-            if (typeof agent.appendNote === 'function') {
-              agent.appendNote(message, { idempotencyKey: idemKey })
+            timings.leaseMs = elapsedSince(leaseStartedAt)
+            // Activate/resolve the target Agent BEFORE ensuring capabilities so cold
+            // session activation uses its own `activationTimeoutMs` budget and timing
+            // attribution. Register visibility before activation so cold `agent/created`
+            // capability mounts surface "Preparing tools" while silent wakes stay quiet.
+            const endVisible = wake !== false ? rt.beginVisibleCapabilities?.(targetSessionId) : undefined
+            let agent
+            try {
+              agent = await boundedDispatchStage(
+                () => resolveAgent(targetSessionId, activationOpts),
+                'session activation',
+                targetSessionId,
+                actTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session activation')
+                    timings.resolveAgentMs = elapsedMs
+                  },
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session activation',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.resolveAgentMs === undefined) timings.resolveAgentMs = elapsedMs
+                  },
+                },
+              )
+
+              // Delegate single-flight coalescing, config/secret keying, per-MCP timeout
+              // isolation, and visible preparation status directly to `capabilities.js` —
+              // never silently skip healthy MCP startup with a short outer timeout, and
+              // never flash preparation status for Bots without capabilities.
+              const ensureFn = typeof rt.ensureCapabilities === 'function' ? rt.ensureCapabilities : undefined
+              if (ensureFn !== undefined) {
+                const capStartedAt = performance.now()
+                const ensureOpts = wake !== false ? { ...activationOpts, visible: true } : activationOpts
+                try {
+                  await ensureFn.call(rt, targetSessionId, ensureOpts)
+                } finally {
+                  timings.capabilitiesMs = elapsedSince(capStartedAt)
+                }
+              } else {
+                timings.capabilitiesMs = 0
+              }
+            } finally {
+              endVisible?.()
+            }
+
+            const injectStartedAt = performance.now()
+            if (shouldEnqueue?.(agent) === false) {
+              timings.injectMs = elapsedSince(injectStartedAt)
+              timings.flushMs = 0
+              return exchangeId
+            }
+            if (wake === false) {
+              if (typeof agent.appendNote === 'function') {
+                agent.appendNote(message, { idempotencyKey: idemKey })
+                enqueued = true
+              }
+            } else {
+              if (steer) agent.steer(message, { idempotencyKey: idemKey })
+              else agent.followup(message, { idempotencyKey: idemKey })
               enqueued = true
-              await ctx.sessions.flush(agent.session)
+              rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
+            }
+            timings.injectMs = elapsedSince(injectStartedAt)
+
+            if (enqueued && typeof ctx.sessions?.flush === 'function') {
+              await boundedDispatchStage(
+                () => ctx.sessions.flush(agent.session),
+                'session flush',
+                targetSessionId,
+                flTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session flush')
+                    timings.flushMs = elapsedMs
+                  },
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session flush',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onLateSettle: ({ rejected, value }) => {
+                    if (disposed) return
+                    const ok = !rejected && value !== false
+                    if (
+                      ok
+                      && ledgerMeta !== undefined
+                      && rt.readOnly?.() === undefined
+                      && rt.botOf?.(toId) !== undefined
+                      && (from === undefined || rt.botOf?.(fromId) !== undefined)
+                      && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+                    ) {
+                      void markLedgerDelivered(ledgerMeta, targetSessionId)
+                    }
+                    if (typeof onFlushSettled === 'function') {
+                      try { onFlushSettled({ ok, rejected }) } catch {}
+                    }
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.flushMs === undefined) timings.flushMs = elapsedMs
+                  },
+                },
+              )
+            } else {
+              timings.flushMs = 0
             }
           })
+        } finally {
+          if (timings.leaseMs === undefined) timings.leaseMs = elapsedSince(leaseStartedAt)
         }
-      } else {
-        await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
-          await rt.ensureCapabilities?.(targetSessionId)
-          const agent = await resolveAgent(targetSessionId)
-          if (shouldEnqueue?.(agent) === false) return exchangeId
-          if (steer) agent.steer(message, { idempotencyKey: idemKey })
-          else agent.followup(message, { idempotencyKey: idemKey })
-          enqueued = true
-          rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
-          await ctx.sessions.flush(agent.session)
-        })
       }
     } catch (error) {
+      if (error?.code === 'session/activation-timeout' && !timedOutStages.includes('session activation')) {
+        timedOutStages.push('session activation')
+      }
       if (error !== null && typeof error === 'object' && error.delivered === undefined) {
         error.delivered = enqueued
       }
       throw error
+    } finally {
+      if (dispatchStartedAt !== undefined) {
+        const totalMs = elapsedSince(dispatchStartedAt)
+        if (timedOutStages.length > 0 || totalMs >= slowLogMs()) {
+          const summary = [
+            `sessionId=${targetSessionId}`,
+            `messageId=${exchangeId}`,
+            ...(idemKey !== exchangeId ? [`idempotencyKey=${idemKey}`] : []),
+            ...(typeof roomId === 'string' && roomId !== '' ? [`roomId=${roomId}`] : []),
+            `role=${safeRole}`,
+            `wake=${wake !== false}`,
+            `enqueued=${enqueued}`,
+            `totalMs=${totalMs}`,
+            formatDispatchTimings(timings),
+            ...(timedOutStages.length > 0 ? [`timedOut=${timedOutStages.join(',')}`] : []),
+          ].join(' ')
+          rt.warn?.('ds-bot: delivery dispatch stages %s', summary)
+        }
+      }
     }
 
     if (enqueued && ledgerMeta !== undefined) {

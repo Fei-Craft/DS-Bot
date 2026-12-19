@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
@@ -30,6 +31,11 @@ import { DEFAULT_FOREGROUND_WAIT_MS, ScriptRunManager } from './code-mode/manage
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
 export const VALID_CODE_MODES = new Set(['off', 'hybrid', 'script', 'code-only'])
+
+// Tracks the chain of active `run_code` execution hooks along the current async call
+// stack (including nested subagent runs spawned inside a `run_code` call) so approval
+// waits pause only the initiating run(s), never unrelated scripts in the same session.
+const activeRunApprovalScope = new AsyncLocalStorage()
 
 export const Config = z.object({
   mode: z.union([z.const('hybrid'), z.const('script'), z.const('code-only')]).default('hybrid'),
@@ -185,7 +191,11 @@ export class CodeModeExecutor {
       onNotify: options.onNotify,
     })
     this.ownsManager = options.manager === undefined
+    this.liveApprovalHooks = new Set()
     this.activeApprovalHooks = new Map()
+    this.activeCallApprovalHooks = new Map()
+    this.activeSignalApprovalHooks = new Map()
+    this.activeLocalApprovalWaits = new Map()
 
     this.runCodeTool = this.#createRunCodeTool()
     this.waitForScriptTool = this.#createWaitForScriptTool()
@@ -233,19 +243,60 @@ export class CodeModeExecutor {
       })
     }
 
-    // Pause active script foreground wait timers while a nested call waits on user approval.
+    // Pause active script foreground wait timers while a nested call waits on user approval
+    // (both DSH `approval/request` waterfall waits and DS Bot's direct-local approval waits).
     if (typeof ctx.on === 'function') {
       this._disposeApproval = ctx.on('approval/request', async (request, next) => {
-        const sessionId = request?.agent?.session?.id ?? request?.agent?.id
-        const hooks = sessionId === undefined ? undefined : this.activeApprovalHooks.get(sessionId)
-        if (!hooks || hooks.size === 0) return next()
-        for (const hook of hooks) hook.pause()
+        const scoped = this.#resolveScopedApprovalHooks({
+          callId: request?.callId,
+          signal: request?.signal,
+        })
+        if (scoped.size === 0) return next()
+        const paused = []
         try {
+          for (const hook of scoped) {
+            hook.pause()
+            paused.push(hook)
+          }
           return await next()
         } finally {
-          for (const hook of hooks) hook.resume()
+          for (const hook of paused) {
+            try { hook.resume() } catch {}
+          }
         }
       }, { prepend: true })
+      this._disposeLocalApproval = ctx.on('ds-bot/local-approval-wait', (event) => {
+        if (!event || typeof event !== 'object') return
+        const { id, action, callId, signal } = event
+        if (typeof id !== 'string' || id === '') return
+        if (action === 'pause') {
+          if (this.activeLocalApprovalWaits.has(id)) return
+          const matched = this.#resolveScopedApprovalHooks({ callId, signal })
+          if (matched.size === 0) return
+          const paused = new Set()
+          try {
+            for (const hook of matched) {
+              hook.pause()
+              paused.add(hook)
+            }
+          } catch (error) {
+            for (const hook of paused) {
+              try { hook.resume() } catch {}
+            }
+            throw error
+          }
+          if (paused.size > 0) this.activeLocalApprovalWaits.set(id, paused)
+          return
+        }
+        if (action === 'resume') {
+          const paused = this.activeLocalApprovalWaits.get(id)
+          if (!paused) return
+          this.activeLocalApprovalWaits.delete(id)
+          for (const hook of paused) {
+            try { hook.resume() } catch {}
+          }
+        }
+      })
     }
 
     this.sections = [{
@@ -263,6 +314,49 @@ export class CodeModeExecutor {
         })
       },
     }]
+  }
+
+  #bindSignalHooks(signal, entries) {
+    if (!signal || !Array.isArray(entries) || entries.length === 0) return () => {}
+    const token = [...entries]
+    let set = this.activeSignalApprovalHooks.get(signal)
+    if (set === undefined) this.activeSignalApprovalHooks.set(signal, set = new Set())
+    set.add(token)
+    return () => {
+      set.delete(token)
+      if (set.size === 0) this.activeSignalApprovalHooks.delete(signal)
+    }
+  }
+
+  #resolveScopedApprovalHooks({ callId, signal } = {}) {
+    const matched = new Set()
+    const addEntries = (entries) => {
+      if (!entries) return
+      for (const entry of entries) {
+        if (entry?.executor === this && this.liveApprovalHooks.has(entry.hook)) {
+          matched.add(entry.hook)
+        }
+      }
+    }
+    addEntries(activeRunApprovalScope.getStore())
+    if (typeof callId === 'string' && callId !== '') {
+      addEntries(this.activeCallApprovalHooks.get(callId))
+    }
+    if (signal !== undefined && signal !== null) {
+      const tokens = this.activeSignalApprovalHooks.get(signal)
+      if (tokens) {
+        for (const token of tokens) addEntries(token)
+      }
+    }
+    return matched
+  }
+
+  #releaseHookWaits(hook) {
+    for (const [waitId, paused] of this.activeLocalApprovalWaits) {
+      if (!paused.delete(hook)) continue
+      try { hook.resume() } catch {}
+      if (paused.size === 0) this.activeLocalApprovalWaits.delete(waitId)
+    }
   }
 
   #runCodeSchema() {
@@ -412,6 +506,9 @@ export class CodeModeExecutor {
         let subCallCounter = 0
         const logWork = new Set()
         const rootCallId = exec.rootCallId ?? exec.callId
+        const parentScopeEntries = (activeRunApprovalScope.getStore() ?? [])
+          .filter(entry => entry?.executor?.liveApprovalHooks?.has?.(entry.hook))
+        let activeScopeEntries = null
 
         const runNestedTool = async ({ toolName, args: toolArgs, signal }) => {
           const subCallId = `${exec.callId}:ptc:${++subCallCounter}`
@@ -435,15 +532,31 @@ export class CodeModeExecutor {
             toolSet: programToolSet,
             signal,
           }
-          const prepared = await self.pipeline.prepare(nestedExec)
-          let outcome
-          if (prepared.kind === 'dispatch') {
-            const dispatched = await self.pipeline.dispatch(prepared.exec)
-            outcome = { ...dispatched, exec: prepared.exec }
-          } else {
-            outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
+          const scopedEntries = activeScopeEntries
+            ? activeScopeEntries.filter(entry => entry.executor.liveApprovalHooks.has(entry.hook))
+            : []
+          if (scopedEntries.length > 0) self.activeCallApprovalHooks.set(subCallId, scopedEntries)
+          const unbindCallSignal = self.#bindSignalHooks(signal, scopedEntries)
+          let result
+          try {
+            const executeNested = async () => {
+              const prepared = await self.pipeline.prepare(nestedExec)
+              let outcome
+              if (prepared.kind === 'dispatch') {
+                const dispatched = await self.pipeline.dispatch(prepared.exec)
+                outcome = { ...dispatched, exec: prepared.exec }
+              } else {
+                outcome = { kind: prepared.kind, exec: prepared.exec, result: prepared.result }
+              }
+              return self.pipeline.complete(outcome.exec, outcome)
+            }
+            result = scopedEntries.length > 0
+              ? await activeRunApprovalScope.run(scopedEntries, executeNested)
+              : await executeNested()
+          } finally {
+            self.activeCallApprovalHooks.delete(subCallId)
+            unbindCallSignal()
           }
-          const result = await self.pipeline.complete(outcome.exec, outcome)
           for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
           if (result.concludesTurn) exec.concludeTurn?.()
 
@@ -490,10 +603,17 @@ export class CodeModeExecutor {
           signal: exec.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
-            const hook = { pause: pauseTimer, resume: resumeTimer }
+            const hook = { pause: pauseTimer, resume: resumeTimer, sessionId, toolCallId: exec.callId }
+            const scopeEntries = [
+              ...parentScopeEntries.filter(entry => entry.executor.liveApprovalHooks.has(entry.hook)),
+              { executor: self, hook },
+            ]
+            activeScopeEntries = scopeEntries
+            self.liveApprovalHooks.add(hook)
             let set = self.activeApprovalHooks.get(sessionId)
             if (set === undefined) self.activeApprovalHooks.set(sessionId, set = new Set())
             set.add(hook)
+            const unbindRunSignal = self.#bindSignalHooks(runSignal, scopeEntries)
             try {
               const run = self.workerPool.run({
                 code: parsed.code,
@@ -561,8 +681,12 @@ export class CodeModeExecutor {
               const stats = dispatcher.stats()
               return { status: 'failed', error: bounded, ...stats }
             } finally {
+              activeScopeEntries = null
+              unbindRunSignal()
+              self.liveApprovalHooks.delete(hook)
               set.delete(hook)
               if (set.size === 0) self.activeApprovalHooks.delete(sessionId)
+              self.#releaseHookWaits(hook)
               if (logWork.size > 0) await Promise.allSettled(logWork)
               ledger.close()
             }
@@ -742,7 +866,17 @@ export class CodeModeExecutor {
   dispose() {
     this._disposeToolOrder?.()
     this._disposeApproval?.()
+    this._disposeLocalApproval?.()
+    for (const paused of this.activeLocalApprovalWaits.values()) {
+      for (const hook of paused) {
+        try { hook.resume() } catch {}
+      }
+    }
+    this.activeLocalApprovalWaits.clear()
+    this.liveApprovalHooks.clear()
     this.activeApprovalHooks.clear()
+    this.activeCallApprovalHooks.clear()
+    this.activeSignalApprovalHooks.clear()
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
   }
