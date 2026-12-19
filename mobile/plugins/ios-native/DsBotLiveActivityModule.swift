@@ -633,6 +633,26 @@ private final class DsBotLiveActivityEngine {
     let deepLink = rawLink.hasPrefix("dsbot://") ? rawLink : "dsbot://open?kind=needs"
     let eventId = str("eventId", 200)
     let staleLabel = str("staleLabel", 80)
+    let stage = str("stage", 32)
+    let stageLabel = str("stageLabel", 60)
+    let steps: [String] = Array((raw["steps"] as? [Any] ?? []).compactMap { value -> String? in
+      guard let step = value as? String else { return nil }
+      let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : String(trimmed.prefix(24))
+    }.prefix(4))
+    let waitGroups: [DsBotWaitGroup] = Array((raw["waitGroups"] as? [[String: Any]] ?? []).compactMap { item -> DsBotWaitGroup? in
+      guard let kind = item["kind"] as? String, !kind.isEmpty else { return nil }
+      let count = (item["count"] as? NSNumber)?.intValue ?? 0
+      guard count > 0 else { return nil }
+      let label = ((item["label"] as? String) ?? kind).trimmingCharacters(in: .whitespacesAndNewlines)
+      return DsBotWaitGroup(kind: String(kind.prefix(24)), count: count, label: String((label.isEmpty ? kind : label).prefix(24)))
+    }.prefix(4))
+    let waitSuffix = str("waitSuffix", 24)
+    let waitBotsText = str("waitBotsText", 32)
+    let leadName = str("leadName", 60)
+    let leadText = str("leadText", 120)
+    let othersText = str("othersText", 40)
+    let avatarColor = str("avatarColor", 16)
 
     let rawSince = (raw["sinceMs"] as? NSNumber)?.doubleValue
     var sinceMs = (rawSince != nil && rawSince! > 0) ? rawSince : nil
@@ -665,7 +685,17 @@ private final class DsBotLiveActivityEngine {
       preview: preview,
       deepLink: deepLink,
       eventId: eventId,
-      staleLabel: staleLabel.isEmpty ? "Paused" : staleLabel
+      staleLabel: staleLabel.isEmpty ? "Paused" : staleLabel,
+      stage: stage.isEmpty ? nil : stage,
+      stageLabel: stageLabel.isEmpty ? nil : stageLabel,
+      steps: steps.isEmpty ? nil : steps,
+      waitGroups: waitGroups.isEmpty ? nil : waitGroups,
+      waitSuffix: waitSuffix.isEmpty ? nil : waitSuffix,
+      waitBotsText: waitBotsText.isEmpty ? nil : waitBotsText,
+      leadName: leadName.isEmpty ? nil : leadName,
+      leadText: leadText.isEmpty ? nil : leadText,
+      othersText: othersText.isEmpty ? nil : othersText,
+      avatarColor: avatarColor.isEmpty ? nil : avatarColor
     )
   }
 }

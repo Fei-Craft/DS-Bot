@@ -360,6 +360,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Account': '账号',
   'Zhihu': '知乎',
   'Sign in': '登录',
+  'Remote MCP unavailable': '暂不支持远程连接',
   'Sign in required': '需要登录',
   'Signed in': '已登录',
   'Sign out': '退出登录',
@@ -454,6 +455,12 @@ const MOBILE_ZH: Record<string, string> = {
   'Live Activity preview': '实时活动预览',
   'Working': '工作中',
   'Completed': '已完成',
+  'Sending a message': '发送消息',
+  'waiting for you': '项等你处理',
+  '1 Bot': '1 个 Bot',
+  '1 Bot also working': '还有 1 个 Bot 也在跑',
+  '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
+  'Stuck': '卡住',
 }
 
 const systemZh = (): boolean => {
