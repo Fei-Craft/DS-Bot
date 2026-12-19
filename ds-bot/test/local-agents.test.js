@@ -3200,6 +3200,27 @@ test('every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar
   }
 })
 
+test('agentAvatar encodes ASCII and non-ASCII SVG text into byte-identical UTF-8 base64 data URIs', () => {
+  const prefix = 'data:image/svg+xml;base64,'
+  const custom = agentAvatar('local-acp-custom')
+  assert.ok(custom?.image?.startsWith(prefix))
+  const customSvg = Buffer.from(custom.image.slice(prefix.length), 'base64').toString('utf8')
+  assert.ok(customSvg.includes('>AC</text>'))
+  assert.equal(custom.image, `${prefix}${Buffer.from(customSvg, 'utf8').toString('base64')}`)
+
+  const utf8Key = '__utf8-avatar-test__'
+  AGENT_BADGES[utf8Key] = ['中é🚀', 'blue']
+  try {
+    const utf8Avatar = agentAvatar(`local-${utf8Key}`)
+    assert.ok(utf8Avatar?.image?.startsWith(prefix))
+    const decodedSvg = Buffer.from(utf8Avatar.image.slice(prefix.length), 'base64').toString('utf8')
+    assert.ok(decodedSvg.includes('>中é🚀</text>'))
+    assert.equal(utf8Avatar.image, `${prefix}${Buffer.from(decodedSvg, 'utf8').toString('base64')}`)
+  } finally {
+    delete AGENT_BADGES[utf8Key]
+  }
+})
+
 test('AcpEngine.ensure deduplicates concurrent startups and cleans up after failed initialize', async (t) => {
   let findCalls = 0
   const engine = new AcpEngine('local-test', {
