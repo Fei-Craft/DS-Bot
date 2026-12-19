@@ -4147,6 +4147,292 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('coordination re-delivery dispatches a card receipt first as a single exact-seq turn without prematurely acking the mixed plain message', async () => {
+    const home = makeHome()
+    const fgAgent = makeFakeAgent('sess-fg')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-fg', fgAgent]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      localAgentCapability: () => ({ isLocalAgent: false, supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: fg } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg' })
+    // Two wakes on the same work: an ordinary note first (seq 1), then the secret card
+    // receipt (seq 2). In the real DSH ReactLoopInbox, followup() claims only one
+    // next-turn message per turn, so the receipt must go first in Turn 1 while seq 1
+    // stays unread until Turn 2.
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'plain:1', required: false })
+    rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'plain:1',
+      inboxMessage: {
+        kind: 'answer',
+        senderAddress: 'user',
+        bodyPreview: 'Unrelated teammate note',
+        payload: {
+          text: 'Unrelated teammate note',
+          renderedText: '[Note]\nUnrelated teammate note',
+          role: 'secret',
+        },
+      },
+      wake: false,
+    })
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'secret:req-1', required: false })
+    const receiptRes = rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'secret:req-1',
+      inboxMessage: {
+        kind: 'answer',
+        senderAddress: 'user',
+        dedupKey: 'secret:req-1',
+        bodyPreview: '[Secret card]\nThe user provided KEY in a private file',
+        payload: {
+          text: 'The user provided KEY in a private temporary file (0600): /tmp/key',
+          renderedText: '[Secret card]\nThe user provided KEY in a private temporary file (0600): /tmp/key',
+          role: 'secret',
+          callId: 'dsbot-mcp-abc:ptc:1',
+          rootCallId: 'dsbot-mcp-abc',
+        },
+      },
+      wake: true,
+    })
+    const receiptSeq = receiptRes.message.seq
+
+    await rt.kickScheduler()
+
+    assert.equal(fgAgent.followups.length, 1, 'Turn 1 dispatches only the prioritized card receipt so DSH claims it immediately')
+    const receiptEntry = fgAgent.followups[0]
+    const receiptMsg = receiptEntry.msg
+    assert.equal(receiptMsg.source.callId, 'dsbot-mcp-abc:ptc:1', 'the receipt keeps the sub-call id it answers')
+    assert.equal(receiptMsg.source.rootCallId, 'dsbot-mcp-abc', 'the receipt keeps the outer run_code call id for bridge matching')
+    assert.equal(receiptMsg.source.role, 'secret')
+    assert.match(receiptMsg.content[0].text, /private temporary file/)
+    assert.doesNotMatch(receiptMsg.content[0].text, /Unrelated teammate note/)
+    assert.equal(receiptMsg.source.coordExactSeq, receiptSeq, 'partial delivery must carry coordExactSeq for its own row')
+    assert.equal(receiptMsg.source.coordThroughSeq, undefined, 'partial delivery must not carry coordThroughSeq that would ack earlier unread rows')
+    assert.equal(receiptMsg.source.idempotencyKey, receiptEntry.opts?.idempotencyKey)
+    assert.equal(receiptMsg.source.idempotencyKey.includes('#'), false)
+
+    // Committing Turn 1's receipt acknowledges ONLY the receipt row; seq 1 stays unread.
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-fg', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-fg', turn: 1, source: receiptMsg.source })
+    const unreadAfterCommit = rt.coordDb.listInbox(fg.workId, { unreadOnly: true, includeNotes: false })
+    assert.equal(unreadAfterCommit.length, 1, 'earlier plain message must remain unread after receipt commits')
+    assert.match(unreadAfterCommit[0].bodyPreview, /Unrelated teammate note/)
+
+    // Finishing Turn 1 requeues the work so Turn 2 delivers the remaining plain message.
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-fg', turn: 1, info: receiptMsg.source, hadUserMessage: true })
+    await new Promise(resolve => setImmediate(resolve))
+    await rt.kickScheduler()
+
+    assert.equal(fgAgent.followups.length, 2, 'Turn 2 dispatches the remaining plain message once Turn 1 ends')
+    const batchMsg = fgAgent.followups[1].msg
+    assert.match(batchMsg.content[0].text, /Unrelated teammate note/)
+    assert.doesNotMatch(batchMsg.content[0].text, /private temporary file/)
+    assert.equal(batchMsg.source.callId, undefined, 'the unrelated batch must not carry the receipt call identity')
+
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-fg', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-fg', turn: 2, source: batchMsg.source })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-fg', turn: 2, info: batchMsg.source, hadUserMessage: true })
+    assert.equal(rt.coordDb.listInbox(fg.workId, { unreadOnly: true, includeNotes: false }).length, 0)
+    assert.equal(rt.coordDb.getWork(fg.workId).status, 'idle')
+    ctx.dispose()
+  })
+
+  it('coordination delivery keeps a delegated request carrying its coordination callId batched with the answer that follows it', async () => {
+    const home = makeHome()
+    const fgAgent = makeFakeAgent('sess-fg')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-fg', fgAgent]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      localAgentCapability: () => ({ isLocalAgent: false, supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: fg } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg' })
+    // A delegated request names its coordination call (`c_<workId>`) in
+    // `payload.callId`, and the answer to its ask_back follows it. Neither is a
+    // card receipt: the call id of a delegation is not a card tool call, so both
+    // rows must reach the Bot together in one ordinary batch.
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'plain:req', required: false })
+    rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'plain:req',
+      inboxMessage: {
+        kind: 'request',
+        senderAddress: 'user',
+        bodyPreview: 'Investigate bug',
+        payload: { role: 'request', text: 'Investigate bug', renderedText: '[Work]\nInvestigate bug', callId: 'c_w-delegated' },
+      },
+      wake: false,
+    })
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'plain:answer', required: false })
+    rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'plain:answer',
+      inboxMessage: {
+        kind: 'answer',
+        senderAddress: 'user',
+        bodyPreview: 'Confirmed, proceed.',
+        payload: { role: 'answer', text: 'Confirmed, proceed.', renderedText: '[Answer]\nConfirmed, proceed.' },
+      },
+      wake: true,
+    })
+
+    await rt.kickScheduler()
+
+    assert.equal(fgAgent.followups.length, 1, 'the request and its answer are one ordinary batch')
+    const msg = fgAgent.followups[0].msg
+    assert.match(msg.content[0].text, /Investigate bug/)
+    assert.match(msg.content[0].text, /Confirmed, proceed\./)
+    assert.equal(msg.source.coordExactSeq, undefined, 'an ordinary batch is never an exact-seq partial delivery')
+    assert.equal(Number.isInteger(msg.source.coordThroughSeq), true)
+    ctx.dispose()
+  })
+
+  it('coordination re-delivery keeps plain-message images and files off the secret card receipt', async () => {
+    const home = makeHome()
+    const fgAgent = makeFakeAgent('sess-fg')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-fg', fgAgent]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      localAgentCapability: () => ({ isLocalAgent: false, supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: fg } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg' })
+    const imgAttachment = { id: 'img-plain-1', mimeType: 'image/png', bytes: 42 }
+    const fileAttachment = { id: 'file-plain-1', name: 'notes.txt' }
+
+    // Receipt first (seq 1) and plain message with image/file second (seq 2):
+    // attachments from the plain message must never leak onto the card receipt
+    // (which would make matchCardAnswerTarget reject it via hasImageBlock).
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'secret:req-img', required: false })
+    rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'secret:req-img',
+      inboxMessage: {
+        kind: 'answer',
+        senderAddress: 'user',
+        dedupKey: 'secret:req-img',
+        bodyPreview: '[Secret card]\nThe user provided API_KEY',
+        payload: {
+          text: 'The user provided API_KEY in a private temporary file (0600): /tmp/api-key',
+          renderedText: '[Secret card]\nThe user provided API_KEY in a private temporary file (0600): /tmp/api-key',
+          role: 'secret',
+          callId: 'dsbot-mcp-img-1',
+        },
+      },
+      wake: false,
+    })
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'plain:img', required: false })
+    rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'plain:img',
+      inboxMessage: {
+        kind: 'answer',
+        senderAddress: 'user',
+        bodyPreview: 'Screenshot from teammate',
+        payload: {
+          text: 'Screenshot from teammate',
+          renderedText: '[Note]\nScreenshot from teammate',
+          images: [imgAttachment],
+          files: [fileAttachment],
+        },
+      },
+      wake: true,
+    })
+
+    await rt.kickScheduler()
+
+    assert.equal(fgAgent.followups.length, 1)
+    const receiptMsg = fgAgent.followups[0].msg
+    assert.equal(receiptMsg.source.callId, 'dsbot-mcp-img-1')
+    assert.equal(receiptMsg.content.some(block => block.type === 'image'), false, 'plain-message image must not attach to the secret card receipt')
+    assert.equal(receiptMsg.content.some(block => block.type === 'file'), false, 'plain-message file must not attach to the secret card receipt')
+
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-fg', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-fg', turn: 1, source: receiptMsg.source })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-fg', turn: 1, info: receiptMsg.source, hadUserMessage: true })
+    await new Promise(resolve => setImmediate(resolve))
+    await rt.kickScheduler()
+
+    assert.equal(fgAgent.followups.length, 2)
+    const plainMsg = fgAgent.followups[1].msg
+    assert.match(plainMsg.content[0].text, /Screenshot from teammate/)
+    assert.deepEqual(plainMsg.content.filter(block => block.type === 'image').map(block => block.attachment), [imgAttachment], 'plain message keeps its own image')
+    assert.deepEqual(plainMsg.content.filter(block => block.type === 'file').map(block => block.attachment), [fileAttachment], 'plain message keeps its own file')
+    ctx.dispose()
+  })
+
+  it('a lone card receipt re-delivery rides the primary delivery key', async () => {
+    const home = makeHome()
+    const fgAgent = makeFakeAgent('sess-fg')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-fg', fgAgent]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      localAgentCapability: () => ({ isLocalAgent: false, supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: fg } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg' })
+    rt.coordDb.addWait({ workId: fg.workId, kind: 'secret', targetId: 'secret:req-only', required: false })
+    rt.coordDb.resolveWait({
+      workId: fg.workId,
+      kind: 'secret',
+      targetId: 'secret:req-only',
+      inboxMessage: {
+        kind: 'answer',
+        senderAddress: 'user',
+        dedupKey: 'secret:req-only',
+        bodyPreview: '[Secret card]\nThe user provided KEY',
+        payload: {
+          text: 'The user provided KEY in a private temporary file (0600): /tmp/key',
+          renderedText: '[Secret card]\nThe user provided KEY',
+          role: 'secret',
+          callId: 'dsbot-mcp-solo',
+        },
+      },
+      wake: true,
+    })
+
+    await rt.kickScheduler()
+
+    assert.equal(fgAgent.followups.length, 1, 'a lone receipt still dispatches as a single message')
+    const only = fgAgent.followups[0]
+    assert.equal(only.msg.source.callId, 'dsbot-mcp-solo')
+    assert.equal(only.msg.source.idempotencyKey, only.opts?.idempotencyKey, 'the lone receipt keeps the primary delivery key so status queries track it')
+    assert.equal(only.msg.source.idempotencyKey.includes('#'), false)
+    ctx.dispose()
+  })
+
   it('kickScheduler stops cleanly on write lease loss errors', async () => {
     for (const code of ['ELOCKLOST', 'bot/read-only', 'coordination/readonly']) {
       const home = makeHome()
@@ -5823,6 +6109,123 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await startup
     assert.equal(agent.followups.length, 0, 'upgrade migration stops the legacy task before the continuation can commit')
     assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
+    ctx.dispose()
+  })
+
+  it('partial foreground receipt delivery does not inherit payload.sessionId from unselected unread messages', async () => {
+    const home = makeHome()
+    const oldAgent = makeFakeAgent('sess-old-part')
+    const currentAgent = makeFakeAgent('sess-current-part')
+    const ctx = makeFakeCtx({
+      agentsMap: new Map([
+        ['sess-old-part', oldAgent],
+        ['sess-current-part', currentAgent],
+      ]),
+    })
+    const rt = {
+      ctx,
+      home,
+      state: { bots: { botA: { id: 'botA', name: 'BotA', sessionId: 'sess-current-part' } }, rooms: {}, works: {} },
+      load: async () => {},
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveLogicalSession: address => (address === 'fg:botA' ? 'sess-current-part' : undefined),
+      resolveAgent: async id => ctx.get('agents').get(id),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const fg = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-current-part' }).work
+    rt.coordDb.receiveMessage({
+      workId: fg.workId,
+      kind: 'request',
+      bodyPreview: 'plain message targeting old session',
+      payload: { role: 'request', text: 'plain message targeting old session', sessionId: 'sess-old-part' },
+      wake: true,
+    })
+    rt.coordDb.receiveMessage({
+      workId: fg.workId,
+      kind: 'request',
+      bodyPreview: 'secret card receipt without sessionId',
+      payload: { role: 'secret', callId: 'call-sec-partial', text: 'Saved API_KEY' },
+      wake: true,
+    })
+
+    await rt.kickScheduler()
+    assert.equal(currentAgent.followups.length, 1, 'foreground receipt must dispatch to current foreground session, not unselected message sessionId')
+    assert.equal(oldAgent.followups.length, 0, 'old session from unselected plain message must not receive the card receipt')
+    assert.equal(currentAgent.followups[0].msg.source.role, 'secret')
+    assert.equal(currentAgent.followups[0].msg.source.coordExactSeq, 2)
+    ctx.dispose()
+  })
+
+  it('markWorkDeliveredPairs in exactSeq mode marks only exactSeq and never falls back to lastDeliveredSeq', async () => {
+    const home = makeHome()
+    const agent = makeFakeAgent('sess-exact-pairs')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-exact-pairs', agent]]) })
+    const marked = []
+    const rt = {
+      ctx,
+      home,
+      state: { bots: {}, rooms: {}, works: {} },
+      load: async () => {},
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      markPairExchangeDelivered: (entry) => { marked.push(entry) },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const work = rt.coordDb.createWork({ workId: 'w-exact-pairs', botId: 'botA', kind: 'task', sessionId: 'sess-exact-pairs' }).work
+    rt.coordDb.receiveMessage({
+      workId: work.workId,
+      kind: 'request',
+      bodyPreview: 'plain 1',
+      payload: {
+        role: 'request',
+        text: 'plain 1',
+        pairExchange: { id: 'ex-plain-1', from: 'main', to: 'botA' },
+      },
+      wake: true,
+    })
+    // Push lastDeliveredSeq to 1 without consuming seq=1.
+    const claim1 = rt.coordDb.claimReady({ workId: work.workId })
+    rt.coordDb.beginDeliveryAttempt({ workId: work.workId, claimToken: claim1.claimToken, throughSeq: 1, sessionId: 'sess-exact-pairs' })
+    rt.coordDb.reconcileDeliveryStatus({ workId: work.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+    assert.equal(rt.coordDb.getWork(work.workId).lastDeliveredSeq, 1)
+    assert.equal(rt.coordDb.getWork(work.workId).lastConsumedSeq, 0)
+
+    rt.coordDb.receiveMessage({
+      workId: work.workId,
+      kind: 'request',
+      bodyPreview: 'secret receipt 2',
+      payload: {
+        role: 'secret',
+        callId: 'call-pair-2',
+        text: 'secret 2',
+        pairExchange: { id: 'ex-receipt-2', from: 'main', to: 'botA' },
+      },
+      wake: true,
+    })
+    const claim2 = rt.coordDb.claimReady({ workId: work.workId })
+    rt.coordDb.beginDeliveryAttempt({
+      workId: work.workId,
+      claimToken: claim2.claimToken,
+      throughSeq: 0,
+      exactSeq: 2,
+      sessionId: 'sess-exact-pairs',
+    })
+
+    const runningWork = rt.coordDb.getWork(work.workId)
+    await rt.adoptActiveDelivery(runningWork, 'sess-exact-pairs', { status: 'running', consumed: true, turn: 1 })
+    assert.equal(marked.some(e => e.id === 'ex-plain-1'), false, 'exactSeq delivery adoption must NOT mark undelivered seq=1 pair-exchange delivered')
+    assert.equal(marked.some(e => e.id === 'ex-receipt-2'), true, 'exactSeq delivery adoption must mark exactSeq=2 pair-exchange delivered')
+
+    marked.length = 0
+    rt.markWorkDeliveredPairs(runningWork, 0, 'sess-exact-pairs', { consumesInbox: true })
+    assert.equal(marked.some(e => e.id === 'ex-plain-1'), false, 'direct markWorkDeliveredPairs(throughSeq=0) must NOT fall back to lastDeliveredSeq=1 in exactSeq mode')
+    assert.equal(marked.some(e => e.id === 'ex-receipt-2'), true, 'direct markWorkDeliveredPairs must mark exactSeq=2')
     ctx.dispose()
   })
 

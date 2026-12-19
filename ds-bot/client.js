@@ -43,9 +43,10 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var zh_exports = {};
 __export(zh_exports, {
   HOST_ERRORS: () => HOST_ERRORS,
+  LOCAL_AGENT_HOST_ERRORS: () => LOCAL_AGENT_HOST_ERRORS,
   ZH: () => ZH
 });
-var ZH, HOST_ERRORS, HOST_ZH;
+var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
@@ -140,7 +141,7 @@ var init_zh = __esm({
       "Session views": "会话视图",
       "Prompt trace": "提示词轨迹",
       "Inactive": "未运行",
-      "No subagents": "没有子智能体",
+      "No subagents": "没有子 Agent",
       "Turn {turn} · Step {step}": "第 {turn} 轮 · 第 {step} 步",
       "Recorded prompt before provider formatting.": "这里显示按提供商格式转换前记录的提示词。",
       "Model step": "模型步骤",
@@ -689,8 +690,8 @@ var init_zh = __esm({
       "Could not reach the model service.": "连不上模型服务。",
       "Too many requests. Wait a moment, then try again.": "请求太频繁，稍等一会儿再试。",
       "The model service failed.": "模型服务出错了。",
-      "DeepSeek Harness stopped before this turn finished.": "这一轮还没完成，DeepSeek Harness 就停下了。",
-      "This turn failed.": "这一轮运行失败了。",
+      "DeepSeek Harness stopped before this turn finished.": "DeepSeek Harness 中断，本轮未能完成。",
+      "This turn failed.": "本轮执行失败。",
       "The conversation could not be compacted for this model. Try again or choose another model.": "无法为这个模型压缩对话。请重试或选择其他模型。",
       "Open model settings": "打开模型设置",
       "The model service": "模型服务",
@@ -1210,7 +1211,7 @@ var init_zh = __esm({
       "Check the Bots whose model you want to switch together.": "勾选需要批量切换模型的 Bot。",
       'Click "Select all" or pick a model here to apply it in one click.': "点「全选」或在这里选一个模型，一键应用到已选 Bot。",
       'Click "Refresh" to scan local CLIs, or "Sign in" to copy the login command.': "点「刷新」扫描本机 CLI，未登录时点「登录」复制登录命令。",
-      'Click "+ Add agent" to register an ACP-compatible command.': "点「添加代理」，通过命令接入自定义 ACP 代理。",
+      'Click "+ Add agent" to register an ACP-compatible command.': "点「添加 Agent」，通过命令接入自定义 ACP Agent。",
       'Confirm the API key is ready, or click "Manage models" to set it up.': "先确认密钥已就绪，未配置时点「管理模型」填入。",
       "Turn on this switch to read images and documents with DeepSeek.": "打开开关，用 DeepSeek 识别图片和文档文字。",
       "Switch to DeepSeek here for voice replies, or enable dictation below.": "在这里切到 DeepSeek 朗读回复，或在下方开启语音听写。",
@@ -1225,7 +1226,7 @@ var init_zh = __esm({
       "Click a platform below and follow its steps to bind a Bot.": "选一个聊天平台点击「连接」，按步骤填好凭证并绑定 Bot。",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "点「开启并配对」生成一次性二维码，用手机端扫码即可连上。",
       'Click "Edit" here only if you host your own relay server.': "只有自建中继服务器时，才需要点这里修改地址。",
-      "Turn on this switch so other local agents can reach your Bots.": "打开开关，允许本机其他代理访问你的 Bot 团队。",
+      "Turn on this switch so other local agents can reach your Bots.": "打开开关，允许本机其他本地 Agent 访问你的 Bot 团队。",
       'Enter a client name, click "Create token", then pick allowed Bots below.': "填客户端名称点「生成令牌」，再在下方勾选允许访问的 Bot。",
       "Turn on this switch and grant system permissions when prompted.": "打开开关，按提示授予辅助功能和录屏权限。",
       "Pick how each Bot may control the computer from its dropdown.": "在这里为每个 Bot 单独设置电脑操控级别。",
@@ -1505,7 +1506,7 @@ var init_zh = __esm({
       "{count} actions": "{count} 个操作",
       "Earlier messages": "更早的消息",
       "Loading earlier messages…": "正在加载更早的消息…",
-      "Couldn’t load earlier messages · Retry": "更早的消息没加载出来 · 重试",
+      "Couldn’t load earlier messages · Retry": "更早的消息加载失败 · 重试",
       "Load earlier": "加载更早的消息",
       "1 image": "1 张图片",
       "{count} images": "{count} 张图片",
@@ -1527,14 +1528,15 @@ var init_zh = __esm({
       "Making headway": "有进展了",
       "Moving to a fresh conversation": "整理记忆，换到新对话",
       "Switching working folder": "正在切换工作文件夹",
+      "Preparing tools": "正在准备工具",
       "Searching online": "上网搜索",
       "Reading a page": "阅读网页",
       "Running shell commands": "运行命令",
-      "Running subagent": "运行子代理",
-      "Running subagent · {role}": "运行子代理 · {role}",
-      "Waiting on subagent": "等待子代理",
-      "Waiting on subagent · {role}": "等待子代理 · {role}",
-      "Waiting on {count} subagents": "等待 {count} 个子代理",
+      "Running subagent": "运行子 Agent",
+      "Running subagent · {role}": "运行子 Agent · {role}",
+      "Waiting on subagent": "等待子 Agent",
+      "Waiting on subagent · {role}": "等待子 Agent · {role}",
+      "Waiting on {count} subagents": "等待 {count} 个子 Agent",
       "Opening a file": "打开文件",
       "Looking through files": "查找文件",
       "Writing changes": "写入修改",
@@ -1557,20 +1559,20 @@ var init_zh = __esm({
       "{name} looked up its own chat for “{text}”": "{name} 在自己的对话里查找「{text}」",
       "{name} is typing…": "{name} 正在输入…",
       "{name} didn't answer in time": "{name} 没有及时回应",
-      "{name} did not answer or delegate to anyone. The user can address a member with @Name.": "{name} 没有回答，也没有给其他成员分配任务。用户可以用 @名字 指定由哪位成员回答。",
-      "The group replies could not be shown": "群里的回复显示不出来",
-      "Paused after {count} Bot relays. Waiting: {names}": "Bot 之间已接力 {count} 次，先停下了。还在等：{names}",
-      "{names} went back and forth {count} times without progress and paused. Write here to go on": "{names} 来回 {count} 次没有进展，先停下了。你发言后继续",
-      "{name} paused for your approval": "{name} 停下来等你批准",
-      "{name} started on it": "{name} 开始做了",
-      "You stopped {name}'s work": "你停下了 {name} 的工作",
-      "{name} finished its work": "{name} 做完了",
-      "{name} was cut off by a restart and picked its work back up": "{name} 的工作被重启打断，已经接着做",
-      "{name} was cut off by a restart again and stopped": "{name} 的工作又被重启打断，已停下",
-      "Picked up its work after a restart": "重启后接着做之前的工作",
+      "{name} did not answer or delegate to anyone. The user can address a member with @Name.": "{name} 未回复，也未分配给其他成员。你可以 @名字 指定成员回复。",
+      "The group replies could not be shown": "群聊回复暂时无法显示",
+      "Paused after {count} Bot relays. Waiting: {names}": "Bot 已接力 {count} 次，已自动暂停。等待中：{names}",
+      "{names} went back and forth {count} times without progress and paused. Write here to go on": "{names} 往返 {count} 次无进展，已自动暂停。发消息即可继续",
+      "{name} paused for your approval": "{name} 等待你的批准",
+      "{name} started on it": "{name} 开始处理",
+      "You stopped {name}'s work": "已停止 {name} 的任务",
+      "{name} finished its work": "{name} 已完成",
+      "{name} was cut off by a restart and picked its work back up": "{name} 重启后已自动继续",
+      "{name} was cut off by a restart again and stopped": "{name} 再次因重启中断，已停止",
+      "Picked up its work after a restart": "重启后已自动继续",
       "Profile updated": "资料已更新",
-      "Asked to make the tool call it wrote as text": "工具调用被写成了文字，已让它重新调用",
-      "Went on after the failed turn": "上一轮失败后，已让它接着做",
+      "Asked to make the tool call it wrote as text": "工具调用输出为纯文本，已自动重试",
+      "Went on after the failed turn": "已继续上一轮",
       "A Bot": "一个 Bot",
       "{name} is waiting for your approval": "{name} 等你批准",
       "{first} and {second} are waiting for your approval": "{first}、{second} 等你批准",
@@ -2044,8 +2046,8 @@ var init_zh = __esm({
       Clear: "清空",
       "Settings → Feedback has the details.": "详情见 设置 → 反馈。",
       "Could not reach DSH. Check that it is still running.": "连不上 DSH，请确认它还在运行。",
-      "{name} stopped: {reason}. Switch its model or ask it to go on.": "{name} 停下了：{reason}。换个模型，或让它继续。",
-      "{name}'s background helper did not finish: {reason}. Ask it to go on if it still matters.": "{name} 的后台子代理没做完：{reason}。如果还需要，让它继续。",
+      "{name} stopped: {reason}. Switch its model or ask it to go on.": "{name} 已停止：{reason}。可换个模型或重试。",
+      "{name}'s background helper did not finish: {reason}. Ask it to go on if it still matters.": "{name} 的后台子 Agent 未完成：{reason}。如需继续可再次触发。",
       "Run failed": "运行出错",
       "Reached the output limit": "达到输出上限",
       "Stopped before finishing": "未完成即停止",
@@ -2060,7 +2062,7 @@ var init_zh = __esm({
       "The account is out of quota": "账户额度已用尽",
       "Too many requests to the model": "模型请求太频繁",
       "The conversation is too long for the model": "对话太长，超出模型上限",
-      "The local agent session could not be resumed": "本地代理会话无法恢复",
+      "The local agent session could not be resumed": "本地 Agent 会话无法恢复",
       "This conversation no longer fits in the context window. Start a new part to continue.": "这段对话已超出上下文窗口。换到新的一段即可继续。",
       "Start a new part": "换到新的一段",
       "The model service blocked this input.": "模型服务拦截了这次输入。",
@@ -2091,20 +2093,21 @@ var init_zh = __esm({
       "Unknown group member": "未找到该群成员",
       "This group has no members": "这个群聊里没有成员",
       "Wait for the current turn to finish before starting a new part": "请等当前回复完成后再换到新的一段",
+      "Wait for the delegated work to finish before starting a new part": "请等已委派的任务完成后再换到新的一段",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "已连续失败 {count} 次。换到全新的一段可清除卡住的上下文或上游拦截。",
       "Starting a new part…": "正在换到新的一段…",
       "The model service refused the request": "模型服务拒绝了请求",
       "The model service blocked this input": "模型服务拦截了这次输入",
       "The request is too large for the model service": "请求体积过大，超出模型服务限制",
       "The conversation history has an incomplete tool call": "对话历史里的工具调用记录不完整",
-      "The local agent is not available": "本地代理不可用",
-      "The local agent needs a sign-in": "本地代理需要登录",
-      "The local agent is out of quota": "本地代理额度已用尽",
-      "The local agent is busy right now": "本地代理当前正忙",
-      "The local agent closed unexpectedly": "本地代理意外退出了",
-      "The local agent failed": "本地代理出错",
-      "The local agent could not switch to that model": "本地代理无法切换到该模型",
-      "The local agent could not switch permission mode": "本地代理无法切换权限模式",
+      "The local agent is not available": "本地 Agent 不可用",
+      "The local agent needs a sign-in": "本地 Agent 需要登录",
+      "The local agent is out of quota": "本地 Agent 额度已用尽",
+      "The local agent is busy right now": "本地 Agent 正忙",
+      "The local agent closed unexpectedly": "本地 Agent 意外退出",
+      "The local agent failed": "本地 Agent 出错",
+      "The local agent could not switch to that model": "本地 Agent 无法切换该模型",
+      "The local agent could not switch permission mode": "本地 Agent 无法切换权限模式",
       "This model is unavailable or not found": "这个模型不存在或当前不可用",
       "This model is not supported by the provider": "当前服务商不支持这个模型",
       "This model does not support part of the message": "当前模型不支持这条消息里的部分内容",
@@ -2113,26 +2116,26 @@ var init_zh = __esm({
       "The model returned an empty reply": "模型返回了空回复",
       "The connection closed before the model finished": "模型还没答完连接就断开了",
       "The model returned an unreadable reply": "模型返回的内容无法解析",
-      "The conversation history could not be replayed": "这段对话的历史记录无法重放",
+      "The conversation history could not be replayed": "对话历史无法恢复",
       "The model configuration is invalid": "模型配置有误",
       "DS Bot needs to be updated to use this model service": "需要更新 DS Bot 才能使用这个模型服务",
-      "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness 在本轮完成前停止了",
+      "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness 中断，本轮未完成",
       "The team coordination service hit an error": "团队协调服务出错",
-      "{name} stopped: {reason}. {hint}": "{name} 停下了：{reason}。{hint}",
+      "{name} stopped: {reason}. {hint}": "{name} 已停止：{reason}。{hint}",
       "Hide details": "收起详情",
       "Check its model API key in Settings.": "请在设置里检查该模型的 API Key。",
       "Sign in to the DeepSeek account again.": "请重新登录 DeepSeek 账号。",
-      "Top up the account or switch its model.": "请充值或给它换个模型。",
+      "Top up the account or switch its model.": "请充值或切换模型。",
       "Switch to a larger-context model or start a new part.": "请换个上下文更大的模型，或换到新的一段。",
-      "Send less content or switch its model.": "请减少发送的内容，或给它换个模型。",
+      "Send less content or switch its model.": "请精简发送内容或切换模型。",
       "Start a new part for this Bot to continue.": "给这个 Bot 换到新的一段即可继续。",
       "Edit the input or start a clean part.": "请调整输入内容，或换到全新的一段。",
-      "Switch its model in Bot settings.": "请在 Bot 设置里给它换个模型。",
-      "Wait a moment, then ask it to go on.": "稍等片刻后再让它继续。",
-      "Ask it to go on, or switch its model.": "让它继续，或换个模型。",
-      "Check its local agent settings or switch its model.": "请检查本地代理设置，或给它换个模型。",
+      "Switch its model in Bot settings.": "请在 Bot 设置中切换模型。",
+      "Wait a moment, then ask it to go on.": "请稍后再试。",
+      "Ask it to go on, or switch its model.": "请重试，或切换模型。",
+      "Check its local agent settings or switch its model.": "请检查本地 Agent 设置，或切换模型。",
       "Update DS Bot to use this model service.": "请更新 DS Bot 后再使用这个模型服务。",
-      "Switch its model or ask it to go on.": "换个模型，或让它继续。",
+      "Switch its model or ask it to go on.": "请切换模型或重试。",
       "Too many requests ({status}). Wait a moment, then try again.": "请求太频繁（{status}）。稍等片刻再重试。",
       "{provider} failed ({status}).": "{provider} 出错了（{status}）。",
       "The model service refused the request.": "模型服务拒绝了请求。",
@@ -2140,7 +2143,7 @@ var init_zh = __esm({
       "This request is too large for {provider}. Start a new part or send less content.": "这次请求体积过大，超出了 {provider} 的限制。换到新的一段或减少发送内容再试。",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "{provider} 因请求体积过大拒绝了这次请求（{status}）。换到新的一段或减少发送内容再试。",
       "This conversation has an incomplete tool call in its history. Start a new part to continue.": "这段对话的历史里留有不完整的工具调用记录。换到新的一段即可继续。",
-      "The conversation history could not be replayed. Start a new part to continue.": "这段对话的历史记录无法重放。换到新的一段即可继续。",
+      "The conversation history could not be replayed. Start a new part to continue.": "对话历史无法恢复，换到新的一段即可继续。",
       "This model is unavailable or not found. Pick another model.": "这个模型不存在或当前不可用。换个模型试试。",
       "This model is not supported by {provider}. Pick another model.": "{provider} 不支持这个模型。换个模型试试。",
       "This model does not support part of this message (such as an image or attachment).": "当前模型不支持这条消息里的部分内容（如图片或附件）。",
@@ -2151,21 +2154,21 @@ var init_zh = __esm({
       "The model returned an unreadable reply. Try again.": "模型返回的内容无法解析。再试一次。",
       "The model configuration is invalid. Check model settings or pick another model.": "模型配置有误。检查模型设置，或换个模型。",
       "DS Bot needs to be updated to use this model service.": "需要更新 DS Bot 才能使用这个模型服务。",
-      "The local agent is not available. Check its installation or pick another model.": "本地代理不可用。检查安装状态，或换个模型。",
-      "The local agent needs a sign-in before it can run.": "本地代理需要先登录才能运行。",
-      "The local agent is out of quota.": "本地代理额度已用尽。",
-      "The local agent is busy right now. Wait a moment, then try again.": "本地代理当前正忙。稍等片刻再重试。",
-      "The local agent closed unexpectedly. Try again.": "本地代理意外退出了。再试一次。",
-      "The local agent ran into an error.": "本地代理运行出错。",
-      "The local agent could not switch to that model. Pick another model.": "本地代理无法切换到该模型。换个模型试试。",
-      "The local agent could not switch to the selected permission mode.": "本地代理无法切换到所选的权限模式。",
+      "The local agent is not available. Check its installation or pick another model.": "本地 Agent 不可用，请检查安装状态或换个模型。",
+      "The local agent needs a sign-in before it can run.": "本地 Agent 需要先登录才能运行。",
+      "The local agent is out of quota.": "本地 Agent 额度已用尽。",
+      "The local agent is busy right now. Wait a moment, then try again.": "本地 Agent 正忙，请稍后重试。",
+      "The local agent closed unexpectedly. Try again.": "本地 Agent 意外退出，请重试。",
+      "The local agent ran into an error.": "本地 Agent 运行出错。",
+      "The local agent could not switch to that model. Pick another model.": "本地 Agent 无法切换该模型，请换个模型试试。",
+      "The local agent could not switch to the selected permission mode.": "本地 Agent 无法切换到所选权限模式。",
       "The model service failed": "模型服务出错",
       "The model service this Bot is set to no longer exists": "这个 Bot 使用的模型服务已不存在",
       "The model took too long to answer": "模型响应超时",
       "Could not reach the model service": "连不上模型服务",
       "The conversation could not be compacted for the model switch": "切换模型时无法压缩对话",
-      "Its group conversation could not open": "它的群聊会话打不开",
-      "Its group conversation could not open, so it starts a new one next time": "它的群聊会话打不开，下次会换一个新的",
+      "Its group conversation could not open": "群聊会话无法打开",
+      "Its group conversation could not open, so it starts a new one next time": "群聊会话无法打开，下次将新建会话",
       // A long paste, folded into a card
       "Pasted text · {count} characters": "粘贴的文本 · {count} 字",
       "Put back": "放回",
@@ -2175,7 +2178,7 @@ var init_zh = __esm({
       // A Session that is still landing
       "Opening…": "正在打开…",
       "Still opening…": "还在打开…",
-      "This session is not available yet.": "这个会话暂时还打不开。",
+      "This session is not available yet.": "会话暂时无法打开。",
       "This session is no longer available.": "这个会话已不存在。",
       "Add files": "添加文件",
       "Reference a chat": "引用对话",
@@ -2338,6 +2341,10 @@ var init_zh = __esm({
       "Some folders are not shown.": "还有一些文件夹没有显示。",
       "Waiting for sign-in…": "等待登录…",
       "This service needs an app client ID": "该服务需要应用 Client ID",
+      "Remote MCP unavailable": "暂不支持远程连接",
+      "{name} remote MCP only allows approved clients.": "{name} 远程 MCP 目前仅对官方白名单客户端开放。",
+      "Use the desktop local MCP server instead:": "可改用桌面端本地 MCP 服务：",
+      "Add local server": "添加本地服务",
       "Paste the address you land on": "粘贴跳转后的地址",
       "Finish sign-in": "完成登录",
       "Open {host}": "打开 {host}",
@@ -2554,9 +2561,7 @@ var init_zh = __esm({
       "Read-only Browser": "只读浏览器",
       "Browser plugin": "浏览器插件",
       "Switch browser plugin": "切换浏览器插件",
-      "Playwright Refs": "Playwright 编号模式",
-      "Playwright Script": "Playwright 脚本模式",
-      "Playwright Task": "Playwright 任务模式",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "批准并安装",
       "Build scripts require approval for: {packages}": "以下包的构建脚本需要你的批准：{packages}",
       "Catalog sync failed: {details}": "插件目录同步失败：{details}",
@@ -2719,7 +2724,7 @@ var init_zh = __esm({
       "Deliverables": "交付文件",
       "Working directory": "工作目录",
       "Background job": "后台任务",
-      "Subagent": "子代理",
+      "Subagent": "子 Agent",
       "Run code": "运行代码",
       "exit {code}": "退出码 {code}",
       "signal {signal}": "信号 {signal}",
@@ -2787,6 +2792,30 @@ var init_zh = __esm({
       "File truncated for preview": "文件较大，仅展示预览片段",
       "Office preview is unavailable on this host": "当前宿主暂不支持 Office 预览",
       "Binary file cannot be previewed as text": "二进制文件不支持文本预览",
+      "Binary file": "二进制文件",
+      "Tables": "数据表",
+      "Could not load PDF preview": "无法加载 PDF 预览",
+      "Decompressed from {ext}": "已从 {ext} 解压预览",
+      "Text and layout preview": "纯文本与结构预览",
+      "Slide {current} of {total}": "第 {current} / {total} 页",
+      "Slides": "幻灯片",
+      "Previous slide": "上一页",
+      "Next slide": "下一页",
+      "Empty slide": "空白页",
+      "Speaker notes": "演讲者备注",
+      "{count} cells": "{count} 个单元格",
+      "(No subject)": "（无主题）",
+      "Date": "日期",
+      "Back to archive": "返回压缩包",
+      "Empty archive": "空压缩包",
+      "Font cannot be rendered in preview": "当前环境无法渲染此字体",
+      "Preview text": "预览文本",
+      "Type to preview font…": "输入文字以预览字体…",
+      "Click to copy": "点击复制",
+      "Showing first {count} nodes": "仅显示前 {count} 个节点",
+      "Click a value to copy": "点击值即可复制",
+      "Expand all": "全部展开",
+      "Showing first {shown} of {total}": "仅显示前 {shown}（共 {total}）",
       "Media format cannot be played in preview": "当前预览器不支持播放此媒体格式",
       "No line differences": "没有行级改动",
       "No changes selected": "未选择改动记录",
@@ -2895,8 +2924,8 @@ var init_zh = __esm({
       "Set default": "设为默认",
       "Bash": "Bash",
       "PowerShell": "PowerShell",
-      "Subagent models": "子代理模型",
-      "Subagents": "子代理",
+      "Subagent models": "子 Agent 模型",
+      "Subagents": "子 Agent",
       "Top up": "充值",
       "Usage details": "用量明细",
       "Web": "网页",
@@ -2944,7 +2973,7 @@ var init_zh = __esm({
       "Shutdown grace (ms)": "终止等待时间（毫秒）",
       "PowerShell path": "PowerShell 路径",
       "Max depth": "最大递归深度",
-      "Max active subagents": "最大并发子代理数",
+      "Max active subagents": "最大并发子 Agent 数",
       "Allow model selection": "允许选择模型",
       "Default provider": "默认提供方",
       "Default preset": "默认预设",
@@ -3023,7 +3052,7 @@ var init_zh = __esm({
       "Search fonts…": "搜索字体…",
       "No matching fonts": "没有匹配的字体",
       'Use "{font}"': "使用「{font}」",
-      "Built-in engine": "内置引擎",
+      "Model API": "模型 API",
       "No newline at end of file": "文件末尾无换行符",
       "Binary": "二进制",
       "Large": "大文件",
@@ -3095,9 +3124,9 @@ var init_zh = __esm({
       "Stopping": "停止中",
       "Already finished": "已结束",
       "{count} running": "{count} 个运行中",
-      "Subagent session": "子智能体会话",
+      "Subagent session": "子 Agent 会话",
       "Parent session": "主会话",
-      "Viewing read-only subagent session": "正在查看只读子智能体会话",
+      "Viewing read-only subagent session": "正在查看只读子 Agent 会话",
       "Back to parent": "返回主会话",
       "Read image": "读取图片",
       "Always allow file edits in {dir}": "总是允许在 {dir} 中修改文件",
@@ -3177,11 +3206,26 @@ var init_zh = __esm({
       "Write clipboard": "写入剪贴板",
       "Desktop state": "桌面状态",
       "Cursor position": "光标位置",
-      "Fork subagent": "派生子智能体",
-      "List agents": "智能体列表",
-      "Wait for agent": "等待智能体",
-      "Send to agent": "发送消息给智能体",
-      "Interrupt agent": "中断智能体",
+      "Computer action": "电脑操作",
+      "Action schema": "操作说明",
+      "List actions": "操作列表",
+      "Permission status": "权限状态",
+      "App icons": "应用图标",
+      "Request permission": "请求权限",
+      "Open permission settings": "打开权限设置",
+      "Mouse button": "鼠标按键",
+      "Invoke": "触发操作",
+      "Run computer script": "运行电脑脚本",
+      "Used the computer": "操控电脑",
+      "1 screenshot": "1 张截图",
+      "{count} screenshots": "{count} 张截图",
+      "{count} failed": "{count} 项失败",
+      "Open computer panel": "打开电脑面板",
+      "Fork subagent": "派生子 Agent",
+      "List agents": "Agent 列表",
+      "Wait for agent": "等待 Agent",
+      "Send to agent": "发送消息给 Agent",
+      "Interrupt agent": "中断 Agent",
       "Teammate": "协作者",
       "Background jobs": "后台任务",
       "Job output": "任务输出",
@@ -3387,12 +3431,12 @@ var init_zh = __esm({
       "Show all {count} files": "展开全部 {count} 个文件",
       "Show fewer files": "收起文件列表",
       "Split": "分栏",
-      "Subagent completed": "子代理已完成",
-      "Subagent failed": "子代理失败",
-      "Subagent finished": "子代理已结束",
-      "Subagent reached output limit": "子代理已达输出上限",
-      "Subagent refused": "子代理已拒绝",
-      "Subagent stopped": "子代理已停止",
+      "Subagent completed": "子 Agent 已完成",
+      "Subagent failed": "子 Agent 失败",
+      "Subagent finished": "子 Agent 已结束",
+      "Subagent reached output limit": "子 Agent 已达输出上限",
+      "Subagent refused": "子 Agent 已拒绝",
+      "Subagent stopped": "子 Agent 已停止",
       "Submitting feedback includes this conversation log to help improve responses.": "提交反馈将附带本次对话记录，以帮助改进回复质量。",
       "Team message": "团队消息",
       "This file diff is no longer available": "此文件差异已不可用",
@@ -3434,6 +3478,8 @@ var init_zh = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "插件已被安全拦截列表停用：$1"],
       [/^Plugin disabled by the kill list\.$/, "插件已被安全拦截列表停用。"],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "这个插件在批准后发生了变化（能力、执行层级、可执行入口、内容或位置）。需要明确批准后才能重新运行。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "插件文件无法验证（$1）。目录可安全读取前它不能运行；请重启 DS Bot 再试，问题依旧的话更新或重装桌面端。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "插件文件无法验证（$1）。目录可安全读取前无法批准；请重启 DS Bot 再试，问题依旧的话更新或重装桌面端。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "插件文件无法验证（$1）。目录可安全读取前它不能运行；问题依旧的话，移除后重新安装。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "插件文件无法验证（$1）。目录可安全读取前无法批准；问题依旧的话，移除后重新安装。"],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "插件文件超过内容哈希上限（$1），未能完成文件校验。如仍需运行，请在「设置 → 插件」中明确批准，或移除后重新安装。"],
@@ -3536,6 +3582,43 @@ var init_zh = __esm({
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
       [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+    ];
+    LOCAL_AGENT_HOST_ERRORS = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1 无法切换模型 $2。请在 Bot 设置中更换模型"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1 无法切换到 $2 权限模式，本轮未启动。请为该会话选择权限预设"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 启动失败：$2"],
+      [/^(.+?) could not start\.?$/, "$1 启动失败"],
+      [/^(.+?) closed while starting\.?$/, "$1 启动过程中意外退出"],
+      [/^(.+?) session closed while opening\.?$/, "$1 会话打开过程中意外关闭"],
+      [/^(.+?) session closed before opening\.?$/, "$1 会话尚未打开即已关闭"],
+      [/^(.+?) session closed before MCP started\.?$/, "$1 会话在 MCP 启动前已关闭"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "$1 会话在启动 MCP 时意外关闭"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "$1 会话在发送提示词前已关闭"],
+      [/^the session closed\.?$/i, "会话已关闭"],
+      [/^(.+?) session closed\.?$/, "$1 会话已关闭"],
+      [/^(.+?) worker is closed\.?$/, "$1 进程已关闭"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1 长时间无响应，已空闲超时"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1 停止读取输入：$2"],
+      [/^(.+?) stopped reading input\.?$/, "$1 停止读取输入"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1 已停止：运行中修改了本地 Agent 配置"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1 已停止：运行中移除了本地 Agent 配置"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1 已停止：运行中切换了该线路的账号"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "$1 打开过程中权限模式反复变更"],
+      [/^(.+?) stdin is closed\.?$/, "$1 输入通道已关闭"],
+      [/^(.+?) exited while cancelling\.?$/, "$1 取消过程中意外退出"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1 意外退出（退出码 $2）：$3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1 意外退出（退出码 $2）"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1 意外退出（$2）：$3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1 意外退出（$2）"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1 意外退出（$2）：$3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1 意外退出（$2）"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1 意外退出：$2"],
+      [/^(.+?) exited\.?$/, "$1 意外退出"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1 中已找不到这段对话"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1 未及时响应中断请求"],
+      [/^(.+?) previous turn start timed out\.?$/, "$1 上一轮启动超时"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "无法恢复已保存的本地 Agent 会话"]
     ];
     HOST_ZH = {
       "The Server address must start with ws:// or wss://": "服务器地址必须以 ws:// 或 wss:// 开头",
@@ -3756,7 +3839,7 @@ var init_zh = __esm({
       "You control the computer": "你在操控电脑",
       "{name} · foreground": "{name} · 前台",
       "{name} waits for the computer": "{name} 等你停手",
-      "Allow agents to choose models for subagents": "允许 Agent 为子代理选择模型",
+      "Allow agents to choose models for subagents": "允许 Agent 为子 Agent 选择模型",
       "Automatic": "自动",
       "Click a cell to inspect": "点击单元格查看内容",
       "Copy path": "复制路径",
@@ -5607,6 +5690,7 @@ var init_ja = __esm({
       "Making headway": "順調に進行中",
       "Moving to a fresh conversation": "メモリを整理して新しいパートへ移行中",
       "Switching working folder": "作業フォルダを切り替え中",
+      "Preparing tools": "ツールを準備中",
       "Searching online": "Web を検索中",
       "Reading a page": "ページを読み取り中",
       "Running shell commands": "コマンドを実行中",
@@ -6158,6 +6242,7 @@ var init_ja = __esm({
       "Unknown group member": "グループメンバーが見つかりません",
       "This group has no members": "このグループにはメンバーがいません",
       "Wait for the current turn to finish before starting a new part": "現在の応答が終わってから新しいパートを開始してください",
+      "Wait for the delegated work to finish before starting a new part": "委任したタスクが完了してから新しいパートを開始してください",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "{count} 回連続で失敗しました。新しい空のパートを開始すると、詰まったコンテキストや上流のブロックを解消できる場合があります。",
       "Starting a new part…": "新しいパートに切り替え中…",
       "The model service refused the request": "モデルサービスがリクエストを拒否しました",
@@ -6396,6 +6481,10 @@ var init_ja = __esm({
       "Some folders are not shown.": "一部のフォルダは表示されていません。",
       "Waiting for sign-in…": "サインインを待っています…",
       "This service needs an app client ID": "このサービスにはアプリの Client ID が必要です",
+      "Remote MCP unavailable": "リモート MCP は利用できません",
+      "{name} remote MCP only allows approved clients.": "{name} のリモート MCP は承認済みクライアントのみ許可しています。",
+      "Use the desktop local MCP server instead:": "代わりにデスクトップ版のローカル MCP サーバーを使用してください:",
+      "Add local server": "ローカルサーバーを追加",
       "Paste the address you land on": "リダイレクト先の URL を貼り付け",
       "Finish sign-in": "サインインを完了",
       "Open {host}": "{host} を開く",
@@ -6898,9 +6987,7 @@ var init_ja = __esm({
       "Read-only Browser": "読み取り専用ブラウザー",
       "Browser plugin": "ブラウザー プラグイン",
       "Switch browser plugin": "ブラウザー プラグインを切り替え",
-      "Playwright Refs": "Playwright 参照",
-      "Playwright Script": "Playwright スクリプト",
-      "Playwright Task": "Playwright タスク",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "承認してインストール",
       "Build scripts require approval for: {packages}": "ビルドスクリプトの承認が必要です: {packages}",
       "Catalog sync failed: {details}": "カタログの同期に失敗しました: {details}",
@@ -7182,6 +7269,30 @@ var init_ja = __esm({
       "File truncated for preview": "プレビュー用に一部のみ表示しています",
       "Office preview is unavailable on this host": "このホストでは Office プレビューを利用できません",
       "Binary file cannot be previewed as text": "バイナリファイルはテキスト表示できません",
+      "Binary file": "バイナリファイル",
+      "Tables": "テーブル",
+      "Could not load PDF preview": "PDF プレビューを読み込めませんでした",
+      "Decompressed from {ext}": "{ext} から展開してプレビュー",
+      "Text and layout preview": "テキスト・構造プレビュー",
+      "Slide {current} of {total}": "スライド {current} / {total}",
+      "Slides": "スライド",
+      "Previous slide": "前のスライド",
+      "Next slide": "次のスライド",
+      "Empty slide": "空白のスライド",
+      "Speaker notes": "発表者ノート",
+      "{count} cells": "{count} セル",
+      "(No subject)": "（件名なし）",
+      "Date": "日時",
+      "Back to archive": "アーカイブに戻る",
+      "Empty archive": "空のアーカイブ",
+      "Font cannot be rendered in preview": "このフォントはプレビューできません",
+      "Preview text": "プレビューテキスト",
+      "Type to preview font…": "文字を入力してフォントをプレビュー…",
+      "Click to copy": "クリックしてコピー",
+      "Showing first {count} nodes": "最初の {count} ノードを表示",
+      "Click a value to copy": "値をクリックしてコピー",
+      "Expand all": "すべて展開",
+      "Showing first {shown} of {total}": "先頭 {shown} / 全 {total} を表示",
       "Media format cannot be played in preview": "このメディア形式はプレビューで再生できません",
       "No line differences": "行の差分はありません",
       "No changes selected": "変更が選択されていません",
@@ -7418,7 +7529,7 @@ var init_ja = __esm({
       "Search fonts…": "フォントを検索…",
       "No matching fonts": "一致するフォントがありません",
       'Use "{font}"': "「{font}」を使用",
-      "Built-in engine": "内蔵エンジン",
+      "Model API": "モデル API",
       "No newline at end of file": "ファイル末尾に改行がありません",
       "Binary": "バイナリ",
       "Large": "大容量",
@@ -7572,6 +7683,21 @@ var init_ja = __esm({
       "Write clipboard": "クリップボードに書く",
       "Desktop state": "デスクトップ状態",
       "Cursor position": "カーソル位置",
+      "Computer action": "PC操作",
+      "Action schema": "アクション仕様",
+      "List actions": "アクション一覧",
+      "Permission status": "権限の状態",
+      "App icons": "アプリアイコン",
+      "Request permission": "権限をリクエスト",
+      "Open permission settings": "権限設定を開く",
+      "Mouse button": "マウスボタン",
+      "Invoke": "実行",
+      "Run computer script": "PCスクリプトを実行",
+      "Used the computer": "PCを操作",
+      "1 screenshot": "スクリーンショット 1枚",
+      "{count} screenshots": "スクリーンショット {count}枚",
+      "{count} failed": "{count}件失敗",
+      "Open computer panel": "PCパネルを開く",
       "Fork subagent": "サブエージェントを分岐",
       "List agents": "エージェント一覧",
       "Wait for agent": "エージェントを待機",
@@ -8087,6 +8213,8 @@ var init_ja = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "プラグインはセキュリティキルリストによって無効化されました：$1"],
       [/^Plugin disabled by the kill list\.$/, "プラグインはセキュリティキルリストによって無効化されました。"],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "このプラグインは承認後に変更されました（機能、実行ティア、実行エントリ、コンテンツ、または配置）。明示的な承認なしには再実行できません。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで実行できません。DS Bot を再起動してからもう一度お試しください。解決しない場合は、デスクトップアプリを更新するか再インストールしてください。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで承認できません。DS Bot を再起動してからもう一度お試しください。解決しない場合は、デスクトップアプリを更新するか再インストールしてください。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで実行できません。解決しない場合は削除して再インストールしてください。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで承認できません。解決しない場合は削除して再インストールしてください。"],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "プラグインファイルがコンテンツハッシュの上限を超えています（$1）。ファイルはハッシュ化されていません。このまま実行するには「設定 → プラグイン」で承認するか、プラグインを削除して再インストールしてください。"],
@@ -10244,6 +10372,7 @@ var init_ko = __esm({
       "Making headway": "진척 중",
       "Moving to a fresh conversation": "메모리를 정리하고 새 대화로 이동 중",
       "Switching working folder": "작업 폴더 전환 중",
+      "Preparing tools": "도구 준비 중",
       "Searching online": "웹 검색 중",
       "Reading a page": "웹페이지 읽는 중",
       "Running shell commands": "셸 명령어 실행 중",
@@ -10805,6 +10934,7 @@ var init_ko = __esm({
       "Unknown group member": "알 수 없는 그룹 멤버입니다",
       "This group has no members": "이 그룹에는 멤버가 없습니다",
       "Wait for the current turn to finish before starting a new part": "현재 응답이 끝난 뒤 새 파트를 시작해 주세요",
+      "Wait for the delegated work to finish before starting a new part": "위임한 작업이 끝난 뒤 새 파트를 시작해 주세요",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "연속으로 {count}회 실패했습니다. 빈 파트를 새로 시작하면 막힌 컨텍스트나 업스트림 차단을 해소할 수 있습니다.",
       "Starting a new part…": "새 파트로 전환 중…",
       "The model service refused the request": "모델 서비스가 요청을 거부했습니다",
@@ -11046,6 +11176,10 @@ var init_ko = __esm({
       "Some folders are not shown.": "일부 폴더가 표시되지 않았습니다.",
       "Waiting for sign-in…": "로그인 대기 중…",
       "This service needs an app client ID": "이 서비스는 앱 Client ID가 필요합니다",
+      "Remote MCP unavailable": "원격 MCP 사용 불가",
+      "{name} remote MCP only allows approved clients.": "{name} 원격 MCP는 승인된 클라이언트만 허용합니다.",
+      "Use the desktop local MCP server instead:": "대신 데스크톱 로컬 MCP 서버를 사용하세요:",
+      "Add local server": "로컬 서버 추가",
       "Paste the address you land on": "리디렉션된 주소 붙여넣기",
       "Finish sign-in": "로그인 완료",
       "Open {host}": "{host} 열기",
@@ -11550,9 +11684,7 @@ var init_ko = __esm({
       "Read-only Browser": "읽기 전용 브라우저",
       "Browser plugin": "브라우저 플러그인",
       "Switch browser plugin": "브라우저 플러그인 전환",
-      "Playwright Refs": "Playwright 참조",
-      "Playwright Script": "Playwright 스크립트",
-      "Playwright Task": "Playwright 작업",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "승인 후 설치",
       "Build scripts require approval for: {packages}": "빌드 스크립트 승인이 필요합니다: {packages}",
       "Catalog sync failed: {details}": "카탈로그 동기화 실패: {details}",
@@ -11834,6 +11966,30 @@ var init_ko = __esm({
       "File truncated for preview": "미리 보기를 위해 파일 일부만 표시됩니다",
       "Office preview is unavailable on this host": "이 호스트에서는 Office 미리 보기를 사용할 수 없습니다",
       "Binary file cannot be previewed as text": "바이너리 파일은 텍스트로 미리 볼 수 없습니다",
+      "Binary file": "바이너리 파일",
+      "Tables": "테이블",
+      "Could not load PDF preview": "PDF 미리 보기를 불러올 수 없습니다",
+      "Decompressed from {ext}": "{ext}에서 압축 해제됨",
+      "Text and layout preview": "텍스트 및 구조 미리 보기",
+      "Slide {current} of {total}": "슬라이드 {current} / {total}",
+      "Slides": "슬라이드",
+      "Previous slide": "이전 슬라이드",
+      "Next slide": "다음 슬라이드",
+      "Empty slide": "빈 슬라이드",
+      "Speaker notes": "발표자 노트",
+      "{count} cells": "셀 {count}개",
+      "(No subject)": "(제목 없음)",
+      "Date": "날짜",
+      "Back to archive": "압축 파일로 돌아가기",
+      "Empty archive": "빈 압축 파일",
+      "Font cannot be rendered in preview": "이 글꼴은 미리 볼 수 없습니다",
+      "Preview text": "미리 보기 텍스트",
+      "Type to preview font…": "글꼴을 미리 보려면 입력하세요…",
+      "Click to copy": "클릭하여 복사",
+      "Showing first {count} nodes": "처음 {count}개 노드 표시 중",
+      "Click a value to copy": "값을 클릭하여 복사",
+      "Expand all": "모두 펼치기",
+      "Showing first {shown} of {total}": "전체 {total} 중 처음 {shown} 표시",
       "Media format cannot be played in preview": "미리 보기에서 이 미디어 형식을 재생할 수 없습니다",
       "No line differences": "변경된 줄이 없습니다",
       "No changes selected": "선택된 변경 사항이 없습니다",
@@ -12070,7 +12226,7 @@ var init_ko = __esm({
       "Search fonts…": "글꼴 검색…",
       "No matching fonts": "일치하는 글꼴 없음",
       'Use "{font}"': '"{font}" 사용',
-      "Built-in engine": "내장 엔진",
+      "Model API": "모델 API",
       "No newline at end of file": "파일 끝에 줄바꿈이 없습니다",
       "Binary": "바이너리",
       "Large": "대용량",
@@ -12224,6 +12380,21 @@ var init_ko = __esm({
       "Write clipboard": "클립보드 쓰기",
       "Desktop state": "데스크톱 상태",
       "Cursor position": "커서 위치",
+      "Computer action": "컴퓨터 작업",
+      "Action schema": "작업 스키마",
+      "List actions": "작업 목록",
+      "Permission status": "권한 상태",
+      "App icons": "앱 아이콘",
+      "Request permission": "권한 요청",
+      "Open permission settings": "권한 설정 열기",
+      "Mouse button": "마우스 버튼",
+      "Invoke": "호출",
+      "Run computer script": "컴퓨터 스크립트 실행",
+      "Used the computer": "컴퓨터 조작",
+      "1 screenshot": "스크린샷 1장",
+      "{count} screenshots": "스크린샷 {count}장",
+      "{count} failed": "{count}건 실패",
+      "Open computer panel": "컴퓨터 패널 열기",
       "Fork subagent": "서브에이전트 분기",
       "List agents": "에이전트 목록",
       "Wait for agent": "에이전트 대기",
@@ -12739,6 +12910,8 @@ var init_ko = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "플러그인이 보안 킬 리스트에 의해 비활성화되었습니다: $1"],
       [/^Plugin disabled by the kill list\.$/, "플러그인이 보안 킬 리스트에 의해 비활성화되었습니다."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "이 플러그인은 승인 후 변경되었습니다(기능, 실행 계층, 실행 진입점, 콘텐츠 또는 위치). 명시적 승인 전까지 다시 실행할 수 없습니다."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 실행할 수 없습니다. DS Bot을 다시 시작한 후 다시 시도하세요. 문제가 지속되면 데스크톱 앱을 업데이트하거나 다시 설치하세요."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 승인할 수 없습니다. DS Bot을 다시 시작한 후 다시 시도하세요. 문제가 지속되면 데스크톱 앱을 업데이트하거나 다시 설치하세요."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 실행할 수 없습니다. 문제가 지속되면 제거 후 다시 설치하세요."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 승인할 수 없습니다. 문제가 지속되면 제거 후 다시 설치하세요."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "플러그인 파일이 콘텐츠 해시 한도를 초과했습니다($1). 파일 해시가 계산되지 않았습니다. 그대로 실행하려면 설정 → 플러그인에서 승인하거나 플러그인을 제거 후 다시 설치하세요."],
@@ -14897,6 +15070,7 @@ var init_es = __esm({
       "Making headway": "Progresando",
       "Moving to a fresh conversation": "Pasando a una nueva conversación",
       "Switching working folder": "Cambiando de carpeta de trabajo",
+      "Preparing tools": "Preparando herramientas",
       "Searching online": "Buscando en línea",
       "Reading a page": "Leyendo una página",
       "Running shell commands": "Ejecutando comandos de terminal",
@@ -15458,6 +15632,7 @@ var init_es = __esm({
       "Unknown group member": "Miembro del grupo desconocido",
       "This group has no members": "Este grupo no tiene miembros",
       "Wait for the current turn to finish before starting a new part": "Espera a que termine el turno actual antes de iniciar una nueva parte",
+      "Wait for the delegated work to finish before starting a new part": "Espera a que termine la tarea delegada antes de iniciar una nueva parte",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "Falló {count} veces seguidas. Iniciar una parte desde cero puede despejar contexto atascado o bloqueos del servicio.",
       "Starting a new part…": "Iniciando una nueva parte…",
       "The model service refused the request": "El servicio de modelos rechazó la solicitud",
@@ -15699,6 +15874,10 @@ var init_es = __esm({
       "Some folders are not shown.": "Algunas carpetas no se muestran.",
       "Waiting for sign-in…": "Esperando inicio de sesión…",
       "This service needs an app client ID": "Este servicio necesita un Client ID de aplicación",
+      "Remote MCP unavailable": "MCP remoto no disponible",
+      "{name} remote MCP only allows approved clients.": "El servidor MCP remoto de {name} solo permite clientes aprobados.",
+      "Use the desktop local MCP server instead:": "Usa en su lugar el servidor MCP local de escritorio:",
+      "Add local server": "Añadir servidor local",
       "Paste the address you land on": "Pega la dirección a la que llegues",
       "Finish sign-in": "Finalizar inicio de sesión",
       "Open {host}": "Abrir {host}",
@@ -16203,9 +16382,7 @@ var init_es = __esm({
       "Read-only Browser": "Navegador de solo lectura",
       "Browser plugin": "Plugin de navegador",
       "Switch browser plugin": "Cambiar plugin de navegador",
-      "Playwright Refs": "Playwright Refs",
-      "Playwright Script": "Playwright Script",
-      "Playwright Task": "Playwright Task",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "Aprobar e instalar",
       "Build scripts require approval for: {packages}": "Los scripts de compilación requieren aprobación para: {packages}",
       "Catalog sync failed: {details}": "Error al sincronizar el catálogo: {details}",
@@ -16487,6 +16664,30 @@ var init_es = __esm({
       "File truncated for preview": "Archivo truncado para la vista previa",
       "Office preview is unavailable on this host": "Vista previa de Office no disponible en este host",
       "Binary file cannot be previewed as text": "El archivo binario no se puede previsualizar como texto",
+      "Binary file": "Archivo binario",
+      "Tables": "Tablas",
+      "Could not load PDF preview": "No se pudo cargar la vista previa del PDF",
+      "Decompressed from {ext}": "Descomprimido desde {ext}",
+      "Text and layout preview": "Vista previa de texto y estructura",
+      "Slide {current} of {total}": "Diapositiva {current} de {total}",
+      "Slides": "Diapositivas",
+      "Previous slide": "Diapositiva anterior",
+      "Next slide": "Diapositiva siguiente",
+      "Empty slide": "Diapositiva vacía",
+      "Speaker notes": "Notas del orador",
+      "{count} cells": "{count} celdas",
+      "(No subject)": "(Sin asunto)",
+      "Date": "Fecha",
+      "Back to archive": "Volver al archivo",
+      "Empty archive": "Archivo vacío",
+      "Font cannot be rendered in preview": "No se puede renderizar esta fuente en la vista previa",
+      "Preview text": "Texto de vista previa",
+      "Type to preview font…": "Escribe para previsualizar la fuente…",
+      "Click to copy": "Haz clic para copiar",
+      "Showing first {count} nodes": "Mostrando los primeros {count} nodos",
+      "Click a value to copy": "Haz clic en un valor para copiar",
+      "Expand all": "Expandir todo",
+      "Showing first {shown} of {total}": "Mostrando los primeros {shown} de {total}",
       "Media format cannot be played in preview": "Este formato multimedia no se puede reproducir en la vista previa",
       "No line differences": "Sin diferencias de líneas",
       "No changes selected": "Ningún cambio seleccionado",
@@ -16723,7 +16924,7 @@ var init_es = __esm({
       "Search fonts…": "Buscar fuentes…",
       "No matching fonts": "No hay fuentes coincidentes",
       'Use "{font}"': "Usar «{font}»",
-      "Built-in engine": "Motor integrado",
+      "Model API": "API de modelo",
       "No newline at end of file": "Sin salto de línea al final del archivo",
       "Binary": "Binario",
       "Large": "Grande",
@@ -16877,6 +17078,21 @@ var init_es = __esm({
       "Write clipboard": "Escribir portapapeles",
       "Desktop state": "Estado del escritorio",
       "Cursor position": "Posición del cursor",
+      "Computer action": "Acción en el equipo",
+      "Action schema": "Esquema de acción",
+      "List actions": "Listar acciones",
+      "Permission status": "Estado de permisos",
+      "App icons": "Iconos de aplicaciones",
+      "Request permission": "Solicitar permiso",
+      "Open permission settings": "Abrir ajustes de permisos",
+      "Mouse button": "Botón del ratón",
+      "Invoke": "Invocar",
+      "Run computer script": "Ejecutar script del equipo",
+      "Used the computer": "Usó el equipo",
+      "1 screenshot": "1 captura",
+      "{count} screenshots": "{count} capturas",
+      "{count} failed": "{count} con error",
+      "Open computer panel": "Abrir panel del equipo",
       "Fork subagent": "Bifurcar subagente",
       "List agents": "Listar agentes",
       "Wait for agent": "Esperar agente",
@@ -17392,6 +17608,8 @@ var init_es = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin desactivado por la lista de bloqueo: $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin desactivado por la lista de bloqueo."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "Este plugin cambió desde que fue aprobado (capacidades, nivel de ejecución, entrada ejecutable, contenido o ubicación). Necesita aprobación explícita antes de poder ejecutarse de nuevo."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "No se pueden verificar los archivos del plugin ($1). No puede ejecutarse hasta que su directorio sea seguro de leer. Reinicia DS Bot y vuelve a intentarlo; si el problema persiste, actualiza o vuelve a instalar la aplicación de escritorio."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "No se pueden verificar los archivos del plugin ($1). No puede aprobarse hasta que su directorio sea seguro de leer. Reinicia DS Bot y vuelve a intentarlo; si el problema persiste, actualiza o vuelve a instalar la aplicación de escritorio."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "No se pueden verificar los archivos del plugin ($1). No puede ejecutarse hasta que su directorio sea seguro de leer. Si el problema persiste, elimínalo y vuelve a instalarlo."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "No se pueden verificar los archivos del plugin ($1). No puede aprobarse hasta que su directorio sea seguro de leer. Si el problema persiste, elimínalo y vuelve a instalarlo."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Los archivos del plugin superan el límite de hash de contenido ($1). No se calculó el hash de sus archivos; apruébalo en Configuración → Plugins para ejecutarlo de todos modos, o elimínalo y vuelve a instalarlo."],
@@ -19521,6 +19739,7 @@ var init_fr = __esm({
       "Making headway": "Progression en cours",
       "Moving to a fresh conversation": "Passage à une nouvelle discussion",
       "Switching working folder": "Changement de dossier de travail",
+      "Preparing tools": "Préparation des outils",
       "Searching online": "Recherche en ligne",
       "Reading a page": "Lecture d’une page",
       "Running shell commands": "Exécution de commandes shell",
@@ -20072,6 +20291,7 @@ var init_fr = __esm({
       "Unknown group member": "Membre du groupe introuvable",
       "This group has no members": "Ce groupe n’a aucun membre",
       "Wait for the current turn to finish before starting a new part": "Attendez la fin du tour en cours avant de démarrer une nouvelle partie",
+      "Wait for the delegated work to finish before starting a new part": "Attendez la fin de la tâche déléguée avant de démarrer une nouvelle partie",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "Échec {count} fois de suite. Démarrer une partie vierge peut débloquer un contexte figé ou un blocage en amont.",
       "Starting a new part…": "Passage à une nouvelle partie…",
       "The model service refused the request": "Le service de modèles a refusé la requête",
@@ -20310,6 +20530,10 @@ var init_fr = __esm({
       "Some folders are not shown.": "Certains dossiers ne sont pas affichés.",
       "Waiting for sign-in…": "En attente de connexion…",
       "This service needs an app client ID": "Ce service nécessite un Client ID d’application",
+      "Remote MCP unavailable": "MCP distant indisponible",
+      "{name} remote MCP only allows approved clients.": "Le MCP distant de {name} n’autorise que les clients approuvés.",
+      "Use the desktop local MCP server instead:": "Utilisez plutôt le serveur MCP local de l’application de bureau :",
+      "Add local server": "Ajouter le serveur local",
       "Paste the address you land on": "Collez l’adresse de redirection",
       "Finish sign-in": "Terminer la connexion",
       "Open {host}": "Ouvrir {host}",
@@ -20812,9 +21036,7 @@ var init_fr = __esm({
       "Read-only Browser": "Navigateur en lecture seule",
       "Browser plugin": "Extension de navigateur",
       "Switch browser plugin": "Changer d’extension de navigateur",
-      "Playwright Refs": "Playwright Refs",
-      "Playwright Script": "Playwright Script",
-      "Playwright Task": "Playwright Task",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "Approuver et installer",
       "Build scripts require approval for: {packages}": "Les scripts de build nécessitent une approbation pour : {packages}",
       "Catalog sync failed: {details}": "Échec de la synchronisation du catalogue : {details}",
@@ -21096,6 +21318,30 @@ var init_fr = __esm({
       "File truncated for preview": "Fichier tronqué pour l'aperçu",
       "Office preview is unavailable on this host": "L'aperçu Office n'est pas disponible sur cet hôte",
       "Binary file cannot be previewed as text": "Le fichier binaire ne peut pas être affiché en texte",
+      "Binary file": "Fichier binaire",
+      "Tables": "Tables",
+      "Could not load PDF preview": "Impossible de charger l’aperçu PDF",
+      "Decompressed from {ext}": "Décompressé depuis {ext}",
+      "Text and layout preview": "Aperçu texte et structure",
+      "Slide {current} of {total}": "Diapositive {current} sur {total}",
+      "Slides": "Diapositives",
+      "Previous slide": "Diapositive précédente",
+      "Next slide": "Diapositive suivante",
+      "Empty slide": "Diapositive vide",
+      "Speaker notes": "Notes du présentateur",
+      "{count} cells": "{count} cellules",
+      "(No subject)": "(Sans objet)",
+      "Date": "Date",
+      "Back to archive": "Retour à l’archive",
+      "Empty archive": "Archive vide",
+      "Font cannot be rendered in preview": "Impossible d’afficher cette police en aperçu",
+      "Preview text": "Texte d’aperçu",
+      "Type to preview font…": "Saisissez du texte pour prévisualiser la police…",
+      "Click to copy": "Cliquer pour copier",
+      "Showing first {count} nodes": "Affichage des {count} premiers nœuds",
+      "Click a value to copy": "Cliquer sur une valeur pour copier",
+      "Expand all": "Tout développer",
+      "Showing first {shown} of {total}": "Affichage des {shown} premiers sur {total}",
       "Media format cannot be played in preview": "Ce format multimédia ne peut pas être lu dans l’aperçu",
       "No line differences": "Aucune différence de ligne",
       "No changes selected": "Aucune modification sélectionnée",
@@ -21332,7 +21578,7 @@ var init_fr = __esm({
       "Search fonts…": "Rechercher des polices…",
       "No matching fonts": "Aucune police correspondante",
       'Use "{font}"': "Utiliser « {font} »",
-      "Built-in engine": "Moteur intégré",
+      "Model API": "API de modèle",
       "No newline at end of file": "Aucune nouvelle ligne en fin de fichier",
       "Binary": "Binaire",
       "Large": "Volumineux",
@@ -21486,6 +21732,21 @@ var init_fr = __esm({
       "Write clipboard": "Écrire dans le presse-papiers",
       "Desktop state": "État du bureau",
       "Cursor position": "Position du curseur",
+      "Computer action": "Action sur l’ordinateur",
+      "Action schema": "Schéma d’action",
+      "List actions": "Lister les actions",
+      "Permission status": "État des autorisations",
+      "App icons": "Icônes d’applications",
+      "Request permission": "Demander l’autorisation",
+      "Open permission settings": "Ouvrir les réglages d’autorisation",
+      "Mouse button": "Bouton de souris",
+      "Invoke": "Exécuter",
+      "Run computer script": "Exécuter un script sur l’ordinateur",
+      "Used the computer": "Ordinateur utilisé",
+      "1 screenshot": "1 capture",
+      "{count} screenshots": "{count} captures",
+      "{count} failed": "{count} échec(s)",
+      "Open computer panel": "Ouvrir le panneau Ordinateur",
       "Fork subagent": "Dupliquer le sous-agent",
       "List agents": "Lister les agents",
       "Wait for agent": "Attendre l’agent",
@@ -22001,6 +22262,8 @@ var init_fr = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin désactivé par la liste de blocage : $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin désactivé par la liste de blocage."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "Ce plugin a changé depuis son approbation (capacités, niveau d'exécution, entrée exécutable, contenu ou emplacement). Il nécessite une approbation explicite avant de pouvoir s'exécuter à nouveau."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas s’exécuter tant que son répertoire ne peut pas être lu en toute sécurité. Redémarrez DS Bot et réessayez ; si le problème persiste, mettez à jour ou réinstallez l’application de bureau."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas être approuvé tant que son répertoire ne peut pas être lu en toute sécurité. Redémarrez DS Bot et réessayez ; si le problème persiste, mettez à jour ou réinstallez l’application de bureau."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas s’exécuter tant que son répertoire ne peut pas être lu en toute sécurité. Si le problème persiste, supprimez-le puis réinstallez-le."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas être approuvé tant que son répertoire ne peut pas être lu en toute sécurité. Si le problème persiste, supprimez-le puis réinstallez-le."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Les fichiers du plugin dépassent la limite de hachage de contenu ($1). Ses fichiers n’ont pas été hachés ; approuvez-le dans Paramètres → Plugins pour l’exécuter malgré tout, ou supprimez-le puis réinstallez-le."],
@@ -24158,6 +24421,7 @@ var init_de = __esm({
       "Making headway": "Macht Fortschritte",
       "Moving to a fresh conversation": "Wechselt zu einem neuen Chatabschnitt",
       "Switching working folder": "Wechselt den Arbeitsordner",
+      "Preparing tools": "Bereitet Werkzeuge vor",
       "Searching online": "Sucht im Web",
       "Reading a page": "Liest eine Webseite",
       "Running shell commands": "Führt Befehle aus",
@@ -24719,6 +24983,7 @@ var init_de = __esm({
       "Unknown group member": "Unbekanntes Gruppenmitglied",
       "This group has no members": "Diese Gruppe hat keine Mitglieder",
       "Wait for the current turn to finish before starting a new part": "Warte, bis der aktuelle Durchgang fertig ist, bevor du einen neuen Abschnitt startest",
+      "Wait for the delegated work to finish before starting a new part": "Warte, bis die delegierte Aufgabe abgeschlossen ist, bevor du einen neuen Abschnitt startest",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "{count} Mal hintereinander fehlgeschlagen. Ein leerer Abschnitt kann feststeckenden Kontext oder vorgelagerte Blockierungen lösen.",
       "Starting a new part…": "Neuer Abschnitt wird gestartet…",
       "The model service refused the request": "Der Modelldienst hat die Anfrage abgelehnt",
@@ -24960,6 +25225,10 @@ var init_de = __esm({
       "Some folders are not shown.": "Einige Ordner werden nicht angezeigt.",
       "Waiting for sign-in…": "Wartet auf Anmeldung…",
       "This service needs an app client ID": "Dieser Dienst benötigt eine App-Client-ID",
+      "Remote MCP unavailable": "Remote-MCP nicht verfügbar",
+      "{name} remote MCP only allows approved clients.": "Der Remote-MCP-Server von {name} lässt nur freigegebene Clients zu.",
+      "Use the desktop local MCP server instead:": "Verwende stattdessen den lokalen Desktop-MCP-Server:",
+      "Add local server": "Lokalen Server hinzufügen",
       "Paste the address you land on": "Zieladresse nach der Weiterleitung einfügen",
       "Finish sign-in": "Anmeldung abschließen",
       "Open {host}": "{host} öffnen",
@@ -25464,9 +25733,7 @@ var init_de = __esm({
       "Read-only Browser": "Schreibgeschützter Browser",
       "Browser plugin": "Browser-Plugin",
       "Switch browser plugin": "Browser-Plugin wechseln",
-      "Playwright Refs": "Playwright Refs",
-      "Playwright Script": "Playwright Script",
-      "Playwright Task": "Playwright Task",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "Genehmigen & installieren",
       "Build scripts require approval for: {packages}": "Build-Skripte erfordern Genehmigung für: {packages}",
       "Catalog sync failed: {details}": "Katalogsynchronisierung fehlgeschlagen: {details}",
@@ -25748,6 +26015,30 @@ var init_de = __esm({
       "File truncated for preview": "Datei für Vorschau gekürzt",
       "Office preview is unavailable on this host": "Office-Vorschau auf diesem Host nicht verfügbar",
       "Binary file cannot be previewed as text": "Binärdatei kann nicht als Text angezeigt werden",
+      "Binary file": "Binärdatei",
+      "Tables": "Tabellen",
+      "Could not load PDF preview": "PDF-Vorschau konnte nicht geladen werden",
+      "Decompressed from {ext}": "Aus {ext} entpackt",
+      "Text and layout preview": "Text- und Strukturvorschau",
+      "Slide {current} of {total}": "Folie {current} von {total}",
+      "Slides": "Folien",
+      "Previous slide": "Vorherige Folie",
+      "Next slide": "Nächste Folie",
+      "Empty slide": "Leere Folie",
+      "Speaker notes": "Sprechernotizen",
+      "{count} cells": "{count} Zellen",
+      "(No subject)": "(Kein Betreff)",
+      "Date": "Datum",
+      "Back to archive": "Zurück zum Archiv",
+      "Empty archive": "Leeres Archiv",
+      "Font cannot be rendered in preview": "Schriftart kann in der Vorschau nicht gerendert werden",
+      "Preview text": "Vorschautext",
+      "Type to preview font…": "Text zur Schriftvorschau eingeben…",
+      "Click to copy": "Zum Kopieren klicken",
+      "Showing first {count} nodes": "Zeige die ersten {count} Knoten",
+      "Click a value to copy": "Wert zum Kopieren anklicken",
+      "Expand all": "Alle aufklappen",
+      "Showing first {shown} of {total}": "Zeige die ersten {shown} von {total}",
       "Media format cannot be played in preview": "Dieses Medienformat kann in der Vorschau nicht wiedergegeben werden",
       "No line differences": "Keine Zeilenunterschiede",
       "No changes selected": "Keine Änderungen ausgewählt",
@@ -25984,7 +26275,7 @@ var init_de = __esm({
       "Search fonts…": "Schriften suchen…",
       "No matching fonts": "Keine passenden Schriften",
       'Use "{font}"': "„{font}“ verwenden",
-      "Built-in engine": "Integrierte Engine",
+      "Model API": "Modell-API",
       "No newline at end of file": "Kein Zeilenumbruch am Dateiende",
       "Binary": "Binär",
       "Large": "Groß",
@@ -26138,6 +26429,21 @@ var init_de = __esm({
       "Write clipboard": "In Zwischenablage schreiben",
       "Desktop state": "Desktop-Status",
       "Cursor position": "Cursorposition",
+      "Computer action": "Computer-Aktion",
+      "Action schema": "Aktionsschema",
+      "List actions": "Aktionen auflisten",
+      "Permission status": "Berechtigungsstatus",
+      "App icons": "App-Symbole",
+      "Request permission": "Berechtigung anfordern",
+      "Open permission settings": "Berechtigungseinstellungen öffnen",
+      "Mouse button": "Maustaste",
+      "Invoke": "Ausführen",
+      "Run computer script": "Computer-Skript ausführen",
+      "Used the computer": "Computer verwendet",
+      "1 screenshot": "1 Screenshot",
+      "{count} screenshots": "{count} Screenshots",
+      "{count} failed": "{count} fehlgeschlagen",
+      "Open computer panel": "Computer-Panel öffnen",
       "Fork subagent": "Subagent abzweigen",
       "List agents": "Agenten auflisten",
       "Wait for agent": "Auf Agent warten",
@@ -26653,6 +26959,8 @@ var init_de = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin von der Kill-Liste deaktiviert: $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin von der Kill-Liste deaktiviert."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "Dieses Plugin hat sich seit der Genehmigung geändert (Fähigkeiten, Ausführungsebene, ausführbarer Einstieg, Inhalt oder Platzierung). Es benötigt eine explizite Genehmigung, bevor es wieder ausgeführt werden kann."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht ausgeführt werden, bis sein Verzeichnis sicher gelesen werden kann. Starte DS Bot neu und versuche es erneut; besteht das Problem weiterhin, aktualisiere oder installiere die Desktop-App neu."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht genehmigt werden, bis sein Verzeichnis sicher gelesen werden kann. Starte DS Bot neu und versuche es erneut; besteht das Problem weiterhin, aktualisiere oder installiere die Desktop-App neu."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht ausgeführt werden, bis sein Verzeichnis sicher gelesen werden kann. Besteht das Problem weiterhin, entferne das Plugin und installiere es erneut."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht genehmigt werden, bis sein Verzeichnis sicher gelesen werden kann. Besteht das Problem weiterhin, entferne das Plugin und installiere es erneut."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Die Plugin-Dateien überschreiten das Inhalts-Hash-Limit ($1). Seine Dateien wurden nicht gehasht; genehmige es in Einstellungen → Plugins, um es trotzdem auszuführen, oder entferne und installiere es erneut."],
@@ -27436,6 +27744,7 @@ function setLocaleTestHooks(hooks) {
     lastFailedChunkUrls.delete(lang.toLowerCase());
     delete DICTIONARY[lang];
     delete HOST_ERROR_TABLE[lang];
+    delete LOCAL_AGENT_HOST_ERROR_TABLE[lang];
     delete DSH_LOCALE_PACKS[lang];
   }
 }
@@ -27455,6 +27764,7 @@ function registerLocalePack(langId, pack) {
   loadedPacks.set(langId, pack);
   DICTIONARY[langId] = pack.dict;
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors;
+  if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors;
   if (pack.dsh) DSH_LOCALE_PACKS[langId] = pack.dsh;
   if (pack.convertDict || pack.toTraditional) {
     zhTwTools = { convertDict: pack.convertDict, toTraditional: pack.toTraditional };
@@ -27647,6 +27957,26 @@ function hostText(message) {
   }
   return message;
 }
+function applyLocalAgentTemplate(message, pattern, template) {
+  return message.replace(pattern, (...args) => {
+    const captures = args.slice(1, -2);
+    return template.replace(/\$(\d+)(。(?=[请請]))?/g, (_match, idx, seam) => {
+      const value = captures[Number(idx) - 1] ?? "";
+      if (!seam) return value;
+      return `${value.replace(/[.。]+$/, "")}${seam}`;
+    });
+  });
+}
+function localAgentHostText(message) {
+  if (typeof message !== "string" || message === "") return message;
+  const lang = resolveLangKey(language());
+  if (lang === "en") return message;
+  const trimmed2 = message.trim();
+  for (const [pattern, template] of LOCAL_AGENT_HOST_ERROR_TABLE[lang] ?? []) {
+    if (pattern.test(trimmed2)) return applyLocalAgentTemplate(trimmed2, pattern, template);
+  }
+  return message;
+}
 function language() {
   const active = service?.getLocale?.().active;
   return typeof active === "string" ? active : "en";
@@ -27663,7 +27993,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     NAMESPACE = "ds-bot";
@@ -27677,6 +28007,7 @@ var init_i18n = __esm({
     ];
     DICTIONARY = {};
     HOST_ERROR_TABLE = {};
+    LOCAL_AGENT_HOST_ERROR_TABLE = {};
     DSH_LOCALE_PACKS = {};
     SUPPORTED_LOCALES = /* @__PURE__ */ new Set(["zh", "zh-TW", "ja", "ko", "es", "fr", "de"]);
     DATE_LOCALES = {
@@ -27696,17 +28027,18 @@ var init_i18n = __esm({
     localeTestHooks = null;
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
-        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
-        return { dict: ZH2, hostErrors: HOST_ERRORS2 };
+        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
+        return { dict: ZH2, hostErrors: HOST_ERRORS2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS2 };
       },
       "zh-TW": async (attempt = 0) => {
-        const [{ ZH: ZH2, HOST_ERRORS: HOST_ERRORS2 }, { convertDict: convertDict2, convertHostErrors: convertHostErrors2, toTraditional: toTraditional2 }] = await Promise.all([
+        const [{ ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 }, { convertDict: convertDict2, convertHostErrors: convertHostErrors2, toTraditional: toTraditional2 }] = await Promise.all([
           importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt),
           importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt)
         ]);
         return {
           dict: convertDict2(ZH2),
           hostErrors: convertHostErrors2(HOST_ERRORS2),
+          localAgentHostErrors: convertHostErrors2(LOCAL_AGENT_HOST_ERRORS2),
           convertDict: convertDict2,
           toTraditional: toTraditional2
         };
@@ -27745,6 +28077,315 @@ var init_i18n = __esm({
 });
 
 // src/shared/mentions.js
+function parseFenceLead(value, lineStart, fencePos) {
+  let i = lineStart;
+  let openQuotes = 0;
+  let afterLastQuote = lineStart;
+  let hasListMarker = false;
+  let sp = 0;
+  while (i < fencePos && value.charCodeAt(i) === 32 && sp < 3) {
+    i += 1;
+    sp += 1;
+  }
+  while (i < fencePos) {
+    const c = value.charCodeAt(i);
+    if (c === 62) {
+      openQuotes += 1;
+      i += 1;
+      if (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      afterLastQuote = i;
+      hasListMarker = false;
+    } else if (c === 45 || c === 42 || c === 43) {
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else if (c >= 48 && c <= 57) {
+      let d = 0;
+      while (i < fencePos && value.charCodeAt(i) >= 48 && value.charCodeAt(i) <= 57 && d < 9) {
+        i += 1;
+        d += 1;
+      }
+      if (i >= fencePos || value.charCodeAt(i) !== 46 && value.charCodeAt(i) !== 41) return null;
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else {
+      return null;
+    }
+    let leadSp = 0;
+    while (i < fencePos && value.charCodeAt(i) === 32 && leadSp < 3) {
+      i += 1;
+      leadSp += 1;
+    }
+  }
+  const maxCloseSpaces = hasListMarker ? fencePos - afterLastQuote + 3 : 3;
+  return { openQuotes, maxCloseSpaces };
+}
+function literalSpans(text) {
+  const value = String(text ?? "");
+  if (value === "") return [];
+  const hasLink = value.indexOf("](") !== -1 || value.indexOf("][") !== -1;
+  if (value.indexOf("`") === -1 && value.indexOf("~") === -1 && !hasLink) return [];
+  const spans = [];
+  const len2 = value.length;
+  const matchFenceLine = (lineStart, contentEnd) => {
+    let s = lineStart;
+    while (s < contentEnd) {
+      const c = value.charCodeAt(s);
+      if (c === 96 || c === 126) break;
+      s += 1;
+    }
+    if (s >= contentEnd) return null;
+    const fenceChar = value.charCodeAt(s);
+    if (s + 2 >= contentEnd || value.charCodeAt(s + 1) !== fenceChar || value.charCodeAt(s + 2) !== fenceChar) return null;
+    const leadInfo = parseFenceLead(value, lineStart, s);
+    if (leadInfo === null) return null;
+    let run2 = 3;
+    while (s + run2 < contentEnd && value.charCodeAt(s + run2) === fenceChar) run2 += 1;
+    if (fenceChar === 96) {
+      for (let j2 = s + run2; j2 < contentEnd; j2 += 1) {
+        if (value.charCodeAt(j2) === 96) return null;
+      }
+    }
+    const { openQuotes, maxCloseSpaces } = leadInfo;
+    let j = contentEnd;
+    while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+    let prevLineEnd = contentEnd;
+    let closeEnd = len2;
+    while (j < len2) {
+      if (value.charCodeAt(j) === 10) j += 1;
+      let cPos = j;
+      let matchedQuotes = 0;
+      while (matchedQuotes < openQuotes) {
+        let sp2 = 0;
+        while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp2 < 3) {
+          cPos += 1;
+          sp2 += 1;
+        }
+        if (cPos < len2 && value.charCodeAt(cPos) === 62) {
+          cPos += 1;
+          if (cPos < len2 && value.charCodeAt(cPos) === 32) cPos += 1;
+          matchedQuotes += 1;
+        } else {
+          break;
+        }
+      }
+      if (matchedQuotes < openQuotes) {
+        closeEnd = prevLineEnd;
+        break;
+      }
+      let sp = 0;
+      while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp < maxCloseSpaces) {
+        cPos += 1;
+        sp += 1;
+      }
+      let closeRun = 0;
+      while (cPos + closeRun < len2 && value.charCodeAt(cPos + closeRun) === fenceChar) closeRun += 1;
+      if (closeRun >= run2) {
+        let k = cPos + closeRun;
+        while (k < len2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9 || value.charCodeAt(k) === 13)) k += 1;
+        if (k === len2 || value.charCodeAt(k) === 10) {
+          closeEnd = k;
+          break;
+        }
+      }
+      while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+      prevLineEnd = j > 0 && value.charCodeAt(j - 1) === 13 ? j - 1 : j;
+    }
+    return { start: s, end: closeEnd };
+  };
+  const indexBacktickRuns = (lineStart, lineEnd2) => {
+    const runs = /* @__PURE__ */ new Map();
+    let j = lineStart;
+    while (j < lineEnd2) {
+      if (value.charCodeAt(j) === 96) {
+        const start = j;
+        while (j < lineEnd2 && value.charCodeAt(j) === 96) j += 1;
+        const runLen = j - start;
+        let entry = runs.get(runLen);
+        if (!entry) {
+          entry = { starts: [], cursor: 0 };
+          runs.set(runLen, entry);
+        }
+        entry.starts.push(start);
+      } else {
+        j += 1;
+      }
+    }
+    return runs;
+  };
+  const matchInlineCodeAt = (pos, lineEnd2, btRuns) => {
+    let run2 = 0;
+    while (pos + run2 < lineEnd2 && value.charCodeAt(pos + run2) === 96) run2 += 1;
+    const entry = btRuns.get(run2);
+    if (!entry) return -1;
+    const afterOpen = pos + run2;
+    while (entry.cursor < entry.starts.length && entry.starts[entry.cursor] < afterOpen) {
+      entry.cursor += 1;
+    }
+    if (entry.cursor < entry.starts.length) {
+      return entry.starts[entry.cursor] + run2;
+    }
+    return -1;
+  };
+  const matchLinkDestAfter = (pos, lineEnd2, lastCloseParen) => {
+    if (pos >= lineEnd2) return -1;
+    const next = value.charCodeAt(pos);
+    if (next === 40) {
+      if (lastCloseParen < pos) return -1;
+      let k = pos + 1;
+      while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+      if (k < lineEnd2 && value.charCodeAt(k) === 60) {
+        k += 1;
+        while (k < lineEnd2 && value.charCodeAt(k) !== 62) {
+          const c = value.charCodeAt(k);
+          if (c === 60) return -1;
+          if (c === 92 && k + 1 < lineEnd2) {
+            k += 2;
+            continue;
+          }
+          k += 1;
+        }
+        if (k >= lineEnd2 || value.charCodeAt(k) !== 62) return -1;
+        k += 1;
+        const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
+        while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+        if (k >= lineEnd2) return -1;
+        const q2 = value.charCodeAt(k);
+        if (q2 === 41) return k + 1;
+        if (hadSpace && (q2 === 34 || q2 === 39)) {
+          k += 1;
+          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+            if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+            else k += 1;
+          }
+          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+          k += 1;
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
+        }
+        return -1;
+      }
+      let pDepth = 1;
+      while (k < lineEnd2 && pDepth > 0) {
+        const c = value.charCodeAt(k);
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 32 || c === 9) {
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          if (k >= lineEnd2) return -1;
+          const q2 = value.charCodeAt(k);
+          if (q2 === 41 && pDepth === 1) return k + 1;
+          if (q2 === 34 || q2 === 39) {
+            k += 1;
+            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+              if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+              else k += 1;
+            }
+            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+            k += 1;
+            while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+            return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
+          }
+          return -1;
+        }
+        if (c === 40) {
+          pDepth += 1;
+          if (pDepth > 33) return -1;
+        } else if (c === 41) {
+          pDepth -= 1;
+        }
+        k += 1;
+      }
+      return pDepth === 0 ? k : -1;
+    }
+    if (next === 91) {
+      let k = pos + 1;
+      while (k < lineEnd2) {
+        const c = value.charCodeAt(k);
+        if (c === 91) return -1;
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 93) return k + 1;
+        k += 1;
+      }
+      return -1;
+    }
+    return -1;
+  };
+  const pushSpan = (start, end) => {
+    while (spans.length > 0 && spans[spans.length - 1].start >= start) spans.pop();
+    spans.push({ start, end });
+  };
+  let i = 0;
+  while (i < len2) {
+    let lineEnd2 = value.indexOf("\n", i);
+    if (lineEnd2 === -1) lineEnd2 = len2;
+    const contentEnd = lineEnd2 > i && value.charCodeAt(lineEnd2 - 1) === 13 ? lineEnd2 - 1 : lineEnd2;
+    const fence = matchFenceLine(i, contentEnd);
+    if (fence !== null) {
+      pushSpan(fence.start, fence.end);
+      i = fence.end < len2 && value.charCodeAt(fence.end) === 10 ? fence.end + 1 : fence.end;
+      continue;
+    }
+    const bracketStack = [];
+    let btRuns = null;
+    let lastCloseParen = -2;
+    let p = i;
+    while (p < contentEnd) {
+      const c = value.charCodeAt(p);
+      if (c === 92 && p + 1 < contentEnd) {
+        p += 2;
+        continue;
+      }
+      if (c === 96) {
+        if (btRuns === null) btRuns = indexBacktickRuns(p, contentEnd);
+        const closeEnd = matchInlineCodeAt(p, contentEnd, btRuns);
+        if (closeEnd !== -1) {
+          pushSpan(p, closeEnd);
+          p = closeEnd;
+          continue;
+        }
+        while (p < contentEnd && value.charCodeAt(p) === 96) p += 1;
+        continue;
+      }
+      if (hasLink) {
+        if (c === 91) {
+          bracketStack.push(p);
+          p += 1;
+          continue;
+        }
+        if (c === 93 && bracketStack.length > 0) {
+          const open = bracketStack.pop();
+          if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
+            let q2 = contentEnd - 1;
+            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
+            lastCloseParen = q2 >= i ? q2 : -1;
+          }
+          const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
+          if (linkEnd !== -1) {
+            pushSpan(open, linkEnd);
+            p = linkEnd;
+            continue;
+          }
+          p += 1;
+          continue;
+        }
+      }
+      p += 1;
+    }
+    i = lineEnd2 < len2 ? lineEnd2 + 1 : len2;
+  }
+  return spans;
+}
 function sortedBotEntries(bots) {
   if (!Array.isArray(bots) || bots.length === 0) return [];
   const cached = sortedBotsCache.get(bots);
@@ -27800,13 +28441,7 @@ function mentionSpans(text, bots, { references = [] } = {}) {
   const value = String(text ?? "");
   let at3 = value.indexOf("@");
   if (at3 === -1) return [];
-  const skip = [];
-  if (value.indexOf("`") !== -1 || value.indexOf("](") !== -1) {
-    LITERAL.lastIndex = 0;
-    for (let match = LITERAL.exec(value); match !== null; match = LITERAL.exec(value)) {
-      skip.push({ start: match.index, end: match.index + match[0].length });
-    }
-  }
+  const skip = literalSpans(value);
   if (references.length > 0) {
     const refs = referenceSpans(value, references);
     for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
@@ -27866,7 +28501,7 @@ function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) 
     return bot ? [{ start, end, bot, renamed: true }] : [];
   });
 }
-var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, LITERAL, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
+var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
 var init_mentions = __esm({
   "src/shared/mentions.js"() {
     ALL_WORDS = ["all", "everyone", "所有人", "全体"];
@@ -27881,7 +28516,6 @@ var init_mentions = __esm({
       return false;
     };
     isAddressBefore = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 46 || c === 47;
-    LITERAL = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\s]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g;
     ALL_ENTRIES = ALL_WORDS.map((word) => ({ word, lower: word.toLowerCase(), len: word.length, first: word.toLowerCase().charCodeAt(0) }));
     asciiLower = (c) => c >= 65 && c <= 90 ? c + 32 : c;
     fitsAtLower = (text, at3, lower, len2, first) => {
@@ -28213,14 +28847,22 @@ function isHiddenTurn(roster, sessionId, turn) {
   return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
 }
 function toolArgs(root) {
-  if (typeof root.args?.text === "function") {
-    return { text: (key) => root.args.text(key) ?? void 0, value: (key) => typeof root.args.value === "function" ? root.args.value(key) : void 0 };
+  const args = root?.args;
+  if (typeof args?.text === "function") {
+    return {
+      text: (k) => args.text(k) ?? void 0,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => {
+        const v = args.value?.(k);
+        return v !== void 0 ? v : args.text(k) ?? void 0;
+      }
+    };
   }
   let parsed;
   const object = () => {
     if (parsed === void 0) {
       try {
-        parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? "");
+        parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? "");
       } catch {
         parsed = null;
       }
@@ -29106,47 +29748,36 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// src/client/diagnostics.js
-init_i18n();
-var MAX = 30;
-var REPEAT_MS = 5 * 60 * 1e3;
-var entries = [];
-var noted = /* @__PURE__ */ new WeakSet();
-var markNoted = (error) => {
-  if (error !== null && typeof error === "object") noted.add(error);
-  return error;
-};
-function noteClientError(where, error) {
-  if (error !== null && typeof error === "object") {
-    if (noted.has(error)) return;
-    noted.add(error);
-  }
-  const message = String(error?.message ?? error ?? "error").slice(0, 300);
-  const code = typeof error?.code === "string" ? error.code : void 0;
-  const text = `${where}: ${message}`;
-  const now3 = Date.now();
-  const last = entries.at(-1);
-  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
-    last.time = now3;
-    last.count = (last.count ?? 1) + 1;
-    return;
-  }
-  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
-  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
-}
-var quietly = (where) => (error) => noteClientError(where, error);
-var clearClientErrors = () => {
-  entries.length = 0;
-};
-var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
-var FAILURES = {
+// src/shared/failure-reason.js
+var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
+  "LOCAL_AGENT_MISSING",
+  "LOCAL_AGENT_SIGNIN",
+  "LOCAL_AGENT_QUOTA",
+  "LOCAL_AGENT_BUSY",
+  "LOCAL_AGENT_EXIT",
+  "LOCAL_AGENT_ERROR",
+  "LOCAL_AGENT_MODEL",
+  "LOCAL_AGENT_MODE",
+  "LOCAL_AGENT_SESSION_LOST"
+]);
+var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
+  "LOCAL_AGENT_MISSING",
+  "LOCAL_AGENT_EXIT",
+  "LOCAL_AGENT_MODEL",
+  "LOCAL_AGENT_MODE",
+  "LOCAL_AGENT_SESSION_LOST"
+]);
+var LOCAL_AGENT_DETAIL_WRAPPERS = [
+  /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
+  /^(.+? could not start:\s+)([\s\S]+)()$/,
+  /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
+  /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
+  /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
+  /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
+  /^(.+? exited:\s+)([\s\S]+)()$/
+];
+var LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
+var FAILURE_SHORT_LABELS = {
   MISSING_CREDENTIAL: "The model has no API key",
   INVALID_CREDENTIAL: "The API key is not in the right format",
   AUTH: "The API key was rejected",
@@ -29213,12 +29844,29 @@ var DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
   "LOCAL_AGENT_EXIT",
   "LOCAL_AGENT_MODEL",
   "LOCAL_AGENT_MODE",
+  "LOCAL_AGENT_SESSION_LOST",
   "COORDINATION",
   "SESSION",
   "SESSION_RESET"
 ]);
-var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+function isAuthLikeFailure(code, status) {
+  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
+  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
+  const numeric2 = Number(status);
+  return numeric2 === 401 || numeric2 === 403;
+}
+function shouldShowProviderReason(code, status, message) {
+  if (isAuthLikeFailure(code, status)) return false;
+  if (typeof code !== "string" || code === "") return true;
+  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
+  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
+  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
+}
 var PROVIDER_REASON_MAX = 180;
+var CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
+var STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
+var FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
+var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var pickJsonReason = (value, depth = 0) => {
   if (depth > 4 || value === null || value === void 0) return "";
   if (typeof value === "string") return value.trim();
@@ -29247,53 +29895,172 @@ var pickJsonReason = (value, depth = 0) => {
   if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
   return "";
 };
-function isAuthLikeFailure(code, status) {
-  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
-  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
-  const numeric2 = Number(status);
-  return numeric2 === 401 || numeric2 === 403;
-}
-function extractProviderReason(raw, code, status) {
-  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
-  let text = raw.trim();
-  if (text === "") return "";
-  text = text.replace(/^[A-Z][A-Z0-9_]{2,}(?:\s+\d{3})?\s*:\s*/, "");
-  text = text.replace(/^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i, "");
-  text = text.replace(/^(?:BadRequestError|APIError|LlmError|Error)\s*:\s*/i, "").trim();
+function jsonEmbeddedReason(text) {
   const jsonStart = text.search(/[{[]/);
-  if (jsonStart >= 0 && (jsonStart === 0 || /[:\s]$/.test(text.slice(0, jsonStart)))) {
-    const candidate = text.slice(jsonStart);
-    try {
-      const parsed = JSON.parse(candidate);
-      const picked = pickJsonReason(parsed);
-      if (picked !== "") text = picked;
-    } catch {
-      const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
-      if (match !== null) {
-        try {
-          text = JSON.parse(`"${match[1]}"`);
-        } catch {
-          text = match[1];
-        }
+  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
+  const candidate = text.slice(jsonStart);
+  try {
+    const picked = pickJsonReason(JSON.parse(candidate));
+    if (picked !== "") return picked;
+    return "";
+  } catch {
+    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
+    if (match !== null) return decodeJsonString(match[1]);
+    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
+    if (cut === null) return "";
+    const partial = decodeJsonString(cut[1]).trim();
+    return partial === "" ? "" : `${partial}…`;
+  }
+}
+var decodeJsonString = (body) => {
+  try {
+    return JSON.parse(`"${body}"`);
+  } catch {
+    return body;
+  }
+};
+function htmlEmbeddedReason(text) {
+  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
+  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
+  const page = text.slice(start);
+  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
+  return title || stripHtmlTags(page);
+}
+var stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
+var HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
+var structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
+var stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
+function extractEmbeddedReason(rawText, { code } = {}) {
+  let text = rawText.trim();
+  if (text === "") return "";
+  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
+  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
+    if (exactCode !== void 0) {
+      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
+      if (own !== null) {
+        text = text.slice(own[0].length).trim();
+        continue;
       }
     }
+    const direct = structuredReason(text);
+    if (direct !== "") {
+      text = direct;
+      continue;
+    }
+    const status = STATUS_PREFIX.exec(text);
+    if (status !== null) {
+      const rest = text.slice(status[0].length);
+      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
+        text = rest.trim();
+        continue;
+      }
+    }
+    const klass = CLASS_PREFIX.exec(text);
+    if (klass !== null) {
+      text = text.slice(klass[0].length).trim();
+      continue;
+    }
+    const foreign = FOREIGN_PREFIX.exec(text);
+    if (foreign !== null) {
+      const rest = text.slice(foreign[0].length).trim();
+      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
+        text = rest;
+        continue;
+      }
+    }
+    break;
   }
-  if (/^\s*<(?:!doctype|html|head|body)\b/i.test(text)) {
-    const title = /<title[^>]*>([^<]+)<\/title>/i.exec(text)?.[1]?.trim();
-    text = title || text.replace(/<[^>]+>/g, " ");
+  return stripRequestId(text.replace(/\s+/g, " ")).trim();
+}
+var HOST_GUIDANCE_TAILS = [
+  /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
+  /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
+];
+var dropHostGuidance = (text) => {
+  for (const tail of HOST_GUIDANCE_TAILS) {
+    if (tail.test(text)) return text.replace(tail, "").trim();
   }
-  text = text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
-  text = text.replace(/\s+/g, " ").trim();
-  if (text === "" || GENERIC_NOISE_MESSAGE.test(text) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(text)) return "";
+  return text;
+};
+var RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
+function extractLocalAgentDetail(message) {
+  const stripped = message.trim();
+  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
+    const match = pattern.exec(stripped);
+    if (match === null) continue;
+    const [, prefix, inner] = match;
+    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
+    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
+    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
+    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
+  }
+  return null;
+}
+var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  if (text === "") return "";
+  let extracted;
+  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
+    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
+    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
+  } else {
+    extracted = extractEmbeddedReason(text, { code });
+  }
+  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
+  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
+}
+
+// src/client/diagnostics.js
+init_i18n();
+var MAX = 30;
+var REPEAT_MS = 5 * 60 * 1e3;
+var entries = [];
+var noted = /* @__PURE__ */ new WeakSet();
+var markNoted = (error) => {
+  if (error !== null && typeof error === "object") noted.add(error);
+  return error;
+};
+function noteClientError(where, error) {
+  if (error !== null && typeof error === "object") {
+    if (noted.has(error)) return;
+    noted.add(error);
+  }
+  const message = String(error?.message ?? error ?? "error").slice(0, 300);
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const text = `${where}: ${message}`;
+  const now3 = Date.now();
+  const last = entries.at(-1);
+  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
+    last.time = now3;
+    last.count = (last.count ?? 1) + 1;
+    return;
+  }
+  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
+  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
+}
+var quietly = (where) => (error) => noteClientError(where, error);
+var clearClientErrors = () => {
+  entries.length = 0;
+};
+var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
+function extractProviderReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
   return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
 }
-function shouldShowProviderReason(code, status) {
-  if (isAuthLikeFailure(code, status)) return false;
-  if (typeof code !== "string" || code === "") return true;
-  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
-  return !Object.hasOwn(FAILURES, code);
-}
-var knownFailure = (code) => Object.hasOwn(FAILURES, code ?? "") ? t(FAILURES[code]) : void 0;
+var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
 function failureLabel(code, message, status) {
   if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
   return knownFailure(code) ?? (message || code || t("Unknown error"));
@@ -36541,6 +37308,15 @@ function useBotHandoff(botId, useBrowserHolds, useComputer) {
   const computerHandoff = useReadComputer((comp) => botId !== void 0 && isComputerHandoff(comp?.holds?.[botId]));
   return browserHandoff || computerHandoff;
 }
+var dmPreparingOf = (work, botId) => {
+  if (botId === void 0) return void 0;
+  const entry = work?.bots?.[botId];
+  return entry != null && entry.roomId === void 0 && entry.switching !== true && entry.tool === "capabilities" ? entry : void 0;
+};
+function useBotPreparing(botId, useWork) {
+  const useReadWork = useWork ?? useFalse;
+  return useReadWork((work) => dmPreparingOf(work, botId) !== void 0);
+}
 function dmMarkState({ running = false, doing, failed = false, background = false, waitingApproval = false, replied = false, fgApproval = false, bgApproval = false, handoff = false, pending = {} }) {
   const blockingAlert = Boolean(fgApproval || pending.cardApproval || pending.question || handoff);
   const alert = blockingAlert || Boolean(bgApproval || pending.learning || waitingApproval);
@@ -40007,7 +40783,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     roomTodoClear: (roomId) => after(call2("room-todo", { roomId, action: "clear" })),
     send: (sessionId, text, options = {}) => {
       const explicitRequestId = typeof options.requestId === "string" && options.requestId.trim() !== "" ? options.requestId.trim() : void 0;
+      const generatedFresh = options.request === void 0 && explicitRequestId === void 0;
       const request2 = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() };
+      const freshFirstAttempt = options.fresh === true || generatedFresh;
       const payload = {
         sessionId: partFor(sessionId),
         text,
@@ -40023,7 +40801,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       };
       const send = async () => {
         try {
-          return await dispatch(payload);
+          return await dispatch(freshFirstAttempt ? { ...payload, fresh: true } : payload);
         } catch (error) {
           if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
             request2.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
@@ -40068,6 +40846,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
     computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call2("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, outcome })),
     computerShot: (attachmentId) => call2("computer-shot", { attachmentId }),
+    computerTargetIcon: (kind, target) => call2("computer-target-icon", { kind, target }),
     computerUserActive: (idleSeconds) => call2("computer-user-active", { idleSeconds }),
     stopMemberWork: (roomId, botId) => after(call2("stop-member-work", { roomId, botId })),
     stopRoomWork: (roomId) => after(call2("stop-room-work", { roomId })),
@@ -43919,16 +44698,26 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:6px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
 .bt-create-gap{width:28px}
 .bt-create-title{font-size:14px;line-height:20px;font-weight:500}
-.bt-create-body{flex:1;overflow-y:auto;padding:28px 16px 32px;display:flex;justify-content:center}
-.bt-create-card{width:100%;max-width:400px;display:flex;flex-direction:column;gap:18px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} both,bt-veil-in .22s ease-out both}
+.bt-create-body{flex:1;overflow-y:auto;padding:24px 16px 36px;display:flex;justify-content:center;align-items:flex-start}
+.bt-create-card{width:100%;max-width:440px;display:flex;flex-direction:column;gap:16px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} both,bt-veil-in .22s ease-out both}
+.bt-create-section{display:flex;flex-direction:column;gap:14px;padding:16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
+.bt-create-section .bt-field{gap:6px}
+.bt-create-section .bt-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink)}
+.bt-create-section .bt-input{padding:0 12px;font-size:13px;background:var(--bt-main)}
+.bt-create-section .bt-input-area.bt-create-instructions{min-height:76px;padding:9px 12px;line-height:19px}
+.bt-create-section .bt-model-trigger[data-wide]{height:36px;min-height:36px;border:1px solid var(--bt-line);background:var(--bt-main)}
+.bt-create-section .bt-model-trigger[data-wide]:hover,.bt-create-section .bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover)}
+.bt-create-section .bt-seg{width:100%}
+.bt-create-section .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
+.bt-create-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+@media (max-width:440px){.bt-create-row{grid-template-columns:minmax(0,1fr)}}
 .bt-create-preview{display:flex;flex-direction:column;align-items:center;gap:10px}
 .bt-create-pop{display:inline-flex;animation:bt-create-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} both}
 @keyframes bt-create-pop{from{transform:scale(.72);opacity:.4}}
 .bt-create-name{font-size:17px;line-height:24px;font-weight:500;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-create-step{font-size:12px;line-height:16px;color:var(--bt-ink-2);margin-bottom:-10px}
-.bt-create-looks{display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
+.bt-create-looks{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
 .bt-create-lookbar{justify-content:center}
-.bt-create-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
+.bt-create-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:4px}
 .bt-create-go{height:36px;padding:0 20px}
 @media (prefers-reduced-motion:reduce){.bt-create-card,.bt-create-pop{animation:none}}
 .bt-send{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:40px;min-width:40px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font-size:14px;padding:0 14px;text-decoration:none;cursor:pointer;flex:none;white-space:nowrap}
@@ -44068,9 +44857,10 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-danger{color:var(--bt-danger)}
 
 /* Bot settings: fields, the avatar editor popover, and the details-pane sub-view. */
-.bt-field{display:flex;flex-direction:column;gap:6px}
+.bt-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bt-field-label{font-size:13px;line-height:18px;font-weight:500}
 .bt-input{width:100%;box-sizing:border-box;height:36px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;outline:none;transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease}
+.bt-input::placeholder{color:var(--bt-ink-3);opacity:1}
 .bt-input:hover:not(:disabled):not(:focus){border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-input:focus{border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-input-area{height:auto;min-height:96px;padding:8px 11px;line-height:18px;resize:vertical}
@@ -44532,7 +45322,9 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-stage-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
+.bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
 .bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:12px 14px}
+.bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
 .bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-plg-stage-main:focus-visible,.bt-plg-stage-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
 .bt-plg-stage .bt-plg-icon{border-radius:10px}
@@ -44752,8 +45544,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-cloud-code-hint{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}
 .bt-cloud-code{font-family:var(--bt-mono);font-size:12px;font-weight:600;letter-spacing:.08em;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);user-select:all}
 .bt-cloud-manual-toggle{padding:10px 16px 12px}
-.bt-cloud-manual{display:flex;align-items:center;gap:8px;padding:12px 16px}
-.bt-cloud-manual-input{flex:1;min-width:0}
+.bt-cloud-manual{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px}
+.bt-cloud-manual-input{flex:1 1 160px;min-width:0}
 .bt-cloud-error{font-size:12px;line-height:16px;color:var(--bt-danger);padding:10px 16px 12px}
 .bt-api{display:flex;flex-direction:column;gap:16px}
 .bt-api-bind{gap:10px;align-items:flex-end}
@@ -44803,18 +45595,23 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-connector[data-state=ready] .bt-connector-status{color:var(--bt-ink-2)}
 .bt-connector[data-state=error] .bt-connector-status{color:var(--bt-danger);white-space:normal}
 .bt-connector-actions{flex:none;display:flex;gap:6px}
-.bt-connector-form{display:flex;flex-direction:column;gap:8px;padding-left:48px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
-.bt-connector-form-row{display:flex;align-items:center;gap:6px}
+.bt-connector-form{display:flex;flex-direction:column;gap:8px;padding-left:48px;box-sizing:border-box;min-width:0;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
+.bt-connector-form-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
 .bt-connector-form-row>:first-child{margin-right:auto}
-.bt-connector-link{flex:none;padding:0;border:0;background:none;font:inherit;font-size:12px;color:var(--bt-ink-2);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.bt-connector-form-row>.bt-input{flex:1 1 160px;min-width:0}
+.bt-connector-form-end{justify-content:flex-end}
+.bt-connector-form-end>:first-child{margin-right:0}
+.bt-connector-form-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+.bt-connector-link{flex:none;max-width:100%;padding:0;border:0;background:none;font:inherit;font-size:12px;text-align:left;color:var(--bt-ink-2);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .bt-connector-link:hover:not(:disabled){color:var(--bt-ink)}
-.bt-connector-wait{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-connector-wait{min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-connector-form-row>.bt-connector-wait{flex:1 1 180px}
+.bt-connector-form-row>.bt-connector-wait:empty{flex:1 1 0}
 .bt-connector-setup{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:10px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line);font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-connector-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}
 .bt-connector-steps li::marker{color:var(--bt-ink-3);font-weight:500}
 .bt-connector-setup-uri{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;min-width:0}
 .bt-connector-uri{flex:1;min-width:180px;padding:5px 8px;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px;line-height:16px;color:var(--bt-ink);word-break:break-all;user-select:all}
-.bt-connector-aside{align-self:flex-start}
 .bt-connector-error{padding-left:48px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-connector-banner{padding:0 0 8px}
 .bt-mail-form{gap:10px}
@@ -45221,9 +46018,9 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){backgrou
 body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 11%,var(--bt-card))}
 .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger) svg{width:12px;height:12px;opacity:.75;flex:none}
 .bt-tag-admin{display:inline-flex;align-items:center;gap:4px}
-.bt-create-inline{padding:20px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-create-inline{padding:0}
 .bt-create-inline .bt-create-card{max-width:none;animation:none}
-.bt-create-inline .bt-create-looks{max-width:340px;width:100%;align-self:center;background:var(--bt-main);border:.5px solid var(--bt-line-2)}
+.bt-create-inline .bt-create-looks{width:100%}
 .bt-panel-view>[data-move=in]{animation:bt-page-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
 .bt-panel-view>[data-move=out]{animation:bt-page-out ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
 .bt-panel-view>:is([data-move=in],[data-move=out]):nth-child(2){animation-delay:25ms}
@@ -45915,6 +46712,33 @@ var MemoryIcon = lineIcon(["M5.5 3.5h8A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1
 var TerminalIcon = lineIcon(["M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4z", "M6.5 8l2.5 2.5L6.5 13", "M11 13h3.5"]);
 var FolderIcon = lineIcon(["M3 6A1.5 1.5 0 0 1 4.5 4.5h3.2l1.8 2h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"]);
 var MonitorIcon = lineIcon(["M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z", "M8 17.5h4", "M10 14.5v3"]);
+function ComputerUseIcon() {
+  return (0, import_react3.createElement)(
+    "svg",
+    { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", "aria-hidden": true },
+    (0, import_react3.createElement)("path", {
+      d: "M9 14.5H4A1.5 1.5 0 0 1 2.5 13V5.5A1.5 1.5 0 0 1 4 4h12a1.5 1.5 0 0 1 1.5 1.5V9",
+      stroke: "currentColor",
+      strokeWidth: 1.5,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    (0, import_react3.createElement)("path", {
+      d: "M6.5 17h3.5M8.25 14.5V17",
+      stroke: "currentColor",
+      strokeWidth: 1.5,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    (0, import_react3.createElement)("path", {
+      d: "M12.2 10.2l5.6 3.2-2.45.65-1.1 2.35-2.05-6.2z",
+      fill: "currentColor",
+      stroke: "currentColor",
+      strokeWidth: 0.75,
+      strokeLinejoin: "round"
+    })
+  );
+}
 var SideIcon = lineIcon(["M4.5 4h11A1.5 1.5 0 0 1 17 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9L5.5 16v-3h-1A1.5 1.5 0 0 1 3 11.5v-6A1.5 1.5 0 0 1 4.5 4z", "M6.5 7h7", "M6.5 10h4.5"]);
 var GoalIcon = lineIcon(["M15.1 8.8A6.5 6.5 0 1 1 11.2 4.9", "M9 8a3 3 0 1 0 0 6 3 3 0 1 0 0-6", "M9 11l7.5-7.5", "M14.6 2.8v2.6h2.6"]);
 var ChatsIcon = lineIcon(["M3.5 5.5A1.5 1.5 0 0 1 5 4h7a1.5 1.5 0 0 1 1.5 1.5V10A1.5 1.5 0 0 1 12 11.5H8L5 14v-2.5A1.5 1.5 0 0 1 3.5 10z", "M13.5 7.5H15A1.5 1.5 0 0 1 16.5 9v4.5A1.5 1.5 0 0 1 15 15v2l-2.5-2h-3A1.5 1.5 0 0 1 8 13.5V13"]);
@@ -46730,7 +47554,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-dot{margin-top:6px}
 .bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
-.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
+.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
 @media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
@@ -51487,7 +52311,8 @@ function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCa
     );
   }
   if (closed === void 0) return (0, import_react22.createElement)(CellEmpty, { className: "bt-q-gone" });
-  const asked = { question: arg("question") ?? "", detail: arg("detail"), options: argValue("options") ?? [], multiSelect: argValue("multiSelect") === true };
+  const rawOptions = argValue("options");
+  const asked = { question: arg("question") ?? "", detail: arg("detail"), options: Array.isArray(rawOptions) ? rawOptions : [], multiSelect: argValue("multiSelect") === true };
   return (0, import_react22.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react22.createElement)(SettledQuestion, { question: asked, closed }));
 }
 function usePendingTailItems(head, Item, props) {
@@ -52270,7 +53095,7 @@ function ComputerView({ bot, actions, hooks }) {
       [...entry.steps].reverse().map((step, index) => (0, import_react25.createElement)(
         "div",
         { key: index, className: "bt-cview-step", "data-ok": step.ok === false ? "no" : void 0 },
-        (0, import_react25.createElement)("span", { className: "bt-cview-step-what" }, [step.app, step.action].filter(Boolean).join(" · ")),
+        (0, import_react25.createElement)("span", { className: "bt-cview-step-what" }, [step.app, step.action ? actionName(step.action) : ""].filter(Boolean).join(" · ")),
         step.ok === false ? (0, import_react25.createElement)("span", { className: "bt-cview-step-err", title: step.error }, t("failed")) : null
       ))
     ) : null
@@ -52299,25 +53124,358 @@ function PendingAppAccess({ ask, actions, inline, readOnly = false }) {
     onPointerDownCapture: keep
   });
 }
-var ACTION_NAMES = { click: "Click", doubleClick: "Double click", rightClick: "Right click", drag: "Drag", mouseMove: "Move mouse", toggleMouse: "Mouse button", typeText: "Type", pressKey: "Key", sendKeyEvent: "Key event", hotkey: "Hotkey", scroll: "Scroll", screenshot: "Screenshot", getScreenSize: "Screen size", getCapabilities: "Capabilities", getActionSchema: "Action schema", listApps: "List apps", listWindows: "List windows", getState: "State", getAccessibilityTree: "Accessibility tree", launchApp: "Launch", killApp: "Kill", bringToFront: "Bring to front", invokeMenu: "Menu", setValue: "Set value", getWindowState: "Window state", verifyState: "Verify state", cua_run_code: "Run computer script" };
-var actionName = (method) => {
-  const known = ACTION_NAMES[method];
-  if (known !== void 0) return known;
-  const words = String(method ?? "").replace(/^cua_driver_native__/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim();
-  return words === "" ? "Computer" : words[0].toUpperCase() + words.slice(1);
+var ACTION_NAMES = {
+  click: "Click",
+  doubleClick: "Double click",
+  double_click: "Double click",
+  rightClick: "Right click",
+  right_click: "Right click",
+  drag: "Drag",
+  mouseMove: "Move pointer",
+  toggleMouse: "Mouse button",
+  typeText: "Type text",
+  type_text: "Type text",
+  paste: "Paste",
+  pressKey: "Press key",
+  press_key: "Press key",
+  sendKeyEvent: "Press key",
+  hotkey: "Hotkey",
+  scroll: "Scroll",
+  screenshot: "Screenshot",
+  getScreenSize: "Screen size",
+  get_screen_size: "Screen size",
+  getCapabilities: "Capabilities",
+  getActionSchema: "Action schema",
+  listApps: "List apps",
+  list_apps: "List apps",
+  findApps: "Find apps",
+  getApp: "Select app",
+  listWindows: "List windows",
+  list_windows: "List windows",
+  getState: "Read state",
+  listActions: "List actions",
+  permissionStatus: "Permission status",
+  applicationIcons: "App icons",
+  requestPermission: "Request permission",
+  openPermissionSettings: "Open permission settings",
+  getAccessibilityTree: "Accessibility tree",
+  get_accessibility_tree: "Accessibility tree",
+  launchApp: "Launch app",
+  launch_app: "Launch app",
+  killApp: "Close app",
+  kill_app: "Close app",
+  bringToFront: "Focus app",
+  activate: "Focus app",
+  hover: "Hover",
+  invokeMenu: "Invoke menu",
+  invoke_menu: "Invoke menu",
+  invoke: "Invoke",
+  performAction: "Action",
+  performSecondaryAction: "Secondary action",
+  setValue: "Set value",
+  set_value: "Set value",
+  selectText: "Select text",
+  show: "Show window",
+  getWindowState: "Window state",
+  get_window_state: "Window state",
+  verifyState: "Verify state",
+  verify_state: "Verify state",
+  clipboard_read: "Read clipboard",
+  clipboard_write: "Write clipboard",
+  get_desktop_state: "Desktop state",
+  get_cursor_position: "Cursor position",
+  zoom: "Zoom",
+  cua_run_code: "Run computer script",
+  runCode: "Run computer script"
 };
-function ComputerCallRow({ sessionId, call: call2, roster, actions, hooks }) {
-  const { value: argValue } = toolArgs(call2);
-  const method = argValue("method") ?? String(call2?.name ?? "").replace(/^cua_driver_native__/, "");
-  const stepApp = hooks?.useComputer?.((map) => (map.bots?.[roster.byId[sessionId]?.id]?.steps ?? []).find((step) => step.callId === call2?.callId)?.app);
-  const selector = argValue("params")?.selector;
-  const app = stepApp ?? (method === "getApp" && typeof selector === "string" && selector !== "" ? selector : void 0);
-  const shot = (call2?.content ?? []).find((block) => (block?.type === "image" || block?.type === "file") && block.attachment !== void 0)?.attachment;
+var actionName = (method) => {
+  const raw = String(method ?? "").replace(/^cua_driver_native__/, "").trim();
+  if (raw === "" || raw === "cua") return t("Computer action");
+  if (Object.hasOwn(ACTION_NAMES, raw)) return t(ACTION_NAMES[raw]);
+  const words = raw.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim();
+  return words === "" ? t("Computer action") : words[0].toUpperCase() + words.slice(1);
+};
+var compactStepText = (text, max = 36) => {
+  const oneLine = String(text ?? "").replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+};
+var readCuaParams = (arg, argValue) => {
+  const raw = argValue("params");
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  const text = typeof raw === "string" ? raw : arg("params");
+  if (typeof text === "string" && text.trim() !== "") {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+    }
+  }
+  const top = {};
+  let found = false;
+  for (const key of ["app", "appName", "app_name", "selector", "name", "url", "href", "uri", "site", "domain", "text", "value", "keys", "key", "element", "menuPath", "x", "y", "direction", "query"]) {
+    const val = argValue(key);
+    if (val !== void 0) {
+      top[key] = val;
+      found = true;
+    }
+  }
+  return found ? top : null;
+};
+var parseWebTarget = (raw, allowBareDomain = false) => {
+  if (typeof raw !== "string") return null;
+  const trimmed2 = raw.trim();
+  if (trimmed2 === "" || trimmed2.length > 2048) return null;
+  let candidate = null;
+  if (/^https?:\/\//i.test(trimmed2)) {
+    candidate = trimmed2;
+  } else if (allowBareDomain && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/:?#].*)?$/i.test(trimmed2)) {
+    candidate = `https://${trimmed2}`;
+  }
+  if (!candidate) return null;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.replace(/^www\./i, "");
+    if (!host || !host.includes(".")) return null;
+    return { origin: parsed.origin, host };
+  } catch {
+    return null;
+  }
+};
+var SITE_RESULT_METHODS = /* @__PURE__ */ new Set(["getState", "getWindowState", "get_window_state", "openUrl", "navigate", "getApp", "launchApp", "launch_app", "activate", "bringToFront"]);
+var extractCallSite = (method, params, call2) => {
+  if (params) {
+    for (const key of ["url", "href", "uri", "origin"]) {
+      const hit = parseWebTarget(params[key], false);
+      if (hit) return hit;
+    }
+    for (const key of ["site", "domain"]) {
+      const hit = parseWebTarget(params[key], true);
+      if (hit) return hit;
+    }
+  }
+  if (!SITE_RESULT_METHODS.has(method)) return null;
+  const rawResult = contentText(call2?.content).trim();
+  if (rawResult.startsWith("{") && rawResult.length <= 16384) {
+    try {
+      const parsed = JSON.parse(rawResult);
+      if (parsed && typeof parsed === "object") {
+        const hit = parseWebTarget(parsed.url, false) ?? parseWebTarget(parsed.pageUrl, false) ?? parseWebTarget(parsed.window?.url, false) ?? parseWebTarget(parsed.tab?.url, false);
+        if (hit) return hit;
+      }
+    } catch {
+    }
+  }
+  return null;
+};
+var joinStringItems = (list, sep) => {
+  if (!Array.isArray(list)) return "";
+  const parts = list.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim());
+  return parts.length > 0 ? compactStepText(parts.join(sep)) : "";
+};
+var stepDetail = (method, params, app) => {
+  if (!params) return "";
+  const keysText = joinStringItems(params.keys, "+");
+  if (keysText) return keysText;
+  if (typeof params.key === "string" && params.key.trim() !== "") return compactStepText(params.key);
+  if (typeof params.element === "string" && params.element.trim() !== "") return compactStepText(params.element);
+  if (typeof params.menuPath === "string" && params.menuPath.trim() !== "") return compactStepText(params.menuPath);
+  const menuText = joinStringItems(params.menuPath, " › ");
+  if (menuText) return menuText;
+  if (Number.isFinite(params.x) && Number.isFinite(params.y)) return `(${Math.round(params.x)}, ${Math.round(params.y)})`;
+  if (typeof params.direction === "string" && params.direction.trim() !== "") return compactStepText(params.direction);
+  if (method === "findApps") {
+    const query = params.query ?? params.selector ?? params.name;
+    if (typeof query === "string" && query.trim() !== "" && query.trim() !== app) return compactStepText(query);
+  }
+  return "";
+};
+var stepErrorSummary = (call2) => {
+  const err = call2?.error;
+  const structured = [
+    typeof err?.code === "string" && err.code.trim() !== "" ? err.code.trim() : "",
+    typeof err?.reason === "string" && err.reason.trim() !== "" ? err.reason.trim() : ""
+  ].filter(Boolean).join(" · ");
+  const msg = typeof err?.message === "string" && err.message.trim() !== "" ? err.message : structured || contentText(call2?.content);
+  const first = (String(msg ?? "").split(/\r?\n/).find((line) => line.trim() !== "") ?? "").replace(/^Error:\s*/i, "").trim();
+  return first ? compactStepText(first, 140) : "";
+};
+var describeComputerCall = (call2, stepMap) => {
+  const { text: arg, value: argValue } = toolArgs(call2);
+  const rawName = String(toolName(call2 ?? {}) ?? "");
+  const method = arg("method") ?? (rawName === "cua" ? "" : rawName.replace(/^cua_driver_native__/, ""));
+  const params = readCuaParams(arg, argValue);
+  const stepApp = call2?.callId ? stepMap.get(call2.callId) : void 0;
+  const paramApp = (typeof params?.app === "string" && params.app.trim() !== "" ? params.app.trim() : void 0) ?? (typeof params?.appName === "string" && params.appName.trim() !== "" ? params.appName.trim() : void 0) ?? (typeof params?.app_name === "string" && params.app_name.trim() !== "" ? params.app_name.trim() : void 0) ?? ((method === "getApp" || method === "launchApp" || method === "launch_app" || method === "killApp" || method === "kill_app") && typeof (params?.selector ?? params?.name) === "string" && String(params.selector ?? params.name).trim() !== "" ? String(params.selector ?? params.name).trim() : void 0);
+  const app = stepApp ?? paramApp;
+  const action = actionName(method);
+  const detail = stepDetail(method, params, app);
+  const settled = call2?.kind === "tool-result" || call2?.phase === "result";
+  const failed = settled && call2?.isError === true;
+  const site = settled && !failed ? extractCallSite(method, params, call2) : null;
+  const errorHint = failed ? stepErrorSummary(call2) : "";
+  const shots = (call2?.content ?? []).filter((block) => (block?.type === "image" || block?.type === "file") && block.attachment?.attachmentId !== void 0).map((block) => block.attachment);
+  return {
+    app,
+    site,
+    action,
+    detail,
+    collapsedSummary: [app ?? site?.host, action].filter(Boolean).join(" · "),
+    summary: [app ?? site?.host, action, detail].filter(Boolean).join(" · "),
+    running: !settled,
+    failed,
+    errorHint,
+    shots
+  };
+};
+var TARGET_ICON_CACHE = /* @__PURE__ */ new Map();
+var TARGET_ICON_FLIGHT = /* @__PURE__ */ new Map();
+var TARGET_ICON_CACHE_MAX = 128;
+var TARGET_ICON_NEG_TTL_MS = 3e4;
+var readCachedTargetIcon = (key) => {
+  if (!key || !TARGET_ICON_CACHE.has(key)) return void 0;
+  const entry = TARGET_ICON_CACHE.get(key);
+  if (entry.expiresAt !== 0 && Date.now() >= entry.expiresAt) {
+    TARGET_ICON_CACHE.delete(key);
+    return void 0;
+  }
+  return entry.url;
+};
+var cacheTargetIcon = (key, dataUrl) => {
+  if (TARGET_ICON_CACHE.has(key)) TARGET_ICON_CACHE.delete(key);
+  TARGET_ICON_CACHE.set(key, {
+    url: dataUrl,
+    expiresAt: dataUrl === null ? Date.now() + TARGET_ICON_NEG_TTL_MS : 0
+  });
+  if (TARGET_ICON_CACHE.size > TARGET_ICON_CACHE_MAX) {
+    const oldest = TARGET_ICON_CACHE.keys().next().value;
+    if (oldest !== void 0) TARGET_ICON_CACHE.delete(oldest);
+  }
+};
+function useTargetIcon(kind, target, actions, hooks, allowRemote = true) {
+  const liveFavicon = hooks?.useBrowserPages?.((map) => {
+    if (kind !== "site" || !target || !map || typeof map !== "object") return null;
+    for (const page of Object.values(map)) {
+      if (typeof page?.favicon === "string" && page.favicon.startsWith("data:") && typeof page?.url === "string") {
+        try {
+          if (new URL(page.url).origin === target) return page.favicon;
+        } catch {
+        }
+      }
+    }
+    return null;
+  }) ?? null;
+  const key = kind && target ? `${kind}:${target.toLowerCase()}` : "";
+  const cached = readCachedTargetIcon(key);
+  const [loaded, setLoaded] = (0, import_react25.useState)(() => ({ key, url: liveFavicon ?? (cached !== void 0 ? cached : null) }));
+  const [failedSrc, setFailedSrc] = (0, import_react25.useState)(null);
+  const fetchIconRef = (0, import_react25.useRef)(actions?.computerTargetIcon);
+  fetchIconRef.current = actions?.computerTargetIcon;
+  (0, import_react25.useEffect)(() => {
+    const update = (nextKey, nextUrl) => {
+      setLoaded((prev) => prev.key === nextKey && prev.url === nextUrl ? prev : { key: nextKey, url: nextUrl });
+    };
+    if (liveFavicon) {
+      update(key, liveFavicon);
+      return void 0;
+    }
+    if (!key) {
+      update("", null);
+      return void 0;
+    }
+    const hit = readCachedTargetIcon(key);
+    if (hit !== void 0) {
+      update(key, hit);
+      return void 0;
+    }
+    if (kind === "site" && !allowRemote) {
+      update(key, null);
+      return void 0;
+    }
+    const fetchIcon = fetchIconRef.current;
+    if (typeof fetchIcon !== "function") {
+      update(key, null);
+      return void 0;
+    }
+    let active = true;
+    let pending = TARGET_ICON_FLIGHT.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => fetchIcon(kind, target)).then((res) => typeof res?.dataUrl === "string" && res.dataUrl.startsWith("data:image/") ? res.dataUrl : null, () => null).then((url) => {
+        cacheTargetIcon(key, url);
+        return url;
+      }).finally(() => {
+        TARGET_ICON_FLIGHT.delete(key);
+      });
+      TARGET_ICON_FLIGHT.set(key, pending);
+    }
+    void pending.then((url) => {
+      if (active) update(key, url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [key, kind, target, liveFavicon, allowRemote]);
+  const asyncUrl = loaded.key === key ? loaded.url : null;
+  const src = liveFavicon ?? (cached !== void 0 ? cached : asyncUrl);
+  if (!src || failedSrc === src) return { src: null, onError: null };
+  return { src, onError: () => setFailedSrc(src) };
+}
+function ComputerHeadMarks({ targets, actions, hooks, allowRemoteSite = false }) {
+  const first = targets[0] ?? null;
+  const second = targets[1] ?? null;
+  const third = targets[2] ?? null;
+  const icon0 = useTargetIcon(first?.kind ?? "", first?.target ?? "", actions, hooks, first?.kind === "site" ? allowRemoteSite : true);
+  const icon1 = useTargetIcon(second?.kind ?? "", second?.target ?? "", actions, hooks, second?.kind === "site" ? allowRemoteSite : true);
+  const icon22 = useTargetIcon(third?.kind ?? "", third?.target ?? "", actions, hooks, third?.kind === "site" ? allowRemoteSite : true);
+  const resolved = [];
+  for (const [entry, icon4] of [[first, icon0], [second, icon1], [third, icon22]]) {
+    if (!entry) continue;
+    if (icon4.src) {
+      resolved.push({ key: `${entry.kind}:${entry.target}`, kind: entry.kind, src: icon4.src, onError: icon4.onError });
+    } else if (entry.kind === "site") {
+      resolved.push({ key: `${entry.kind}:${entry.target}`, kind: "site", src: null, onError: null });
+    }
+  }
+  return (0, import_react25.createElement)(
+    "span",
+    { className: "bt-crun-lead", "aria-hidden": true },
+    (0, import_react25.createElement)("span", { className: "bt-crun-logo" }, (0, import_react25.createElement)(ComputerUseIcon)),
+    resolved.length > 0 ? (0, import_react25.createElement)("span", { className: "bt-crun-lead-div" }) : null,
+    resolved.length > 0 ? (0, import_react25.createElement)(
+      "span",
+      { className: "bt-crun-marks" },
+      resolved.map((item) => (0, import_react25.createElement)(
+        "span",
+        { key: item.key, className: item.src ? "bt-crun-mark" : "bt-crun-mark bt-crun-mark-globe" },
+        item.src ? (0, import_react25.createElement)("img", { src: item.src, alt: "", onError: item.onError }) : (0, import_react25.createElement)(GlobeIcon)
+      ))
+    ) : null
+  );
+}
+function StepAppBadge({ name, actions, hooks }) {
+  const icon4 = useTargetIcon("app", name, actions, hooks);
+  return (0, import_react25.createElement)(
+    "span",
+    { className: "bt-crun-step-app" },
+    icon4.src ? (0, import_react25.createElement)("img", { className: "bt-crun-step-ico", src: icon4.src, alt: "", "aria-hidden": true, onError: icon4.onError }) : null,
+    name
+  );
+}
+function StepSiteBadge({ site, actions, hooks }) {
+  const icon4 = useTargetIcon("site", site.origin, actions, hooks);
+  return (0, import_react25.createElement)(
+    "span",
+    { className: "bt-crun-step-site", title: site.origin },
+    icon4.src ? (0, import_react25.createElement)("img", { className: "bt-crun-step-ico", src: icon4.src, alt: "", "aria-hidden": true, onError: icon4.onError }) : (0, import_react25.createElement)("span", { className: "bt-crun-step-globe", "aria-hidden": true }, (0, import_react25.createElement)(GlobeIcon)),
+    site.host
+  );
+}
+function ComputerShotThumb({ shot, alt, actions }) {
   const [url, setUrl] = (0, import_react25.useState)(null);
-  const [open, setOpen] = (0, import_react25.useState)(false);
+  const [zoomed, setZoomed] = (0, import_react25.useState)(false);
   (0, import_react25.useEffect)(() => {
     const id = shot?.attachmentId;
-    if (id === void 0 || !actions.computerShot) {
+    if (id === void 0 || !actions?.computerShot) {
       setUrl(null);
       return void 0;
     }
@@ -52329,17 +53487,156 @@ function ComputerCallRow({ sessionId, call: call2, roster, actions, hooks }) {
     return () => {
       current2 = false;
     };
-  }, [shot?.attachmentId]);
+  }, [shot?.attachmentId, actions?.computerShot]);
+  if (url === null) return null;
+  return (0, import_react25.createElement)("button", {
+    type: "button",
+    className: zoomed ? "bt-cstep-shot bt-cstep-shot-open" : "bt-cstep-shot",
+    onClick: () => setZoomed((value) => !value),
+    title: alt || void 0
+  }, (0, import_react25.createElement)("img", { src: url, alt: alt || t("Screenshot") }));
+}
+function ComputerRunRow({ sessionId, calls, roster, actions, hooks, defaultOpen = false, forceRunning = false }) {
+  const list = Array.isArray(calls) ? calls.filter(Boolean) : [];
+  const bot = roster?.byId?.[sessionId];
+  const liveSteps = hooks?.useComputer?.((map) => map.bots?.[bot?.id]?.steps);
+  const [open, setOpen] = (0, import_react25.useState)(Boolean(defaultOpen));
+  if (list.length === 0) return null;
+  const stepMap = /* @__PURE__ */ new Map();
+  if (Array.isArray(liveSteps)) {
+    for (const step of liveSteps) {
+      if (step?.callId && step.app) stepMap.set(step.callId, step.app);
+    }
+  }
+  const items = list.map((call2, index) => ({ key: call2.callId ?? index, ...describeComputerCall(call2, stepMap) }));
+  const running = Boolean(forceRunning) || items.some((item) => item.running);
+  const failedCount = items.filter((item) => item.failed).length;
+  const seenShotIds = /* @__PURE__ */ new Set();
+  const shots = [];
+  for (const item of items) {
+    for (const shot of item.shots) {
+      if (seenShotIds.has(shot.attachmentId)) continue;
+      seenShotIds.add(shot.attachmentId);
+      shots.push({ shot, app: item.app, action: item.action });
+    }
+  }
+  const appCounts = /* @__PURE__ */ new Map();
+  const siteCounts = /* @__PURE__ */ new Map();
+  const siteByOrigin = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    if (item.app) appCounts.set(item.app, (appCounts.get(item.app) ?? 0) + 1);
+    if (item.site) {
+      siteCounts.set(item.site.origin, (siteCounts.get(item.site.origin) ?? 0) + 1);
+      if (!siteByOrigin.has(item.site.origin)) siteByOrigin.set(item.site.origin, item.site);
+    }
+  }
+  const rankedApps = [...appCounts.entries()].sort((a, b2) => b2[1] - a[1]).map(([name]) => name);
+  const rankedSites = [...siteCounts.entries()].sort((a, b2) => b2[1] - a[1]).map(([origin]) => siteByOrigin.get(origin));
+  const primaryApp = rankedApps[0] ?? "";
+  const primarySite = rankedSites[0] ?? null;
+  const headTargets = [];
+  if (primaryApp) headTargets.push({ kind: "app", target: primaryApp });
+  if (primarySite) headTargets.push({ kind: "site", target: primarySite.origin });
+  for (const name of rankedApps.slice(1)) {
+    if (headTargets.length >= 3) break;
+    headTargets.push({ kind: "app", target: name });
+  }
+  for (const site of rankedSites.slice(1)) {
+    if (headTargets.length >= 3) break;
+    headTargets.push({ kind: "site", target: site.origin });
+  }
+  const single = items.length === 1 ? items[0] : null;
+  const primarySubject = primarySite ? primarySite.host : primaryApp;
+  const pillLabel = running ? primarySubject ? `${primarySubject} · ${t("Using the computer")}` : t("Using the computer") : single ? single.collapsedSummary || t("Used the computer") : primarySubject || t("Used the computer");
+  const pillCount = items.length > 1 ? t("{count} steps", { count: items.length }) : "";
+  const shotBadge = shots.length > 0 ? shots.length === 1 ? t("1 screenshot") : t("{count} screenshots", { count: shots.length }) : "";
+  const failBadge = failedCount > 0 ? single ? t("failed") : t("{count} failed", { count: failedCount }) : "";
+  const canOpenComputer = Boolean(bot) && roster?.computer?.enabled === true && typeof actions?.showDetails === "function";
+  const summaryTitle = [pillLabel, pillCount, shotBadge, failBadge].filter(Boolean).join(" · ");
   return (0, import_react25.createElement)(
-    "div",
-    { className: "bt-cstep" },
-    (0, import_react25.createElement)("span", { className: "bt-cstep-label" }, app !== void 0 ? `${app} · ${actionName(method)}` : actionName(method)),
-    url !== null ? (0, import_react25.createElement)(
-      "button",
-      { type: "button", className: open ? "bt-cstep-shot bt-cstep-shot-open" : "bt-cstep-shot", onClick: () => setOpen((value) => !value) },
-      (0, import_react25.createElement)("img", { src: url, alt: actionName(method) })
+    "details",
+    {
+      className: "bt-crun",
+      open,
+      "data-open": open ? "" : void 0,
+      "data-error": failedCount > 0 ? "true" : void 0,
+      "data-running": running ? "true" : void 0,
+      onToggle: (event) => setOpen(event.currentTarget.open)
+    },
+    (0, import_react25.createElement)(
+      "summary",
+      { className: "bt-crun-head", title: single?.errorHint || summaryTitle },
+      (0, import_react25.createElement)(ComputerHeadMarks, { targets: headTargets, actions, hooks, allowRemoteSite: open }),
+      (0, import_react25.createElement)("span", { className: "bt-crun-label" }, pillLabel),
+      pillCount !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-sep", "aria-hidden": true }, "·") : null,
+      pillCount !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-meta" }, pillCount) : null,
+      shotBadge !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-sep", "aria-hidden": true }, "·") : null,
+      shotBadge !== "" ? (0, import_react25.createElement)("span", { className: "bt-crun-meta" }, shotBadge) : null,
+      failedCount > 0 ? (0, import_react25.createElement)("span", { className: "bt-crun-warn-dot", "aria-label": failBadge, title: failBadge }) : null,
+      (0, import_react25.createElement)("span", { className: "bt-crun-chev", "aria-hidden": true }, (0, import_react25.createElement)(ChevronDownIcon))
+    ),
+    open ? (0, import_react25.createElement)(
+      "div",
+      { className: "bt-crun-body", role: "region", "aria-label": summaryTitle },
+      (0, import_react25.createElement)(
+        "div",
+        { className: "bt-crun-timeline" },
+        items.map((item, idx) => {
+          const prevApp = idx > 0 ? items[idx - 1].app : void 0;
+          const showApp = Boolean(item.app) && item.app !== prevApp;
+          const prevOrigin = idx > 0 ? items[idx - 1].site?.origin : void 0;
+          const showSite = Boolean(item.site) && item.site.origin !== prevOrigin;
+          return (0, import_react25.createElement)(
+            "div",
+            {
+              key: item.key,
+              className: "bt-crun-step",
+              "data-bt-call-id": typeof item.key === "string" ? item.key : void 0,
+              "data-state": item.failed ? "error" : item.running ? "running" : "done",
+              title: item.errorHint || item.summary || void 0
+            },
+            (0, import_react25.createElement)("span", { className: "bt-crun-rail", "aria-hidden": true }, (0, import_react25.createElement)("span", { className: "bt-crun-dot" })),
+            (0, import_react25.createElement)(
+              "div",
+              { className: "bt-crun-step-body" },
+              (0, import_react25.createElement)(
+                "div",
+                { className: "bt-crun-step-line" },
+                showApp ? (0, import_react25.createElement)(StepAppBadge, { name: item.app, actions, hooks }) : null,
+                showSite ? (0, import_react25.createElement)(StepSiteBadge, { site: item.site, actions, hooks }) : null,
+                (0, import_react25.createElement)("span", { className: "bt-crun-step-act" }, item.action),
+                item.detail ? (0, import_react25.createElement)("span", { className: "bt-crun-step-detail" }, item.detail) : null,
+                item.failed ? (0, import_react25.createElement)("span", { className: "bt-cstep-err" }, t("failed")) : null
+              ),
+              item.failed && item.errorHint ? (0, import_react25.createElement)("div", { className: "bt-cstep-err-detail" }, compactStepText(item.errorHint, 100)) : null
+            )
+          );
+        })
+      ),
+      shots.length > 0 ? (0, import_react25.createElement)(
+        "div",
+        { className: "bt-crun-shots" },
+        shots.map((item) => (0, import_react25.createElement)(ComputerShotThumb, {
+          key: item.shot.attachmentId,
+          shot: item.shot,
+          alt: [item.app, item.action].filter(Boolean).join(" · "),
+          actions
+        }))
+      ) : null,
+      canOpenComputer ? (0, import_react25.createElement)(
+        "div",
+        { className: "bt-crun-foot" },
+        (0, import_react25.createElement)("button", {
+          type: "button",
+          className: "bt-crun-open",
+          onClick: () => actions.showDetails(sessionId, "computer")
+        }, t("Open computer panel"))
+      ) : null
     ) : null
   );
+}
+function ComputerCallRow({ sessionId, call: call2, calls, roster, actions, hooks, defaultOpen = false, forceRunning = false }) {
+  return ComputerRunRow({ sessionId, calls: calls ?? (call2 ? [call2] : []), roster, actions, hooks, defaultOpen, forceRunning });
 }
 function AppAccessCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId];
@@ -52545,11 +53842,62 @@ var COMPUTER_CSS = `
 .bt-cuse-go{background:var(--bt-accent-soft);color:var(--bt-accent);border-color:var(--bt-accent-soft)}
 .bt-cuse-stop{background:var(--bt-danger-soft);color:var(--bt-danger);border-color:var(--bt-danger-soft)}
 .bt-cuse-all{margin-left:auto;height:28px;font-size:12px}
-.bt-cstep{display:flex;align-items:center;gap:10px;padding:3px 0;color:var(--bt-ink-2);font-size:12.5px}
-.bt-cstep-shot{flex:none;border:1px solid var(--bt-line);border-radius:8px;padding:0;background:none;cursor:zoom-in;overflow:hidden;max-height:40px}
-.bt-cstep-shot img{display:block;max-height:40px;max-width:72px;object-fit:cover}
-.bt-cstep-shot-open{max-height:none;cursor:zoom-out}
-.bt-cstep-shot-open img{max-height:280px;max-width:480px}
+.bt-crun{width:fit-content;max-width:min(520px,calc(var(--bt-msg-w) * 100%));margin:2px 0 4px;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);transition:background-color .14s ease,box-shadow .14s ease}
+body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 100%))}
+.bt-crun:not([open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-crun[open]{width:min(460px,100%);background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent)}
+.bt-crun-head{list-style:none;display:flex;align-items:center;gap:6px;min-height:28px;padding:4px 10px;border-radius:12px;cursor:pointer;color:var(--bt-ink-2);font-size:12px;line-height:16px;user-select:none;box-sizing:border-box}
+.bt-crun-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-crun-head::-webkit-details-marker{display:none}
+.bt-crun-lead{flex:none;display:inline-flex;align-items:center;gap:5px}
+.bt-crun-logo{flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;color:var(--bt-ink-2);opacity:.86}
+.bt-crun-logo svg{width:15px;height:15px}
+.bt-crun-lead-div{flex:none;width:1px;height:11px;background:var(--bt-line-2)}
+.bt-crun-marks{flex:none;display:inline-flex;align-items:center;gap:3px}
+.bt-crun-mark{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;overflow:hidden}
+.bt-crun-mark img{display:block;width:100%;height:100%;object-fit:contain}
+.bt-crun-mark-globe{color:var(--bt-ink-3)}
+.bt-crun-mark-globe svg{width:13px;height:13px}
+.bt-crun[data-running=true] .bt-crun-logo{color:var(--bt-accent);opacity:1}
+.bt-crun-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink-2)}
+.bt-crun-sep{flex:none;color:var(--bt-ink-3);opacity:.65}
+.bt-crun-meta{flex:none;color:var(--bt-ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.bt-crun-warn-dot{flex:none;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-danger);opacity:.85}
+.bt-crun-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3);transition:transform .14s ease,color .14s ease}
+.bt-crun-chev svg{width:12px;height:12px}
+.bt-crun[open] .bt-crun-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-crun-body{border-top:.5px solid var(--bt-line);padding:8px 12px 10px;max-height:360px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.bt-crun-timeline{display:flex;flex-direction:column}
+.bt-crun-step{display:flex;align-items:stretch;gap:8px;min-width:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-crun-rail{position:relative;flex:none;width:10px;display:flex;justify-content:center}
+.bt-crun-rail::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-.5px);background:var(--bt-line)}
+.bt-crun-step:first-child .bt-crun-rail::before{top:11px}
+.bt-crun-step:last-child .bt-crun-rail::before{bottom:calc(100% - 11px)}
+.bt-crun-step:only-child .bt-crun-rail::before{display:none}
+.bt-crun-dot{position:relative;margin-top:8px;width:5px;height:5px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.7;flex:none}
+.bt-crun-step[data-state=error] .bt-crun-dot{background:var(--bt-danger);opacity:1}
+.bt-crun-step[data-state=running] .bt-crun-dot{background:var(--bt-accent);opacity:1}
+.bt-crun-step-body{flex:1 1 auto;min-width:0;padding:2px 0 6px}
+.bt-crun-step:last-child .bt-crun-step-body{padding-bottom:2px}
+.bt-crun-step-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.bt-crun-step-app,.bt-crun-step-site{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:15px;font-weight:500;padding:1px 6px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-ink-2)}
+.bt-crun-step-site{color:var(--bt-ink-2)}
+.bt-crun-step-ico{flex:none;display:block;width:13px;height:13px;border-radius:4px;object-fit:contain}
+.bt-crun-step-globe{flex:none;display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;color:var(--bt-ink-3)}
+.bt-crun-step-globe svg{width:12px;height:12px}
+.bt-crun-step-act{flex:none;color:var(--bt-ink)}
+.bt-crun-step-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-cstep-err{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:0 5px;border-radius:4px;background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-cstep-err-detail{margin-top:2px;font-size:11px;line-height:15px;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-crun-shots{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;padding-left:18px}
+.bt-cstep-shot{flex:none;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0;background:var(--bt-card);cursor:zoom-in;overflow:hidden;width:108px;height:68px;transition:border-color .12s ease}
+.bt-cstep-shot:hover{border-color:var(--bt-ink-3)}
+.bt-cstep-shot img{display:block;width:100%;height:100%;object-fit:cover}
+.bt-cstep-shot-open{width:auto;height:auto;max-width:min(420px,100%);cursor:zoom-out}
+.bt-cstep-shot-open img{width:auto;height:auto;max-width:100%;max-height:260px;object-fit:contain}
+.bt-crun-foot{margin-top:8px;padding-top:6px;border-top:.5px solid var(--bt-line);display:flex;justify-content:flex-end}
+.bt-crun-open{border:0;background:none;padding:2px 6px;border-radius:6px;color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-crun-open:hover{background:var(--bt-hover);color:var(--bt-ink)}
 @container (max-width:440px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 @media (max-width:768px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 `;
@@ -60189,6 +61537,16 @@ var REPLY_KIND = "user-question-reply";
 var REPLY_SOURCE_KIND = "deep-view-reply";
 var isRecord2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function resolveViewInput(title, view, base = void 0) {
+  if (base === void 0 && typeof view === "string" && view.length <= LANG_SOURCE_MAX_CHARS && view.trimStart().startsWith("{")) {
+    try {
+      view = JSON.parse(view);
+    } catch {
+      return { error: "The view is not JSON data." };
+    }
+    if (isRecord2(view.view) && view.type === void 0) {
+      return { error: "Pass the show_view arguments separately. The view field must contain only the component." };
+    }
+  }
   if (typeof view !== "string") {
     const shown2 = checkShownView(title, view);
     return shown2.error !== void 0 ? { error: shown2.error } : { shown: shown2 };
@@ -60247,7 +61605,7 @@ function viewReply(record, action, values, sourceKind = REPLY_KIND) {
   const given = { id: record.id, action, values: checked };
   return {
     text: JSON.stringify({ kind: "answer_to_pending_view", tool: "show_view", callId, views: [shown], answers: [given] }),
-    source: { kind: sourceKind, callId, outcome: "answered" }
+    source: { kind: sourceKind, callId, ...typeof record?.rootCallId === "string" && record.rootCallId !== "" ? { rootCallId: record.rootCallId } : {}, outcome: "answered" }
   };
 }
 function eachNode(view, visit) {
@@ -68299,7 +69657,7 @@ function startModel(roster) {
   const usable = modelsFor(roster.models).filter((model) => model.needsKey !== true);
   return (usable.find((model) => model.ref === roster.prefs?.defaultBotModel) ?? usable.find((model) => model.ref === roster.defaultModel) ?? usable[0])?.ref ?? "";
 }
-function createPayload({ name, look, image, model, effort, brief, role, instructions, agentPreset, ownLook = false, sectionId }) {
+function createPayload({ name, look, image, model, effort, brief, role, instructions, workDir, extraDirs, agentPreset, ownLook = false, sectionId }) {
   const badge = !image && !ownLook && isLocalRoute(model) ? agentAvatar(String(model).split("/")[0]) : void 0;
   const payload = { name, color: look.color, avatar: image ? { shape: look.shape, image } : badge !== void 0 ? { shape: look.shape, image: badge.image } : { shape: look.shape } };
   if (model) payload.model = model;
@@ -68309,6 +69667,17 @@ function createPayload({ name, look, image, model, effort, brief, role, instruct
   if (cleanRole) payload.role = cleanRole;
   const cleanInstructions = String(instructions ?? "").trim();
   if (cleanInstructions) payload.instructions = cleanInstructions;
+  const cleanWorkDir = String(workDir ?? "").trim();
+  if (cleanWorkDir) payload.workDir = cleanWorkDir;
+  const seenExtras = new Set(cleanWorkDir ? [cleanWorkDir] : []);
+  const cleanExtraDirs = [];
+  for (const dir of extraDirs ?? []) {
+    const clean = String(dir ?? "").trim();
+    if (!clean || seenExtras.has(clean)) continue;
+    seenExtras.add(clean);
+    cleanExtraDirs.push(clean);
+  }
+  if (cleanExtraDirs.length > 0) payload.extraDirs = cleanExtraDirs;
   if (agentPreset !== void 0) payload.agentPreset = agentPreset;
   if (sectionId) payload.sectionId = sectionId;
   return payload;
@@ -68637,7 +70006,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
 var RunModeSwitch = ({ mode, setMode }) => (0, import_react43.createElement)(
   Segmented,
   { label: t("Engine"), value: mode },
-  (0, import_react43.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Built-in engine")),
+  (0, import_react43.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Model API")),
   (0, import_react43.createElement)("button", { type: "button", "aria-pressed": mode === "local", onClick: () => setMode("local") }, t("Local agent"))
 );
 var ReadingModels = () => (0, import_react43.createElement)(
@@ -70202,7 +71571,8 @@ function FolderMenu({
   onPick,
   onCommit,
   wide = false,
-  disabled = false
+  disabled = false,
+  portalRef
 }) {
   const committedSel = normalizeSelection(value, extraDirs);
   const allowMultiple = multiple && !team && typeof onCommit === "function";
@@ -70418,7 +71788,9 @@ function FolderMenu({
     const isMulti = multiRef.current;
     activeRef.current = false;
     close();
-    void run2(Promise.resolve(actions.folderPick()).then((path2) => {
+    const invoke = typeof run2 === "function" ? run2 : (task) => Promise.resolve(task).catch(() => {
+    });
+    void invoke(Promise.resolve(actions.folderPick()).then((path2) => {
       if (allowMultiple && isMulti) {
         const next = path2 ? applyFolderOp(base, { type: "addMany", paths: [path2], teamPath: tp }) : base;
         if (path2) rememberEntries([path2]);
@@ -70784,7 +72156,7 @@ function FolderMenu({
       { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react47.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
-    ), document.body) : null
+    ), portalRef?.current ?? document.body) : null
   );
 }
 function WorkingFolders({
@@ -70797,7 +72169,8 @@ function WorkingFolders({
   actions,
   run: run2,
   onChange,
-  disabled = false
+  disabled = false,
+  portalRef
 }) {
   const serverSel = normalizeSelection(workDir, extraDirs);
   const serverKey = selectionKey(serverSel);
@@ -70870,6 +72243,7 @@ function WorkingFolders({
     actions,
     run: run2,
     disabled,
+    portalRef,
     onCommit: commit
   } : {
     value: shown.workDir || void 0,
@@ -70879,6 +72253,7 @@ function WorkingFolders({
     actions,
     run: run2,
     disabled,
+    portalRef,
     onPick: (path2) => onChangeRef.current({ workDir: path2 })
   };
   if (compact2) return (0, import_react47.createElement)(FolderMenu, menuProps);
@@ -73970,7 +75345,7 @@ body[data-bt-effects=off] :is(.bt-swatch,.bt-look-theme){animation:none;transiti
 .bt-look-color input{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:6px;background:none;cursor:pointer}
 .bt-look-color input::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-color input::-webkit-color-swatch{border:0;border-radius:6px}
-.bt-look-warn{flex-basis:100%;padding-left:32px;color:var(--bt-warn);font-size:11px}
+.bt-look-warn{flex-basis:100%;box-sizing:border-box;padding-left:32px;color:var(--bt-warn);font-size:11px}
 .bt-look-pair{display:flex;gap:16px}
 .bt-look-cin{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-look-derive{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -74093,7 +75468,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
   const [confirming, setConfirming] = (0, import_react55.useState)(false);
   const confirmGenRef = (0, import_react55.useRef)(0);
   const currentEngine = botEngineOf(bot);
-  const engineName = currentEngine === void 0 ? t("Built-in engine") : (roster?.models ?? []).find((model) => model.provider === currentEngine)?.providerName ?? currentEngine;
+  const engineName = currentEngine === void 0 ? t("Model API") : (roster?.models ?? []).find((model) => model.provider === currentEngine)?.providerName ?? currentEngine;
   (0, import_react55.useEffect)(() => {
     confirmGenRef.current += 1;
     setStaged(null);
@@ -74588,7 +75963,7 @@ label.bt-bs-row{cursor:text}
 .bt-look-color input{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:6px;background:none;cursor:pointer}
 .bt-look-color input::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-color input::-webkit-color-swatch{border:0;border-radius:6px}
-.bt-look-warn{flex-basis:100%;padding-left:32px;color:var(--bt-warn);font-size:11px}
+.bt-look-warn{flex-basis:100%;box-sizing:border-box;padding-left:32px;color:var(--bt-warn);font-size:11px}
 .bt-look-pair{display:flex;gap:16px}
 .bt-look-cin{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}
@@ -74834,6 +76209,7 @@ function statusText2(connector) {
     if (connector.pending) return t("Waiting for sign-in…");
     return cliSetupText(connector.cli?.setup) ?? t("Connecting…");
   }
+  if ((connector.state === "off" || connector.state === "needs-sign-in") && connector.auth?.allowlist && !connector.auth.client?.id) return t("Remote MCP unavailable");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
   if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
@@ -74846,22 +76222,30 @@ function statusText2(connector) {
 function BrowserPanel({ connector, actions, run: run2 }) {
   const [pasting, setPasting] = (0, import_react57.useState)(false);
   const [input, setInput] = (0, import_react57.useState)("");
+  const controls2 = (0, import_react57.createElement)(
+    "span",
+    { className: "bt-connector-form-actions" },
+    (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
+    (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+  );
   return (0, import_react57.createElement)(
     "div",
     { className: "bt-connector-form" },
-    (0, import_react57.createElement)(
+    (0, import_react57.createElement)("span", { className: "bt-connector-wait" }, t("Finish signing in in your browser.")),
+    pasting ? [
+      (0, import_react57.createElement)(
+        "div",
+        { key: "paste", className: "bt-connector-form-row" },
+        (0, import_react57.createElement)("input", { className: "bt-input", "aria-label": t("Paste the address you land on"), placeholder: t("Paste the address you land on"), value: input, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (e) => setInput(e.target.value) }),
+        (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: input.trim() === "", onClick: () => void run2(actions.connectorSignInCode(connector.id, input.trim())) }, t("Finish sign-in"))
+      ),
+      (0, import_react57.createElement)("div", { key: "actions", className: "bt-connector-form-row bt-connector-form-end" }, controls2)
+    ] : (0, import_react57.createElement)(
       "div",
       { className: "bt-connector-form-row" },
-      (0, import_react57.createElement)("span", { className: "bt-connector-wait" }, t("Finish signing in in your browser.")),
-      (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-      (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
-    ),
-    pasting ? (0, import_react57.createElement)(
-      "div",
-      { className: "bt-connector-form-row" },
-      (0, import_react57.createElement)("input", { className: "bt-input", "aria-label": t("Paste the address you land on"), placeholder: t("Paste the address you land on"), value: input, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (e) => setInput(e.target.value) }),
-      (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: input.trim() === "", onClick: () => void run2(actions.connectorSignInCode(connector.id, input.trim())) }, t("Finish sign-in"))
-    ) : (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link bt-connector-aside", onClick: () => setPasting(true) }, t("Did not come back here?"))
+      (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => setPasting(true) }, t("Did not come back here?")),
+      controls2
+    )
   );
 }
 var MAX_CODE_COPIES = 50;
@@ -74958,6 +76342,43 @@ function ClientPanel({ connector, actions, run: run2 }) {
       (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
       (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: clientId.trim() === "", onClick: () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0)) }, t("Continue"))
     )
+  );
+}
+function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
+  const allowlist = connector.auth?.allowlist;
+  const localUrl = allowlist?.localUrl;
+  const docsUrl = allowlist?.docsUrl;
+  const copies = (0, import_react57.useSyncExternalStore)(watchCopies, () => localUrl ? codeCopies.get(localUrl) ?? 0 : 0);
+  return (0, import_react57.createElement)(
+    "div",
+    { className: "bt-connector-form" },
+    (0, import_react57.createElement)(
+      "div",
+      { className: "bt-connector-setup" },
+      (0, import_react57.createElement)("span", null, t("{name} remote MCP only allows approved clients.", { name: connector.name })),
+      localUrl ? (0, import_react57.createElement)(
+        "div",
+        null,
+        (0, import_react57.createElement)("span", null, t("Use the desktop local MCP server instead:")),
+        (0, import_react57.createElement)(
+          "div",
+          { className: "bt-connector-setup-uri" },
+          (0, import_react57.createElement)("code", { className: "bt-connector-uri" }, localUrl),
+          (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(localUrl) }, t("Copy")),
+          copies > 0 ? (0, import_react57.createElement)(
+            "span",
+            { className: "bt-connector-copied", role: "status" },
+            (0, import_react57.createElement)("span", { key: copies, className: "bt-connector-copied-text" }, (0, import_react57.createElement)(CheckIcon), t("Copied to clipboard"))
+          ) : null
+        )
+      ) : null
+    ),
+    docsUrl || localUrl && onUseLocal && !readOnly ? (0, import_react57.createElement)(
+      "div",
+      { className: "bt-connector-form-row" },
+      docsUrl ? (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(docsUrl) }, t("Official help")) : (0, import_react57.createElement)("span", { className: "bt-connector-wait" }),
+      localUrl && onUseLocal && !readOnly ? (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onUseLocal({ name: `${connector.name} Local`, url: localUrl }) }, t("Add local server")) : null
+    ) : null
   );
 }
 function TokenPanel({ connector, actions, run: run2, onDone }) {
@@ -75271,7 +76692,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
+function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
   const [form, setForm] = (0, import_react57.useState)(null);
   const [busy, setBusy] = (0, import_react57.useState)(false);
   const [error, setError] = (0, import_react57.useState)(initialError);
@@ -75298,6 +76719,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     }).finally(() => setBusy(false));
   };
   const on2 = connector.state !== "off" && connector.state !== "needs-client";
+  const allowlistBlocked = (connector.state === "off" || connector.state === "needs-sign-in") && Boolean(connector.auth?.allowlist && !connector.auth.client?.id);
   const pending = connector.pending;
   const installingCli = connector.state === "connecting" && Boolean(connector.cli?.setup) && !pending;
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
@@ -75310,7 +76732,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
   };
   const connect = () => {
-    if (readOnly) return void 0;
+    if (readOnly || allowlistBlocked) return void 0;
     if (connector.auth?.kind === "none") return void run2(actions.connectorConnect(connector.id, {}));
     if (connector.auth?.kind === "cli") return signIn();
     if (connector.auth?.kind === "key") return setForm("token");
@@ -75322,6 +76744,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
+  else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
@@ -75368,6 +76791,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
+    allowlistBlocked && !pending?.kind ? (0, import_react57.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
     !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react57.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
     !readOnly && form === "token" ? (0, import_react57.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
@@ -75639,10 +77063,10 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? (0, import_react57.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
-function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, readOnly = false }) {
+function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, readOnly = false }) {
   const [kind, setKind] = (0, import_react57.useState)(initialKind);
-  const [name, setName] = (0, import_react57.useState)("");
-  const [url, setUrl] = (0, import_react57.useState)("");
+  const [name, setName] = (0, import_react57.useState)(initialName);
+  const [url, setUrl] = (0, import_react57.useState)(initialUrl);
   const [oauth, setOauth] = (0, import_react57.useState)(false);
   const [command, setCommand] = (0, import_react57.useState)("");
   const [found, setFound] = (0, import_react57.useState)(null);
@@ -77227,7 +78651,7 @@ function walkCalls(root) {
   if (!root || typeof root !== "object") return [];
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const st2 = [root];
+  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
   while (st2.length > 0) {
     const c = st2.pop();
     if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
@@ -77282,7 +78706,7 @@ function turnErrorSignature(e) {
   if (!e || typeof e !== "object") return "unknown\0\0";
   const c = typeof e.code === "string" ? e.code.trim() : "";
   const s = e.status != null && e.status !== "" ? String(e.status) : "";
-  const reason = shouldShowProviderReason(c, e.status) ? extractProviderReason(e.message, c, e.status) : "";
+  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
   const detail = reason !== "" ? reason : (() => {
     const m = normErrMsg(e.message);
     return m !== "" ? `h:${hashText(m)}` : "";
@@ -77803,7 +79227,8 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster);
   const status = data.status ?? blocked?.status;
   const text = failureText(data.code, { name: bot?.name ?? t("This Bot"), provider: providerName(roster, provider), status });
-  const reason = shouldShowProviderReason(data.code, status) ? extractProviderReason(data.message, data.code, status) : "";
+  const extractedReason = shouldShowProviderReason(data.code, status, data.message) ? extractProviderReason(data.message, data.code, status) : "";
+  const reason = extractedReason !== "" && extractedReason !== text ? extractedReason : "";
   const facts2 = failureFacts(data, blocked);
   const current2 = bot !== void 0 && (currentPart(bot) === sessionId || groupOwner !== void 0) && !later;
   const moveToAccount = () => {
@@ -77988,7 +79413,7 @@ function GroupFailureEvent({ reply, bot }) {
   const [copied, setCopied] = (0, import_react61.useState)(false);
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text);
   const hint = groupFailureHint(reply.code);
-  const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
+  const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
   const detail = extracted !== "" && extracted !== reason ? extracted : "";
   const facts2 = failureFacts({
     code: reply.code,
@@ -81313,7 +82738,7 @@ var PHRASES2 = {
   working: ["On it", "Busy with it", "Moving ahead", "Taking care of it", "Making headway"]
 };
 var TOOL_PHRASES = [
-  [/^cua(_driver_native__|$)|^computer_/, "Using the computer"],
+  [/^cua(_driver_native__|_run_code|$)|^computer_/, "Using the computer"],
   [/web_?search|search_?web/i, "Searching online"],
   [/fetch|browse|browser|web/i, "Reading a page"],
   [/shell|bash|pwsh|powershell|exec|command|terminal/i, "Running shell commands"],
@@ -81329,6 +82754,8 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "request_secret":
       return null;
+    case "capabilities":
+      return { label: t("Preparing tools"), state: "working" };
     case "list_secrets":
       return { label: t("Checking the keys"), state: "searching" };
     case "ask_user_question":
@@ -81586,12 +83013,7 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       return done ? (0, import_react65.createElement)(MemoryEvent, { sessionId, scope: arg("scope"), tool, result: contentText(call2.content), failed: call2.isError === true, code: call2.error?.code, roster, actions, findBot: findBot2 }) : (0, import_react65.createElement)(CellEmpty);
     default:
       if (isCua(tool)) {
-        return (0, import_react65.createElement)(
-          import_react65.Fragment,
-          null,
-          (0, import_react65.createElement)(ComputerCallRow, { sessionId, call: call2, roster, actions, hooks }),
-          (0, import_react65.createElement)(AppAccessCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks })
-        );
+        return (0, import_react65.createElement)(AppAccessCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks });
       }
       return (0, import_react65.createElement)(CellEmpty);
   }
@@ -81623,22 +83045,56 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
     return matched.length > 0 ? JSON.stringify(matched) : "";
   }) ?? "";
   const inlineApprovals = (0, import_react65.useMemo)(() => inlineApprovalsKey ? JSON.parse(inlineApprovalsKey) : [], [inlineApprovalsKey]);
-  const running = !safeRoot || safeRoot.kind === "tool-result" ? void 0 : calls.findLast((call2) => call2.kind !== "tool-result");
+  const running = !safeRoot || safeRoot.kind === "tool-result" && !Array.isArray(safeRoot.computerGroup) ? void 0 : calls.findLast((call2) => !isSettledCall(call2));
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot2, bot) : null;
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
   useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId).map((call2) => call2.callId));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react65.createElement)(CellEmpty);
   const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
+  const isDroppedWrapper = (call2) => toolName(call2) === "cua_run_code" && call2?.isError !== true && Array.isArray(call2.subCalls) && call2.subCalls.some((child) => isCua(toolName(child)));
+  const runningParentChildren = /* @__PURE__ */ new Set();
+  for (const call2 of visibleCalls) {
+    if (isDroppedWrapper(call2) && !isSettledCall(call2)) {
+      for (const child of callTree(call2)) {
+        if (child !== call2 && isCua(toolName(child))) runningParentChildren.add(child);
+      }
+    }
+  }
+  const runAtStart = /* @__PURE__ */ new Map();
+  let runStart = -1;
+  let runCalls = [];
+  let runForceRunning = false;
+  const flushRun = () => {
+    if (runStart >= 0 && runCalls.length > 0) runAtStart.set(runStart, { calls: runCalls, forceRunning: runForceRunning });
+    runStart = -1;
+    runCalls = [];
+    runForceRunning = false;
+  };
+  visibleCalls.forEach((call2, index) => {
+    if (isCua(toolName(call2))) {
+      if (runStart < 0) runStart = index;
+      if (!isDroppedWrapper(call2)) {
+        runCalls.push(call2);
+        if (runningParentChildren.has(call2)) runForceRunning = true;
+      }
+    } else {
+      flushRun();
+    }
+  });
+  flushRun();
   return (0, import_react65.createElement)(import_react65.Fragment, null, visibleCalls.map((call2, index) => {
     const key = call2.callId ?? index;
     const name = toolName(call2) || "tool";
-    const isDrawn = DRAWN.has(name) || isCua(name);
+    const isComp = isCua(name);
+    const isDrawn = DRAWN.has(name) || isComp;
+    const groupRun = runAtStart.get(index);
     const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call2) ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }) : [];
     return safeRenderCard(
       () => (0, import_react65.createElement)(
         import_react65.Fragment,
         { key },
+        groupRun ? (0, import_react65.createElement)(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
         isDrawn ? renderCall(call2, env) : null,
         callApprovals.length > 0 ? (0, import_react65.createElement)(InlineToolApprovals, {
           approvals: callApprovals,
@@ -81661,7 +83117,7 @@ init_i18n();
 var PHRASE_HOLD_MS = 800;
 var STREAM_PAUSE_MS = 3e3;
 var drawPhrase = (pool) => t(pool[Math.min(pool.length - 1, Math.floor(Math.random() * pool.length))]);
-var rowVisible = ({ running, streaming, tools, relaying, bot, room: room2 }) => running && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
+var rowVisible = ({ running, preparing = false, streaming, tools, relaying, bot, room: room2 }) => (running || preparing) && (!streaming || tools.length > 0) && !relaying && (bot !== void 0 || room2 !== void 0);
 function pickActivity({ tools, localNote, localAt = 0, streaming = false, streamPaused = false }) {
   const chatTool = tools.at(-1);
   const hostTool = localNote && (!streaming || tools.length > 0 || localNote.waiting === true && streamPaused) ? { ...localNote, at: localAt, source: "local" } : void 0;
@@ -81864,6 +83320,15 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const entry = bot !== void 0 ? work.bots?.[bot.id] : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
     return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? entry.since : 0;
   }) ?? 0;
+  const dmPrepKey = useWork?.((work) => {
+    const entry = bot !== void 0 ? dmPreparingOf(work, bot.id) : void 0;
+    if (!entry) return "";
+    const since = typeof entry.since === "number" && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : 0;
+    const note = typeof entry.note === "string" ? entry.note : "";
+    return JSON.stringify({ since, note });
+  }) ?? "";
+  const dmPrep = (0, import_react66.useMemo)(() => dmPrepKey ? JSON.parse(dmPrepKey) : null, [dmPrepKey]);
+  const preparing = dmPrep !== null;
   const localWorkKey = useWork?.((work) => {
     if (!running || bot === void 0) return "";
     const entry = work.bots?.[bot.id];
@@ -81907,9 +83372,10 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
   const relaying = tools.some((entry) => entry.relay);
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
+  const fgVisible = rowVisible({ running, preparing, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
-  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
+  const prepLabel = preparing ? workPhrase({ tool: "capabilities", ...dmPrep.note ? { note: dmPrep.note } : {} }) : "";
+  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : preparing ? { mode: "prepare", key: `prepare:${prepLabel}`, label: prepLabel, state: "working" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
   const [shown, setShown] = (0, import_react66.useState)(null);
   const wantKey = want?.key ?? null;
   const markState = (0, import_react66.useRef)("thinking");
@@ -81917,7 +83383,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   (0, import_react66.useEffect)(() => {
     if (wantKey === null || shown?.key === wantKey) return void 0;
     const make = () => setShown({ key: wantKey, mode: want.mode, text: want.label ?? drawPhrase(want.pool), bg: want.bg ?? null, at: Date.now() });
-    const immediate = !shown || shown.mode !== want.mode || want.mode === "bg";
+    const immediate = !shown || shown.mode !== want.mode || want.mode === "bg" || want.mode === "prepare";
     const wait = immediate ? 0 : shown.at + PHRASE_HOLD_MS - Date.now();
     if (wait <= 0) {
       make();
@@ -81962,10 +83428,10 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     if (!running) actions.clearLive(sessionId);
   }, [running, sessionId]);
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300);
-  const host = useRunningHost(!away && (running || moveAt !== 0 || phase !== null));
+  const host = useRunningHost(!away && (running || moveAt !== 0 || preparing || phase !== null));
   if (!host || phase === null || !shown) return null;
   const exiting = phase === "out";
-  const elapsedAt = moveAt !== 0 ? moveAt : Math.max(turnAt ?? runAt.current, inputAt);
+  const elapsedAt = moveAt !== 0 ? moveAt : preparing ? dmPrep.since || turnAt || runAt.current : Math.max(turnAt ?? runAt.current, inputAt);
   const textContent = [
     (0, import_react66.createElement)("span", { key: `${shown.key}:${shown.at}`, className: "bt-typing-label" }, (0, import_react66.createElement)(Shimmer, null, `${shown.text}…`)),
     elapsedAt > 0 ? (0, import_react66.createElement)(Elapsed, { key: "time", at: elapsedAt, className: "bt-typing-time" }) : null
@@ -82128,6 +83594,7 @@ ${status}` : name.textContent;
   else row.removeAttribute("title");
 };
 var useFalse2 = () => false;
+var useEmptyString = () => "";
 var useEmptyArrayJson = () => "[]";
 var useNullJson = () => "null";
 var useGroupWork = (useWork, pick2) => {
@@ -82163,24 +83630,33 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const asks = waitsOf(roster, { botId: id });
   const alert = asks.any;
   const doing = useActivity((map) => map[id]);
+  const useReadPrep = useWork ?? useEmptyString;
+  const dmPrepRaw = useReadPrep((work) => {
+    const entry = dmPreparingOf(work, id);
+    if (!entry) return "";
+    return typeof entry.note === "string" && entry.note !== "" ? `note:${entry.note}` : "1";
+  });
+  const preparing = dmPrepRaw !== "";
+  const activeRun = running || preparing;
   const groups = useGroupWork(useWork, (rooms) => Object.entries(rooms).flatMap(([roomId, entries3]) => entries3.filter((entry) => entry.botId === id).map((entry) => ({ roomId, ...doingOf(entry) }))));
-  const away = !running && groups.length > 0;
+  const away = !activeRun && groups.length > 0;
   const failed = lastTurnFailed(bot, useSessions((list) => latestTurnOf(list, part)));
   const dmDoing = asks.blocking ? "alert" : doing === "alert" ? void 0 : doing;
   const markAlert = Boolean(asks.blocking) || asks.deferred !== void 0 && asks.deferred.kind !== "blocked";
-  const state = botState(running || away, dmDoing, markAlert, {
+  const state = botState(activeRun || away, dmDoing, markAlert, {
     failed,
     background: false,
     replied: finished
   });
   const waitLine = waitLineOf(asks.blocking);
   const deferredWaitLine = waitLineOf(asks.deferred);
-  const runningLine = running && !asks.blocking ? doingLine(dmDoing ?? "working") : null;
+  const runningDoing = preparing ? { tool: "capabilities", ...dmPrepRaw.startsWith("note:") ? { note: dmPrepRaw.slice(5) } : {} } : dmDoing ?? "working";
+  const runningLine = activeRun && !asks.blocking ? doingLine(runningDoing) : null;
   const awayLine = away ? awayText(roster, groups[0], groups.length - 1) : "";
   const useReadWaits = useWork ?? useNullJson;
   const waitsRaw = useReadWaits((work) => JSON.stringify(work.waiting?.[id] ?? null));
   const waits = (0, import_react69.useMemo)(() => JSON.parse(waitsRaw), [waitsRaw]);
-  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running }).filter((fact) => fact.kind === "wait");
+  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running: activeRun }).filter((fact) => fact.kind === "wait");
   const waitsFor = waitText(waitFacts.map((fact) => fact.name));
   const waitsAt = Math.min(...waitFacts.map((fact) => fact.at ?? Infinity));
   const now3 = useMinuteNow();
@@ -82189,7 +83665,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const waitsTime = minutesLabel(waitsAt, now3);
   const statusLines = [
     waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : "",
-    runningLine ? `${workPhrase(dmDoing ?? "working")}…` : "",
+    runningLine ? `${workPhrase(runningDoing)}…` : "",
     awayLine ? withTime(awayLine, awayTime) : "",
     waitsFor ? withTime(waitsFor, waitsTime) : ""
   ].filter(Boolean);
@@ -82199,7 +83675,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react69.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react69.createElement)(
       "button",
@@ -82246,7 +83722,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react69.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
+      (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.role ? (0, import_react69.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react69.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react69.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react69.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
@@ -84728,7 +86204,7 @@ function whenText(time) {
 function entrySummary(entry) {
   if (entry.source === "turn") {
     const label = failureLabel(entry.code, entry.text, entry.status);
-    if (shouldShowProviderReason(entry.code, entry.status)) {
+    if (shouldShowProviderReason(entry.code, entry.status, entry.text)) {
       const detail = extractProviderReason(entry.text, entry.code, entry.status);
       if (detail !== "" && detail !== label) return `${label}: ${detail}`;
     }
@@ -89114,12 +90590,8 @@ function ImportCard({ flow, page = { url: "" }, busy, canApply = true, imports, 
 // src/client/browser-plugin-mode.js
 init_i18n();
 var KNOWN_BROWSER_LABELS = {
-  "builtin:readonly": () => t("Read-only Browser"),
-  "builtin:refs": () => t("Playwright Refs"),
-  "builtin:script": () => t("Playwright Script"),
-  "builtin:task": () => t("Playwright Task"),
-  "mcp:playwright-mcp": () => "Playwright MCP",
-  "mcp:chrome-devtools-mcp": () => "Chrome DevTools MCP"
+  "builtin:bot-browser": () => t("Bot Browser"),
+  "builtin:readonly": () => t("Read-only Browser")
 };
 function localizedNameFrom(locales) {
   if (!locales || typeof locales !== "object") return null;
@@ -89138,8 +90610,8 @@ function isExternalBrowserPlugin(plugin) {
   return !plugin.builtin && plugin.controlsPane !== true;
 }
 function browserPaneMode(browserSlot, hold = null) {
-  const active = browserSlot?.active ?? "builtin:readonly";
-  const controlsPane = typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(refs|script|task|injected)$/.test(active);
+  const active = browserSlot?.active ?? "builtin:bot-browser";
+  const controlsPane = typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active);
   const windowMode = browserSlot?.windowMode === "pane" || browserSlot?.windowMode === "readonly" || browserSlot?.windowMode === "external" ? browserSlot.windowMode : controlsPane ? "pane" : active === "builtin:readonly" ? "readonly" : "external";
   const customName = browserSlot?.customName === true && typeof browserSlot?.activeName === "string" && browserSlot.activeName.trim() !== "";
   const localized = customName ? null : localizedNameFrom(browserSlot?.activeLocales);
@@ -89830,7 +91302,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
 var import_react82 = require("react");
 init_i18n();
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
-var FEATURED = ["github", "mail", "notion", "linear", "figma", "slack"];
+var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
 var matches = (query, ...texts2) => query === "" || texts2.join(" ").toLowerCase().includes(query.toLowerCase());
 function useJustConnected(state) {
@@ -89855,6 +91327,7 @@ function tileStatus(app) {
     if (app.pending) return t("Waiting for sign-in…");
     return cliSetupText(app.cli?.setup) ?? t("Connecting…");
   }
+  if ((app.state === "off" || app.state === "needs-sign-in") && app.auth?.allowlist && !app.auth.client?.id) return t("Remote MCP unavailable");
   if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
@@ -89876,7 +91349,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return void 0;
     const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
+    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.allowlist && !auth.client?.id || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "cli") {
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
@@ -89895,14 +91368,16 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   };
   const ready = app.state === "ready";
   const off = app.state === "off";
+  const allowlistBlocked = (off || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
   const installingCli = app.state === "connecting" && Boolean(app.cli?.setup) && !app.pending;
   const status = error ? hostText(error) : tileStatus(app);
   const canRetry = app.state === "error";
   const canCliSignIn = app.state === "needs-sign-in" && app.auth?.kind === "cli";
-  const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
-  const actionDisabled = busy || readOnly && (off || canRetry || canCliSignIn || installingCli);
+  const label = busy ? t("Connecting…") : ready ? t("Connected") : allowlistBlocked ? t("Open") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
+  const actionDisabled = busy || readOnly && (off && !allowlistBlocked || canRetry || canCliSignIn || installingCli);
   const press = () => {
     if (actionDisabled) return void 0;
+    if (allowlistBlocked) return onOpen();
     if (off || canCliSignIn) return connect();
     if (installingCli) return void run2(actions.connectorCancel(app.id));
     if (canRetry) {
@@ -90066,7 +91541,13 @@ function ConnectorsPage({ roster, actions }) {
     return (0, import_react82.createElement)(
       Subview,
       { title: shown.name, onBack: back, rootRef },
-      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react82.createElement)(ConnectorRow, { connector: shown, actions, readOnly, initialError: view.initialError ?? null })),
+      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react82.createElement)(ConnectorRow, {
+        connector: shown,
+        actions,
+        readOnly,
+        initialError: view.initialError ?? null,
+        onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
+      })),
       shown.about && shown.state !== "off" ? (0, import_react82.createElement)("p", { className: "bt-app-about" }, t(shown.about)) : null
     );
   }
@@ -90087,12 +91568,21 @@ function ConnectorsPage({ roster, actions }) {
       )
     );
   }
-  if (view === "custom") {
+  if (view === "custom" || view?.kind === "custom") {
     return (0, import_react82.createElement)(
       Subview,
       { title: t("Other MCP server"), onBack: back, rootRef },
       banner,
-      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react82.createElement)(AddMenu, { actions, run: run2, initialKind: "url", onCancel: back, readOnly }))
+      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react82.createElement)(AddMenu, {
+        key: `${view?.name ?? ""}:${view?.url ?? ""}`,
+        actions,
+        run: run2,
+        initialKind: "url",
+        initialName: view?.name ?? "",
+        initialUrl: view?.url ?? "",
+        onCancel: back,
+        readOnly
+      }))
     );
   }
   const inCategory = (id) => apps.filter((app) => app.category === id);
@@ -90189,8 +91679,10 @@ var CONNECTORS_PAGE_CSS = `
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
-.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:60px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0}
+.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
+.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
+.bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
+.bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:12px}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
@@ -90236,6 +91728,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [reading, readModels] = useAgentModels(actions);
   const [role, setRole] = (0, import_react83.useState)("");
   const [instructions, setInstructions] = (0, import_react83.useState)("");
+  const [workDir, setWorkDir] = (0, import_react83.useState)("");
+  const [extraDirs, setExtraDirs] = (0, import_react83.useState)([]);
   const local = mode === "local";
   const chosen = local ? agentModel : model;
   const chosenEffort = local ? agentEffort : effort;
@@ -90246,12 +91740,16 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
   const problem2 = nameProblem(finalName);
   const blocked = busy || clash || Boolean(problem2) || local && chosen === "";
+  const runFolder = (task) => Promise.resolve(task).catch((failure) => {
+    setError(failure?.message ?? String(failure));
+    return false;
+  });
   const create = async () => {
     if (blocked) return;
     setError("");
     setBusy(true);
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role: inline ? role : void 0, instructions: inline ? instructions : void 0, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -90285,7 +91783,6 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const card = (0, import_react83.createElement)(
     "div",
     { className: "bt-create-card" },
-    (0, import_react83.createElement)(RunModeSwitch, { mode, setMode }),
     (0, import_react83.createElement)(
       "div",
       { className: "bt-create-preview" },
@@ -90297,7 +91794,6 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       ),
       (0, import_react83.createElement)("span", { className: "bt-create-name" }, finalName)
     ),
-    (0, import_react83.createElement)("div", { className: "bt-create-step" }, t("Look")),
     (0, import_react83.createElement)(
       "div",
       { className: "bt-create-looks" },
@@ -90339,66 +91835,96 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       setLibrary(false);
     } }) : null,
     (0, import_react83.createElement)(
-      "label",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Name")),
-      (0, import_react83.createElement)("input", {
-        className: "bt-input",
-        autoFocus: !inline,
-        value: name,
-        placeholder: fallbackName,
-        maxLength: 40,
-        "aria-label": t("Name"),
-        onChange: (event) => setName(event.target.value),
-        onKeyDown: createOnEnter
-      }),
-      problem2 ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem2)) : clash ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
-    ),
-    // Only the Settings entry asks what the Bot does; New chat keeps its short form.
-    inline ? (0, import_react83.createElement)(
-      "label",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Label")),
-      (0, import_react83.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
-    ) : null,
-    inline ? (0, import_react83.createElement)(
-      "label",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-      (0, import_react83.createElement)("textarea", { className: "bt-input bt-input-area", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
-    ) : null,
-    local ? (0, import_react83.createElement)(
       "div",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
-      (0, import_react83.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
-    ) : null,
-    !local || chosen !== "" ? (0, import_react83.createElement)(
-      "div",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react83.createElement)(ReadingModels) : null),
-      (0, import_react83.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
-        if (local) {
-          if (ref !== agentModel) {
-            setAgentModel(ref);
-            setAgentEffort(void 0);
+      { className: "bt-create-section" },
+      (0, import_react83.createElement)(
+        "div",
+        { className: "bt-create-row" },
+        (0, import_react83.createElement)(
+          "label",
+          { className: "bt-field" },
+          (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Name")),
+          (0, import_react83.createElement)("input", {
+            className: "bt-input",
+            autoFocus: !inline,
+            value: name,
+            placeholder: fallbackName,
+            maxLength: 40,
+            "aria-label": t("Name"),
+            onChange: (event) => setName(event.target.value),
+            onKeyDown: createOnEnter
+          }),
+          problem2 ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem2)) : clash ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
+        ),
+        (0, import_react83.createElement)(
+          "label",
+          { className: "bt-field" },
+          (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Label")),
+          (0, import_react83.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
+        )
+      ),
+      (0, import_react83.createElement)(
+        "label",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
+        (0, import_react83.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+      ),
+      (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Working folder")),
+        (0, import_react83.createElement)(FolderMenu, {
+          value: workDir || void 0,
+          extraDirs,
+          multiple: true,
+          wide: true,
+          portalRef,
+          actions,
+          run: runFolder,
+          onCommit: ({ workDir: nextDir = "", extraDirs: nextExtras = [] }) => {
+            setWorkDir(nextDir);
+            setExtraDirs(nextExtras);
           }
-          return;
-        }
-        if (ref !== model) {
-          setModel(ref);
-          setEffort(void 0);
-        }
-      }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
-      !chosen ? (0, import_react83.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
-    ) : null,
-    !local ? (0, import_react83.createElement)(
+        })
+      )
+    ),
+    (0, import_react83.createElement)(
       "div",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
-      (0, import_react83.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-      createPresetNote ? (0, import_react83.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
-    ) : null,
+      { className: "bt-create-section" },
+      (0, import_react83.createElement)(RunModeSwitch, { mode, setMode }),
+      local ? (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
+        (0, import_react83.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
+      ) : null,
+      !local || chosen !== "" ? (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react83.createElement)(ReadingModels) : null),
+        (0, import_react83.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
+          if (local) {
+            if (ref !== agentModel) {
+              setAgentModel(ref);
+              setAgentEffort(void 0);
+            }
+            return;
+          }
+          if (ref !== model) {
+            setModel(ref);
+            setEffort(void 0);
+          }
+        }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
+        !chosen ? (0, import_react83.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
+      ) : null,
+      !local ? (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
+        (0, import_react83.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
+        createPresetNote ? (0, import_react83.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
+      ) : null
+    ),
     error ? (0, import_react83.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react83.createElement)(
       "div",
@@ -94971,23 +96497,18 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
 // src/client/plugin-marks.js
 var import_react91 = require("react");
 var svg2 = (...kids) => (0, import_react91.createElement)("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
-var PlaywrightOfficialMark = () => (0, import_react91.createElement)(
-  "svg",
-  { width: 22, height: 22, viewBox: "20 68 352 270", fill: "none", "aria-hidden": true },
-  (0, import_react91.createElement)("path", { d: "M136.444 221.556C123.558 225.213 115.104 231.625 109.535 238.032C114.869 233.364 122.014 229.08 131.652 226.348C141.51 223.554 149.92 223.574 156.869 224.915V219.481C150.941 218.939 144.145 219.371 136.444 221.556ZM108.946 175.876L61.0895 188.484C61.0895 188.484 61.9617 189.716 63.5767 191.36L104.153 180.668C104.153 180.668 103.578 188.077 98.5847 194.705C108.03 187.559 108.946 175.876 108.946 175.876ZM149.005 288.347C81.6582 306.486 46.0272 228.438 35.2396 187.928C30.2556 169.229 28.0799 155.067 27.5 145.928C27.4377 144.979 27.4665 144.179 27.5336 143.446C24.04 143.657 22.3674 145.473 22.7077 150.721C23.2876 159.855 25.4633 174.016 30.4473 192.721C41.2301 233.225 76.8659 311.273 144.213 293.134C158.872 289.185 169.885 281.992 178.152 272.81C170.532 279.692 160.995 285.112 149.005 288.347ZM161.661 128.11V132.903H188.077C187.535 131.206 186.989 129.677 186.447 128.11H161.661Z", fill: "#2D4552" }),
-  (0, import_react91.createElement)("path", { d: "M193.981 167.584C205.861 170.958 212.144 179.287 215.465 186.658L228.711 190.42C228.711 190.42 226.904 164.623 203.57 157.995C181.741 151.793 168.308 170.124 166.674 172.496C173.024 167.972 182.297 164.268 193.981 167.584ZM299.422 186.777C277.573 180.547 264.145 198.916 262.535 201.255C268.89 196.736 278.158 193.031 289.837 196.362C301.698 199.741 307.976 208.06 311.307 215.436L324.572 219.212C324.572 219.212 322.736 193.41 299.422 186.777ZM286.262 254.795L176.072 223.99C176.072 223.99 177.265 230.038 181.842 237.869L274.617 263.805C282.255 259.386 286.262 254.795 286.262 254.795ZM209.867 321.102C122.618 297.71 133.166 186.543 147.284 133.865C153.097 112.156 159.073 96.0203 164.029 85.204C161.072 84.5953 158.623 86.1529 156.203 91.0746C150.941 101.747 144.212 119.124 137.7 143.45C123.586 196.127 113.038 307.29 200.283 330.682C241.406 341.699 273.442 324.955 297.323 298.659C274.655 319.19 245.714 330.701 209.867 321.102Z", fill: "#2D4552" }),
-  (0, import_react91.createElement)("path", { d: "M161.661 262.296V239.863L99.3324 257.537C99.3324 257.537 103.938 230.777 136.444 221.556C146.302 218.762 154.713 218.781 161.661 220.123V128.11H192.869C189.471 117.61 186.184 109.526 183.423 103.909C178.856 94.612 174.174 100.775 163.545 109.665C156.059 115.919 137.139 129.261 108.668 136.933C80.1966 144.61 57.179 142.574 47.5752 140.911C33.9601 138.562 26.8387 135.572 27.5049 145.928C28.0847 155.062 30.2605 169.224 35.2445 187.928C46.0272 228.433 81.663 306.481 149.01 288.342C166.602 283.602 179.019 274.233 187.626 262.291H161.661V262.296ZM61.0848 188.484L108.946 175.876C108.946 175.876 107.551 194.288 89.6087 199.018C71.6614 203.743 61.0848 188.484 61.0848 188.484Z", fill: "#E2574C" }),
-  (0, import_react91.createElement)("path", { d: "M341.786 129.174C329.345 131.355 299.498 134.072 262.612 124.185C225.716 114.304 201.236 97.0224 191.537 88.8994C177.788 77.3834 171.74 69.3802 165.788 81.4857C160.526 92.163 153.797 109.54 147.284 133.866C133.171 186.543 122.623 297.706 209.867 321.098C297.093 344.47 343.53 242.92 357.644 190.238C364.157 165.917 367.013 147.5 367.799 135.625C368.695 122.173 359.455 126.078 341.786 129.174ZM166.497 172.756C166.497 172.756 180.246 151.372 203.565 158C226.899 164.628 228.706 190.425 228.706 190.425L166.497 172.756ZM223.42 268.713C182.403 256.698 176.077 223.99 176.077 223.99L286.262 254.796C286.262 254.791 264.021 280.578 223.42 268.713ZM262.377 201.495C262.377 201.495 276.107 180.126 299.422 186.773C322.736 193.411 324.572 219.208 324.572 219.208L262.377 201.495Z", fill: "#2EAD33" }),
-  (0, import_react91.createElement)("path", { d: "M139.88 246.04L99.3324 257.532C99.3324 257.532 103.737 232.44 133.607 222.496L110.647 136.33L108.663 136.933C80.1918 144.611 57.1742 142.574 47.5704 140.911C33.9554 138.563 26.834 135.572 27.5001 145.929C28.08 155.063 30.2557 169.224 35.2397 187.929C46.0225 228.433 81.6583 306.481 149.005 288.342L150.989 287.719L139.88 246.04ZM61.0848 188.485L108.946 175.876C108.946 175.876 107.551 194.288 89.6087 199.018C71.6615 203.743 61.0848 188.485 61.0848 188.485Z", fill: "#D65348" }),
-  (0, import_react91.createElement)("path", { d: "M225.27 269.163L223.415 268.712C182.398 256.698 176.072 223.99 176.072 223.99L232.89 239.872L262.971 124.281L262.607 124.185C225.711 114.304 201.232 97.0224 191.532 88.8994C177.783 77.3834 171.735 69.3802 165.783 81.4857C160.526 92.163 153.797 109.54 147.284 133.866C133.171 186.543 122.623 297.706 209.867 321.097L211.655 321.5L225.27 269.163ZM166.497 172.756C166.497 172.756 180.246 151.372 203.565 158C226.899 164.628 228.706 190.425 228.706 190.425L166.497 172.756Z", fill: "#1D8D22" }),
-  (0, import_react91.createElement)("path", { d: "M141.946 245.451L131.072 248.537C133.641 263.019 138.169 276.917 145.276 289.195C146.513 288.922 147.74 288.687 149 288.342C152.302 287.451 155.364 286.348 158.312 285.145C150.371 273.361 145.118 259.789 141.946 245.451ZM137.7 143.451C132.112 164.307 127.113 194.326 128.489 224.436C130.952 223.367 133.554 222.371 136.444 221.551L138.457 221.101C136.003 188.939 141.308 156.165 147.284 133.866C148.799 128.225 150.318 122.978 151.832 118.085C149.393 119.637 146.767 121.228 143.776 122.867C141.759 129.093 139.722 135.898 137.7 143.451Z", fill: "#C04B41" })
-);
-var ChromeDevtoolsMark = () => svg2(
-  (0, import_react91.createElement)("path", { d: "M3.51 7.1A9.8 9.8 0 0 1 20.49 7.1H12a4.9 4.9 0 0 0-4.24 7.35Z", fill: "#EA4335" }),
-  (0, import_react91.createElement)("path", { d: "M20.49 7.1A9.8 9.8 0 0 1 12 21.8l4.24-7.35A4.9 4.9 0 0 0 12 7.1Z", fill: "#FBBC04" }),
-  (0, import_react91.createElement)("path", { d: "M12 21.8A9.8 9.8 0 0 1 3.51 7.1l4.25 7.35a4.9 4.9 0 0 0 8.48 0Z", fill: "#34A853" }),
-  (0, import_react91.createElement)("circle", { cx: 12, cy: 12, r: 5.05, fill: "#FFFFFF" }),
-  (0, import_react91.createElement)("circle", { cx: 12, cy: 12, r: 3.85, fill: "#4285F4" })
+var BotBrowserMark = () => svg2(
+  (0, import_react91.createElement)("rect", { x: 2.5, y: 4, width: 19, height: 16, rx: 3.2, stroke: "#2563EB", strokeWidth: 1.6 }),
+  (0, import_react91.createElement)("path", { d: "M2.5 8.5h19", stroke: "#3B82F6", strokeWidth: 1.4 }),
+  (0, import_react91.createElement)("circle", { cx: 5.4, cy: 6.3, r: 0.85, fill: "#3B82F6" }),
+  (0, import_react91.createElement)("circle", { cx: 7.9, cy: 6.3, r: 0.85, fill: "#60A5FA" }),
+  (0, import_react91.createElement)("path", {
+    d: "M10.2 11.1 16.4 13.7l-2.6.8-.9 2.6-2.7-6Z",
+    fill: "#10B981",
+    stroke: "#059669",
+    strokeWidth: 1.15,
+    strokeLinejoin: "round"
+  })
 );
 var ReadonlyBrowserMark = () => svg2(
   (0, import_react91.createElement)("rect", { x: 2.5, y: 4, width: 19, height: 16, rx: 3.2, stroke: "#3B82F6", strokeWidth: 1.6 }),
@@ -95030,12 +96551,8 @@ var ModularPluginMark = () => svg2(
 );
 var ExtensionsClusterMark = ModularPluginMark;
 var PLUGIN_MARKS = {
-  "builtin:readonly": ReadonlyBrowserMark,
-  "builtin:refs": PlaywrightOfficialMark,
-  "builtin:script": PlaywrightOfficialMark,
-  "builtin:task": PlaywrightOfficialMark,
-  "mcp:playwright-mcp": PlaywrightOfficialMark,
-  "mcp:chrome-devtools-mcp": ChromeDevtoolsMark
+  "builtin:bot-browser": BotBrowserMark,
+  "builtin:readonly": ReadonlyBrowserMark
 };
 var DOMAIN_HINT_RULES = [
   [/(?:^|[-_:/\s])(acp|protocol|rpc|bridge)(?:$|[-_:/\s])/i, ProtocolMark],
@@ -95051,7 +96568,8 @@ function hashHue(id) {
 function PluginMark({ plugin }) {
   if (!plugin) return null;
   const Known = PLUGIN_MARKS[plugin.id];
-  if (Known) return (0, import_react91.createElement)(Known);
+  const trustedKnown = Known && (String(plugin.id ?? "").startsWith("builtin:") || !plugin.custom && (plugin.verified === true || plugin.sourceId === "official" || plugin.sourceId === "bundled"));
+  if (trustedKnown) return (0, import_react91.createElement)(Known);
   if (plugin.custom) {
     const letter = String(plugin.name || plugin.id || "?").trim().slice(0, 1).toUpperCase();
     return (0, import_react91.createElement)("span", { className: "bt-plg-mono", style: { "--bt-hue": hashHue(plugin.id) }, "aria-hidden": true }, letter);
@@ -95065,29 +96583,13 @@ function PluginMark({ plugin }) {
   return (0, import_react91.createElement)(ModularPluginMark);
 }
 var BROWSER_META = {
+  "builtin:bot-browser": {
+    url: "browser://bot-browser",
+    traits: ["Sidebar browser", "Click & forms", "Screenshots"]
+  },
   "builtin:readonly": {
     url: "browser://readonly",
     traits: ["Sidebar browser", "Read current page", "Zero writes"]
-  },
-  "builtin:refs": {
-    url: "browser://playwright/refs",
-    traits: ["Sidebar browser", "Click & forms", "Element refs"]
-  },
-  "builtin:script": {
-    url: "browser://playwright/script",
-    traits: ["Sidebar browser", "JS scripts", "Batch steps"]
-  },
-  "builtin:task": {
-    url: "browser://playwright/task",
-    traits: ["Sidebar browser", "Multi-step", "Autonomous"]
-  },
-  "mcp:playwright-mcp": {
-    url: "browser://playwright-mcp",
-    traits: ["External window", "Accessibility tree", "Standard MCP"]
-  },
-  "mcp:chrome-devtools-mcp": {
-    url: "browser://chrome-devtools",
-    traits: ["External window", "DOM & console", "CDP"]
   }
 };
 function browserMetaFor(plugin) {
@@ -95299,14 +96801,14 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react93.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, onOpen }) {
-  const fresh = useJustSwitched(plugin?.id ?? "");
+function BrowserStage({ plugin, slotStatus, isOff = false, onToggle = null, toggleDisabled = false, onOpen }) {
+  const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
-  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : "ready";
-  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : t("In use");
+  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
+  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
   return (0, import_react93.createElement)(
     "div",
     {
@@ -95355,11 +96857,21 @@ function BrowserStage({ plugin, slotStatus, onOpen }) {
           ) : null
         )
       ),
-      (0, import_react93.createElement)("button", {
-        type: "button",
-        className: "bt-plg-stage-btn",
-        onClick: () => onOpen(plugin.id)
-      }, t("Details"), (0, import_react93.createElement)(ChevronRightIcon))
+      (0, import_react93.createElement)(
+        "div",
+        { className: "bt-plg-stage-end" },
+        onToggle ? (0, import_react93.createElement)(Switch, {
+          on: Boolean(plugin.desired ?? !isOff),
+          label: name,
+          disabled: toggleDisabled,
+          onChange: (next) => onToggle(plugin.id, next)
+        }) : null,
+        (0, import_react93.createElement)("button", {
+          type: "button",
+          className: "bt-plg-stage-btn",
+          onClick: () => onOpen(plugin.id)
+        }, t("Details"), (0, import_react93.createElement)(ChevronRightIcon))
+      )
     )
   );
 }
@@ -95386,7 +96898,7 @@ function Subview3({ title, onBack, end = null, children }) {
     children
   );
 }
-function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const isBusy = busyId === plugin.id;
   const disabled = readOnly || busyId !== null;
@@ -95399,6 +96911,14 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
       disabled,
       onClick: () => onConsent(plugin.id)
     }, isBusy ? t("Approving…") : t("Approve"));
+  }
+  if (singleBrowser && plugin.id === "builtin:bot-browser") {
+    return (0, import_react93.createElement)(Switch, {
+      on: Boolean(plugin.desired ?? plugin.active),
+      label: name,
+      disabled,
+      onChange: (next) => onToggle(plugin.id, next)
+    });
   }
   if (isSlot) {
     if (plugin.active && plugin.desired !== false) {
@@ -95460,14 +96980,14 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
   const externalBrowser = isExternalBrowserPlugin(plugin);
   const fresh = useJustActivated(isActive);
   const subtitle = plugin.error ? hostText(plugin.error) : plugin.status === "restart-required" ? t("Restart required") : desc;
-  const tone = plugin.status === "error" || plugin.killed || plugin.status === "unverifiable" || plugin.error && !plugin.consentRequired ? "error" : plugin.status === "restart-required" || plugin.consentRequired ? "warn" : void 0;
+  const tone = plugin.status === "error" || plugin.status === "unavailable" || plugin.killed || plugin.status === "unverifiable" || plugin.error && !plugin.consentRequired ? "error" : plugin.status === "restart-required" || plugin.consentRequired ? "warn" : void 0;
   return (0, import_react93.createElement)(
     "div",
     {
@@ -95501,10 +97021,10 @@ function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActi
         subtitle ? (0, import_react93.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
       )
     ),
-    (0, import_react93.createElement)(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+    (0, import_react93.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react93.useState)(false);
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
@@ -95538,7 +97058,7 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
           (0, import_react93.createElement)("span", { className: "bt-plg-detail-name" }, name),
           metaParts ? (0, import_react93.createElement)("span", { className: "bt-plg-detail-meta" }, metaParts) : null
         ),
-        plugin.consentRequired ? null : (0, import_react93.createElement)(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+        plugin.consentRequired ? null : (0, import_react93.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
       plugin.error && !plugin.consentRequired ? (0, import_react93.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, hostText(plugin.error)) : null
     ),
@@ -95803,7 +97323,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             (0, import_react93.createElement)(
               Row4,
               { key: "args", label: t("Arguments") },
-              (0, import_react93.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Arguments"), disabled, value: args, placeholder: "-y @playwright/mcp@latest", onChange: (e) => setArgs(e.target.value) })
+              (0, import_react93.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Arguments"), disabled, value: args, placeholder: "-y @org/mcp-server", onChange: (e) => setArgs(e.target.value) })
             ),
             (0, import_react93.createElement)(
               Row4,
@@ -96048,6 +97568,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
   const bots = roster?.bots ?? [];
   const browserSlot = view?.slots?.browser;
   const activeBrowserPlugin = plugins.find((p) => p.id === browserSlot?.active);
+  const desiredBrowserPlugin = browserSlot?.desired ? plugins.find((p) => p.id === browserSlot.desired) : null;
+  const botBrowserPlugin = plugins.find((p) => p.id === "builtin:bot-browser");
   const hasPendingRestart = Boolean(
     browserSlot?.status === "restart-required" || roster?.plugins?.pendingRestart || plugins.some((p) => p.status === "restart-required")
   );
@@ -96055,13 +97577,24 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
   const availableCategories = (0, import_react93.useMemo)(() => {
     const present = /* @__PURE__ */ new Set(["all", "browser"]);
     for (const p of plugins) {
+      if (p.id === "builtin:readonly") continue;
       if (p.slot) present.add(p.slot);
       if (p.category) present.add(p.category);
     }
     return CATEGORIES2.filter(([id]) => present.has(id));
   }, [plugins]);
+  const allVisibleBrowsers = (0, import_react93.useMemo)(
+    () => plugins.filter((p) => p.slot === "browser" && p.id !== "builtin:readonly"),
+    [plugins]
+  );
+  const singleBrowserMode = allVisibleBrowsers.length <= 1;
+  const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsOff = Boolean(
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+  );
+  const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react93.useMemo)(
-    () => plugins.filter((p) => p.installed || p.active),
+    () => plugins.filter((p) => p.id !== "builtin:readonly" && (p.installed || p.active)),
     [plugins]
   );
   const activeInstalledIcons = (0, import_react93.useMemo)(
@@ -96073,7 +97606,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
     [plugins, query, category]
   );
   const browserList = (0, import_react93.useMemo)(
-    () => filtered.filter((p) => p.slot === "browser"),
+    () => filtered.filter((p) => p.slot === "browser" && p.id !== "builtin:readonly"),
     [filtered]
   );
   const generalInstalled = (0, import_react93.useMemo)(
@@ -96129,6 +97662,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
         key: detailPlugin.id,
         plugin: detailPlugin,
         bots,
+        singleBrowser: singleBrowserMode,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -96184,7 +97718,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
             "div",
             { className: "bt-plg-sec-head" },
             (0, import_react93.createElement)("h3", null, t("Browser plugins")),
-            activeBrowserPlugin ? (0, import_react93.createElement)("span", { className: "bt-plg-sec-meta" }, `${t("In use")}: ${localizedField(activeBrowserPlugin, "name") || activeBrowserPlugin.name}`) : null
+            stagePlugin && !stageIsOff ? (0, import_react93.createElement)("span", { className: "bt-plg-sec-meta" }, `${t("In use")}: ${localizedField(stagePlugin, "name") || stagePlugin.name}`) : null
           ),
           (0, import_react93.createElement)(
             "div",
@@ -96192,6 +97726,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
             installedBrowser.map((plugin) => (0, import_react93.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              singleBrowser: singleBrowserMode,
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
@@ -96304,17 +97839,21 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
           { className: "bt-plg-sec-head" },
           (0, import_react93.createElement)("h3", null, t("Browser control"))
         ),
-        !searching && activeBrowserPlugin ? (0, import_react93.createElement)(BrowserStage, {
-          plugin: activeBrowserPlugin,
-          slotStatus: browserSlot?.status,
+        !searching && stagePlugin ? (0, import_react93.createElement)(BrowserStage, {
+          plugin: stagePlugin,
+          slotStatus: stageSlotStatus,
+          isOff: stageIsOff,
+          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          toggleDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
-        (0, import_react93.createElement)(
+        searching || browserList.length > 1 ? (0, import_react93.createElement)(
           "div",
           { className: "bt-plg-grid" },
           browserList.map((plugin) => (0, import_react93.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
+            singleBrowser: singleBrowserMode,
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
@@ -96325,7 +97864,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
             onCopy: handleCopy,
             onConsent: handleConsent
           }))
-        )
+        ) : null
       ) : null,
       generalInstalled.length > 0 ? (0, import_react93.createElement)(
         "section",
@@ -101613,7 +103152,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-xai-plan-actions{flex-wrap:wrap;justify-content:flex-end}
 .bt-xai-plan-sub{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 16px;min-height:0}
 .bt-xai-plan-sub .bt-connector-form-row{flex:1;min-width:0}
-.bt-xai-plan-sub .bt-connector-form-row>:first-child{flex:1;min-width:0}
+.bt-xai-plan-sub .bt-connector-form-row>:first-child{flex:1 1 160px;min-width:0}
 .bt-xai-plan-sub .bt-set-hint{margin:0}
 .bt-xai-plan-sub [data-error]{color:var(--bt-danger)}
 .bt-pv-logo{flex:none;width:32px;height:32px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink);font-size:13px;font-weight:600;line-height:1;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
@@ -101692,7 +103231,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-danger{color:var(--bt-danger)}
 .bt-pv-danger:hover:not(:disabled){color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-pv-danger-zone{display:flex;align-items:flex-start}
-.bt-pv-confirm{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;padding:10px 12px 10px 14px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .22s ease-out backwards}
+.bt-pv-confirm{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;box-sizing:border-box;padding:10px 12px 10px 14px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-confirm-actions{display:flex;gap:8px}
 .bt-pv-savebar{position:sticky;bottom:12px;margin-top:28px;z-index:5;align-self:center;display:flex;align-items:center;gap:16px;min-height:44px;max-width:100%;box-sizing:border-box;padding:6px 6px 6px 16px;border-radius:999px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);animation:bt-pv-rise ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
 .bt-pv-savebar[data-leaving]{animation:bt-pv-sink .16s ease-in forwards;pointer-events:none}
@@ -102553,7 +104092,7 @@ var SEARCH_ENTRIES = [
   { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
   { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
   { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
-  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin ego playwright chrome extension 浏览器插件 浏览器引擎" },
+  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控" },
   { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
   { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
   { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
@@ -102569,7 +104108,7 @@ var SEARCH_ENTRIES = [
   { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
   { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
   // Plugins & Usage
-  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
   // About, Privacy, Feedback
   { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
@@ -106260,6 +107799,36 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
   {
+    "version": "0.4.14",
+    "date": "2026-12-19",
+    "notes": {
+      "zh": {
+        "items": [
+          "内置浏览器成为默认 Bot 浏览器，支持侧栏多标签预览文件与网页",
+          "升级创建 Bot 表单，支持直接填写工作区、标签与说明并将引擎和模型放一起",
+          "手机端新增实时灵动岛、@ 提及与 / 指令选择，优化切换模型与群权限",
+          "大幅优化超长历史群聊加载、唤醒与发送速度，修复启动卡顿和内存暴涨",
+          "损坏会话支持页面引导一键恢复，修复电脑操控步骤与关闭思考开关问题",
+          "修复定时检查脚本报错、偶发发送卡死、切聊丢消息与长会话漏回复问题",
+          "修复插件退出死锁、内置连接器启用、网络连接稳定性与 Windows 自动更新"
+        ],
+        "intro": "内置浏览器、创建体验与手机灵动岛升级，多项卡顿与稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Made the built-in browser the default Bot Browser with tabbed sidebar file previews",
+          "Upgraded Create Bot with workspace, label, and instructions fields alongside the model picker",
+          "Added mobile Dynamic Island, @ mentions, / command pickers, and smoother model switching",
+          "Sped up long group chat loading, wakeup, and sending, fixing startup stalls and memory spikes",
+          "Added guided recovery for corrupt sessions, clearer Computer Use steps, and reasoning toggle fixes",
+          "Fixed scheduled check script failures, stuck sends, lost messages on chat switch, and missed replies",
+          "Fixed plugin unload deadlocks, connector sign-in layout, network stability, and Windows auto-updates"
+        ],
+        "intro": "Upgraded Bot Browser, Bot creation, and mobile Dynamic Island, plus major stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.13",
     "date": "2026-12-15",
     "notes": {
@@ -108640,7 +110209,7 @@ function useConnectionView(state) {
   }, [state]);
   return view;
 }
-var FAILURES2 = {
+var FAILURES = {
   check: "Could not check for updates. Try again later.",
   "check-network": "Could not check for updates. Check your connection and try again.",
   download: "Could not download the update. Try again.",
@@ -108666,7 +110235,7 @@ function updateCopy(view) {
     error: t("Retry update")
   }[state.phase] ?? "";
   if (state.phase === "checking" || state.phase === "verifying" || state.phase === "installing") return { label, detail: state.version ?? label };
-  if (state.phase === "error") return { label, detail: t(FAILURES2[state.failure ?? "install"] ?? FAILURES2.install) };
+  if (state.phase === "error") return { label, detail: t(FAILURES[state.failure ?? "install"] ?? FAILURES.install) };
   if (state.phase === "downloading" && state.version !== void 0) return { label, detail: t("Downloading the update: {percent}%, version {version}", { percent: state.percent ?? 0, version: state.version }) };
   return { label, detail: state.version === void 0 ? label : t("{label}: {version}", { label, version: state.version }) };
 }
@@ -111130,13 +112699,14 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [opening, suppressOpeningSep]);
   const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
+  const preparing = useBotPreparing(bot?.id, useWork);
   const owner = roster.byId[sessionId]?.id ?? sessionId;
   const doing = useActivity((map) => map[owner]);
   const failed = lastTurnFailed(bot, useSessions((list) => bot ? latestTurnOf(list, currentPart(bot)) : void 0));
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer);
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer);
   const botMarkState = bot ? dmMarkState({
-    running,
+    running: running || preparing,
     doing,
     failed,
     background: false,
@@ -118247,12 +119817,13 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   const side2 = move === "tab" ? void 0 : move;
   const close = () => actions.closeOverlay();
   const running = useSessionStatus((map) => map.get(part)?.running === true);
+  const preparing = useBotPreparing(bot?.id, useWork);
   const failed = lastTurnFailed(bot, useSessions((list) => latestTurnOf(list, part)));
   const doing = useActivity((map) => map[bot?.id ?? sessionId]);
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer);
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer);
   const botMarkState = bot ? dmMarkState({
-    running,
+    running: running || preparing,
     doing,
     failed,
     background: false,
@@ -123167,10 +124738,11 @@ init_ko();
 init_es();
 init_fr();
 init_de();
-registerLocalePack("zh", { dict: ZH, hostErrors: HOST_ERRORS });
+registerLocalePack("zh", { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS });
 registerLocalePack("zh-TW", {
   dict: convertDict(ZH),
   hostErrors: convertHostErrors(HOST_ERRORS),
+  localAgentHostErrors: convertHostErrors(LOCAL_AGENT_HOST_ERRORS),
   convertDict,
   toTraditional
 });

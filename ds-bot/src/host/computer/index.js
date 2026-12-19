@@ -11,6 +11,7 @@ import { LEGACY_EXECUTABLES, LEGACY_NAME } from '../legacy.mjs'
 import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED } from './catalog.js'
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
+import { createTargetIconResolver } from './target-icons.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { output, toolNamesOf } from '../tools.js'
 
@@ -232,6 +233,31 @@ export function install(rt) {
   const SHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
   const SHOT_MIMES_MAX = 200
   const CURSOR_WAIT_MS = 8_000
+  const targetIcons = createTargetIconResolver({
+    lookupKnownApp: (name) => {
+      const wanted = normName(name)
+      for (const ask of pendingAsks.values()) {
+        if (normName(ask.appName) === wanted) {
+          return { icon: ask.icon, path: ask.app?.path ?? ask.app?.executablePath }
+        }
+      }
+      for (const map of sessionApps.values()) {
+        for (const app of map.values()) {
+          if (normName(app?.name) === wanted) {
+            return { icon: app.icon, path: app.path ?? app.executablePath }
+          }
+        }
+      }
+      for (const bot of Object.values(state.bots ?? {})) {
+        for (const grant of Object.values(bot?.computer?.apps ?? {})) {
+          if (isGrantObject(grant) && normName(grant.name) === wanted) {
+            return { path: grant.path ?? grant.executablePath }
+          }
+        }
+      }
+      return null
+    },
+  })
   const recordShotMime = (id, mime) => {
     if (id === undefined || id === null) return
     shotMimes.delete(id)
@@ -3365,11 +3391,11 @@ export function install(rt) {
     const settled = outcome === 'done' ? 'done' : 'skipped'
     try {
       const sessionId = rt.chatOf(botId)
-      await rt.ensureCapabilities?.(sessionId)
+      await rt.ensureCapabilities?.(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
       agent.followup(createUserMessage({
         content: [{ type: 'text', text: handoffReplyText(hold, settled) }],
-        source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, outcome: 'answered' },
+        source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, ...(typeof hold.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}), outcome: 'answered' },
       }))
       await ctx.sessions.flush(agent.session)
     } catch (error) {
@@ -3399,6 +3425,7 @@ export function install(rt) {
       at: Number.isFinite(hold?.at) ? hold.at : Date.now(),
       ...(fromBot ? { fromBot: true } : {}),
       ...(hold?.callId !== undefined ? { callId: hold.callId } : {}),
+      ...(typeof hold?.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}),
     })
     rt.inboxChanged?.()
     return true
@@ -3410,7 +3437,7 @@ export function install(rt) {
     ctl.waitingFor = undefined
     rt.inboxChanged?.()
     const sessionId = rt.chatOf(botId)
-    await rt.ensureCapabilities?.(sessionId)
+    await rt.ensureCapabilities?.(sessionId, { visible: true })
     const agent = await rt.resolveAgent(sessionId)
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: HANDBACK_TEXT }],
@@ -3442,12 +3469,14 @@ export function install(rt) {
       if (!enabled() || pendingGlobalDisableCount > 0 || effectiveLevelOf(bot) === 'off') return 'Computer use is off for you.'
       if (rt.taskOwners?.has(sessionId)) return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       const callId = rt.chatOwners.get(sessionId) === bot.id && typeof exec.callId === 'string' ? exec.callId : undefined
+      const rootCallId = callId !== undefined && typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? exec.rootCallId : undefined
       holds.set(bot.id, {
         id: randomUUID(),
         by: 'bot', fromBot: true, surface: 'computer',
         reason: HANDOFF_REASONS.includes(args.reason) ? args.reason : 'other',
         note: String(args.note ?? '').slice(0, 500),
         ...(callId !== undefined ? { callId } : {}),
+        ...(rootCallId !== undefined ? { rootCallId } : {}),
         at: Date.now(),
       })
       const ctl = controlOf(bot.id)
@@ -3954,6 +3983,11 @@ export function install(rt) {
         for await (const chunk of attachments.readFileStream({ attachmentId: id }, AbortSignal.timeout(5000))) chunks.push(chunk)
         const mime = SHOT_MIMES.has(shotMimes.get(id)) ? shotMimes.get(id) : 'image/png'
         return { dataUrl: `data:${mime};base64,${Buffer.concat(chunks).toString('base64')}` }
+      }
+      case 'target-icon': {
+        const kind = body.kind === 'site' ? 'site' : (body.kind === 'app' ? 'app' : '')
+        if (kind === '') return null
+        return targetIcons.resolve(kind, String(body.target ?? ''))
       }
       case 'app-answer':
         return answerAppAccess(body.id, body.answer)

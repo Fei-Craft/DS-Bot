@@ -24,6 +24,7 @@ import { stripReasoning } from './text.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
+const OPENING_SNAPSHOT_TIMEOUT_MS = 30_000
 // A window that stops reading is let go once this many frames wait for it; it opens again.
 const MAX_QUEUED = 512
 const SUBAGENT_MODES = new Set(['one-shot', 'continuable', 'unknown'])
@@ -397,23 +398,65 @@ export function install(rt) {
   }
 
   async function* resumedFollow(request, after, signal) {
-    const stream = controller().follow(request, signal)
+    const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
+    const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
+      ? rawOpeningTimeout
+      : OPENING_SNAPSHOT_TIMEOUT_MS
+    const followStop = new AbortController()
+    const onParentAbort = () => followStop.abort(signal?.reason)
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
+    let openingTimedOut = false
+    let openingTimer = null
+    const clearOpeningTimer = () => {
+      if (openingTimer !== null) {
+        clearTimeout(openingTimer)
+        openingTimer = null
+      }
+    }
+    const stream = controller().follow(request, followStop.signal)
     const iterator = stream[Symbol.asyncIterator]()
     try {
-      const first = await iterator.next()
-      if (first.done) return
-      const opening = first.value
-      if (opening?.type === 'snapshot' && after !== undefined) {
-        for (const frame of await gapBefore(request.address, after, opening, request.maxMessages, signal)) yield frame
-      }
-      yield opening
+      const openingPhase = await new Promise((resolve, reject) => {
+        openingTimer = setTimeout(() => {
+          openingTimer = null
+          openingTimedOut = true
+          const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+          followStop.abort(err)
+          reject(err)
+        }, openingTimeoutMs)
+        openingTimer.unref?.()
+        ;(async () => {
+          const first = await iterator.next()
+          if (first.done) return { done: true, gap: [], opening: undefined }
+          const opening = first.value
+          const gap = opening?.type === 'snapshot' && after !== undefined
+            ? await gapBefore(request.address, after, opening, request.maxMessages, followStop.signal)
+            : []
+          return { done: false, gap, opening }
+        })().then(
+          (res) => { clearOpeningTimer(); resolve(res) },
+          (err) => { clearOpeningTimer(); reject(err) },
+        )
+      })
+      if (openingPhase.done) return
+      for (const frame of openingPhase.gap) yield frame
+      yield openingPhase.opening
       for (;;) {
         const next = await iterator.next()
         if (next.done) return
         yield next.value
       }
+    } catch (error) {
+      if (openingTimedOut && !signal?.aborted) {
+        throw Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
+      }
+      throw error
     } finally {
-      await iterator.return?.()
+      clearOpeningTimer()
+      signal?.removeEventListener?.('abort', onParentAbort)
+      if (openingTimedOut) void Promise.resolve(iterator.return?.()).catch(() => {})
+      else await iterator.return?.().catch?.(() => {})
     }
   }
 

@@ -11,6 +11,7 @@ import { basename, dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmAdapter, LlmError, isContextWindowExceededError, isQuotaExceededError, resolveImageAttachmentAccess, resolveRetryPolicy, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import { assistantAnsweredMessages, formatOffloadedImageBlock } from '../images.js'
+import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { isClockSource, isContextOnlyMessage, isSnapshotContextSource } from '../context-messages.js'
 import { buildCompactDigest, buildReplayPack } from '../context-pack.js'
 import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
@@ -68,6 +69,60 @@ const APPROVE_TOOL = 'approve_agent_action'
 // answered (even while the old SSE is still half-open), coalesce onto the
 // already-pending card instead of emitting a duplicate card (#2279).
 const DEDUP_OPEN_TOOLS = new Set(['ask_user'])
+// Bridged team tools that can conclude the DSH turn (card/handoff tools) leave
+// the local CLI suspended on its loopback MCP call until the next turn delivers
+// both the placeholder tool result ("card is on screen...") and the matching
+// card answer in the same delta. Match strictly by source/callId/role so plain
+// human steers on non-concluding calls (e.g. display-only show_view or already-
+// saved request_secret) still keep full mid-turn interrupt semantics.
+const REPLY_CARD_TOOLS = new Set(['ask_user', 'show_view', 'browser_handoff', 'computer_handoff'])
+// Tools that always wait on user text when left open in `live.pending` without
+// a tool result (unlike `show_view`, which can be display-only).
+const OPEN_TEXT_ANSWER_TOOLS = new Set(['ask_user', 'browser_handoff', 'computer_handoff'])
+const ROLE_CARD_TOOLS = {
+  secret: new Set(['request_secret']),
+  connector: new Set(['request_connector']),
+  mail: new Set(['mail_send']),
+  answer: new Set(['ask_back', 'browser_handoff']),
+}
+const allowedCardToolsFor = (source) => {
+  if (source?.kind === REPLY_KIND) return REPLY_CARD_TOOLS
+  if (source?.kind === SOURCE_KIND && typeof source.role === 'string') return ROLE_CARD_TOOLS[source.role]
+  return undefined
+}
+const hasImageBlock = message => Array.isArray(message?.content)
+  && message.content.some(block => block?.type === 'image')
+const isNonCardToolResult = entry => (entry.name === 'request_secret'
+  && /(?:is already saved|is already available|Saved .+ to a private temporary file)/.test(entry.text))
+  || (entry.name === 'mail_send' && /^Sent "/.test(entry.text))
+// A card receipt pins the call it answers by `source.callId` (the card tool's
+// own DSH call). Cards raised inside a bridged `run_code` program run as PTC
+// sub-calls whose callId is `<outer run_code id>:ptc:<n>` while the suspended
+// loopback call is keyed by the outer run_code id; the executor supplies the
+// outer call id as the sub-call's `rootCallId`, so the receipt carries it as
+// `source.rootCallId` and either id may identify the pending entry. Matching
+// stays strict equality on executor-supplied ids only — never a `:ptc:`
+// prefix carve-out — and a receipt without either id can never attach to a
+// newer unrelated card of the same role.
+const receiptCallIds = (source) => {
+  const ids = []
+  if (typeof source?.callId === 'string' && source.callId !== '') ids.push(source.callId)
+  if (typeof source?.rootCallId === 'string' && source.rootCallId !== '' && !ids.includes(source.rootCallId)) ids.push(source.rootCallId)
+  return ids
+}
+function matchCardAnswerTarget(message, resolvedPending, claimed) {
+  if (hasImageBlock(message)) return undefined
+  const source = message?.source
+  const allowed = allowedCardToolsFor(source)
+  if (allowed === undefined) return undefined
+  const ids = receiptCallIds(source)
+  if (ids.length === 0) return undefined
+  return resolvedPending.find(entry => !entry.isError
+    && !claimed.has(entry)
+    && ids.includes(entry.toolCallId)
+    && allowed.has(entry.name)
+    && !isNonCardToolResult(entry))
+}
 
 function stableCallArgs(value) {
   const canonical = (node, seen) => {
@@ -1421,6 +1476,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.state = 'idle'
     live.stopped = true
     live.queue.length = 0
+    // Refuse late loopback calls the cancelled turn fires before it notices the
+    // stop: the tool result and the cancel travel on different channels, so
+    // anything the CLI posts in between belongs to the dead turn, never the
+    // next one. The gate lifts when the next prompt is dispatched.
+    this.gateLoopbackCalls(live, reason)
     this.clearCancelledEvents(live)
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
     // A stopped turn may hold the longer running-tool deadline; idle again starts
@@ -1434,6 +1494,36 @@ export class LocalAgentAdapter extends LlmAdapter {
     // them; keeping them would only ever leak memory.
     if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
     return stopped
+  }
+
+  // Loopback admission is paused for the turn being cancelled. The gate binds
+  // to both the CLI session object and the LoopbackMcp admission epoch so any
+  // HTTP request whose headers arrived before cancel is rejected even if its
+  // body finishes streaming after the replacement prompt opens a new epoch, and
+  // the cancel-ack timeout recovery path (a fresh engine session) reopens
+  // admission on a fresh epoch as well.
+  gateLoopbackCalls(live, reason) {
+    live.activeTurnToken = undefined
+    if (live.engineSession === undefined) return
+    const text = String(reason ?? 'the turn was stopped')
+    live.mcpGate = { session: live.engineSession, reason: text }
+    live.mcp?.closeAdmission(text)
+  }
+
+  openLoopbackCalls(live) {
+    live.mcpGate = undefined
+    live.mcp?.openAdmission()
+  }
+
+  loopbackGateError(live, admissionEpoch) {
+    const gate = live.mcpGate
+    if (gate !== undefined && gate.session === live.engineSession) {
+      return { isError: true, text: `${gate.reason}. This tool call belongs to the cancelled turn and was not run; the replacement prompt starts over.` }
+    }
+    if (admissionEpoch !== undefined && live.mcp !== undefined) {
+      return live.mcp.admissionError(admissionEpoch)
+    }
+    return undefined
   }
 
   // Close idle and suspended CLI sessions whose secret environment changed so
@@ -1730,7 +1820,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     if (live.mcpInitPromise !== undefined) return live.mcpInitPromise
     const init = (async () => {
-      const onCall = ({ name, arguments: args, callId }) => {
+      const onCall = ({ name, arguments: args, callId, admissionEpoch }) => {
+        // A cancelled turn's late tool calls are refused before they can become
+        // DSH work: admission stays closed from session/cancel until the
+        // replacement prompt is sent (or the wedged session is swapped out),
+        // and any HTTP request captured in an older admission epoch is refused.
+        const gated = this.loopbackGateError(live, admissionEpoch)
+        if (gated !== undefined) return gated
         const argsKey = stableCallArgs(args)
         if (argsKey !== undefined) {
           for (const entry of live.pending.values()) {
@@ -1980,6 +2076,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     let live
     let yieldedFromDrain = false
     const consumedPending = new Map()
+    const deferredInterruptPending = []
+    const settleDeferredInterruptPending = (reason = 'interrupted by user') => {
+      if (deferredInterruptPending.length === 0) return false
+      for (const entry of deferredInterruptPending.splice(0)) {
+        entry.pending.resolve({ text: reason, isError: true })
+      }
+      return true
+    }
     const releaseClaim = () => {
       if (claimedLive !== undefined) {
         claimedLive.activeStreams = Math.max(0, claimedLive.activeStreams - 1)
@@ -2006,11 +2110,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     // The persisted handoff cursor can point at a filtered message from an older host.
     const delta = fresh ? [] : messages.slice(at + 1).filter(keepCliMessage)
 
+    // Time snapshots, memory context messages, and silent Bot notices
+    // are context, not input: keep the latest snapshot per source, fold them into the
+    // next real prompt or settled continuation, never start a standalone CLI turn on
+    // their own, and never hijack an open ask_user / bridged MCP call.
+    const contextMessages = delta.filter(isContextOnlyMessage)
+    if (!fresh && contextMessages.length > 0) stagePendingContext(live, contextMessages)
+    const users = delta.filter(message => message.role === 'user' && !isContextOnlyMessage(message))
+
     // Results of the calls the last step emitted answer the suspended CLI calls.
     // A user message never resolves an approve_agent_action pending: only that
     // tool's own result may. User text may answer a pending bridged MCP call
     // whose DSH tool concluded the turn (a question-type card).
     const settled = []
+    const resolvedPending = []
     const extraOrphaned = effectiveOptions[EXIT_ORPHANED]
     for (const message of delta) {
       if (message.role !== 'tool') continue
@@ -2019,8 +2132,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.pending.delete(message.toolCallId)
         consumedPending.set(message.toolCallId, { name: pending.name })
         const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
-        pending.resolve({ text, isError: message.isError === true })
-        settled.push({ name: pending.name, text, isError: message.isError === true })
+        const entry = { toolCallId: message.toolCallId, pending, name: pending.name, text, isError: message.isError === true }
+        resolvedPending.push(entry)
+        settled.push(entry)
         continue
       }
       const orphaned = live.orphanedPending?.get(message.toolCallId) ?? extraOrphaned?.get(message.toolCallId)
@@ -2031,20 +2145,50 @@ export class LocalAgentAdapter extends LlmAdapter {
       const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
       settled.push({ name: orphaned.name, text, isError: message.isError === true })
     }
-    // Time snapshots, memory context messages, and silent Bot notices
-    // are context, not input: keep the latest snapshot per source, fold them into the
-    // next real prompt or settled continuation, never start a standalone CLI turn on
-    // their own, and never hijack an open ask_user / bridged MCP call.
-    const contextMessages = delta.filter(isContextOnlyMessage)
-    if (!fresh && contextMessages.length > 0) stagePendingContext(live, contextMessages)
-    const users = delta.filter(message => message.role === 'user' && !isContextOnlyMessage(message))
+    // When a turn-concluding card tool's placeholder result ("card is on screen...")
+    // and its matching card answer arrive in the same delta, fold each card answer
+    // directly into its own bridged tool result BEFORE falling back to `openCall`
+    // so an unrelated still-open MCP call can never steal another card's answer.
+    // Unmatched messages and plain human steers stay in `unmatchedUsers` so
+    // non-concluding tool calls keep immediate steer/cancel behavior.
+    const unmatchedUsers = []
+    if (users.length > 0 && resolvedPending.length > 0) {
+      const claimed = new Set()
+      for (const message of users) {
+        const target = matchCardAnswerTarget(message, resolvedPending, claimed)
+        const piece = target === undefined ? '' : textOf(message.content)
+        if (target !== undefined && piece !== '') {
+          claimed.add(target)
+          const heading = 'Update — the user has already responded:'
+          target.text = target.text === '' ? `${heading}\n\n${piece}` : `${target.text}\n\n${heading}\n\n${piece}`
+        } else {
+          unmatchedUsers.push(message)
+        }
+      }
+    } else {
+      unmatchedUsers.push(...users)
+    }
+
     // The first open bridged call that is not an approval may take the user's
-    // next message as its answer; the rest of the input is new.
+    // next message as its answer (when no conclusion tool result arrived in the
+    // step); never feed an unmatched card answer to an unrelated tool, and never
+    // swallow a plain human ACP steer while the CLI is suspended.
     const openCall = [...live.pending.entries()].find(([, entry]) => entry.name !== APPROVE_TOOL)
     const remaining = []
     let answered = openCall === undefined
-    for (const message of users) {
-      if (!answered && openCall !== undefined) {
+    for (const message of unmatchedUsers) {
+      const receiptIds = receiptCallIds(message.source)
+      const cardTools = allowedCardToolsFor(message.source)
+      const isCardAnswer = cardTools !== undefined
+      const cardAnswerMatchesOpen = isCardAnswer
+        && openCall !== undefined
+        && receiptIds.includes(openCall[0])
+        && cardTools.has(openCall[1].name)
+      const acpHumanSteer = live.spec.kind === 'acp'
+        && live.state !== 'idle'
+        && message.source?.kind === 'user'
+        && (resolvedPending.length > 0 || (openCall !== undefined && !OPEN_TEXT_ANSWER_TOOLS.has(openCall[1].name)))
+      if (!answered && openCall !== undefined && (!isCardAnswer || cardAnswerMatchesOpen) && !acpHumanSteer) {
         const [id, pending] = openCall
         live.pending.delete(id)
         const answer = textOf(message.content)
@@ -2055,6 +2199,23 @@ export class LocalAgentAdapter extends LlmAdapter {
         answered = true
       } else {
         remaining.push(message)
+      }
+    }
+
+    const willInterruptAcp = live.spec.kind === 'acp'
+      && live.state !== 'idle'
+      && live.engineSession !== undefined
+      && live.engine.canSteer?.(live.engineSession) !== false
+      && remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
+      && !settled.some(entry => entry.name === APPROVE_TOOL)
+    for (const entry of resolvedPending) {
+      if (willInterruptAcp) {
+        // Defer waking the suspended ACP call until sendInput() cancels the turn
+        // synchronously after async prompt/image rendering finishes; resolving it
+        // early lets the child resume and emit stale output before session/cancel.
+        deferredInterruptPending.push(entry)
+      } else {
+        entry.pending.resolve({ text: entry.text, isError: entry.isError })
       }
     }
 
@@ -2285,13 +2446,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         const result = await live.engine.instruct?.(live.engineSession, updated)
         if (result?.ok === true) {
           sentInstructions = true
+          nextPromptHash = promptHash
         } else if (result?.unsupported === true && promptBlocks.length > 0) {
           promptBlocks = mergeTextBlocks([{ type: 'text', text: updated }, ...promptBlocks])
           sentInstructions = true
         } else {
           this.deps.rt?.warn?.('local-agents: codex thread/inject_items failed for %s; will retry instructions on next turn', sessionId)
         }
-      } else if (promptBlocks.length > 0 || live.spec.kind === 'acp' || live.spec.kind === 'claude') {
+      } else if (promptBlocks.length > 0 || (willDispatchNow && (live.spec.kind === 'acp' || live.spec.kind === 'claude'))) {
         promptBlocks = mergeTextBlocks([{ type: 'text', text: updated }, ...promptBlocks])
         sentInstructions = true
       }
@@ -2312,6 +2474,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // The turn this answer belongs to is over: it needs a turn of its own, in the same
       // prompt as whatever else this call brought — runtime context, a further user
       // message — because context alone would carry the turn without the decision.
+      settleDeferredInterruptPending('interrupted by user')
       const blocks = mergeTextBlocks([{ type: 'text', text: settledText }, ...promptBlocks])
       this.discardTurnOutput(live)
       if (sentInstructions) nextPromptHash = promptHash
@@ -2331,10 +2494,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     const hasUserSteer = remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
       && !settled.some(entry => entry.name === APPROVE_TOOL)
     if (promptBlocks.length > 0) {
-      await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, { interruptAcp: hasUserSteer })
+      await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
+        interruptAcp: hasUserSteer,
+        onInterruptPending: deferredInterruptPending.length > 0 ? settleDeferredInterruptPending : undefined,
+      })
       if (sentInstructions) nextPromptHash = promptHash
       // ACP only counts instructions once they reach the agent with a prompt.
       if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
+    } else if (deferredInterruptPending.length > 0) {
+      for (const entry of deferredInterruptPending.splice(0)) {
+        entry.pending.resolve({ text: entry.text, isError: entry.isError })
+      }
     }
     if (live.spec.kind === 'acp' && startedFreshCli && promptBlocks.length === 0 && instructions !== undefined) {
       await this.sendInput(live, `Follow these instructions from the user's team for everything you do here. They sit on top of your own; when they conflict, these win.\n\n${instructions}`, options.signal, options.reasoningEffort)
@@ -2509,6 +2679,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       throw error
     } finally {
+      if (deferredInterruptPending.length > 0) {
+        if (live !== undefined && !live.dead && live.state !== 'idle') {
+          this.stopTurn(live, 'the turn was stopped')
+        }
+        settleDeferredInterruptPending('the turn was stopped')
+      }
       releaseClaim()
     }
   }
@@ -2532,7 +2708,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending } = {}) {
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
     live.mute = false
@@ -2555,14 +2731,25 @@ export class LocalAgentAdapter extends LlmAdapter {
           const priorContext = prior.flatMap(entry => entry.flushedContext ?? [])
           const combinedBlocks = priorBlocks.length > 0 ? mergeTextBlocks([...priorBlocks, ...body]) : body
           const combinedContext = [...priorContext, ...(flushedContext ?? [])]
+          // Pause loopback admission BEFORE anything else: the CLI learns its
+          // tool result before it notices session/cancel (the result travels on
+          // the MCP channel, the cancel on the ACP channel), so without the
+          // gate it can fire a fresh tools/call in between that the replacement
+          // turn would read as its own work. The gate lifts only when the
+          // replacement prompt is actually sent (the old prompt is confirmed
+          // over by then) or the wedged session is swapped out on the cancel-ack
+          // timeout recovery path.
+          this.gateLoopbackCalls(live, 'interrupted by user')
+          if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
+          this.clearCancelledEvents(live)
+          live.engine.cancel?.(live.engineSession)
+          // Settle the suspended calls only after session/cancel is on the wire.
           live.mcp?.failAll(new Error('interrupted by user'))
           if (live.pending.size > 0) {
             for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true })
             live.pending.clear()
           }
-          if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
-          this.clearCancelledEvents(live)
-          live.engine.cancel?.(live.engineSession)
+          onInterruptPending?.('interrupted by user')
           if (combinedContext.length > 0) live.flushedContext = combinedContext
           return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch })
         }
@@ -2614,8 +2801,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         return recover()
       }
     }
+    const hadDeferred = onInterruptPending?.('interrupted by user') === true
+    if (hadDeferred) {
+      live.continuation = undefined
+      this.clearCancelledEvents(live)
+    }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-    return this.startTurn(live, blocks, signal, effort, { onDispatch })
+    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch })
   }
 
   discardTurnOutput(live) {
@@ -2644,15 +2836,35 @@ export class LocalAgentAdapter extends LlmAdapter {
     // The turn an engine names is the one this stream reads: a finished turn's late
     // events carry another id and are dropped instead of answering this one (#1513).
     live.turnTag = undefined
+    const turnToken = Symbol('turn')
+    live.activeTurnToken = turnToken
     try {
+      const openBeforeSend = () => {
+        if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
+        // The cancelled prompt is confirmed over (the engine waited for it
+        // before sending) and we are synchronously about to write the
+        // replacement prompt to stdin, so open a fresh loopback admission epoch
+        // now — before stdin.write — so fast tool calls from this turn are
+        // admitted even before stdin.write's async callback fires, while
+        // pre-cancel in-flight HTTP requests stay invalid.
+        this.openLoopbackCalls(live)
+      }
       const markDispatched = () => {
+        if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
         live.dispatched = true
         onDispatch?.()
       }
-      const promptOpts = { signal, effort, onProgress: live.scheduleIdle, onDispatch: markDispatched }
+      const promptOpts = {
+        signal,
+        effort,
+        onProgress: live.scheduleIdle,
+        onBeforeSend: openBeforeSend,
+        onDispatch: markDispatched,
+      }
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
         .then((turnId) => {
           if (live.spec.kind === 'codex') {
+            if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
             live.dispatched = true
@@ -3799,6 +4011,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         throw signal.reason ?? new Error('aborted')
       }
       live.engineSession = opened
+      if (live.mcpGate !== undefined && live.mcpGate.session !== opened) {
+        this.openLoopbackCalls(live)
+      }
       live.scheduleIdle?.()
       const latestPreset = this.deps.presetFor(sessionId)
       const latestReview = this.deps.reviewFor?.(sessionId) === true

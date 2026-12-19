@@ -38,7 +38,7 @@ export function walkCalls(root) {
   if (!root || typeof root !== 'object') return []
   const out = []
   const seen = new Set()
-  const st = [root]
+  const st = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
   while (st.length > 0) {
     const c = st.pop()
     if (!c || typeof c !== 'object' || seen.has(c.callId ?? c)) continue
@@ -90,7 +90,7 @@ export function turnErrorSignature(e) {
   if (!e || typeof e !== 'object') return 'unknown\0\0'
   const c = typeof e.code === 'string' ? e.code.trim() : ''
   const s = e.status != null && e.status !== '' ? String(e.status) : ''
-  const reason = shouldShowProviderReason(c, e.status) ? extractProviderReason(e.message, c, e.status) : ''
+  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : ''
   const detail = reason !== '' ? reason : (() => { const m = normErrMsg(e.message); return m !== '' ? `h:${hashText(m)}` : '' })()
   return `${c}\0${s}\0${detail}`
 }
