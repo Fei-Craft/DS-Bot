@@ -664,15 +664,29 @@ export async function main(argv) {
 
         if (exportAll) {
           const zipEntries = []
+          const usedNames = new Set()
+          const uniqueName = (prefix, filename) => {
+            let candidate = `${prefix}/${filename}`
+            let idx = 2
+            while (usedNames.has(candidate)) {
+              const dot = filename.lastIndexOf('.')
+              candidate = dot > 0
+                ? `${prefix}/${filename.slice(0, dot)}-${idx}${filename.slice(dot)}`
+                : `${prefix}/${filename}-${idx}`
+              idx += 1
+            }
+            usedNames.add(candidate)
+            return candidate
+          }
           for (const bot of Object.values(bots)) {
             const formatted = formatConversationExport(buildBotTranscript(bot), format)
-            zipEntries.push({ name: `bots/${formatted.filename}`, data: formatted.bytes })
+            zipEntries.push({ name: uniqueName('bots', formatted.filename), data: formatted.bytes })
             messageCount += formatted.messageCount
             conversationCount += 1
           }
           for (const room of Object.values(rooms)) {
             const formatted = formatConversationExport(buildGroupTranscript(room), format)
-            zipEntries.push({ name: `groups/${formatted.filename}`, data: formatted.bytes })
+            zipEntries.push({ name: uniqueName('groups', formatted.filename), data: formatted.bytes })
             messageCount += formatted.messageCount
             conversationCount += 1
           }

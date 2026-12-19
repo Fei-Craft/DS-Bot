@@ -3,6 +3,7 @@
 // recent backup history, and full-conversation export (Markdown, JSON, Word .docx).
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from './api.js'
+import { triggerBase64Download } from './download.js'
 import { t } from './i18n.js'
 import { Choice, Segmented, SelectMenu, SettingRow, SettingSection, StatusAlert, Switch } from './ui/controls.js'
 import { Dialog } from './ui/dialog.js'
@@ -149,18 +150,7 @@ function targetLabel(kind) {
   return t('Local folder')
 }
 
-export function triggerBase64Download({ dataBase64, mime, filename }) {
-  const binary = atob(dataBase64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-  const blob = new Blob([bytes], { type: mime || 'application/octet-stream' })
-  const url = URL.createObjectURL(blob)
-  const link = Object.assign(document.createElement('a'), { href: url, download: filename || 'export' })
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
-}
+export { triggerBase64Download }
 
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {

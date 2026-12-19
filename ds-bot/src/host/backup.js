@@ -139,7 +139,24 @@ export function sanitizeStateForBackup(rawState) {
   return { state: cloned, hadWorkspaceId }
 }
 
-function collectDirectoryFiles(rootDir, relBase, zipPrefix, excludedSubpaths, outEntries) {
+function compileExclusionMatcher(excludedSubpaths) {
+  const exact = new Set()
+  const patterns = []
+  for (const entry of excludedSubpaths) {
+    if (entry.includes('*')) {
+      const regexStr = entry
+        .split('*')
+        .map(part => escapeRegExp(part))
+        .join('[^/]+')
+      patterns.push(new RegExp(`^${regexStr}$`, 'u'))
+    } else {
+      exact.add(entry)
+    }
+  }
+  return relPath => exact.has(relPath) || patterns.some(re => re.test(relPath))
+}
+
+function collectDirectoryFiles(rootDir, relBase, zipPrefix, isExcluded, outEntries) {
   if (!existsSync(rootDir)) return
   const entries = readdirSync(rootDir, { withFileTypes: true })
   for (const dirent of entries) {
@@ -147,10 +164,10 @@ function collectDirectoryFiles(rootDir, relBase, zipPrefix, excludedSubpaths, ou
     if (/\.(?:sqlite(?:-wal|-shm)?|lock)$/i.test(dirent.name)) continue
     const fullPath = join(rootDir, dirent.name)
     const relPath = relBase ? `${relBase}/${dirent.name}` : dirent.name
-    if (excludedSubpaths.has(relPath)) continue
+    if (isExcluded(relPath)) continue
     if (dirent.isSymbolicLink()) continue
     if (dirent.isDirectory()) {
-      collectDirectoryFiles(fullPath, relPath, zipPrefix, excludedSubpaths, outEntries)
+      collectDirectoryFiles(fullPath, relPath, zipPrefix, isExcluded, outEntries)
     } else if (dirent.isFile()) {
       const st = statSync(fullPath)
       outEntries.push({
@@ -207,6 +224,7 @@ export async function createBackupArchive({
     includeSessions,
     includeSecrets,
   })
+  const isExcluded = compileExclusionMatcher(excludedSubpaths)
 
   const zipEntries = []
   let botCount = 0
@@ -241,8 +259,9 @@ export async function createBackupArchive({
       const parsed = JSON.parse(readFileSync(fullPath, 'utf8'))
       let archivePayload
       if (isEncryptedSecretsFile(parsed)) {
-        // Already encrypted at rest; verify or re-wrap with archive passphrase if needed.
-        archivePayload = parsed
+        // Already encrypted at rest: verify the archive passphrase unlocks it and re-wrap cleanly.
+        const decrypted = decryptSecrets(parsed, passphrase)
+        archivePayload = encryptSecrets(decrypted, passphrase)
       } else {
         archivePayload = encryptSecrets(parsed, passphrase)
       }
@@ -257,7 +276,7 @@ export async function createBackupArchive({
 
     if (item.kind === 'dir' && st.isDirectory()) {
       const before = zipEntries.length
-      collectDirectoryFiles(fullPath, item.name, zipPrefix, excludedSubpaths, zipEntries)
+      collectDirectoryFiles(fullPath, item.name, zipPrefix, isExcluded, zipEntries)
       if (item.scope === 'dsh-home' && item.name === 'sessions' && zipEntries.length > before) {
         includedSessions = true
       }
@@ -598,14 +617,17 @@ export async function restoreBackupArchive({
     }
 
     // Commit staged files into target directories.
+    let backupOldDir = null
+    let hadExistingHome = false
     if (mode === 'replace') {
-      // Preserve live state.lock if present by copying it into the staged bot-home before swap.
-      const existingLock = join(resolvedHome, 'state.lock')
-      if (existsSync(existingLock)) {
-        await cp(existingLock, join(stageBotDir, 'state.lock')).catch(() => {})
+      // Preserve local/protected bot-home entries not present in the archive (e.g. state.lock,
+      // secrets.json when excluded, .env, api-tokens.json, api-endpoint.json, secret-refs,
+      // secret-files, workspace, and per-bot browser cookies).
+      if (existsSync(resolvedHome)) {
+        await preserveLocalFilesForReplace(resolvedHome, stageBotDir)
       }
-      const backupOldDir = join(parentDir, `.${homeBase}.pre-restore-${stageId}`)
-      const hadExistingHome = existsSync(resolvedHome)
+      backupOldDir = join(parentDir, `.${homeBase}.pre-restore-${stageId}`)
+      hadExistingHome = existsSync(resolvedHome)
       if (hadExistingHome) {
         await rename(resolvedHome, backupOldDir)
       }
@@ -617,9 +639,6 @@ export async function restoreBackupArchive({
         }
         throw swapError
       }
-      if (hadExistingHome) {
-        await rm(backupOldDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
-      }
     } else {
       // Merge mode: ensure home exists, copy non-existing files, and atomically replace state.json.
       await mkdir(resolvedHome, { recursive: true })
@@ -627,12 +646,27 @@ export async function restoreBackupArchive({
     }
 
     // Commit staged dsh-home entries (e.g., sessions/, ui-plugins/).
-    if (existsSync(stageDshDir)) {
-      const dshEntries = await readdir(stageDshDir).catch(() => [])
-      if (dshEntries.length > 0) {
-        await mkdir(resolvedDshHome, { recursive: true })
-        await copyStagedMerge(stageDshDir, resolvedDshHome, { overwriteAll: mode === 'replace' })
+    // In replace mode, keep backupOldDir until dsh-home commit succeeds so we can roll back bot-home on failure.
+    try {
+      if (existsSync(stageDshDir)) {
+        const dshEntries = await readdir(stageDshDir).catch(() => [])
+        if (dshEntries.length > 0) {
+          await mkdir(resolvedDshHome, { recursive: true })
+          await copyStagedMerge(stageDshDir, resolvedDshHome, { overwriteAll: mode === 'replace' })
+        }
       }
+    } catch (dshError) {
+      if (mode === 'replace' && hadExistingHome && backupOldDir && existsSync(backupOldDir)) {
+        const failedSwapDir = join(parentDir, `.${homeBase}.failed-restore-${stageId}`)
+        await rename(resolvedHome, failedSwapDir).catch(() => {})
+        await rename(backupOldDir, resolvedHome).catch(() => {})
+        await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+      }
+      throw dshError
+    }
+
+    if (mode === 'replace' && hadExistingHome && backupOldDir) {
+      await rm(backupOldDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
     }
   } finally {
     await rm(stageDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
@@ -665,6 +699,51 @@ export async function restoreBackupArchive({
     ok: true,
     manifest,
     report,
+  }
+}
+
+async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
+  const preserveNames = new Set(['state.lock', 'secrets.lock', 'secrets.json', '.env'])
+  for (const item of STORAGE_MANIFEST) {
+    if (item.scope !== 'bot-home' || item.kind === 'prefix') continue
+    if (item.name.includes('/')) continue
+    if (
+      item.moveWithData === false
+      || item.rebuildable === true
+      || item.privacyTier === 'host'
+      || item.privacyTier === 'api'
+      || item.privacyTier === 'secret'
+    ) {
+      preserveNames.add(item.name)
+      if (item.sqliteSidecars) {
+        for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+          preserveNames.add(`${item.name}${suffix}`)
+        }
+      }
+    }
+  }
+  // Never preserve state.json over the restored state.json.
+  preserveNames.delete('state.json')
+
+  for (const name of preserveNames) {
+    const src = join(existingHome, name)
+    const dst = join(stageBotDir, name)
+    if (!existsSync(src) || existsSync(dst)) continue
+    await cp(src, dst, { recursive: true, preserveTimestamps: true }).catch(() => {})
+  }
+
+  // Preserve per-bot browser cookies.json if not present in the archive.
+  const existingProfiles = join(existingHome, 'browser-profiles')
+  if (existsSync(existingProfiles)) {
+    const profileEntries = await readdir(existingProfiles, { withFileTypes: true }).catch(() => [])
+    for (const dirent of profileEntries) {
+      if (!dirent.isDirectory()) continue
+      const srcCookies = join(existingProfiles, dirent.name, 'cookies.json')
+      const dstCookies = join(stageBotDir, 'browser-profiles', dirent.name, 'cookies.json')
+      if (!existsSync(srcCookies) || existsSync(dstCookies)) continue
+      await mkdir(dirname(dstCookies), { recursive: true }).catch(() => {})
+      await cp(srcCookies, dstCookies, { preserveTimestamps: true }).catch(() => {})
+    }
   }
 }
 

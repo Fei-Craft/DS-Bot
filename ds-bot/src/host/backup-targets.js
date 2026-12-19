@@ -3,7 +3,7 @@
 import { createHash, createHmac } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { access, constants as fsConstants, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { BACKUP_ARCHIVE_PREFIX } from './backup.js'
 
@@ -17,6 +17,25 @@ const isBackupArchiveName = name => typeof name === 'string'
   && name.startsWith(BACKUP_ARCHIVE_PREFIX)
   && name.endsWith('.zip')
 
+function assertSafeArchiveFilename(filename) {
+  if (!isBackupArchiveName(filename)
+    || filename.includes('/')
+    || filename.includes('\\')
+    || filename.includes('\0')
+    || filename.includes('..')
+    || basename(filename) !== filename) {
+    throw new Error(`Invalid backup archive filename: ${String(filename)}`)
+  }
+}
+
+function encodeRfc3986(str) {
+  return encodeURIComponent(String(str)).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+function compareAscii(a, b) {
+  return a < b ? -1 : (a > b ? 1 : 0)
+}
+
 function sha256Hex(data) {
   return createHash('sha256').update(data).digest('hex')
 }
@@ -28,8 +47,37 @@ function hmacSha256(key, data) {
 function encodeUriPath(pathStr) {
   return pathStr
     .split('/')
-    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .map(segment => encodeRfc3986(segment))
     .join('/')
+}
+
+async function fetchNoCrossOriginRedirect(fetchImpl, url, init, label) {
+  const initialOrigin = new URL(url).origin
+  let currentUrl = url
+  for (let hops = 0; hops <= 3; hops += 1) {
+    const res = await fetchImpl(currentUrl, { ...init, redirect: 'manual' })
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers?.get?.('location')
+      if (!location) {
+        throw new Error(`${label} failed: unexpected redirect (HTTP ${res.status})`)
+      }
+      let nextUrl
+      try {
+        nextUrl = new URL(location, currentUrl)
+      } catch {
+        throw new Error(`${label} failed: invalid redirect location`)
+      }
+      if (nextUrl.origin !== initialOrigin) {
+        throw new Error(`${label} blocked cross-origin redirect to ${nextUrl.origin}`)
+      }
+      if (hops === 3) {
+        throw new Error(`${label} failed: too many redirects`)
+      }
+      currentUrl = nextUrl.toString()
+      continue
+    }
+    return res
+  }
 }
 
 /**
@@ -58,6 +106,14 @@ export function createLocalTarget({ dir }) {
     throw new Error('Local backup folder path is required')
   }
   const root = resolve(dir.trim())
+  const resolveArchivePath = (filename) => {
+    assertSafeArchiveFilename(filename)
+    const dest = resolve(root, filename)
+    if (dirname(dest) !== root) {
+      throw new Error(`Backup archive path escapes target folder: ${filename}`)
+    }
+    return dest
+  }
   return {
     type: 'local',
     async test() {
@@ -67,7 +123,7 @@ export function createLocalTarget({ dir }) {
     },
     async upload(filename, buffer) {
       await mkdir(root, { recursive: true })
-      const dest = join(root, filename)
+      const dest = resolveArchivePath(filename)
       const temp = `${dest}.${process.pid}.${Date.now()}.tmp`
       await writeFileFlushed(temp, buffer)
       await replaceFile(temp, dest)
@@ -87,11 +143,11 @@ export function createLocalTarget({ dir }) {
       return out.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
     },
     async download(filename) {
-      const dest = join(root, filename)
+      const dest = resolveArchivePath(filename)
       return await readFile(dest)
     },
     async remove(filename) {
-      const dest = join(root, filename)
+      const dest = resolveArchivePath(filename)
       await rm(dest, { force: true })
     },
   }
@@ -116,7 +172,14 @@ function parseWebdavPropfind(xmlText) {
     const block = match[1]
     const hrefMatch = /<(?:\w+:)?href\b[^>]*>([^<]+)<\/(?:\w+:)?href>/i.exec(block)
     if (!hrefMatch) continue
-    const decodedHref = decodeURIComponent(hrefMatch[1].trim()).replace(/\/+$/, '')
+    const rawHref = hrefMatch[1].trim()
+    let decodedHref
+    try {
+      decodedHref = decodeURIComponent(rawHref)
+    } catch {
+      decodedHref = rawHref
+    }
+    decodedHref = decodedHref.replace(/\/+$/, '')
     const name = decodedHref.split('/').pop() ?? ''
     if (!isBackupArchiveName(name)) continue
     const sizeMatch = /<(?:\w+:)?getcontentlength\b[^>]*>(\d+)<\/(?:\w+:)?getcontentlength>/i.exec(block)
@@ -146,35 +209,36 @@ export function createWebdavTarget({ url, username = '', password = '', fetchImp
   return {
     type: 'webdav',
     async test() {
-      const res = await fetchImpl(`${baseUrl}/`, {
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, `${baseUrl}/`, {
         method: 'PROPFIND',
         headers: webdavHeaders(username, password, { Depth: '0' }),
-      })
+      }, 'WebDAV connection')
       if (!res.ok && res.status !== 207) {
         throw new Error(`WebDAV connection failed (HTTP ${res.status})`)
       }
       return { ok: true, detail: baseUrl }
     },
     async upload(filename, buffer) {
+      assertSafeArchiveFilename(filename)
       const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
-      const res = await fetchImpl(targetUrl, {
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, targetUrl, {
         method: 'PUT',
         headers: webdavHeaders(username, password, {
           'Content-Type': 'application/zip',
           'Content-Length': String(buffer.length),
         }),
         body: buffer,
-      })
+      }, 'WebDAV upload')
       if (!res.ok) {
         throw new Error(`WebDAV upload failed (HTTP ${res.status})`)
       }
       return { location: targetUrl, sizeBytes: buffer.length }
     },
     async list() {
-      const res = await fetchImpl(`${baseUrl}/`, {
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, `${baseUrl}/`, {
         method: 'PROPFIND',
         headers: webdavHeaders(username, password, { Depth: '1' }),
-      })
+      }, 'WebDAV list')
       if (!res.ok && res.status !== 207) {
         throw new Error(`WebDAV list failed (HTTP ${res.status})`)
       }
@@ -182,22 +246,24 @@ export function createWebdavTarget({ url, username = '', password = '', fetchImp
       return parseWebdavPropfind(xml)
     },
     async download(filename) {
+      assertSafeArchiveFilename(filename)
       const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
-      const res = await fetchImpl(targetUrl, {
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, targetUrl, {
         method: 'GET',
         headers: webdavHeaders(username, password),
-      })
+      }, 'WebDAV download')
       if (!res.ok) {
         throw new Error(`WebDAV download failed (HTTP ${res.status})`)
       }
       return Buffer.from(await res.arrayBuffer())
     },
     async remove(filename) {
+      assertSafeArchiveFilename(filename)
       const targetUrl = `${baseUrl}/${encodeURIComponent(filename)}`
-      const res = await fetchImpl(targetUrl, {
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, targetUrl, {
         method: 'DELETE',
         headers: webdavHeaders(username, password),
-      })
+      }, 'WebDAV delete')
       if (!res.ok && res.status !== 404) {
         throw new Error(`WebDAV delete failed (HTTP ${res.status})`)
       }
@@ -229,13 +295,14 @@ export function signAwsV4Request({
   for (const [k, v] of Object.entries(headers)) {
     canonicalHeadersMap.set(k.toLowerCase(), String(v).trim())
   }
-  const sortedKeys = [...canonicalHeadersMap.keys()].sort()
+  const sortedKeys = [...canonicalHeadersMap.keys()].sort(compareAscii)
   const canonicalHeaders = sortedKeys.map(k => `${k}:${canonicalHeadersMap.get(k)}\n`).join('')
   const signedHeaders = sortedKeys.join(';')
 
   const queryPairs = [...parsed.searchParams.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .map(([k, v]) => [encodeRfc3986(k), encodeRfc3986(v)])
+    .sort((a, b) => compareAscii(a[0], b[0]) || compareAscii(a[1], b[1]))
+    .map(([k, v]) => `${k}=${v}`)
     .join('&')
 
   const canonicalRequest = [
@@ -310,10 +377,20 @@ export function createS3Target({
     throw new Error('S3 access key and secret key are required')
   }
   const cleanEndpoint = endpoint.trim().replace(/\/+$/, '')
+  let parsedEndpoint
+  try {
+    parsedEndpoint = new URL(cleanEndpoint)
+  } catch {
+    throw new Error('Invalid S3 endpoint URL')
+  }
+  if (parsedEndpoint.protocol !== 'http:' && parsedEndpoint.protocol !== 'https:') {
+    throw new Error('S3 endpoint URL must use http:// or https://')
+  }
   const cleanBucket = bucket.trim().replace(/^\/+|\/+$/g, '')
   const cleanPrefix = prefix ? `${prefix.trim().replace(/^\/+|\/+$/g, '')}/` : ''
 
   const objectUrl = (filename) => {
+    assertSafeArchiveFilename(filename)
     const key = `${cleanPrefix}${filename}`
     return `${cleanEndpoint}/${encodeURIComponent(cleanBucket)}/${encodeUriPath(key)}`
   }
@@ -329,7 +406,7 @@ export function createS3Target({
     async test() {
       const url = listUrl()
       const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchImpl(url, { method: 'GET', headers })
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 connection')
       if (!res.ok) {
         throw new Error(`S3 connection failed (HTTP ${res.status})`)
       }
@@ -346,7 +423,7 @@ export function createS3Target({
         payload: buffer,
         headers: { 'Content-Type': 'application/zip' },
       })
-      const res = await fetchImpl(url, { method: 'PUT', headers, body: buffer })
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'PUT', headers, body: buffer }, 'S3 upload')
       if (!res.ok) {
         throw new Error(`S3 upload failed (HTTP ${res.status})`)
       }
@@ -355,7 +432,7 @@ export function createS3Target({
     async list() {
       const url = listUrl()
       const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchImpl(url, { method: 'GET', headers })
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 list')
       if (!res.ok) {
         throw new Error(`S3 list failed (HTTP ${res.status})`)
       }
@@ -365,7 +442,7 @@ export function createS3Target({
     async download(filename) {
       const url = objectUrl(filename)
       const headers = signAwsV4Request({ method: 'GET', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchImpl(url, { method: 'GET', headers })
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'GET', headers }, 'S3 download')
       if (!res.ok) {
         throw new Error(`S3 download failed (HTTP ${res.status})`)
       }
@@ -374,7 +451,7 @@ export function createS3Target({
     async remove(filename) {
       const url = objectUrl(filename)
       const headers = signAwsV4Request({ method: 'DELETE', url, region, accessKeyId, secretAccessKey })
-      const res = await fetchImpl(url, { method: 'DELETE', headers })
+      const res = await fetchNoCrossOriginRedirect(fetchImpl, url, { method: 'DELETE', headers }, 'S3 delete')
       if (!res.ok && res.status !== 404) {
         throw new Error(`S3 delete failed (HTTP ${res.status})`)
       }

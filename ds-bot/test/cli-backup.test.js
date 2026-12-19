@@ -100,6 +100,18 @@ test('ds-bot CLI export supports md, json, and docx formats', () => {
     assert.equal(docxRes.ok, true)
     const zipEntries = readZipBuffer(readFileSync(docxPath))
     assert.ok(zipEntries.has('word/document.xml'))
+
+    // Duplicate Bot and group display names must be deduplicated in bulk --all ZIP export.
+    const state = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    state.bots['bot-cli-2'] = { id: 'bot-cli-2', name: 'CliBot', role: 'Tester 2', model: 'deepseek-chat', parts: [] }
+    state.rooms['room-cli-2'] = { id: 'room-cli-2', name: 'CliGroup', members: ['bot-cli'] }
+    writeFileSync(join(home, 'state.json'), JSON.stringify(state, null, 2))
+    const allPath = join(outDir, 'all.zip')
+    const allRes = JSON.parse(runCli(['export', '--home', home, '--all', '--format', 'md', '--out', allPath, '--json']))
+    assert.equal(allRes.ok, true)
+    assert.equal(allRes.conversationCount, 4)
+    const allEntries = readZipBuffer(readFileSync(allPath))
+    assert.equal(allEntries.size, 4, 'all 4 conversations must produce unique ZIP entries')
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })

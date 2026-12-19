@@ -220,6 +220,9 @@ export function readZipBuffer(input, { maxEntries = 50_000, maxTotalBytes = 512 
     // Skip explicit directory markers (trailing `/`).
     if (rawName.endsWith('/')) continue
     const name = normalizeZipPath(rawName)
+    if (files.has(name)) {
+      throw new Error(`Duplicate ZIP entry: ${name}`)
+    }
 
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== LOCAL_FILE_HEADER_SIG) {
       throw new Error(`Invalid ZIP archive: bad local header for ${name}`)
@@ -232,19 +235,34 @@ export function readZipBuffer(input, { maxEntries = 50_000, maxTotalBytes = 512 
       throw new Error(`Invalid ZIP archive: truncated data for ${name}`)
     }
 
-    totalUncompressed += uncompSize
-    if (totalUncompressed > maxTotalBytes) {
+    const remainingBudget = maxTotalBytes - totalUncompressed
+    if (uncompSize > remainingBudget) {
       throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
     }
 
     const compressed = buf.subarray(dataStart, dataEnd)
     let data
     if (method === METHOD_STORE) {
+      if (compressed.length > remainingBudget) {
+        throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+      }
       data = Buffer.from(compressed)
     } else if (method === METHOD_DEFLATE) {
-      data = inflateRawSync(compressed)
+      try {
+        data = inflateRawSync(compressed, { maxOutputLength: remainingBudget })
+      } catch (err) {
+        if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+          throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`, { cause: err })
+        }
+        throw err
+      }
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)
+    }
+
+    totalUncompressed += data.length
+    if (totalUncompressed > maxTotalBytes) {
+      throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
     }
 
     if (data.length !== uncompSize) {

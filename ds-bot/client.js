@@ -89,13 +89,13 @@ var init_zh = __esm({
       "Automatic schedule": "自动备份计划",
       "Auto backup": "自动备份",
       "Interval": "备份频率",
-      "Every 6 hours": "每 6 小时",
-      "Daily": "每天",
+      "Daily at 02:00": "每天 02:00",
+      "Every 12 hours": "每 12 小时",
+      "Weekly on Sunday": "每周日",
       "Retention": "保留策略",
-      "Keep last 5": "保留最近 5 份",
-      "Keep last 10": "保留最近 10 份",
-      "Keep last 20": "保留最近 20 份",
-      "Keep last 50": "保留最近 50 份",
+      "Keep last 10 backups": "保留最近 10 份备份",
+      "Keep last 30 backups": "保留最近 30 份备份",
+      "Keep all backups": "保留全部备份",
       "Last backup: {time} · {size} · Verified": "上次备份：{time} · {size} · 已校验",
       "Recent backups": "最近备份",
       "No backups yet.": "暂无备份记录。",
@@ -106,14 +106,16 @@ var init_zh = __esm({
       "Archive: {name}": "归档文件：{name}",
       "Select backup archive": "选择备份归档",
       "Restore mode": "恢复模式",
-      "Merge (keep existing)": "合并（保留现有数据）",
-      "Replace workspace": "替换当前工作区",
+      "Merge (keep existing Bots)": "合并（保留现有 Bot）",
+      "Replace (overwrite team data)": "替换（覆盖团队数据）",
       "Keeps existing Bots and re-binds workspaceId automatically for this computer.": "保留现有 Bot，并自动为本机重新绑定 workspaceId。",
       "Replaces team data atomically while re-binding workspaceId for this computer.": "原子替换团队数据，并自动为本机重新绑定 workspaceId。",
       "Archive passphrase (only if secrets were encrypted)": "归档口令（仅在加密包含密钥时需要）",
       "Restoring…": "正在恢复…",
       "Markdown": "Markdown",
+      "Markdown (.md)": "Markdown (.md)",
       "JSON": "JSON",
+      "JSON (.json)": "JSON (.json)",
       "Word (.docx)": "Word (.docx)",
       "Just now": "刚刚",
       "{n} min ago": "{n} 分钟前",
@@ -4428,13 +4430,13 @@ var init_ja = __esm({
       "Automatic schedule": "自動スケジュール",
       "Auto backup": "自動バックアップ",
       "Interval": "間隔",
-      "Every 6 hours": "6 時間ごと",
-      "Daily": "毎日",
+      "Daily at 02:00": "毎日 02:00",
+      "Every 12 hours": "12 時間ごと",
+      "Weekly on Sunday": "毎週日曜日",
       "Retention": "保持数",
-      "Keep last 5": "最新 5 件を保持",
-      "Keep last 10": "最新 10 件を保持",
-      "Keep last 20": "最新 20 件を保持",
-      "Keep last 50": "最新 50 件を保持",
+      "Keep last 10 backups": "最新 10 件のバックアップを保持",
+      "Keep last 30 backups": "最新 30 件のバックアップを保持",
+      "Keep all backups": "すべてのバックアップを保持",
       "Last backup: {time} · {size} · Verified": "前回のバックアップ：{time} · {size} · 検証済み",
       "Recent backups": "最近のバックアップ",
       "No backups yet.": "バックアップはまだありません。",
@@ -4445,14 +4447,16 @@ var init_ja = __esm({
       "Archive: {name}": "アーカイブ：{name}",
       "Select backup archive": "バックアップアーカイブを選択",
       "Restore mode": "復元モード",
-      "Merge (keep existing)": "マージ（既存データを保持）",
-      "Replace workspace": "ワークスペースを置換",
+      "Merge (keep existing Bots)": "マージ（既存の Bot を保持）",
+      "Replace (overwrite team data)": "置換（チームデータを上書き）",
       "Keeps existing Bots and re-binds workspaceId automatically for this computer.": "既存の Bot を保持し、この PC 用に workspaceId を自動再バインドします。",
       "Replaces team data atomically while re-binding workspaceId for this computer.": "チームデータをアトミックに置換し、この PC 用に workspaceId を自動再バインドします。",
       "Archive passphrase (only if secrets were encrypted)": "アーカイブパスフレーズ（シークレットを暗号化した場合のみ）",
       "Restoring…": "復元中…",
       "Markdown": "Markdown",
+      "Markdown (.md)": "Markdown (.md)",
       "JSON": "JSON",
+      "JSON (.json)": "JSON (.json)",
       "Word (.docx)": "Word (.docx)",
       "Just now": "たった今",
       "{n} min ago": "{n} 分前",
@@ -9167,13 +9171,13 @@ var init_ko = __esm({
       "Automatic schedule": "자동 일정",
       "Auto backup": "자동 백업",
       "Interval": "주기",
-      "Every 6 hours": "6시간마다",
-      "Daily": "매일",
+      "Daily at 02:00": "매일 02:00",
+      "Every 12 hours": "12시간마다",
+      "Weekly on Sunday": "매주 일요일",
       "Retention": "보관 개수",
-      "Keep last 5": "최근 5개 보관",
-      "Keep last 10": "최근 10개 보관",
-      "Keep last 20": "최근 20개 보관",
-      "Keep last 50": "최근 50개 보관",
+      "Keep last 10 backups": "최근 백업 10개 보관",
+      "Keep last 30 backups": "최근 백업 30개 보관",
+      "Keep all backups": "모든 백업 보관",
       "Last backup: {time} · {size} · Verified": "마지막 백업: {time} · {size} · 검증됨",
       "Recent backups": "최근 백업",
       "No backups yet.": "아직 백업이 없습니다.",
@@ -9184,14 +9188,16 @@ var init_ko = __esm({
       "Archive: {name}": "아카이브: {name}",
       "Select backup archive": "백업 아카이브 선택",
       "Restore mode": "복원 모드",
-      "Merge (keep existing)": "병합 (기존 데이터 유지)",
-      "Replace workspace": "워크스페이스 교체",
+      "Merge (keep existing Bots)": "병합 (기존 Bot 유지)",
+      "Replace (overwrite team data)": "교체 (팀 데이터 덮어쓰기)",
       "Keeps existing Bots and re-binds workspaceId automatically for this computer.": "기존 Bot을 유지하고 이 컴퓨터에 맞게 workspaceId를 자동으로 다시 바인딩합니다.",
       "Replaces team data atomically while re-binding workspaceId for this computer.": "팀 데이터를 원자적으로 교체하고 이 컴퓨터에 맞게 workspaceId를 자동으로 다시 바인딩합니다.",
       "Archive passphrase (only if secrets were encrypted)": "아카이브 암호 (시크릿을 암호화한 경우만)",
       "Restoring…": "복원 중…",
       "Markdown": "Markdown",
+      "Markdown (.md)": "Markdown (.md)",
       "JSON": "JSON",
+      "JSON (.json)": "JSON (.json)",
       "Word (.docx)": "Word (.docx)",
       "Just now": "방금 전",
       "{n} min ago": "{n}분 전",
@@ -13951,13 +13957,13 @@ var init_es = __esm({
       "Automatic schedule": "Programación automática",
       "Auto backup": "Copia automática",
       "Interval": "Intervalo",
-      "Every 6 hours": "Cada 6 horas",
-      "Daily": "Diariamente",
+      "Daily at 02:00": "Diariamente a las 02:00",
+      "Every 12 hours": "Cada 12 horas",
+      "Weekly on Sunday": "Semanalmente el domingo",
       "Retention": "Retención",
-      "Keep last 5": "Conservar últimas 5",
-      "Keep last 10": "Conservar últimas 10",
-      "Keep last 20": "Conservar últimas 20",
-      "Keep last 50": "Conservar últimas 50",
+      "Keep last 10 backups": "Conservar las últimas 10 copias",
+      "Keep last 30 backups": "Conservar las últimas 30 copias",
+      "Keep all backups": "Conservar todas las copias",
       "Last backup: {time} · {size} · Verified": "Última copia: {time} · {size} · Verificada",
       "Recent backups": "Copias recientes",
       "No backups yet.": "Aún no hay copias de seguridad.",
@@ -13968,14 +13974,16 @@ var init_es = __esm({
       "Archive: {name}": "Archivo: {name}",
       "Select backup archive": "Seleccionar archivo de copia",
       "Restore mode": "Modo de restauración",
-      "Merge (keep existing)": "Combinar (conservar existentes)",
-      "Replace workspace": "Reemplazar espacio de trabajo",
+      "Merge (keep existing Bots)": "Combinar (conservar Bots existentes)",
+      "Replace (overwrite team data)": "Reemplazar (sobrescribir datos del equipo)",
       "Keeps existing Bots and re-binds workspaceId automatically for this computer.": "Conserva los Bots existentes y vuelve a vincular workspaceId automáticamente en este equipo.",
       "Replaces team data atomically while re-binding workspaceId for this computer.": "Reemplaza los datos del equipo de forma atómica y vuelve a vincular workspaceId en este equipo.",
       "Archive passphrase (only if secrets were encrypted)": "Frase de paso (solo si se cifraron los secretos)",
       "Restoring…": "Restaurando…",
       "Markdown": "Markdown",
+      "Markdown (.md)": "Markdown (.md)",
       "JSON": "JSON",
+      "JSON (.json)": "JSON (.json)",
       "Word (.docx)": "Word (.docx)",
       "Just now": "Ahora mismo",
       "{n} min ago": "Hace {n} min",
@@ -18735,13 +18743,13 @@ var init_fr = __esm({
       "Automatic schedule": "Planification automatique",
       "Auto backup": "Sauvegarde automatique",
       "Interval": "Fréquence",
-      "Every 6 hours": "Toutes les 6 heures",
-      "Daily": "Quotidienne",
+      "Daily at 02:00": "Tous les jours à 02:00",
+      "Every 12 hours": "Toutes les 12 heures",
+      "Weekly on Sunday": "Chaque dimanche",
       "Retention": "Rétention",
-      "Keep last 5": "Conserver les 5 dernières",
-      "Keep last 10": "Conserver les 10 dernières",
-      "Keep last 20": "Conserver les 20 dernières",
-      "Keep last 50": "Conserver les 50 dernières",
+      "Keep last 10 backups": "Conserver les 10 dernières sauvegardes",
+      "Keep last 30 backups": "Conserver les 30 dernières sauvegardes",
+      "Keep all backups": "Conserver toutes les sauvegardes",
       "Last backup: {time} · {size} · Verified": "Dernière sauvegarde : {time} · {size} · Vérifiée",
       "Recent backups": "Sauvegardes récentes",
       "No backups yet.": "Aucune sauvegarde pour le moment.",
@@ -18752,14 +18760,16 @@ var init_fr = __esm({
       "Archive: {name}": "Archive : {name}",
       "Select backup archive": "Sélectionner une archive",
       "Restore mode": "Mode de restauration",
-      "Merge (keep existing)": "Fusionner (conserver l’existant)",
-      "Replace workspace": "Remplacer l’espace de travail",
+      "Merge (keep existing Bots)": "Fusionner (conserver les Bots existants)",
+      "Replace (overwrite team data)": "Remplacer (écraser les données d’équipe)",
       "Keeps existing Bots and re-binds workspaceId automatically for this computer.": "Conserve les Bots existants et réassocie automatiquement workspaceId pour cet ordinateur.",
       "Replaces team data atomically while re-binding workspaceId for this computer.": "Remplace les données d’équipe de façon atomique et réassocie workspaceId pour cet ordinateur.",
       "Archive passphrase (only if secrets were encrypted)": "Phrase secrète (uniquement si les secrets ont été chiffrés)",
       "Restoring…": "Restauration en cours…",
       "Markdown": "Markdown",
+      "Markdown (.md)": "Markdown (.md)",
       "JSON": "JSON",
+      "JSON (.json)": "JSON (.json)",
       "Word (.docx)": "Word (.docx)",
       "Just now": "À l’instant",
       "{n} min ago": "Il y a {n} min",
@@ -23474,13 +23484,13 @@ var init_de = __esm({
       "Automatic schedule": "Automatischer Zeitplan",
       "Auto backup": "Automatische Sicherung",
       "Interval": "Intervall",
-      "Every 6 hours": "Alle 6 Stunden",
-      "Daily": "Täglich",
+      "Daily at 02:00": "Täglich um 02:00",
+      "Every 12 hours": "Alle 12 Stunden",
+      "Weekly on Sunday": "Wöchentlich am Sonntag",
       "Retention": "Aufbewahrung",
-      "Keep last 5": "Letzte 5 behalten",
-      "Keep last 10": "Letzte 10 behalten",
-      "Keep last 20": "Letzte 20 behalten",
-      "Keep last 50": "Letzte 50 behalten",
+      "Keep last 10 backups": "Letzte 10 Sicherungen behalten",
+      "Keep last 30 backups": "Letzte 30 Sicherungen behalten",
+      "Keep all backups": "Alle Sicherungen behalten",
       "Last backup: {time} · {size} · Verified": "Letzte Sicherung: {time} · {size} · Geprüft",
       "Recent backups": "Letzte Sicherungen",
       "No backups yet.": "Noch keine Sicherungen vorhanden.",
@@ -23491,14 +23501,16 @@ var init_de = __esm({
       "Archive: {name}": "Archiv: {name}",
       "Select backup archive": "Sicherungsarchiv auswählen",
       "Restore mode": "Wiederherstellungsmodus",
-      "Merge (keep existing)": "Zusammenführen (Vorhandenes behalten)",
-      "Replace workspace": "Arbeitsbereich ersetzen",
+      "Merge (keep existing Bots)": "Zusammenführen (vorhandene Bots behalten)",
+      "Replace (overwrite team data)": "Ersetzen (Teamdaten überschreiben)",
       "Keeps existing Bots and re-binds workspaceId automatically for this computer.": "Behält vorhandene Bots und bindet workspaceId automatisch für diesen Computer neu.",
       "Replaces team data atomically while re-binding workspaceId for this computer.": "Ersetzt Teamdaten atomar und bindet workspaceId automatisch für diesen Computer neu.",
       "Archive passphrase (only if secrets were encrypted)": "Archiv-Passphrase (nur wenn Geheimnisse verschlüsselt wurden)",
       "Restoring…": "Wird wiederhergestellt…",
       "Markdown": "Markdown",
+      "Markdown (.md)": "Markdown (.md)",
       "JSON": "JSON",
+      "JSON (.json)": "JSON (.json)",
       "Word (.docx)": "Word (.docx)",
       "Just now": "Gerade eben",
       "{n} min ago": "Vor {n} Min.",
@@ -88769,6 +88781,21 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
   );
 }
 
+// src/client/download.js
+function triggerBase64Download({ dataBase64, mime, filename }) {
+  if (typeof document === "undefined" || typeof atob !== "function") return;
+  const binary2 = atob(dataBase64);
+  const bytes = new Uint8Array(binary2.length);
+  for (let i = 0; i < binary2.length; i += 1) bytes[i] = binary2.charCodeAt(i);
+  const blob = new Blob([bytes], { type: mime || "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement("a"), { href: url, download: filename || "export" });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1e4);
+}
+
 // src/client/backup-page.js
 var import_react78 = require("react");
 init_i18n();
@@ -88904,18 +88931,6 @@ function targetLabel(kind) {
   if (kind === "webdav") return t("WebDAV");
   if (kind === "s3") return t("S3");
   return t("Local folder");
-}
-function triggerBase64Download({ dataBase64, mime, filename }) {
-  const binary2 = atob(dataBase64);
-  const bytes = new Uint8Array(binary2.length);
-  for (let i = 0; i < binary2.length; i += 1) bytes[i] = binary2.charCodeAt(i);
-  const blob = new Blob([bytes], { type: mime || "application/octet-stream" });
-  const url = URL.createObjectURL(blob);
-  const link = Object.assign(document.createElement("a"), { href: url, download: filename || "export" });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
 function readFileAsBase64(file) {
   return new Promise((resolve2, reject) => {
@@ -122053,21 +122068,6 @@ var hostOf2 = (url) => {
 };
 var shortUrl = (url) => String(url ?? "").replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 var EMPTY_TABS = { ids: [], active: null };
-function downloadExportFile(filename, mimeType, base64) {
-  if (typeof document === "undefined" || typeof atob !== "function") return;
-  const binary2 = atob(base64);
-  const bytes = new Uint8Array(binary2.length);
-  for (let i = 0; i < binary2.length; i++) bytes[i] = binary2.charCodeAt(i);
-  const blob = new Blob([bytes], { type: mimeType || "application/octet-stream" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e3);
-}
 function ExportConversationRow({ targetId, kind, onError }) {
   const [busy, setBusy] = (0, import_react142.useState)("");
   const runExport = async (format) => {
@@ -122076,7 +122076,11 @@ function ExportConversationRow({ targetId, kind, onError }) {
     try {
       const result = await call("chat-export", { targetId, kind, format });
       if (result?.dataBase64 && result?.filename) {
-        downloadExportFile(result.filename, result.mimeType, result.dataBase64);
+        triggerBase64Download({
+          dataBase64: result.dataBase64,
+          mime: result.mime,
+          filename: result.filename
+        });
       }
     } catch (failure) {
       onError?.(failure?.message ?? String(failure));

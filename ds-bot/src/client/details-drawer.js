@@ -23,6 +23,7 @@ import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
 import { useEscape } from './overlay-hooks.js'
 import { call } from './api.js'
+import { triggerBase64Download } from './download.js'
 import { t } from './i18n.js'
 
 const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
@@ -30,22 +31,6 @@ const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', com
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
-
-function downloadExportFile(filename, mimeType, base64) {
-  if (typeof document === 'undefined' || typeof atob !== 'function') return
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
 
 function ExportConversationRow({ targetId, kind, onError }) {
   const [busy, setBusy] = useState('')
@@ -55,7 +40,11 @@ function ExportConversationRow({ targetId, kind, onError }) {
     try {
       const result = await call('chat-export', { targetId, kind, format })
       if (result?.dataBase64 && result?.filename) {
-        downloadExportFile(result.filename, result.mimeType, result.dataBase64)
+        triggerBase64Download({
+          dataBase64: result.dataBase64,
+          mime: result.mime,
+          filename: result.filename,
+        })
       }
     } catch (failure) {
       onError?.(failure?.message ?? String(failure))
