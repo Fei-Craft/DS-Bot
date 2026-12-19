@@ -6,6 +6,7 @@ import { ScriptRunManager } from './code-mode/manager.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
+import { serviceOf } from './services.js'
 
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
@@ -129,27 +130,35 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (entry === undefined) return
     fallbacks.delete(key)
     if (!dispose) return
-    try {
-      if (scopeCtx.tools.selectExecutor(key) === entry.executor) {
-        return entry.dispose()
-      }
-    } catch { /* executor already unavailable or replaced */ }
-    // Even if another executor replaced ours, still dispose our own fallback fiber.
-    try {
-      const done = entry.fiber?.dispose?.()
-      return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined
-    } catch { /* ignore fallback disposal error */ }
+    if (typeof scopeCtx.tools.selectExecutor === 'function') {
+      try {
+        if (scopeCtx.tools.selectExecutor(key) === entry.executor) {
+          return entry.dispose()
+        }
+      } catch { /* executor already unavailable or replaced */ }
+      // Even if another executor replaced ours, still dispose our own fallback fiber.
+      try {
+        const done = entry.fiber?.dispose?.()
+        return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined
+      } catch { /* ignore fallback disposal error */ }
+      return
+    }
+    return entry.dispose()
   }
 
-  // DSH's tools.setExecutor() leaves a disposed scope fail-closed (record.executor = undefined)
-  // rather than falling back to the root executor. Re-mount a native executor on the Agent's own
+  // DSH's tools.setExecutor() / tools.setRoot() leaves a disposed scope fail-closed
+  // rather than falling back to the root registry. Re-mount a native fallback on the Agent's own
   // context so live Sessions keep working after losing Bot ownership, turning off codeMode, or unload.
   const restoreNative = async (id, agent, key) => {
     if (agent === undefined || key === undefined || disposedAgents.has(agent) || releasedAgents.has(agent)) return
-    if (typeof plugin.createFallbackExecutor !== 'function' || typeof agent.ctx?.plugin !== 'function') return
+    const createFallback = typeof scopeCtx.tools.setRoot === 'function'
+      ? (plugin.createFallbackRegistry ?? plugin.createFallbackExecutor)
+      : (plugin.createFallbackExecutor ?? plugin.createFallbackRegistry)
+    if (typeof createFallback !== 'function' || typeof agent.ctx?.plugin !== 'function') return
     if (agent.ctx.fiber?.disposed === true) return
     try {
-      scopeCtx.tools.selectExecutor(key)
+      if (typeof scopeCtx.tools.selectExecutor === 'function') scopeCtx.tools.selectExecutor(key)
+      else scopeCtx.tools.getAll(key)
       return
     } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
     try {
@@ -162,14 +171,16 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
             void fiber?.dispose?.().catch?.(() => {})
             return
           }
-          const executor = plugin.createFallbackExecutor(child)
-          const disposeExecutor = child.tools.setExecutor(executor)
+          const executor = createFallback(child)
+          const disposeExecutor = typeof child.tools.setRoot === 'function'
+            ? child.tools.setRoot(executor)
+            : child.tools.setExecutor(executor)
           fallbackKeys.set(id, { agent, key })
           fallbacks.set(key, {
             executor,
             fiber,
             dispose: () => {
-              // Dispose the tools.setExecutor() effect synchronously so a same-tick re-scope succeeds.
+              // Dispose the tools.setRoot() / tools.setExecutor() effect synchronously so a same-tick re-scope succeeds.
               disposeExecutor?.()
               try {
                 const done = fiber?.dispose?.()
@@ -322,12 +333,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     ?? rt.ctx?.get?.('sessions')?.get?.(sessionId)
   )
 
-  const resolveLlm = () => (
-    scopeCtx.get?.('llm')
-    ?? rt.ctx?.get?.('llm')
-    ?? scopeCtx.llm
-    ?? rt.ctx?.llm
-  )
+  const resolveLlm = () => serviceOf(scopeCtx, 'llm') ?? serviceOf(rt.ctx, 'llm')
 
   const projectOffModeRequest = options => {
     const sessionId = options.sessionId
@@ -373,7 +379,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }, { prepend: true })
 
   const sync = () => {
-    for (const agent of scopeCtx.get('agents')?.list() ?? []) {
+    for (const agent of serviceOf(scopeCtx, 'agents')?.list?.() ?? []) {
       try {
         scopeCodeMode(agent)
       } catch (error) {
@@ -403,7 +409,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return tasks.length > 0 ? Promise.all(tasks).then(() => {}) : undefined
   })
   const offUnarchiving = rt.onSessionUnarchiving?.(async (id, { agent } = {}) => {
-    const targetAgent = agent ?? scopeCtx.get?.('agents')?.get?.(id) ?? scopeCtx.agents?.get?.(id)
+    const targetAgent = agent ?? serviceOf(scopeCtx, 'agents')?.get?.(id)
     if (targetAgent === undefined) return
     releasedAgents.delete(targetAgent)
     if (disposedAgents.has(targetAgent) || rt.isBotSession?.(id)) return

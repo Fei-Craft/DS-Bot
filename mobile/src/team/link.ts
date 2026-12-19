@@ -56,7 +56,8 @@ const PENDING_MUTATING = new Set([
 const photoCache = new Map<string, string>()
 const photoFetching = new Set<string>()
 
-export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number }
+export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number; revision?: number }
+interface Asked { since: number; gen: number }
 export type FeedHandler = (event: string, data: any) => void
 export interface TeamLinkHooks {
   keepAliveInBackground?: () => boolean
@@ -104,9 +105,29 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
+  // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
+  // Set when the phone may show a guess the computer never took (a refused write, or
+  // a write still on the wire when the link dropped): every read asks for the whole
+  // state until a full answer to a read sent after that point lands. Each such point
+  // starts a new generation, so an answer to an older read cannot clear it.
+  const forceFull = useRef(false)
+  const forceFullGen = useRef(0)
+  // Answers to reads sent in a generation before this one are void: a whole state
+  // took the phone back to a lower revision, so their revisions no longer compare.
+  const baselineGen = useRef(0)
+  // The boot of the computer's DS Bot the phone last shook hands with. A new boot may
+  // have loaded a lower revision from disk than the one the phone took from memory.
+  const hostBoot = useRef<string | undefined>(undefined)
+  // Set when a link dropped after the phone took a state but before its handshake told
+  // which boot served it: the next handshake cannot tell a restart apart, so it rebuilds.
+  const bootUnknown = useRef(false)
   const writes = useRef<Write[]>([])
+  const writeQueues = useRef<Map<string, Promise<void>>>(new Map())
+  const confirmed = useRef<TeamState | null>(null)
+  const readOnly = useRef(false)
   const liveKey = useRef<string | undefined>(undefined)
+  const modelsKey = useRef<string | undefined>(undefined)
   const pollRef = useRef<() => void>(() => {})
   const feedHandlers = useRef(new Set<FeedHandler>())
   const hostRef = useRef(computer.hostDeviceId)
@@ -116,8 +137,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     void clientRef.current?.close()
     clientRef.current = undefined
     revision.current = -1
+    forceFull.current = false
+    forceFullGen.current += 1
+    hostBoot.current = undefined
+    bootUnknown.current = false
     writes.current = []
+    writeQueues.current.clear()
+    confirmed.current = null
+    readOnly.current = false
     liveKey.current = undefined
+    modelsKey.current = undefined
     setTeam(null)
     setOnline(false)
     setLinked(false)
@@ -152,46 +181,140 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   }
 
   // One place every state answer goes through. An older in-flight poll must
-  // not overwrite a newer write reply.
-  const apply = useCallback((next: TeamState) => {
-    if (next.revision < revision.current) return
+  // not overwrite a newer write reply. `asked` is what the read asked for when it left.
+  const apply = useCallback((next: TeamState, asked: Asked): boolean => {
+    if (asked.gen < baselineGen.current) {
+      // Asked before the rebuild: read again against the new revision instead.
+      pollRef.current()
+      return false
+    }
+    const freshFull = forceFull.current && next.unchanged !== true && asked.since === -1 && asked.gen === forceFullGen.current
+    if (next.revision < revision.current) {
+      // The computer went back to a lower revision (a save it refused restores what is
+      // on disk). Only the first whole answer to a read sent after the refusal may
+      // take the phone there, and it voids every answer to an older read.
+      if (!freshFull) return false
+      forceFullGen.current += 1
+      baselineGen.current = forceFullGen.current
+    }
     revision.current = next.revision
+    if (freshFull) forceFull.current = false
     if (typeof next.liveKey === 'string') liveKey.current = next.liveKey
-    setTeam(prev => {
-      const merged = mergeTeamState(prev, next)
-      return fillPhotos(withWrites(merged, writes.current), prev)
-    })
+    if (typeof next.modelsKey === 'string') modelsKey.current = next.modelsKey
+    const merged = mergeTeamState(confirmed.current, next)
+    confirmed.current = merged
+    readOnly.current = Boolean(merged.readOnly)
+    setTeam(prev => fillPhotos(withWrites(merged, writes.current), prev))
+    return true
   }, [])
+
+  // The revision a read asks changes since (-1 asks for the whole state), and the
+  // generation it was sent in.
+  const ask = (): Asked => ({ since: forceFull.current ? -1 : revision.current, gen: forceFullGen.current })
+  // The phone may show a guess the computer never took: re-read the whole state.
+  // The revision floor stays, so an answer older than what the phone took still loses.
+  const requireFull = () => {
+    forceFull.current = true
+    forceFullGen.current += 1
+  }
+  // The computer may now serve a lower revision than the phone took: void every answer
+  // to an older read and let the whole state take the phone back down.
+  const rebuild = () => {
+    requireFull()
+    baselineGen.current = forceFullGen.current
+  }
 
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
     const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
+    let guessed = false
     try {
       await ensureUnlock(endpoint)
       if (clientRef.current !== client) throw offline()
-      if (endpoint === 'state' || endpoint === 'hello' || endpoint === 'notices' || endpoint === 'push-register' || endpoint === 'push-unregister'
+      if (endpoint === 'state') {
+        const p = payload as { since?: unknown } | null | undefined
+        const asked: Asked = { since: typeof p?.since === 'number' ? p.since : -1, gen: forceFullGen.current }
+        const next = await callBot<TeamState>(client, endpoint, payload)
+        if (clientRef.current === client && next && typeof next.revision === 'number') apply(next, asked)
+        return next
+      }
+      if (endpoint === 'hello' || endpoint === 'notices' || endpoint === 'push-register' || endpoint === 'push-unregister'
         || endpoint.startsWith('stage-upload-')) {
         return await callBot(client, endpoint, payload)
       }
       // Show the write's effect at once; the reply's state (or a full reload
-      // on failure) puts the computer's truth back over it.
+      // on failure or omitted state) puts the computer's truth back over it.
+      // Optimistic writes to the same target serialize so an earlier slow write
+      // cannot overtake or overwrite a newer confirmed write.
+      const isOptimistic = OPTIMISTIC.has(endpoint)
       const write: Write = { endpoint, payload: payload as Record<string, unknown> }
-      if (OPTIMISTIC.has(endpoint)) writes.current.push(write)
+      if (isOptimistic) writes.current.push(write)
+      guessed = true
       setTeam(prev => optimistic(prev, endpoint, write.payload))
+      const targetId = typeof write.payload?.id === 'string' && write.payload.id !== '' ? write.payload.id : undefined
+      const queueKey = isOptimistic ? (targetId !== undefined ? `${endpoint}:${targetId}` : endpoint) : undefined
+      let releaseQueue: (() => void) | undefined
+      let ownTail: Promise<void> | undefined
+      let waitedForPrev = false
+      if (queueKey !== undefined) {
+        const prev = writeQueues.current.get(queueKey)
+        ownTail = new Promise<void>(resolve => { releaseQueue = resolve })
+        writeQueues.current.set(queueKey, ownTail)
+        if (prev !== undefined) {
+          waitedForPrev = true
+          await prev
+        }
+      }
       try {
-        const answer = await callBotState<unknown>(client, endpoint, payload, { since: revision.current, avatars: 'ref', live: liveKey.current })
+        if (clientRef.current !== client) throw offline()
+        if (waitedForPrev && isOptimistic && readOnly.current) {
+          throw Object.assign(new Error(t('Opened in another window')), { code: 'READ_ONLY' })
+        }
+        const asked = ask()
+        const answer = await callBotState<unknown>(client, endpoint, payload, { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         writes.current = writes.current.filter(entry => entry !== write)
-        if (answer.state !== undefined && clientRef.current === client) apply(answer.state)
-        else if (PENDING_MUTATING.has(endpoint) && clientRef.current === client) pollRef.current()
+        if (clientRef.current === client) {
+          if (answer.state !== undefined) {
+            if (!apply(answer.state, asked) && isOptimistic) {
+              requireFull()
+              pollRef.current()
+            }
+          } else if (isOptimistic) {
+            requireFull()
+            pollRef.current()
+          } else if (PENDING_MUTATING.has(endpoint)) {
+            pollRef.current()
+          }
+        }
         return answer.value
+      } catch (writeFailure) {
+        const code = (writeFailure as { code?: unknown } | null)?.code
+        if (code === 'bot/read-only' || code === 'READ_ONLY') {
+          // Record read-only BEFORE releasing the queue in `finally` so queued writes
+          // immediately abort without hitting the wire, and void older in-flight replies
+          // so a stale reply cannot clear read-only before a fresh full state arrives.
+          readOnly.current = true
+          rebuild()
+        }
+        throw writeFailure
       } finally {
         writes.current = writes.current.filter(entry => entry !== write)
+        if (queueKey !== undefined && ownTail !== undefined && writeQueues.current.get(queueKey) === ownTail) {
+          writeQueues.current.delete(queueKey)
+        }
+        releaseQueue?.()
       }
     } catch (failure) {
-      // Snap back to the computer's truth: forget the revision and re-read all.
-      if (OPTIMISTIC.has(endpoint) && clientRef.current === client) {
-        revision.current = -1
+      // Snap back to the computer's truth immediately (dropping the failed optimistic
+      // guess) and re-read the whole state. When the link dropped first, dropping it
+      // already asked the next link for the whole state.
+      if (guessed && OPTIMISTIC.has(endpoint) && clientRef.current === client) {
+        if (confirmed.current !== null) {
+          const baseline = confirmed.current
+          setTeam(prev => fillPhotos(withWrites(baseline, writes.current), prev))
+        }
+        requireFull()
         pollRef.current()
       }
       throw localized(failure)
@@ -242,8 +365,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let timer: ReturnType<typeof setTimeout> | undefined
     let bgTimer: ReturnType<typeof setTimeout> | undefined
     revision.current = -1
+    forceFull.current = false
+    forceFullGen.current += 1
+    hostBoot.current = undefined
+    bootUnknown.current = false
     writes.current = []
+    writeQueues.current.clear()
+    confirmed.current = null
+    readOnly.current = false
     liveKey.current = undefined
+    modelsKey.current = undefined
     clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
     setTeam(null)
@@ -255,6 +386,22 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setHello(null)
     // One pending timer: every feed event polls, and each poll would otherwise start another loop.
     const later = (run: () => void, ms: number) => { clearTimeout(timer); if (!stopped) timer = setTimeout(run, ms) }
+    // Lets go of the link. A guessed write still on the wire may or may not have
+    // landed and can no longer answer, and the next link to this computer would only
+    // answer "unchanged": drop the guess and read the whole state there.
+    const detach = (client: RpcClient) => {
+      if (clientRef.current !== client) return
+      clientRef.current = undefined
+      if (hostBoot.current === undefined && revision.current >= 0) bootUnknown.current = true
+      if (writes.current.length > 0) {
+        writes.current = []
+        if (confirmed.current !== null) {
+          const baseline = confirmed.current
+          setTeam(prev => fillPhotos(baseline, prev))
+        }
+        requireFull()
+      }
+    }
     const scheduleReconnect = (authFailed = false) => {
       const delay = reconnectDelayMs(hadLink, failStreak, authFailed)
       failStreak += 1
@@ -288,7 +435,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
       bgDisconnected = true
       activeClient = undefined
-      if (clientRef.current === client) clientRef.current = undefined
+      detach(client)
       setOnline(false)
       setLinked(false)
       setSupportsBinary(false)
@@ -308,9 +455,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (reading) { again = true; return }
       reading = true
       try {
-        const next = await callBot<TeamState>(client, 'state', { since: revision.current, avatars: 'ref', live: liveKey.current })
+        const asked = ask()
+        const next = await callBot<TeamState>(client, 'state', { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
         if (stopped || clientRef.current !== client) return
-        apply(next)
+        apply(next, asked)
         setError(null)
       } catch (failure) {
         if (!stopped && clientRef.current === client) setError(errorText(failure))
@@ -390,6 +538,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             emitNotice(activeBoot, data)
             return
           }
+          // The same computer went back to a lower revision (a save it refused) or adopted
+          // a disk snapshot at the same/lower revision without a restart. Normal saves
+          // strictly advance `revision`, so `<=` never triggers extra full reads on them.
+          if (event === 'revision' && typeof data?.revision === 'number' && data.revision <= revision.current) rebuild()
           if (event === 'revision' || event === 'live') void poll()
           for (const handler of feedHandlers.current) handler(event, data)
         }
@@ -397,7 +549,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         client.onClose(() => {
           if (stopped || clientRef.current !== client) return
           activeClient = undefined
-          clientRef.current = undefined
+          detach(client!)
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
@@ -420,6 +572,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         // The handshake: its api is null when the computer's DS Bot is too old for
         // this app. The team read goes out with it, not after it: each is a round
         // trip through the relay.
+        const revisionBeforeHello = revision.current
         void poll()
         const [helloResult, persisted] = await Promise.all([
           callBot<Hello>(client, 'hello', {}),
@@ -428,7 +581,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (superseded() || clientRef.current !== client) { void client.close(); return }
         if (helloResult.api === null) {
           if (activeClient === client) activeClient = undefined
-          if (clientRef.current === client) clientRef.current = undefined
+          detach(client)
           setError(t('Update DS Bot on the computer to use this phone.'))
           setLinked(false)
           setSupportsBinary(false)
@@ -440,6 +593,21 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         hadLink = true
         failStreak = 0
         activeBoot = helloResult.boot
+        // The computer restarted or adopted an older team file on disk while the link
+        // was down: it may now serve a lower revision than the phone took before. Void
+        // every answer from before and read the whole state, which may take the phone
+        // back down. A state taken on an earlier link whose boot was never told counts
+        // as a restart too.
+        const restarted = hostBoot.current === undefined ? bootUnknown.current : hostBoot.current !== helloResult.boot
+        const rolledBackOrSame = typeof helloResult.revision === 'number'
+          && revisionBeforeHello >= 0
+          && helloResult.revision <= revisionBeforeHello
+        hostBoot.current = helloResult.boot
+        bootUnknown.current = false
+        if (restarted || rolledBackOrSame) {
+          rebuild()
+          void poll()
+        }
         setHello(helloResult)
         if (Platform.OS === 'android' && !helloResult.capabilities.includes('stage-file')) {
           const connectedClient = client
@@ -522,7 +690,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         const closedAlready = client !== undefined && clientRef.current !== client
         if (client !== undefined && clientRef.current === client) {
           if (activeClient === client) activeClient = undefined
-          clientRef.current = undefined
+          detach(client)
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
@@ -574,7 +742,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const current = activeClient
           if (current !== undefined) {
             activeClient = undefined
-            if (clientRef.current === current) clientRef.current = undefined
+            detach(current)
             setOnline(false)
             setLinked(false)
             setSupportsBinary(false)
@@ -605,7 +773,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const current = activeClient
       if (current !== undefined) {
         activeClient = undefined
-        if (clientRef.current === current) clientRef.current = undefined
+        detach(current)
         setOnline(false)
         setLinked(false)
         setSupportsBinary(false)
@@ -680,7 +848,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (activeClient !== undefined) {
         hooksRef.current?.onDisconnected?.()
         void activeClient.close()
-        if (clientRef.current === activeClient) clientRef.current = undefined
+        detach(activeClient)
       }
     }
   }, [
