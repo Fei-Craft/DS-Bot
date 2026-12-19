@@ -115,9 +115,24 @@ export function setupV2(t, options = {}) {
   const calls = []
   const events = options.events ?? []
   const groupEvents = options.groupEvents ?? new Map()
+  // Second-review identity fixtures: extra team Bots the authorization tests
+  // drive as grantors — a Main Bot, a plain member and the group administrator.
+  for (const id of ['m', 'p', 'a']) {
+    bots[id] = { id, permission: 'review' }
+    agents[id] = { id, session: { id, header: {} } }
+    directories[id] = project
+  }
+  const mainBotIds = options.mainBotIds ?? ['m']
+  for (const room of Object.values(rooms)) room.admin ??= 'a'
   const rt = {
-    state: { prefs: options.prefs ?? {} }, chatOwners: new Map([['b', 'b']]), groupOwners: new Map([['g', { botId: 'b', roomId: 'r' }], ['g2', { botId: 'b', roomId: 'r2' }]]),
+    state: { prefs: options.prefs ?? {} },
+    chatOwners: new Map([['b', 'b'], ['m', 'm'], ['p', 'p'], ['a-chat', 'a']]),
+    groupOwners: new Map([['g', { botId: 'b', roomId: 'r' }], ['g2', { botId: 'b', roomId: 'r2' }], ['a', { botId: 'a', roomId: 'r' }], ['a2', { botId: 'a', roomId: 'r2' }]]),
+    taskOwners: new Map(), pastOwners: new Map(),
     botOf: id => bots[id], roomOf: id => rooms[id], resolveAgent: async id => agents[id],
+    selfOf: id => rt.chatOwners.get(id) ?? rt.groupOwners.get(id)?.botId ?? rt.taskOwners.get(id)?.botId ?? rt.pastOwners.get(id)?.botId ?? bots[id]?.id,
+    isMain: id => mainBotIds.includes(id),
+    isAdminOf: (room, id) => room?.admin === id,
     sessionOfRoom: room => room?.sessionId ?? room?.id,
     defaultBotModel: async () => 'mock/default', save: async () => {}, warn() {},
     ...(options.redactSecrets ? { redactSecrets: options.redactSecrets } : {}),
@@ -125,7 +140,10 @@ export function setupV2(t, options = {}) {
     groupLinesAfter: options.groupLines ?? (async () => []),
     ctx: {
       on(name, fn) { listeners.set(name, fn) }, effect(fn) { dispose.push(fn()) },
-      get: name => name === 'workingDirectory' ? workingDirectory : name === 'shell' ? shell : name === 'fs' ? realfs : ({ request: request => listeners.get('approval/request')(request, () => new Promise(() => {})) }),
+      get: name => name === 'workingDirectory' ? workingDirectory : name === 'shell' ? shell : name === 'fs' ? realfs : name === 'sandboxPolicy' ? rt.ctx.sandboxPolicy : ({ request: request => listeners.get('approval/request')(request, () => new Promise(() => {})) }),
+      sandboxPolicy: {
+        resolve: ({ session } = {}) => ({ mode: session?.sandboxMode ?? options.nativeMode ?? 'workspace-write' }),
+      },
       llm: {
         resolveModelInfo: async () => ({}),
         listConfigurableProviders: () => [{ provider: 'mock', defaultBaseURL: 'http://127.0.0.1:8899/v1' }],
@@ -157,11 +175,14 @@ export function setupV2(t, options = {}) {
   install(rt)
   t.after(() => dispose.forEach(fn => fn?.()))
 
-  const ask = ({ sessionId = 'b', callId = 'c', command = 'npm test', signal, evidence, capture = true, toolName = 'bash', args = { command } } = {}) => {
+  const ask = ({ sessionId = 'b', callId = 'c', command = 'npm test', signal, evidence, capture = true, toolName = 'bash', args = { command }, reason, privacy = false } = {}) => {
     const agent = agents[sessionId]
     const start = async () => {
       if (capture) await listeners.get('tools/pre-execute')({ agent, callId, name: toolName, arguments: args, signal }, async () => ({ kind: 'allow' }))
-      const request = { agent, callId, toolName, reason: 'Requires approval', signal }
+      const nativeReason = typeof args.sandbox_permissions === 'string'
+        ? `escalate sandbox to ${args.sandbox_permissions}: ${args.justification ?? 'test escalation'}`
+        : 'Requires approval'
+      const request = { agent, callId, toolName, reason: reason ?? nativeReason, ...(privacy ? { privacy: true } : {}), signal }
       return evidence ? rt.requestActionApproval(request, evidence) : listeners.get('approval/request')(request, options.next ?? (() => new Promise(() => {})))
     }
     return start()

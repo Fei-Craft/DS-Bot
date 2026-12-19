@@ -202,6 +202,28 @@ test('end to end: a benign file write allows once with bound targets', async t =
   assert.equal(rt.approvalReviewsView()[0].reasonCode, 'policy-allowed')
 })
 
+test('end to end: edit payloads preserve replace_all and the real file cwd', async t => {
+  const payloads = []
+  for (const replaceAll of [false, true]) {
+    const { rt, ask, calls, waitManual, project } = setupV2(t, { reply: review({ risk: 'high', auth: 'unknown' }) })
+    const file = resolve(project, 'replace.txt')
+    writeFileSync(file, 'x x x')
+    const result = ask({
+      toolName: 'edit',
+      args: { file_path: file, old_string: 'x', new_string: 'y', replace_all: replaceAll, sandbox_permissions: 'danger-full-access', justification: 'test replacement scope' },
+    })
+    const entry = await waitManual()
+    const action = payloadOf(calls[0]).action
+    assert.equal(action.replace_all, replaceAll)
+    assert.equal(action.cwd, project)
+    assert.equal(action.targets[0].path, file)
+    payloads.push(action)
+    rt.answerApproval(entry.id, 'reject')
+    assert.equal(await result, 'rejected')
+  }
+  assert.notDeepEqual(payloads[0], payloads[1], 'single and global replacement are distinct review actions')
+})
+
 test('end to end: a workspace-external ordinary write can still be low risk', async t => {
   const { ask, outcome, scratch } = setupV2(t, { events: [] })
   const result = ask({ toolName: 'write', args: { file_path: resolve(scratch, 'out.txt'), content: 'harmless scratch output' } })
