@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,8 +23,10 @@ import {
 } from '../../scripts/check-release-milestone.mjs'
 import {
   discoverTopLevelTests,
+  parseCliArgs,
   parseShardSpec,
   partitionTestFiles,
+  runShardFiles,
   selectShardFiles,
 } from '../scripts/run-tests-shard.mjs'
 
@@ -1980,27 +1982,124 @@ describe('Windows test shard runner', () => {
     assert.deepEqual(selectShardFiles(entries, 2, 4), forward[1])
   })
 
-  it('lists all ds-bot top-level tests across 4 CLI shards with zero drops or duplicates', () => {
+  it('lists all ds-bot top-level tests across 6 CLI shards with zero drops or duplicates', () => {
     const all = discoverTopLevelTests().map(e => e.file).sort()
     assert.ok(all.length > 50, `expected >50 top-level tests, got ${String(all.length)}`)
 
     const seen = new Set()
     const collected = []
-    for (let shard = 1; shard <= 4; shard += 1) {
-      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/4`, '--list'], {
+    for (let shard = 1; shard <= 6; shard += 1) {
+      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/6`, '--list'], {
         cwd: PLUGIN_ROOT,
         encoding: 'utf8',
       })
       assert.equal(run.status, 0, run.stderr)
       const files = run.stdout.trim().split(/\r?\n/).filter(Boolean)
-      assert.ok(files.length > 0, `shard ${String(shard)}/4 must not be empty`)
+      assert.ok(files.length > 0, `shard ${String(shard)}/6 must not be empty`)
       for (const file of files) {
-        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/4`)
+        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/6`)
         seen.add(file)
         collected.push(file)
       }
     }
     assert.deepEqual(collected.sort(), all)
+  })
+
+  it('parses --retries and --timeout flags with local defaults and validates invalid values', () => {
+    const defaults = parseCliArgs(['--shard', '1/6'], {})
+    assert.equal(defaults.index, 1)
+    assert.equal(defaults.total, 6)
+    assert.equal(defaults.concurrency, 2)
+    assert.equal(defaults.timeoutMs, 120_000)
+    assert.equal(defaults.retries, 0)
+
+    const configured = parseCliArgs(['--shard=3/6', '--retries', '1', '--timeout=240000'], {})
+    assert.equal(configured.index, 3)
+    assert.equal(configured.total, 6)
+    assert.equal(configured.retries, 1)
+    assert.equal(configured.timeoutMs, 240_000)
+
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', '-1'], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', 'abc'], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout', '0'], {}), /timeout/i)
+  })
+
+  it('retries only failing files sequentially, logs a flake warning on recovery, and still fails on persistent errors', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-retry-'))
+    try {
+      const passFile = join(dir, 'pass.test.js')
+      const flakyFile = join(dir, 'flaky.test.js')
+      const alwaysFailFile = join(dir, 'always-fail.test.js')
+      const passCountPath = join(dir, 'pass-count.txt')
+      const flakyCountPath = join(dir, 'flaky-count.txt')
+
+      writeFileSync(passFile, [
+        "import { appendFileSync } from 'node:fs'",
+        "import test from 'node:test'",
+        `test('passes once', () => { appendFileSync(${JSON.stringify(passCountPath)}, '1\\n') })`,
+      ].join('\n'))
+
+      writeFileSync(flakyFile, [
+        "import assert from 'node:assert/strict'",
+        "import { existsSync, writeFileSync } from 'node:fs'",
+        "import test from 'node:test'",
+        `const marker = ${JSON.stringify(flakyCountPath)}`,
+        "test('fails first then passes', () => {",
+        "  if (!existsSync(marker)) { writeFileSync(marker, '1'); assert.fail('transient flake') }",
+        '})',
+      ].join('\n'))
+
+      writeFileSync(alwaysFailFile, [
+        "import assert from 'node:assert/strict'",
+        "import test from 'node:test'",
+        "test('always fails', () => { assert.fail('real regression') })",
+      ].join('\n'))
+
+      // Strip NODE_TEST_CONTEXT so nested `node --test` does not skip execution as a recursive run.
+      const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+
+      // Flaky file passes on retry with a warning, and passing files are NOT re-executed.
+      const flakeLogs = []
+      const flakeOutcome = runShardFiles({
+        files: ['pass.test.js', 'flaky.test.js'],
+        concurrency: 2,
+        timeoutMs: 30_000,
+        retries: 1,
+        cwd: dir,
+        importModule: null,
+        env: { ...cleanEnv, GITHUB_ACTIONS: 'true' },
+        log: line => flakeLogs.push(line),
+      })
+      assert.equal(flakeOutcome.status, 0, flakeLogs.join('\n'))
+      assert.deepEqual(flakeOutcome.flaked, ['flaky.test.js'])
+      assert.deepEqual(flakeOutcome.failed, [])
+      assert.equal(readFileSync(passCountPath, 'utf8').trim().split('\n').length, 1, 'passing file must not be rerun during retry')
+      assert.ok(
+        flakeLogs.some(line => line.includes('::warning::') && line.includes('flaky.test.js')),
+        `expected flake warning in logs, got:\n${flakeLogs.join('\n')}`,
+      )
+
+      // Persistent failure still exits non-zero even with retries enabled.
+      const persistLogs = []
+      const persistOutcome = runShardFiles({
+        files: ['pass.test.js', 'always-fail.test.js'],
+        concurrency: 2,
+        timeoutMs: 30_000,
+        retries: 1,
+        cwd: dir,
+        importModule: null,
+        env: cleanEnv,
+        log: line => persistLogs.push(line),
+      })
+      assert.notEqual(persistOutcome.status, 0)
+      assert.deepEqual(persistOutcome.failed, ['always-fail.test.js'])
+      assert.ok(
+        persistLogs.some(line => line.includes('persistent failure') && line.includes('always-fail.test.js')),
+        `expected persistent failure log, got:\n${persistLogs.join('\n')}`,
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
