@@ -2576,6 +2576,8 @@ export const DE = {
   'Allow using {tool}?': 'Nutzung von {tool} erlauben?',
   'Allow {name} to continue?': '{name} erlauben fortzufahren?',
   'Allow {name} to use all apps without asking': '{name} erlauben, alle Apps ohne Rückfrage zu nutzen',
+  'Allow {name} to use all apps without asking?': '{name} erlauben, alle Apps ohne Rückfrage zu nutzen?',
+  'Confirm full access': 'Vollzugriff bestätigen',
   'This time': 'Diesmal',
   'Always': 'Immer erlauben',
   'Needs your confirmation': 'Bestätigung erforderlich',

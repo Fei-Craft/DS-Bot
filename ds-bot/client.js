@@ -3827,6 +3827,8 @@ var init_zh = __esm({
       "Allow using {tool}?": "允许使用 {tool} 吗？",
       "Allow {name} to continue?": "允许 {name} 继续吗？",
       "Allow {name} to use all apps without asking": "允许 {name} 使用所有应用，不再逐个询问",
+      "Allow {name} to use all apps without asking?": "允许 {name} 使用所有应用且不再逐个询问吗？",
+      "Confirm full access": "确认完全访问",
       "This time": "这一次",
       "Always": "一直允许",
       "Needs your confirmation": "需要你确认",
@@ -6839,6 +6841,8 @@ var init_ja = __esm({
       "Allow using {tool}?": "{tool} の使用を許可しますか？",
       "Allow {name} to continue?": "{name} の続行を許可しますか？",
       "Allow {name} to use all apps without asking": "{name} にすべてのアプリの使用を確認なしで許可",
+      "Allow {name} to use all apps without asking?": "{name} にすべてのアプリの使用を確認なしで許可しますか？",
+      "Confirm full access": "フルアクセスを確認",
       "This time": "今回のみ",
       "Always": "常に許可",
       "Needs your confirmation": "確認が必要です",
@@ -11531,6 +11535,8 @@ var init_ko = __esm({
       "Allow using {tool}?": "{tool}을(를) 사용하도록 허용하시겠습니까?",
       "Allow {name} to continue?": "{name}이(가) 계속하도록 허용하시겠습니까?",
       "Allow {name} to use all apps without asking": "{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용",
+      "Allow {name} to use all apps without asking?": "{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용하시겠습니까?",
+      "Confirm full access": "전체 액세스 확인",
       "This time": "이번에만",
       "Always": "항상 허용",
       "Needs your confirmation": "사용자 확인 필요",
@@ -16224,6 +16230,8 @@ var init_es = __esm({
       "Allow using {tool}?": "¿Permitir usar {tool}?",
       "Allow {name} to continue?": "¿Permitir que {name} continúe?",
       "Allow {name} to use all apps without asking": "Permitir que {name} use todas las aplicaciones sin preguntar",
+      "Allow {name} to use all apps without asking?": "¿Permitir que {name} use todas las aplicaciones sin preguntar?",
+      "Confirm full access": "Confirmar acceso completo",
       "This time": "Esta vez",
       "Always": "Siempre",
       "Needs your confirmation": "Requiere tu confirmación",
@@ -20873,6 +20881,8 @@ var init_fr = __esm({
       "Allow using {tool}?": "Autoriser l'utilisation de {tool} ?",
       "Allow {name} to continue?": "Autoriser {name} à continuer ?",
       "Allow {name} to use all apps without asking": "Autoriser {name} à utiliser toutes les applications sans demander",
+      "Allow {name} to use all apps without asking?": "Autoriser {name} à utiliser toutes les applications sans demander ?",
+      "Confirm full access": "Confirmer l'accès complet",
       "This time": "Cette fois-ci",
       "Always": "Toujours",
       "Needs your confirmation": "Nécessite votre confirmation",
@@ -25565,6 +25575,8 @@ var init_de = __esm({
       "Allow using {tool}?": "Nutzung von {tool} erlauben?",
       "Allow {name} to continue?": "{name} erlauben fortzufahren?",
       "Allow {name} to use all apps without asking": "{name} erlauben, alle Apps ohne Rückfrage zu nutzen",
+      "Allow {name} to use all apps without asking?": "{name} erlauben, alle Apps ohne Rückfrage zu nutzen?",
+      "Confirm full access": "Vollzugriff bestätigen",
       "This time": "Diesmal",
       "Always": "Immer erlauben",
       "Needs your confirmation": "Bestätigung erforderlich",
@@ -46738,832 +46750,6 @@ function OverviewIcon() {
   );
 }
 
-// src/client/ui/deep-view-row.js
-var import_react4 = require("react");
-var import_react_dom = require("react-dom");
-init_i18n();
-function DeepViewRow({
-  icon: icon4 = null,
-  label,
-  summary = null,
-  summaryTitle = void 0,
-  badges = null,
-  headerAction = null,
-  phase = void 0,
-  isError = false,
-  duration = null,
-  expanded = false,
-  onToggle = null,
-  hasBody = false,
-  showChevron = true,
-  collapsible = true,
-  tone = void 0,
-  className = "",
-  headClassName = "",
-  headTitle = void 0,
-  headDataAttrs = null,
-  dataAttrs = null,
-  children = null
-}) {
-  const running = phase === "preparing" || phase === "start";
-  const interactive = hasBody || typeof onToggle === "function";
-  const headContent = [
-    (0, import_react4.createElement)("span", { key: "dot", className: "dsb-tool-dot", "aria-hidden": true }),
-    icon4 ? (0, import_react4.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react4.createElement)(icon4) : icon4) : null,
-    (0, import_react4.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
-    summary ? (0, import_react4.createElement)("span", { key: "sum", className: "dsb-tool-summary", title: summaryTitle ?? (typeof summary === "string" ? summary : void 0) }, summary) : null,
-    (0, import_react4.createElement)(
-      "span",
-      { key: "meta", className: "dsb-tool-meta" },
-      badges,
-      running ? (0, import_react4.createElement)("span", { className: "dsb-tool-state" }, t("Running")) : isError && (!badges || Array.isArray(badges) && badges.length === 0) ? (0, import_react4.createElement)("span", { className: "dsb-tool-state" }, t("Error")) : duration ? (0, import_react4.createElement)("span", { className: "dsb-tool-time" }, duration) : null,
-      hasBody && showChevron ? (0, import_react4.createElement)("span", { className: "dsb-tool-chev", "aria-hidden": true }, (0, import_react4.createElement)(ChevronRightIcon)) : null
-    )
-  ];
-  const headButton = interactive ? (0, import_react4.createElement)("button", {
-    type: "button",
-    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
-    title: headTitle,
-    "aria-expanded": hasBody && collapsible ? expanded : void 0,
-    onClick: onToggle,
-    ...headDataAttrs
-  }, ...headContent) : (0, import_react4.createElement)("div", {
-    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
-    title: headTitle,
-    ...headDataAttrs
-  }, ...headContent);
-  return (0, import_react4.createElement)(
-    "div",
-    {
-      className: className ? `dsb-tool ${className}` : "dsb-tool",
-      "data-phase": phase,
-      "data-error": isError || void 0,
-      "data-open": expanded ? "" : void 0,
-      "data-tone": tone,
-      ...dataAttrs
-    },
-    headerAction ? (0, import_react4.createElement)(
-      "div",
-      { className: "dsb-tool-head-row" },
-      headButton,
-      (0, import_react4.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
-    ) : headButton,
-    expanded && hasBody ? (0, import_react4.createElement)("div", { className: "dsb-tool-body" }, children) : null
-  );
-}
-var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
-function DeepViewFileRows({
-  files = [],
-  collapseAt = 3,
-  onOpen = null,
-  actions = null,
-  renderImage = null,
-  variant = "list",
-  ariaLabel = void 0,
-  className = "",
-  moreCount = 0,
-  onMore = null
-}) {
-  const [expanded, setExpanded] = (0, import_react4.useState)(false);
-  const list = Array.isArray(files) ? files : [];
-  if (list.length === 0) return null;
-  if (variant === "chips") {
-    const shown = collapseAt > 0 && !expanded ? list.slice(0, collapseAt) : list;
-    const hiddenCount = moreCount > 0 ? moreCount : Math.max(0, list.length - shown.length);
-    return (0, import_react4.createElement)(
-      "div",
-      { className: ["bt-changes-files", className].filter(Boolean).join(" ") },
-      shown.map((file, index) => (0, import_react4.createElement)("button", {
-        key: file.key ?? `${file.index ?? index}:${file.path}`,
-        type: "button",
-        className: "bt-changes-file bt-changes-file-btn",
-        "data-bt-changes-file": file.path,
-        title: file.path,
-        onClick: () => onOpen?.(file, index)
-      }, file.name ?? file.path)),
-      hiddenCount > 0 ? (0, import_react4.createElement)("button", {
-        type: "button",
-        className: "bt-changes-file bt-changes-more bt-changes-file-btn",
-        onClick: () => typeof onMore === "function" ? onMore() : setExpanded(true)
-      }, t("and {count} more", { count: hiddenCount })) : null
-    );
-  }
-  const collapsible = Number.isFinite(collapseAt) && collapseAt > 0 && list.length > collapseAt;
-  const visibleFiles = collapsible && !expanded ? list.slice(0, collapseAt) : list;
-  return (0, import_react4.createElement)(
-    "div",
-    {
-      className: ["dsb-deliverables", className].filter(Boolean).join(" "),
-      role: ariaLabel ? "region" : void 0,
-      "aria-label": ariaLabel
-    },
-    visibleFiles.map((file, index) => {
-      const name = file.name || baseNameOf(file.path);
-      const key = file.key ?? `${file.path ?? name}:${index}`;
-      const rowActions = typeof actions === "function" ? (actions(file, index) ?? []).filter(Boolean) : [];
-      const canOpen = typeof onOpen === "function" && file.canOpen !== false;
-      const iconNode = file.icon ? file.icon : (0, import_react4.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react4.createElement)(FileIcon));
-      const card = (0, import_react4.createElement)(
-        "div",
-        { key, className: "dsb-deliverable" },
-        iconNode,
-        (0, import_react4.createElement)(
-          "span",
-          { className: "dsb-deliverable-text" },
-          canOpen ? (0, import_react4.createElement)("button", {
-            type: "button",
-            className: "dsb-deliverable-link",
-            title: file.path || name,
-            "aria-label": t("Open {name}", { name }),
-            onClick: () => onOpen(file, index)
-          }, name) : (0, import_react4.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
-          file.description ? (0, import_react4.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
-        ),
-        rowActions.length > 0 ? (0, import_react4.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react4.createElement)(import_react4.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react4.createElement)("button", {
-          key: act.key ?? actIdx,
-          type: "button",
-          className: "bt-icon-btn dsb-deliverable-act",
-          "data-deliverable-action": act.dataAction,
-          "aria-label": act.label,
-          title: act.title ?? act.label,
-          onClick: act.onClick
-        }, act.icon))) : null
-      );
-      return typeof renderImage === "function" && file.image === true ? renderImage(file, card, index) : card;
-    }),
-    collapsible ? (0, import_react4.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "dsb-deliverables-toggle",
-        "aria-expanded": expanded,
-        onClick: () => setExpanded((value) => !value)
-      },
-      (0, import_react4.createElement)("span", null, expanded ? t("Show fewer files") : t("Show all {count} files", { count: list.length })),
-      expanded ? (0, import_react4.createElement)(ChevronUpIcon) : (0, import_react4.createElement)(ChevronDownIcon)
-    ) : null
-  );
-}
-var DEFAULT_COLUMN_SELECTORS = Object.freeze({
-  center: "[data-bt-center], .dsb-chat",
-  flow: "[data-bt-flow]",
-  seat: "[data-bt-composer], .dsb-composer-root"
-});
-function findColumnCenter(anchor, selectors) {
-  if (!anchor || typeof anchor.closest !== "function") return null;
-  return anchor.closest(selectors.center) ?? null;
-}
-function findColumnFlow(center, selectors) {
-  if (!center || typeof center.querySelector !== "function") return null;
-  return center.querySelector(selectors.flow) ?? null;
-}
-function findComposerSeat(center, anchor, selectors) {
-  return center?.querySelector?.(selectors.seat) ?? anchor?.closest?.(selectors.seat) ?? null;
-}
-function movePreservingFocus(host, move) {
-  const doc = host?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
-  const active = doc?.activeElement ?? null;
-  const inside = Boolean(active && typeof host.contains === "function" && host.contains(active));
-  let selStart = null;
-  let selEnd = null;
-  let selDir = void 0;
-  if (inside && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number") {
-    selStart = active.selectionStart;
-    selEnd = active.selectionEnd;
-    selDir = active.selectionDirection;
-  }
-  move();
-  if (inside && doc?.activeElement !== active && typeof active.focus === "function") {
-    try {
-      active.focus({ preventScroll: true });
-    } catch {
-      active.focus();
-    }
-    if (selStart !== null && selEnd !== null && typeof active.setSelectionRange === "function") {
-      try {
-        active.setSelectionRange(selStart, selEnd, selDir);
-      } catch {
-      }
-    }
-  }
-}
-function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELECTORS, children }) {
-  const anchorRef = (0, import_react4.useRef)(null);
-  const hostRef = (0, import_react4.useRef)(null);
-  if (hostRef.current === null && typeof document !== "undefined" && typeof document.createElement === "function") {
-    const el = document.createElement("div");
-    el.className = "bt-tail-host";
-    el.style.display = "contents";
-    hostRef.current = el;
-  }
-  (0, import_react4.useLayoutEffect)(() => {
-    const host = hostRef.current;
-    const anchor = anchorRef.current;
-    if (!host || !anchor) return void 0;
-    const detach = () => {
-      if (typeof host.remove === "function") host.remove();
-      else host.parentNode?.removeChild?.(host);
-    };
-    const place = () => {
-      const center = findColumnCenter(anchor, selectors);
-      if (center === null) {
-        host.classList?.remove("bt-tail-blank-mode");
-        if (host.parentNode !== null) detach();
-        return;
-      }
-      const flow = findColumnFlow(center, selectors);
-      if (flow !== null) {
-        host.classList?.remove("bt-tail-blank-mode");
-        if (host.parentNode !== flow) {
-          movePreservingFocus(host, () => flow.appendChild(host));
-        }
-        return;
-      }
-      if (blank3 === true) {
-        const seat = findComposerSeat(center, anchor, selectors);
-        if (seat?.parentNode) {
-          host.classList?.add("bt-tail-blank-mode");
-          if (host.parentNode !== seat.parentNode || host.nextSibling !== seat) {
-            movePreservingFocus(host, () => seat.parentNode.insertBefore(host, seat));
-          }
-          return;
-        }
-      }
-      if (host.parentNode !== null) detach();
-    };
-    place();
-    if (typeof MutationObserver !== "function") {
-      return detach;
-    }
-    const target = findColumnCenter(anchor, selectors) ?? anchor.parentElement;
-    if (target === null) {
-      return detach;
-    }
-    const observer2 = new MutationObserver(() => {
-      const center = findColumnCenter(anchor, selectors);
-      const flowNow = findColumnFlow(center, selectors);
-      if (flowNow !== null && host.parentNode === flowNow) return;
-      if (flowNow === null && !blank3 && host.parentNode === null) return;
-      if (flowNow === null && blank3) {
-        const seat = findComposerSeat(center, anchor, selectors);
-        if (seat?.parentNode && host.parentNode === seat.parentNode && host.nextSibling === seat) return;
-      }
-      place();
-    });
-    observer2.observe(target, { childList: true, subtree: true });
-    return () => {
-      observer2.disconnect();
-      detach();
-    };
-  }, [blank3, selectors.center, selectors.flow, selectors.seat]);
-  return (0, import_react4.createElement)(
-    "span",
-    { ref: anchorRef, className: "bt-tail-anchor", hidden: true },
-    hostRef.current !== null ? (0, import_react_dom.createPortal)(children, hostRef.current) : children
-  );
-}
-
-// src/client/ui/deep-view.js
-var import_react5 = require("react");
-init_i18n();
-var ACTION_CLASS = {
-  primary: "bt-q-submit",
-  secondary: "bt-q-btn",
-  danger: "bt-q-btn bt-card-btn-danger"
-};
-function renderActionButton(item, index) {
-  if (!item) return null;
-  if (typeof item !== "object" || !("label" in item)) return item;
-  const cls = [ACTION_CLASS[item.variant ?? "secondary"] ?? "bt-q-btn", item.className].filter(Boolean).join(" ");
-  const content = !item.icon && !item.kbd ? [item.label] : [
-    item.icon ? item.icon : null,
-    (0, import_react5.createElement)("span", null, item.label),
-    item.kbd ? (0, import_react5.createElement)("kbd", { className: "bt-card-kbd", "aria-hidden": true }, item.kbd) : null
-  ];
-  return (0, import_react5.createElement)("button", {
-    key: item.key ?? index,
-    ref: item.ref,
-    type: item.type ?? "button",
-    className: cls,
-    style: item.style,
-    disabled: Boolean(item.disabled || item.busy),
-    "aria-busy": item.busy || void 0,
-    "aria-label": item.ariaLabel,
-    "aria-expanded": item.ariaExpanded,
-    title: item.title,
-    onClick: item.onClick
-  }, ...content);
-}
-function PendingFrame({
-  as = "section",
-  wide = false,
-  icon: icon4 = null,
-  dotTone = null,
-  title = null,
-  titleId: givenTitleId = null,
-  detail = null,
-  headMeta = null,
-  badge = null,
-  headerAction = null,
-  header = null,
-  onDismiss = null,
-  dismissLabel = "",
-  dismissTitle = "",
-  dismissDisabled = false,
-  error = "",
-  buttons = null,
-  footer = null,
-  hidden = false,
-  busy = false,
-  className = "",
-  headClassName = "",
-  footClassName = "",
-  role = "group",
-  ariaLabel = void 0,
-  ariaDescribedBy = void 0,
-  tabIndex = void 0,
-  cardRef = null,
-  dataAttrs = null,
-  onSubmit = void 0,
-  onFocus = void 0,
-  onBlur = void 0,
-  onFocusCapture = void 0,
-  onPointerDownCapture = void 0,
-  onKeyDown = void 0,
-  onKeyDownCapture = void 0,
-  onKeyUpCapture = void 0,
-  onCompositionStartCapture = void 0,
-  onCompositionEndCapture = void 0,
-  children = null
-}) {
-  const autoTitleId = (0, import_react5.useId)();
-  const titleId = givenTitleId ?? (title ? autoTitleId : void 0);
-  const cardClasses = ["bt-q", wide ? "bt-q-wide" : "", className].filter(Boolean).join(" ");
-  const shownIcon = icon4 ? (0, import_react5.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
-  const shownDot = !icon4 && dotTone ? (0, import_react5.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
-  const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
-  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react5.createElement)(
-    "div",
-    { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" },
-    buttons.map(renderActionButton)
-  ) : null;
-  return (0, import_react5.createElement)(
-    as,
-    {
-      ref: cardRef,
-      className: cardClasses,
-      role: as === "form" ? void 0 : role,
-      "aria-label": ariaLabel,
-      "aria-labelledby": ariaLabel ? void 0 : titleId,
-      "aria-describedby": ariaDescribedBy,
-      "aria-busy": busy || void 0,
-      tabIndex,
-      onSubmit,
-      onFocus,
-      onBlur,
-      onFocusCapture,
-      onPointerDownCapture,
-      onKeyDown,
-      onKeyDownCapture,
-      onKeyUpCapture,
-      onCompositionStartCapture,
-      onCompositionEndCapture,
-      style: hidden ? { display: "none" } : void 0,
-      ...dataAttrs
-    },
-    header !== null ? header : hasHead ? (0, import_react5.createElement)(
-      "div",
-      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
-      shownDot,
-      shownIcon,
-      (0, import_react5.createElement)(
-        "div",
-        { className: "bt-q-text" },
-        title ? (0, import_react5.createElement)("div", { className: "bt-q-title", id: titleId }, title) : null,
-        detail ? (0, import_react5.createElement)("div", { className: "bt-q-detail" }, detail) : null,
-        headMeta
-      ),
-      badge,
-      headerAction ? (0, import_react5.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null,
-      onDismiss ? (0, import_react5.createElement)("button", {
-        type: "button",
-        className: "bt-q-x",
-        "aria-label": dismissLabel || t("Dismiss"),
-        title: dismissTitle || dismissLabel || t("Dismiss"),
-        disabled: dismissDisabled,
-        onClick: onDismiss
-      }, (0, import_react5.createElement)(CloseIcon)) : null
-    ) : null,
-    children,
-    error ? (0, import_react5.createElement)("div", { className: "bt-q-error", role: "alert" }, error) : null,
-    footNode
-  );
-}
-function SettledFrame({
-  title = null,
-  detail = null,
-  headMeta = null,
-  icon: icon4 = null,
-  dotTone = null,
-  badge = null,
-  headerAction = null,
-  checked = false,
-  checkedLabel = "",
-  dismissed = false,
-  answered = false,
-  wide = false,
-  expandable = false,
-  open = false,
-  onToggle = null,
-  onCardClick = null,
-  cardRef = null,
-  bodyRef = null,
-  showBody = false,
-  leaving = false,
-  foldTop = 44,
-  className = "",
-  headClassName = "",
-  ariaLabel = void 0,
-  dataAttrs = null,
-  summary = null,
-  children = null
-}) {
-  const cardClasses = [
-    "bt-q",
-    "bt-q-settled",
-    wide ? "bt-q-wide" : "",
-    answered ? "bt-q-answered" : "",
-    dismissed ? "bt-q-dismissed" : "",
-    className
-  ].filter(Boolean).join(" ");
-  const statusTrailing = badge ?? (checked ? (0, import_react5.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react5.createElement)(CheckIcon)) : null);
-  const shownIcon = icon4 ? (0, import_react5.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
-  const shownDot = !icon4 && dotTone ? (0, import_react5.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
-  const onHeadKeyDown = (event) => {
-    if (!expandable || typeof onToggle !== "function") return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    if (event.target !== event.currentTarget && event.target?.closest?.("button, a, input, textarea, select")) return;
-    event.preventDefault();
-    onToggle(event);
-  };
-  const headContent = [
-    shownDot,
-    shownIcon,
-    (0, import_react5.createElement)(
-      "div",
-      { key: "text", className: "bt-q-text" },
-      title ? (0, import_react5.createElement)("div", { className: "bt-q-title" }, title) : null,
-      detail ? (0, import_react5.createElement)("div", { className: "bt-q-detail" }, detail) : null,
-      headMeta
-    ),
-    statusTrailing,
-    expandable ? (0, import_react5.createElement)("span", { key: "chev", className: "bt-q-chevron", "aria-hidden": true }, (0, import_react5.createElement)(ChevronDownIcon)) : null
-  ];
-  let head = null;
-  if (expandable) {
-    const foldHead = (0, import_react5.createElement)("div", {
-      role: "button",
-      tabIndex: 0,
-      className: ["bt-q-head", "bt-q-fold", headClassName].filter(Boolean).join(" "),
-      "aria-expanded": open,
-      title: open ? t("Show less") : t("Show more"),
-      onClick: onToggle,
-      onKeyDown: onHeadKeyDown
-    }, ...headContent);
-    head = headerAction ? (0, import_react5.createElement)("div", { className: "bt-q-head-row" }, foldHead, (0, import_react5.createElement)("div", { className: "bt-q-head-action" }, headerAction)) : foldHead;
-  } else if (shownDot || shownIcon || title || detail || headMeta || statusTrailing || headerAction) {
-    head = (0, import_react5.createElement)(
-      "div",
-      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
-      ...headContent,
-      headerAction ? (0, import_react5.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null
-    );
-  }
-  return (0, import_react5.createElement)(
-    "div",
-    {
-      ref: cardRef,
-      className: cardClasses,
-      role: "group",
-      "aria-label": ariaLabel ?? (typeof title === "string" ? title : void 0),
-      "data-open": open ? "" : void 0,
-      "data-folding": leaving ? "" : void 0,
-      "data-expandable": expandable ? "" : void 0,
-      onClick: expandable && !open ? onCardClick : void 0,
-      ...dataAttrs
-    },
-    head,
-    !open ? summary : null,
-    showBody ? (0, import_react5.createElement)("div", {
-      ref: bodyRef,
-      className: "bt-q-expand",
-      "data-leaving": leaving ? "" : void 0,
-      style: leaving ? { "--bt-fold-top": `${foldTop}px` } : void 0
-    }, children) : null
-  );
-}
-function DeepView(props) {
-  const { settled = false, children, ...rest } = props;
-  const kids = children === void 0 ? [] : Array.isArray(children) ? children : [children];
-  return (0, import_react5.createElement)(settled ? SettledFrame : PendingFrame, rest, ...kids);
-}
-var blueprintRenderer = null;
-var blueprintListeners = /* @__PURE__ */ new Set();
-function subscribeBlueprintRenderer(listener) {
-  blueprintListeners.add(listener);
-  return () => {
-    blueprintListeners.delete(listener);
-  };
-}
-function setBlueprintRenderer(renderer) {
-  if (blueprintRenderer === renderer) return;
-  blueprintRenderer = renderer;
-  for (const listener of blueprintListeners) listener();
-}
-function getBlueprintRenderer() {
-  return blueprintRenderer;
-}
-function BlueprintSlot(props) {
-  const renderer = (0, import_react5.useSyncExternalStore)(
-    subscribeBlueprintRenderer,
-    getBlueprintRenderer,
-    getBlueprintRenderer
-  );
-  if (renderer === null) {
-    return (0, import_react5.createElement)(DeepView, {
-      title: props?.title ?? null,
-      icon: props?.icon ?? null,
-      wide: props?.wide === true,
-      className: props?.className ?? ""
-    }, (0, import_react5.createElement)("div", { className: "bt-q-detail" }, t("This view could not be shown.")));
-  }
-  return (0, import_react5.createElement)(renderer, props);
-}
-function clipLongText(text, foldLines = 12, foldChars = 1200) {
-  if (typeof text !== "string" || text === "") return { shown: "", folded: false, lines: 0 };
-  const split2 = text.split("\n");
-  const tooLong = split2.length > foldLines || text.length > foldChars;
-  if (!tooLong) return { shown: text, folded: false, lines: split2.length };
-  let head = split2.slice(0, foldLines).join("\n");
-  if (head.length > foldChars) head = head.slice(0, foldChars);
-  return { shown: `${head}
-…`, folded: true, lines: split2.length };
-}
-var defaultCopyText = (text) => {
-  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-    return navigator.clipboard.writeText(text).then(() => true, () => false);
-  }
-  return Promise.resolve(false);
-};
-function DeepViewCode({
-  label = null,
-  text = "",
-  error = false,
-  ansi = false,
-  foldLines = 12,
-  foldChars = 1200,
-  copyable = true,
-  onCopy = null,
-  renderAnsi = null,
-  className = ""
-}) {
-  const [expanded, setExpanded] = (0, import_react5.useState)(false);
-  const [copied, setCopied] = (0, import_react5.useState)(false);
-  const ansiResult = (0, import_react5.useMemo)(() => {
-    if (!ansi || typeof renderAnsi !== "function") return null;
-    return renderAnsi(text, { expanded, foldLines, foldChars });
-  }, [ansi, renderAnsi, text, expanded, foldLines, foldChars]);
-  const clipped = (0, import_react5.useMemo)(
-    () => ansiResult ? { folded: ansiResult.folded, lines: ansiResult.lines, shown: "" } : clipLongText(text, foldLines, foldChars),
-    [ansiResult, text, foldLines, foldChars]
-  );
-  const copyText = ansiResult?.plain ?? text;
-  const content = ansiResult ? ansiResult.content : expanded || !clipped.folded ? text : clipped.shown;
-  const copy2 = () => {
-    const runCopy = typeof onCopy === "function" ? onCopy(copyText) : defaultCopyText(copyText);
-    void Promise.resolve(runCopy).then((ok) => {
-      if (ok === false) return;
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1e3);
-    });
-  };
-  if (label === null && !copyable) {
-    return (0, import_react5.createElement)(
-      "pre",
-      { className: ["bt-approval-code", className].filter(Boolean).join(" "), "data-error": error || void 0 },
-      (0, import_react5.createElement)("code", null, content)
-    );
-  }
-  return (0, import_react5.createElement)(
-    "div",
-    { className: ["dsb-tool-sec", className].filter(Boolean).join(" "), "data-error": error || void 0 },
-    label !== null || copyable ? (0, import_react5.createElement)(
-      "div",
-      { className: "dsb-tool-sec-head" },
-      label !== null ? (0, import_react5.createElement)("span", { className: "dsb-tool-sec-label" }, label) : null,
-      copyable ? (0, import_react5.createElement)("button", {
-        type: "button",
-        className: "bt-mini dsb-tool-copy",
-        "aria-label": copied ? t("Copied") : t("Copy"),
-        title: copied ? t("Copied") : t("Copy"),
-        onClick: copy2
-      }, copied ? (0, import_react5.createElement)(CheckIcon) : (0, import_react5.createElement)(CopyIcon)) : null
-    ) : null,
-    (0, import_react5.createElement)("pre", { className: "dsb-tool-pre" }, (0, import_react5.createElement)("code", null, content)),
-    clipped.folded ? (0, import_react5.createElement)("button", {
-      type: "button",
-      className: "dsb-tool-fold",
-      "aria-expanded": expanded,
-      onClick: () => setExpanded((value) => !value)
-    }, expanded ? t("Show less") : t("Show all {count} lines", { count: clipped.lines })) : null
-  );
-}
-function DeepViewActions({ actions: items = [], start = null, className = "" }) {
-  const list = Array.isArray(items) ? items.filter(Boolean) : [];
-  if (list.length === 0 && !start) return null;
-  return (0, import_react5.createElement)(
-    "div",
-    { className: ["bt-q-foot", start ? "bt-q-foot-split" : "", className].filter(Boolean).join(" ") },
-    start ? (0, import_react5.createElement)("div", { className: "bt-q-foot-start" }, start) : null,
-    start ? (0, import_react5.createElement)("div", { className: "bt-q-foot-end" }, list.map(renderActionButton)) : list.map(renderActionButton)
-  );
-}
-var DEEP_VIEW_CSS = `
-.bt-q{--bt-q-py:14px;--bt-q-px:16px;margin:0;width:100%;max-width:var(--bt-chat-w,748px);display:flex;flex-direction:column;gap:12px;--bt-q-edge:color-mix(in srgb,var(--bt-ink) 10%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 8%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 5%,transparent);background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.04),inset 0 0 0 1px var(--bt-q-edge);border-radius:16px;padding:var(--bt-q-py) var(--bt-q-px);box-sizing:border-box;color:var(--bt-ink);font-family:var(--bt-font);animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
-body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 12%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 8%,transparent)}
-@keyframes bt-q-in{from{transform:translateY(10px) scale(.97)}}
-.bt-q-inline{display:flex;margin:4px 0 6px}
-.bt-q-inline>.bt-q{margin:0;max-width:min(550px,86%)}
-.bt-q-inline>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
-.bt-dialog-log .bt-q-inline{margin:8px 0 4px}
-.bt-q-hold{width:100%;display:flex}
-/* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
-.bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
-.bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
-.bt-q-settled{animation:none}
-.bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
-.bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-q-head-row>.bt-q-head{flex:1 1 auto}
-.bt-q-head-action{flex:none;display:inline-flex;align-items:center;gap:4px}
-.bt-q-text{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
-.bt-q-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
-.bt-q-detail{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
-:where(.bt-card-icon){flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:22px}
-:where(.bt-card-dot){flex:none;width:8px;height:8px;margin-top:5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
-:where(.bt-card-dot[data-tone=star]){background:var(--bt-star)}
-:where(.bt-card-dot[data-tone=warn]){background:var(--bt-warn)}
-:where(.bt-card-dot[data-tone=danger]){background:var(--bt-danger)}
-:where(.bt-card-dot[data-tone=green]){background:var(--bt-green)}
-.bt-q-x{position:relative;flex:none;width:20px;height:20px;border:0;padding:0;border-radius:6px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
-.bt-q-x::after{content:"";position:absolute;inset:-4px}
-.bt-q-x svg{width:14px;height:14px}
-.bt-q-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-q-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-q-error{margin:0;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger);font-size:12px;line-height:16px;overflow-wrap:anywhere}
-:where(.bt-card-kbd){display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-left:5px;border-radius:4px;background:color-mix(in srgb,currentColor 14%,transparent);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.8}
-.bt-q-submit,.bt-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease,${spring(SPRING_TAP, "scale")}}
-.bt-q-submit{background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-q-submit-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .16s ease-out backwards}
-@keyframes bt-q-submit-in{from{transform:translateX(8px) scale(.9)}}
-.bt-q-submit:hover:not(:disabled){opacity:.86}
-.bt-q-submit:disabled,.bt-q-btn:disabled{opacity:.4;cursor:default}
-.bt-q-btn{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
-.bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
-.bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-q-submit .bt-card-kbd{background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 44%,transparent);font-weight:600;opacity:1}
-.bt-q-submit:focus-visible,.bt-q-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-q-foot{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px}
-:where(.bt-q-foot>button){display:inline-flex;align-items:center;justify-content:center;gap:4px}
-.bt-q-check{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2);animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-q-settled .bt-q-check{animation:none}
-.bt-q-check svg{width:16px;height:16px}
-.bt-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:18px;box-sizing:border-box}
-.bt-q-badge[data-accent]{border-style:solid;border-color:color-mix(in srgb,var(--bt-accent) 28%,transparent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent);color:var(--bt-ink);font-weight:500}
-.bt-q.bt-q-settled{position:relative;--bt-q-py:12px;--bt-q-px:16px;gap:6px;padding:var(--bt-q-py) var(--bt-q-px);transition:box-shadow .15s ease,background-color .15s ease}
-.bt-q-answered .bt-q-title,.bt-q-dismissed .bt-q-title{color:var(--bt-ink-2)}
-.bt-q.bt-q-settled[data-expandable]:not([data-open]){cursor:pointer}
-.bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 18%,transparent)}
-body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
-.bt-q-fold{width:calc(100% + var(--bt-q-px) * 2);margin:calc(var(--bt-q-py) * -1) calc(var(--bt-q-px) * -1);padding:var(--bt-q-py) var(--bt-q-px);border:0;border-radius:16px;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;align-items:center;box-sizing:border-box;user-select:none;transition:background-color .12s ease}
-.bt-q-head-row>.bt-q-fold{width:auto;margin:0;padding:0;border-radius:10px}
-.bt-q-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-q.bt-q-settled[data-open]>.bt-q-fold{border-radius:16px 16px 0 0}
-.bt-q.bt-q-settled[data-open]>.bt-q-fold:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
-.bt-q-chevron{flex:none;width:20px;height:20px;border-radius:6px;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;transition:transform ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},color .12s ease}
-.bt-q.bt-q-settled:hover .bt-q-chevron{color:var(--bt-ink-2)}
-.bt-q.bt-q-settled[data-open] .bt-q-chevron{transform:rotate(180deg);color:var(--bt-ink-2)}
-.bt-q-settled .bt-q-title{font-size:14px;line-height:20px;font-weight:500}
-.bt-q.bt-q-settled>.bt-q-fold:has(+.bt-q-summary){padding-bottom:6px;margin-bottom:-6px;border-bottom:0;border-radius:16px 16px 0 0}
-.bt-q-summary{margin-top:0}
-.bt-q.bt-q-settled[data-folding]>.bt-q-summary{animation:bt-summary-in .14s ease-out .07s backwards}
-.bt-q-expand{display:flex;flex-direction:column;gap:10px;min-width:0;margin-top:6px;padding-top:10px;border-top:1px solid var(--bt-q-rule);animation:bt-expand-in .18s ease-out backwards}
-.bt-q-expand[data-leaving]{position:absolute;top:var(--bt-fold-top,44px);left:var(--bt-q-px,16px);right:var(--bt-q-px,16px);margin-top:0;z-index:1;border-top-color:transparent;pointer-events:none;animation:bt-expand-out .09s ease-out forwards}
-@keyframes bt-expand-in{from{opacity:0;transform:translateY(-4px)}}
-@keyframes bt-expand-out{to{opacity:0;transform:translateY(-4px)}}
-@keyframes bt-summary-in{from{opacity:0;transform:translateY(3px)}}
-.bt-q-kv-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:3px 8px;font-size:13px;line-height:18px;min-width:0}
-.bt-q-kv-key{flex:none;max-width:45%;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-q-kv-val{flex:1 1 auto;min-width:0;text-align:end;color:var(--bt-ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-tail{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0}
-.bt-tail:empty{display:none}
-.bt-tail>.bt-q-inline{margin:0}
-.bt-tail-host{display:contents}
-.bt-tail-blank-mode>.bt-tail{margin:auto auto 0;width:100%;max-width:var(--bt-chat-w,748px)}
-.bt-tail [data-leaving]{pointer-events:none;animation:bt-dock-out .15s ease-out forwards}
-@keyframes bt-dock-out{to{opacity:0;transform:translateY(6px) scale(.98)}}
-.bt-card-error-boundary{width:100%}
-.bt-card-error-min{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:13px;color:var(--bt-ink-2)}
-.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box}
-body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
-.dsb-tool[data-error]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent)}
-.dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
-.dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
-.dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
-.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
-.dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
-.dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}
-.dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.dsb-tool-head:disabled{cursor:default}
-.dsb-tool-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
-.dsb-tool[data-phase=preparing] .dsb-tool-dot,.dsb-tool[data-phase=start] .dsb-tool-dot{background:var(--bt-accent);animation:dsb-tool-pulse 1.3s ease-in-out infinite}
-.dsb-tool[data-error] .dsb-tool-dot{background:var(--bt-danger);animation:none}
-@keyframes dsb-tool-pulse{0%,100%{opacity:1}50%{opacity:.35}}
-.dsb-tool-icon{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2)}
-.dsb-tool-icon svg{width:14px;height:14px}
-.dsb-tool-name{flex:none;font-weight:500;color:var(--bt-ink);white-space:nowrap}
-.dsb-tool-summary{flex:1 1 auto;min-width:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsb-tool-meta{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:6px}
-.dsb-tool-state,.dsb-tool-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.dsb-tool-summary+.dsb-tool-state,.dsb-tool-summary+.dsb-tool-time{margin-left:0}
-.dsb-tool[data-error] .dsb-tool-state{color:var(--bt-danger)}
-.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
-.dsb-tool-name+.dsb-tool-chev{margin-left:auto}
-.dsb-tool-chev svg{width:13px;height:13px}
-.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg)}
-.dsb-tool-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 10px 10px;border-top:1px solid var(--bt-line)}
-.dsb-tool-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
-.dsb-tool-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.dsb-tool-sec-label{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
-.dsb-tool-sec[data-error] .dsb-tool-sec-label{color:var(--bt-danger)}
-.dsb-tool-copy{flex:none;min-width:28px;min-height:28px;padding:0;display:inline-grid;place-items:center}
-.dsb-tool-copy svg{width:13px;height:13px}
-.dsb-tool-pre{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4.5%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;box-sizing:border-box}
-.dsb-tool-sec[data-error] .dsb-tool-pre{background:var(--bt-danger-soft);color:var(--bt-ink)}
-.dsb-tool-fold{align-self:flex-start;min-height:28px;padding:4px 8px;border:0;border-radius:6px;background:none;color:var(--bt-accent);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
-.dsb-tool-fold:hover{background:var(--bt-hover)}
-.dsb-tool-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.dsb-tool-pill{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:20px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
-.dsb-tool-pill[data-tone=ok]{background:color-mix(in srgb,var(--bt-green) 13%,transparent);color:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
-.dsb-tool-pill[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
-.dsb-tool-pill[data-tone=danger]{background:var(--bt-danger-soft);color:var(--bt-danger)}
-.bt-fail-row{max-width:100%}
-.bt-fail-row .dsb-tool-head{flex-wrap:wrap;align-items:flex-start;padding:8px 10px}
-.bt-fail-row .dsb-tool-dot{margin-top:6px}
-.bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
-.bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
-.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
-.bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
-@media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
-@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
-`;
-
-// src/client/enter-key.js
-var sendsOnEnter = (prefs) => prefs?.enterToSend !== false;
-var runningEnterMode = (prefs) => prefs?.runningEnter === "steer" ? "steer" : "queue";
-function submitModeForKey({ running, enterToSend, runningEnter = "queue", plainEnter, modEnter }) {
-  if (!plainEnter && !modEnter) return null;
-  if (!running) {
-    return (enterToSend ? plainEnter || modEnter : modEnter) ? "queue" : null;
-  }
-  const preferred = runningEnter === "steer" ? "steer" : "queue";
-  const opposite = preferred === "steer" ? "queue" : "steer";
-  if (enterToSend) {
-    if (plainEnter) return preferred;
-    if (modEnter) return opposite;
-    return null;
-  }
-  return modEnter ? preferred : null;
-}
-var isImeComposing = (event) => Boolean(
-  event?.isComposing || event?.nativeEvent?.isComposing || event?.keyCode === 229 || event?.nativeEvent?.keyCode === 229
-);
-function insertComposerNewline(event, inputActions) {
-  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || isImeComposing(event) || event.getModifierState?.("AltGraph")) return false;
-  const target = event.target;
-  if (typeof target?.tagName === "string" && target.tagName.toUpperCase() === "TEXTAREA") return false;
-  if (typeof target?.closest !== "function" || !target.closest("[data-bt-composer] [data-bt-composer-input]")) return false;
-  if (target.closest("[data-bt-composing]")) return false;
-  if (target.ownerDocument?.querySelector('[role="listbox"]')) return false;
-  if (typeof inputActions?.captureInsertion !== "function" || typeof inputActions?.insertText !== "function") return false;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  inputActions.insertText("\n", inputActions.captureInsertion());
-  return true;
-}
-
 // src/client/popup-ownership.js
 var owners = /* @__PURE__ */ new Map();
 function messagePopupRoot(anchor) {
@@ -47588,8 +46774,8 @@ function ownedPopups(roots) {
 }
 
 // src/client/overlay-hooks.js
-var import_react6 = require("react");
-var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react6.useLayoutEffect === "function" ? import_react6.useLayoutEffect : import_react6.useEffect;
+var import_react4 = require("react");
+var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react4.useLayoutEffect === "function" ? import_react4.useLayoutEffect : import_react4.useEffect;
 var inertLocks = /* @__PURE__ */ new WeakMap();
 function acquireInert(element) {
   if (!element || typeof element !== "object") return;
@@ -47671,7 +46857,7 @@ function hasHigherModalThan(container, doc) {
   return false;
 }
 function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
-  const trapActiveRef = (0, import_react6.useRef)(false);
+  const trapActiveRef = (0, import_react4.useRef)(false);
   useSafeLayoutEffect(() => {
     if (!active) return void 0;
     const container = containerRef?.current ?? null;
@@ -47893,9 +47079,9 @@ var detachEscapeListeners = () => {
   }
 };
 function useEscape(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react6.useRef)(onClose);
+  const ref = (0, import_react4.useRef)(onClose);
   ref.current = onClose;
-  (0, import_react6.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!active) return void 0;
     const layer = { ref, priority };
     if (escapeLayers.length === 0) attachEscapeListeners();
@@ -47921,9 +47107,9 @@ function closeTopCloseLayer() {
   return true;
 }
 function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react6.useRef)(onClose);
+  const ref = (0, import_react4.useRef)(onClose);
   ref.current = onClose;
-  (0, import_react6.useEffect)(() => {
+  (0, import_react4.useEffect)(() => {
     if (!active) return void 0;
     const layer = { ref, priority };
     closeLayers.push(layer);
@@ -47932,6 +47118,952 @@ function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
       if (index !== -1) closeLayers.splice(index, 1);
     };
   }, [active, priority]);
+}
+
+// src/client/ui/deep-view-row.js
+var import_react5 = require("react");
+var import_react_dom = require("react-dom");
+init_i18n();
+function DeepViewRow({
+  icon: icon4 = null,
+  label,
+  summary = null,
+  summaryTitle = void 0,
+  badges = null,
+  headerAction = null,
+  phase = void 0,
+  isError = false,
+  duration = null,
+  expanded = false,
+  onToggle = null,
+  hasBody = false,
+  showChevron = true,
+  collapsible = true,
+  tone = void 0,
+  className = "",
+  headClassName = "",
+  headTitle = void 0,
+  headDataAttrs = null,
+  dataAttrs = null,
+  children = null
+}) {
+  const running = phase === "preparing" || phase === "start";
+  const interactive = hasBody || typeof onToggle === "function";
+  const headContent = [
+    (0, import_react5.createElement)("span", { key: "dot", className: "dsb-tool-dot", "aria-hidden": true }),
+    icon4 ? (0, import_react5.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react5.createElement)(icon4) : icon4) : null,
+    (0, import_react5.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
+    summary ? (0, import_react5.createElement)("span", { key: "sum", className: "dsb-tool-summary", title: summaryTitle ?? (typeof summary === "string" ? summary : void 0) }, summary) : null,
+    (0, import_react5.createElement)(
+      "span",
+      { key: "meta", className: "dsb-tool-meta" },
+      badges,
+      running ? (0, import_react5.createElement)("span", { className: "dsb-tool-state" }, t("Running")) : isError && (!badges || Array.isArray(badges) && badges.length === 0) ? (0, import_react5.createElement)("span", { className: "dsb-tool-state" }, t("Error")) : duration ? (0, import_react5.createElement)("span", { className: "dsb-tool-time" }, duration) : null,
+      hasBody && showChevron ? (0, import_react5.createElement)("span", { className: "dsb-tool-chev", "aria-hidden": true }, (0, import_react5.createElement)(ChevronRightIcon)) : null
+    )
+  ];
+  const headButton = interactive ? (0, import_react5.createElement)("button", {
+    type: "button",
+    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
+    title: headTitle,
+    "aria-expanded": hasBody && collapsible ? expanded : void 0,
+    onClick: onToggle,
+    ...headDataAttrs
+  }, ...headContent) : (0, import_react5.createElement)("div", {
+    className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
+    title: headTitle,
+    ...headDataAttrs
+  }, ...headContent);
+  return (0, import_react5.createElement)(
+    "div",
+    {
+      className: className ? `dsb-tool ${className}` : "dsb-tool",
+      "data-phase": phase,
+      "data-error": isError || void 0,
+      "data-open": expanded ? "" : void 0,
+      "data-tone": tone,
+      ...dataAttrs
+    },
+    headerAction ? (0, import_react5.createElement)(
+      "div",
+      { className: "dsb-tool-head-row" },
+      headButton,
+      (0, import_react5.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
+    ) : headButton,
+    expanded && hasBody ? (0, import_react5.createElement)("div", { className: "dsb-tool-body" }, children) : null
+  );
+}
+var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
+function DeepViewFileRows({
+  files = [],
+  collapseAt = 3,
+  onOpen = null,
+  actions = null,
+  renderImage = null,
+  variant = "list",
+  ariaLabel = void 0,
+  className = "",
+  moreCount = 0,
+  onMore = null
+}) {
+  const [expanded, setExpanded] = (0, import_react5.useState)(false);
+  const list = Array.isArray(files) ? files : [];
+  if (list.length === 0) return null;
+  if (variant === "chips") {
+    const shown = collapseAt > 0 && !expanded ? list.slice(0, collapseAt) : list;
+    const hiddenCount = moreCount > 0 ? moreCount : Math.max(0, list.length - shown.length);
+    return (0, import_react5.createElement)(
+      "div",
+      { className: ["bt-changes-files", className].filter(Boolean).join(" ") },
+      shown.map((file, index) => (0, import_react5.createElement)("button", {
+        key: file.key ?? `${file.index ?? index}:${file.path}`,
+        type: "button",
+        className: "bt-changes-file bt-changes-file-btn",
+        "data-bt-changes-file": file.path,
+        title: file.path,
+        onClick: () => onOpen?.(file, index)
+      }, file.name ?? file.path)),
+      hiddenCount > 0 ? (0, import_react5.createElement)("button", {
+        type: "button",
+        className: "bt-changes-file bt-changes-more bt-changes-file-btn",
+        onClick: () => typeof onMore === "function" ? onMore() : setExpanded(true)
+      }, t("and {count} more", { count: hiddenCount })) : null
+    );
+  }
+  const collapsible = Number.isFinite(collapseAt) && collapseAt > 0 && list.length > collapseAt;
+  const visibleFiles = collapsible && !expanded ? list.slice(0, collapseAt) : list;
+  return (0, import_react5.createElement)(
+    "div",
+    {
+      className: ["dsb-deliverables", className].filter(Boolean).join(" "),
+      role: ariaLabel ? "region" : void 0,
+      "aria-label": ariaLabel
+    },
+    visibleFiles.map((file, index) => {
+      const name = file.name || baseNameOf(file.path);
+      const key = file.key ?? `${file.path ?? name}:${index}`;
+      const rowActions = typeof actions === "function" ? (actions(file, index) ?? []).filter(Boolean) : [];
+      const canOpen = typeof onOpen === "function" && file.canOpen !== false;
+      const iconNode = file.icon ? file.icon : (0, import_react5.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react5.createElement)(FileIcon));
+      const card = (0, import_react5.createElement)(
+        "div",
+        { key, className: "dsb-deliverable" },
+        iconNode,
+        (0, import_react5.createElement)(
+          "span",
+          { className: "dsb-deliverable-text" },
+          canOpen ? (0, import_react5.createElement)("button", {
+            type: "button",
+            className: "dsb-deliverable-link",
+            title: file.path || name,
+            "aria-label": t("Open {name}", { name }),
+            onClick: () => onOpen(file, index)
+          }, name) : (0, import_react5.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
+          file.description ? (0, import_react5.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
+        ),
+        rowActions.length > 0 ? (0, import_react5.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react5.createElement)(import_react5.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react5.createElement)("button", {
+          key: act.key ?? actIdx,
+          type: "button",
+          className: "bt-icon-btn dsb-deliverable-act",
+          "data-deliverable-action": act.dataAction,
+          "aria-label": act.label,
+          title: act.title ?? act.label,
+          onClick: act.onClick
+        }, act.icon))) : null
+      );
+      return typeof renderImage === "function" && file.image === true ? renderImage(file, card, index) : card;
+    }),
+    collapsible ? (0, import_react5.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "dsb-deliverables-toggle",
+        "aria-expanded": expanded,
+        onClick: () => setExpanded((value) => !value)
+      },
+      (0, import_react5.createElement)("span", null, expanded ? t("Show fewer files") : t("Show all {count} files", { count: list.length })),
+      expanded ? (0, import_react5.createElement)(ChevronUpIcon) : (0, import_react5.createElement)(ChevronDownIcon)
+    ) : null
+  );
+}
+var DEFAULT_COLUMN_SELECTORS = Object.freeze({
+  center: "[data-bt-center], .dsb-chat",
+  flow: "[data-bt-flow]",
+  seat: "[data-bt-composer], .dsb-composer-root"
+});
+function findColumnCenter(anchor, selectors) {
+  if (!anchor || typeof anchor.closest !== "function") return null;
+  return anchor.closest(selectors.center) ?? null;
+}
+function findColumnFlow(center, selectors) {
+  if (!center || typeof center.querySelector !== "function") return null;
+  return center.querySelector(selectors.flow) ?? null;
+}
+function findComposerSeat(center, anchor, selectors) {
+  return center?.querySelector?.(selectors.seat) ?? anchor?.closest?.(selectors.seat) ?? null;
+}
+function movePreservingFocus(host, move) {
+  const doc = host?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  const active = doc?.activeElement ?? null;
+  const inside = Boolean(active && typeof host.contains === "function" && host.contains(active));
+  let selStart = null;
+  let selEnd = null;
+  let selDir = void 0;
+  if (inside && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number") {
+    selStart = active.selectionStart;
+    selEnd = active.selectionEnd;
+    selDir = active.selectionDirection;
+  }
+  move();
+  if (inside && doc?.activeElement !== active && typeof active.focus === "function") {
+    try {
+      active.focus({ preventScroll: true });
+    } catch {
+      active.focus();
+    }
+    if (selStart !== null && selEnd !== null && typeof active.setSelectionRange === "function") {
+      try {
+        active.setSelectionRange(selStart, selEnd, selDir);
+      } catch {
+      }
+    }
+  }
+}
+function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELECTORS, children }) {
+  const anchorRef = (0, import_react5.useRef)(null);
+  const hostRef = (0, import_react5.useRef)(null);
+  if (hostRef.current === null && typeof document !== "undefined" && typeof document.createElement === "function") {
+    const el = document.createElement("div");
+    el.className = "bt-tail-host";
+    el.style.display = "contents";
+    hostRef.current = el;
+  }
+  (0, import_react5.useLayoutEffect)(() => {
+    const host = hostRef.current;
+    const anchor = anchorRef.current;
+    if (!host || !anchor) return void 0;
+    const detach = () => {
+      if (typeof host.remove === "function") host.remove();
+      else host.parentNode?.removeChild?.(host);
+    };
+    const place = () => {
+      const center = findColumnCenter(anchor, selectors);
+      if (center === null) {
+        host.classList?.remove("bt-tail-blank-mode");
+        if (host.parentNode !== null) detach();
+        return;
+      }
+      const flow = findColumnFlow(center, selectors);
+      if (flow !== null) {
+        host.classList?.remove("bt-tail-blank-mode");
+        if (host.parentNode !== flow) {
+          movePreservingFocus(host, () => flow.appendChild(host));
+        }
+        return;
+      }
+      if (blank3 === true) {
+        const seat = findComposerSeat(center, anchor, selectors);
+        if (seat?.parentNode) {
+          host.classList?.add("bt-tail-blank-mode");
+          if (host.parentNode !== seat.parentNode || host.nextSibling !== seat) {
+            movePreservingFocus(host, () => seat.parentNode.insertBefore(host, seat));
+          }
+          return;
+        }
+      }
+      if (host.parentNode !== null) detach();
+    };
+    place();
+    if (typeof MutationObserver !== "function") {
+      return detach;
+    }
+    const target = findColumnCenter(anchor, selectors) ?? anchor.parentElement;
+    if (target === null) {
+      return detach;
+    }
+    const observer2 = new MutationObserver(() => {
+      const center = findColumnCenter(anchor, selectors);
+      const flowNow = findColumnFlow(center, selectors);
+      if (flowNow !== null && host.parentNode === flowNow) return;
+      if (flowNow === null && !blank3 && host.parentNode === null) return;
+      if (flowNow === null && blank3) {
+        const seat = findComposerSeat(center, anchor, selectors);
+        if (seat?.parentNode && host.parentNode === seat.parentNode && host.nextSibling === seat) return;
+      }
+      place();
+    });
+    observer2.observe(target, { childList: true, subtree: true });
+    return () => {
+      observer2.disconnect();
+      detach();
+    };
+  }, [blank3, selectors.center, selectors.flow, selectors.seat]);
+  return (0, import_react5.createElement)(
+    "span",
+    { ref: anchorRef, className: "bt-tail-anchor", hidden: true },
+    hostRef.current !== null ? (0, import_react_dom.createPortal)(children, hostRef.current) : children
+  );
+}
+
+// src/client/ui/deep-view.js
+var import_react6 = require("react");
+init_i18n();
+var inlineConfirmStore = /* @__PURE__ */ (() => {
+  let count = 0;
+  const listeners6 = /* @__PURE__ */ new Set();
+  return {
+    subscribe: (fn2) => (listeners6.add(fn2), () => listeners6.delete(fn2)),
+    getSnapshot: () => count,
+    change: (delta) => {
+      count = Math.max(0, count + delta);
+      for (const fn2 of listeners6) fn2();
+    }
+  };
+})();
+function useInlineConfirmCount() {
+  return (0, import_react6.useSyncExternalStore)(
+    inlineConfirmStore.subscribe,
+    inlineConfirmStore.getSnapshot,
+    inlineConfirmStore.getSnapshot
+  );
+}
+function hasActiveInlineConfirm() {
+  return inlineConfirmStore.getSnapshot() > 0;
+}
+var ACTION_CLASS = {
+  primary: "bt-q-submit",
+  secondary: "bt-q-btn",
+  danger: "bt-q-btn bt-card-btn-danger",
+  "danger-solid": "bt-q-submit bt-card-btn-danger-solid"
+};
+function renderActionButton(item, index) {
+  if (!item) return null;
+  if (typeof item !== "object" || !("label" in item)) return item;
+  const cls = [ACTION_CLASS[item.variant ?? "secondary"] ?? "bt-q-btn", item.className].filter(Boolean).join(" ");
+  const content = !item.icon && !item.kbd ? [item.label] : [
+    item.icon ? item.icon : null,
+    (0, import_react6.createElement)("span", null, item.label),
+    item.kbd ? (0, import_react6.createElement)("kbd", { className: "bt-card-kbd", "aria-hidden": true }, item.kbd) : null
+  ];
+  return (0, import_react6.createElement)("button", {
+    key: item.key ?? index,
+    ref: item.ref,
+    type: item.type ?? "button",
+    className: cls,
+    style: item.style,
+    disabled: Boolean(item.disabled || item.busy),
+    "aria-busy": item.busy || void 0,
+    "aria-label": item.ariaLabel,
+    "aria-expanded": item.ariaExpanded,
+    title: item.title,
+    onClick: item.onClick
+  }, ...content);
+}
+function PendingFrame({
+  as = "section",
+  wide = false,
+  icon: icon4 = null,
+  dotTone = null,
+  title = null,
+  titleId: givenTitleId = null,
+  detail = null,
+  headMeta = null,
+  badge = null,
+  headerAction = null,
+  header = null,
+  onDismiss = null,
+  dismissLabel = "",
+  dismissTitle = "",
+  dismissDisabled = false,
+  error = "",
+  buttons = null,
+  footer = null,
+  hidden = false,
+  busy = false,
+  className = "",
+  headClassName = "",
+  footClassName = "",
+  role = "group",
+  ariaLabel = void 0,
+  ariaDescribedBy = void 0,
+  tabIndex = void 0,
+  cardRef = null,
+  dataAttrs = null,
+  onSubmit = void 0,
+  onFocus = void 0,
+  onBlur = void 0,
+  onFocusCapture = void 0,
+  onPointerDownCapture = void 0,
+  onKeyDown = void 0,
+  onKeyDownCapture = void 0,
+  onKeyUpCapture = void 0,
+  onCompositionStartCapture = void 0,
+  onCompositionEndCapture = void 0,
+  children = null
+}) {
+  const autoTitleId = (0, import_react6.useId)();
+  const titleId = givenTitleId ?? (title ? autoTitleId : void 0);
+  const cardClasses = ["bt-q", wide ? "bt-q-wide" : "", className].filter(Boolean).join(" ");
+  const shownIcon = icon4 ? (0, import_react6.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
+  const shownDot = !icon4 && dotTone ? (0, import_react6.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
+  const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
+  const hasConfirm = Array.isArray(buttons) && buttons.some((item) => item && typeof item === "object" && "label" in item && Boolean(item.confirm));
+  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? hasConfirm ? (0, import_react6.createElement)(DeepViewActions, { actions: buttons, className: footClassName }) : (0, import_react6.createElement)("div", { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" }, ...buttons.map(renderActionButton)) : null;
+  return (0, import_react6.createElement)(
+    as,
+    {
+      ref: cardRef,
+      className: cardClasses,
+      role: as === "form" ? void 0 : role,
+      "aria-label": ariaLabel,
+      "aria-labelledby": ariaLabel ? void 0 : titleId,
+      "aria-describedby": ariaDescribedBy,
+      "aria-busy": busy || void 0,
+      tabIndex,
+      onSubmit,
+      onFocus,
+      onBlur,
+      onFocusCapture,
+      onPointerDownCapture,
+      onKeyDown,
+      onKeyDownCapture,
+      onKeyUpCapture,
+      onCompositionStartCapture,
+      onCompositionEndCapture,
+      style: hidden ? { display: "none" } : void 0,
+      ...dataAttrs
+    },
+    header !== null ? header : hasHead ? (0, import_react6.createElement)(
+      "div",
+      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
+      shownDot,
+      shownIcon,
+      (0, import_react6.createElement)(
+        "div",
+        { className: "bt-q-text" },
+        title ? (0, import_react6.createElement)("div", { className: "bt-q-title", id: titleId }, title) : null,
+        detail ? (0, import_react6.createElement)("div", { className: "bt-q-detail" }, detail) : null,
+        headMeta
+      ),
+      badge,
+      headerAction ? (0, import_react6.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null,
+      onDismiss ? (0, import_react6.createElement)("button", {
+        type: "button",
+        className: "bt-q-x",
+        "aria-label": dismissLabel || t("Dismiss"),
+        title: dismissTitle || dismissLabel || t("Dismiss"),
+        disabled: dismissDisabled,
+        onClick: onDismiss
+      }, (0, import_react6.createElement)(CloseIcon)) : null
+    ) : null,
+    children,
+    error ? (0, import_react6.createElement)("div", { className: "bt-q-error", role: "alert" }, error) : null,
+    footNode
+  );
+}
+function SettledFrame({
+  title = null,
+  detail = null,
+  headMeta = null,
+  icon: icon4 = null,
+  dotTone = null,
+  badge = null,
+  headerAction = null,
+  checked = false,
+  checkedLabel = "",
+  dismissed = false,
+  answered = false,
+  wide = false,
+  expandable = false,
+  open = false,
+  onToggle = null,
+  onCardClick = null,
+  cardRef = null,
+  bodyRef = null,
+  showBody = false,
+  leaving = false,
+  foldTop = 44,
+  className = "",
+  headClassName = "",
+  ariaLabel = void 0,
+  dataAttrs = null,
+  summary = null,
+  children = null
+}) {
+  const cardClasses = [
+    "bt-q",
+    "bt-q-settled",
+    wide ? "bt-q-wide" : "",
+    answered ? "bt-q-answered" : "",
+    dismissed ? "bt-q-dismissed" : "",
+    className
+  ].filter(Boolean).join(" ");
+  const statusTrailing = badge ?? (checked ? (0, import_react6.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react6.createElement)(CheckIcon)) : null);
+  const shownIcon = icon4 ? (0, import_react6.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
+  const shownDot = !icon4 && dotTone ? (0, import_react6.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
+  const onHeadKeyDown = (event) => {
+    if (!expandable || typeof onToggle !== "function") return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target !== event.currentTarget && event.target?.closest?.("button, a, input, textarea, select")) return;
+    event.preventDefault();
+    onToggle(event);
+  };
+  const headContent = [
+    shownDot,
+    shownIcon,
+    (0, import_react6.createElement)(
+      "div",
+      { key: "text", className: "bt-q-text" },
+      title ? (0, import_react6.createElement)("div", { className: "bt-q-title" }, title) : null,
+      detail ? (0, import_react6.createElement)("div", { className: "bt-q-detail" }, detail) : null,
+      headMeta
+    ),
+    statusTrailing,
+    expandable ? (0, import_react6.createElement)("span", { key: "chev", className: "bt-q-chevron", "aria-hidden": true }, (0, import_react6.createElement)(ChevronDownIcon)) : null
+  ];
+  let head = null;
+  if (expandable) {
+    const foldHead = (0, import_react6.createElement)("div", {
+      role: "button",
+      tabIndex: 0,
+      className: ["bt-q-head", "bt-q-fold", headClassName].filter(Boolean).join(" "),
+      "aria-expanded": open,
+      title: open ? t("Show less") : t("Show more"),
+      onClick: onToggle,
+      onKeyDown: onHeadKeyDown
+    }, ...headContent);
+    head = headerAction ? (0, import_react6.createElement)("div", { className: "bt-q-head-row" }, foldHead, (0, import_react6.createElement)("div", { className: "bt-q-head-action" }, headerAction)) : foldHead;
+  } else if (shownDot || shownIcon || title || detail || headMeta || statusTrailing || headerAction) {
+    head = (0, import_react6.createElement)(
+      "div",
+      { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
+      ...headContent,
+      headerAction ? (0, import_react6.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null
+    );
+  }
+  return (0, import_react6.createElement)(
+    "div",
+    {
+      ref: cardRef,
+      className: cardClasses,
+      role: "group",
+      "aria-label": ariaLabel ?? (typeof title === "string" ? title : void 0),
+      "data-open": open ? "" : void 0,
+      "data-folding": leaving ? "" : void 0,
+      "data-expandable": expandable ? "" : void 0,
+      onClick: expandable && !open ? onCardClick : void 0,
+      ...dataAttrs
+    },
+    head,
+    !open ? summary : null,
+    showBody ? (0, import_react6.createElement)("div", {
+      ref: bodyRef,
+      className: "bt-q-expand",
+      "data-leaving": leaving ? "" : void 0,
+      style: leaving ? { "--bt-fold-top": `${foldTop}px` } : void 0
+    }, children) : null
+  );
+}
+function DeepView(props) {
+  const { settled = false, children, ...rest } = props;
+  const kids = children === void 0 ? [] : Array.isArray(children) ? children : [children];
+  return (0, import_react6.createElement)(settled ? SettledFrame : PendingFrame, rest, ...kids);
+}
+var blueprintRenderer = null;
+var blueprintListeners = /* @__PURE__ */ new Set();
+function subscribeBlueprintRenderer(listener) {
+  blueprintListeners.add(listener);
+  return () => {
+    blueprintListeners.delete(listener);
+  };
+}
+function setBlueprintRenderer(renderer) {
+  if (blueprintRenderer === renderer) return;
+  blueprintRenderer = renderer;
+  for (const listener of blueprintListeners) listener();
+}
+function getBlueprintRenderer() {
+  return blueprintRenderer;
+}
+function BlueprintSlot(props) {
+  const renderer = (0, import_react6.useSyncExternalStore)(
+    subscribeBlueprintRenderer,
+    getBlueprintRenderer,
+    getBlueprintRenderer
+  );
+  if (renderer === null) {
+    return (0, import_react6.createElement)(DeepView, {
+      title: props?.title ?? null,
+      icon: props?.icon ?? null,
+      wide: props?.wide === true,
+      className: props?.className ?? ""
+    }, (0, import_react6.createElement)("div", { className: "bt-q-detail" }, t("This view could not be shown.")));
+  }
+  return (0, import_react6.createElement)(renderer, props);
+}
+function clipLongText(text, foldLines = 12, foldChars = 1200) {
+  if (typeof text !== "string" || text === "") return { shown: "", folded: false, lines: 0 };
+  const split2 = text.split("\n");
+  const tooLong = split2.length > foldLines || text.length > foldChars;
+  if (!tooLong) return { shown: text, folded: false, lines: split2.length };
+  let head = split2.slice(0, foldLines).join("\n");
+  if (head.length > foldChars) head = head.slice(0, foldChars);
+  return { shown: `${head}
+…`, folded: true, lines: split2.length };
+}
+var defaultCopyText = (text) => {
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    return navigator.clipboard.writeText(text).then(() => true, () => false);
+  }
+  return Promise.resolve(false);
+};
+function DeepViewCode({
+  label = null,
+  text = "",
+  error = false,
+  ansi = false,
+  foldLines = 12,
+  foldChars = 1200,
+  copyable = true,
+  onCopy = null,
+  renderAnsi = null,
+  className = ""
+}) {
+  const [expanded, setExpanded] = (0, import_react6.useState)(false);
+  const [copied, setCopied] = (0, import_react6.useState)(false);
+  const ansiResult = (0, import_react6.useMemo)(() => {
+    if (!ansi || typeof renderAnsi !== "function") return null;
+    return renderAnsi(text, { expanded, foldLines, foldChars });
+  }, [ansi, renderAnsi, text, expanded, foldLines, foldChars]);
+  const clipped = (0, import_react6.useMemo)(
+    () => ansiResult ? { folded: ansiResult.folded, lines: ansiResult.lines, shown: "" } : clipLongText(text, foldLines, foldChars),
+    [ansiResult, text, foldLines, foldChars]
+  );
+  const copyText = ansiResult?.plain ?? text;
+  const content = ansiResult ? ansiResult.content : expanded || !clipped.folded ? text : clipped.shown;
+  const copy2 = () => {
+    const runCopy = typeof onCopy === "function" ? onCopy(copyText) : defaultCopyText(copyText);
+    void Promise.resolve(runCopy).then((ok) => {
+      if (ok === false) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1e3);
+    });
+  };
+  if (label === null && !copyable) {
+    return (0, import_react6.createElement)(
+      "pre",
+      { className: ["bt-approval-code", className].filter(Boolean).join(" "), "data-error": error || void 0 },
+      (0, import_react6.createElement)("code", null, content)
+    );
+  }
+  return (0, import_react6.createElement)(
+    "div",
+    { className: ["dsb-tool-sec", className].filter(Boolean).join(" "), "data-error": error || void 0 },
+    label !== null || copyable ? (0, import_react6.createElement)(
+      "div",
+      { className: "dsb-tool-sec-head" },
+      label !== null ? (0, import_react6.createElement)("span", { className: "dsb-tool-sec-label" }, label) : null,
+      copyable ? (0, import_react6.createElement)("button", {
+        type: "button",
+        className: "bt-mini dsb-tool-copy",
+        "aria-label": copied ? t("Copied") : t("Copy"),
+        title: copied ? t("Copied") : t("Copy"),
+        onClick: copy2
+      }, copied ? (0, import_react6.createElement)(CheckIcon) : (0, import_react6.createElement)(CopyIcon)) : null
+    ) : null,
+    (0, import_react6.createElement)("pre", { className: "dsb-tool-pre" }, (0, import_react6.createElement)("code", null, content)),
+    clipped.folded ? (0, import_react6.createElement)("button", {
+      type: "button",
+      className: "dsb-tool-fold",
+      "aria-expanded": expanded,
+      onClick: () => setExpanded((value) => !value)
+    }, expanded ? t("Show less") : t("Show all {count} lines", { count: clipped.lines })) : null
+  );
+}
+function normalizeConfirm(confirm, item) {
+  if (!confirm) return null;
+  if (typeof confirm === "string") {
+    return {
+      prompt: confirm,
+      confirmLabel: item.label,
+      cancelLabel: t("Cancel"),
+      variant: item.variant === "danger" ? "danger" : "primary"
+    };
+  }
+  if (typeof confirm !== "object") return null;
+  return {
+    prompt: confirm.prompt ?? "",
+    confirmLabel: confirm.confirmLabel ?? item.label,
+    cancelLabel: confirm.cancelLabel ?? t("Cancel"),
+    variant: confirm.variant ?? (item.variant === "danger" ? "danger" : "primary")
+  };
+}
+function DeepViewActions({ actions: items = [], start = null, className = "" }) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  const [confirmingKey, setConfirmingKey] = (0, import_react6.useState)(null);
+  const activeEntry = (0, import_react6.useMemo)(() => {
+    if (confirmingKey === null) return null;
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      if (!item || typeof item !== "object" || !("label" in item)) continue;
+      const key = item.key ?? i;
+      if (key !== confirmingKey) continue;
+      const confirm = normalizeConfirm(item.confirm, item);
+      if (!confirm || item.disabled || item.busy) return null;
+      return { item, key, confirm };
+    }
+    return null;
+  }, [confirmingKey, list]);
+  const cancelConfirm = (0, import_react6.useCallback)(() => {
+    setConfirmingKey(null);
+  }, []);
+  useEscape(cancelConfirm, Boolean(activeEntry), { priority: ESCAPE_PRIORITY.INLINE_ACTION });
+  (0, import_react6.useEffect)(() => {
+    if (!activeEntry) return void 0;
+    inlineConfirmStore.change(1);
+    return () => {
+      inlineConfirmStore.change(-1);
+    };
+  }, [Boolean(activeEntry)]);
+  (0, import_react6.useEffect)(() => {
+    if (confirmingKey !== null && !activeEntry) setConfirmingKey(null);
+  }, [confirmingKey, activeEntry]);
+  if (list.length === 0 && !start) return null;
+  if (activeEntry) {
+    const { item, confirm } = activeEntry;
+    const off = Boolean(item.disabled || item.busy);
+    const confirmVariant = confirm.variant === "danger" ? "danger-solid" : "primary";
+    const confirmButtons = [
+      {
+        key: "cancel",
+        label: confirm.cancelLabel,
+        variant: "secondary",
+        disabled: off,
+        onClick: cancelConfirm
+      },
+      {
+        key: "confirm",
+        label: confirm.confirmLabel,
+        variant: confirmVariant,
+        disabled: off,
+        busy: item.busy,
+        onClick: (event) => {
+          setConfirmingKey(null);
+          item.onClick?.(event);
+        }
+      }
+    ];
+    return (0, import_react6.createElement)(
+      "div",
+      { className: ["bt-q-confirm", className].filter(Boolean).join(" "), "data-inline-confirm": "" },
+      confirm.prompt ? (0, import_react6.createElement)(
+        "div",
+        { className: "bt-q-confirm-bar", role: "alert", "data-tone": confirm.variant === "danger" ? "danger" : void 0 },
+        (0, import_react6.createElement)("span", { className: "bt-q-confirm-ico", "aria-hidden": true }, (0, import_react6.createElement)(WarnIcon)),
+        (0, import_react6.createElement)("span", { className: "bt-q-confirm-text" }, confirm.prompt)
+      ) : null,
+      (0, import_react6.createElement)("div", { className: "bt-q-foot" }, confirmButtons.map(renderActionButton))
+    );
+  }
+  const guarded = list.map((item, idx) => {
+    if (!item || typeof item !== "object" || !("label" in item) || !item.confirm) return item;
+    const key = item.key ?? idx;
+    return {
+      ...item,
+      onClick: (event) => {
+        if (item.disabled || item.busy) return;
+        event?.preventDefault?.();
+        setConfirmingKey(key);
+      }
+    };
+  });
+  return (0, import_react6.createElement)(
+    "div",
+    { className: ["bt-q-foot", start ? "bt-q-foot-split" : "", className].filter(Boolean).join(" ") },
+    start ? (0, import_react6.createElement)("div", { className: "bt-q-foot-start" }, start) : null,
+    start ? (0, import_react6.createElement)("div", { className: "bt-q-foot-end" }, guarded.map(renderActionButton)) : guarded.map(renderActionButton)
+  );
+}
+var DEEP_VIEW_CSS = `
+.bt-q{--bt-q-py:14px;--bt-q-px:16px;margin:0;width:100%;max-width:var(--bt-chat-w,748px);display:flex;flex-direction:column;gap:12px;--bt-q-edge:color-mix(in srgb,var(--bt-ink) 10%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 8%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 5%,transparent);background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.04),inset 0 0 0 1px var(--bt-q-edge);border-radius:16px;padding:var(--bt-q-py) var(--bt-q-px);box-sizing:border-box;color:var(--bt-ink);font-family:var(--bt-font);animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
+body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,transparent);--bt-q-rule:color-mix(in srgb,var(--bt-ink) 12%,transparent);--bt-q-rule-2:color-mix(in srgb,var(--bt-ink) 8%,transparent)}
+@keyframes bt-q-in{from{transform:translateY(10px) scale(.97)}}
+.bt-q-inline{display:flex;margin:4px 0 6px}
+.bt-q-inline>.bt-q{margin:0;max-width:min(550px,86%)}
+.bt-q-inline>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
+.bt-dialog-log .bt-q-inline{margin:8px 0 4px}
+.bt-q-hold{width:100%;display:flex}
+/* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
+.bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
+.bt-q-settled{animation:none}
+.bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
+.bt-q-head-row>.bt-q-head{flex:1 1 auto}
+.bt-q-head-action{flex:none;display:inline-flex;align-items:center;gap:4px}
+.bt-q-text{flex:1 1 0;min-width:0;display:flex;flex-direction:column}
+.bt-q-title{margin:0;font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere}
+.bt-q-detail{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+:where(.bt-card-icon){flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:22px}
+:where(.bt-card-dot){flex:none;width:8px;height:8px;margin-top:5px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
+:where(.bt-card-dot[data-tone=star]){background:var(--bt-star)}
+:where(.bt-card-dot[data-tone=warn]){background:var(--bt-warn)}
+:where(.bt-card-dot[data-tone=danger]){background:var(--bt-danger)}
+:where(.bt-card-dot[data-tone=green]){background:var(--bt-green)}
+.bt-q-x{position:relative;flex:none;width:20px;height:20px;border:0;padding:0;border-radius:6px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-q-x::after{content:"";position:absolute;inset:-4px}
+.bt-q-x svg{width:14px;height:14px}
+.bt-q-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-q-error{margin:0;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger);font-size:12px;line-height:16px;overflow-wrap:anywhere}
+:where(.bt-card-kbd){display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-left:5px;border-radius:4px;background:color-mix(in srgb,currentColor 14%,transparent);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.8}
+.bt-q-submit,.bt-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-q-submit{background:var(--bt-accent);color:var(--bt-accent-ink);animation:bt-q-submit-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards,bt-veil-in .16s ease-out backwards}
+@keyframes bt-q-submit-in{from{transform:translateX(8px) scale(.9)}}
+.bt-q-submit:hover:not(:disabled){opacity:.86}
+.bt-q-submit:disabled,.bt-q-btn:disabled{opacity:.4;cursor:default}
+.bt-q-btn{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
+.bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
+.bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-accent-ink)}
+.bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger);font-size:13px;line-height:18px;font-weight:500}
+.bt-q-confirm-ico{flex:none;display:inline-flex;align-items:center;justify-content:center}
+.bt-q-confirm-ico svg{width:16px;height:16px}
+.bt-q-confirm-text{min-width:0;overflow-wrap:anywhere}
+.bt-q-submit .bt-card-kbd{background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 44%,transparent);font-weight:600;opacity:1}
+.bt-q-submit:focus-visible,.bt-q-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-q-foot{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px}
+:where(.bt-q-foot>button){display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.bt-q-check{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2);animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
+.bt-q-settled .bt-q-check{animation:none}
+.bt-q-check svg{width:16px;height:16px}
+.bt-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:18px;box-sizing:border-box}
+.bt-q-badge[data-accent]{border-style:solid;border-color:color-mix(in srgb,var(--bt-accent) 28%,transparent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent);color:var(--bt-ink);font-weight:500}
+.bt-q.bt-q-settled{position:relative;--bt-q-py:12px;--bt-q-px:16px;gap:6px;padding:var(--bt-q-py) var(--bt-q-px);transition:box-shadow .15s ease,background-color .15s ease}
+.bt-q-answered .bt-q-title,.bt-q-dismissed .bt-q-title{color:var(--bt-ink-2)}
+.bt-q.bt-q-settled[data-expandable]:not([data-open]){cursor:pointer}
+.bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 18%,transparent)}
+body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):hover{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
+.bt-q-fold{width:calc(100% + var(--bt-q-px) * 2);margin:calc(var(--bt-q-py) * -1) calc(var(--bt-q-px) * -1);padding:var(--bt-q-py) var(--bt-q-px);border:0;border-radius:16px;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;align-items:center;box-sizing:border-box;user-select:none;transition:background-color .12s ease}
+.bt-q-head-row>.bt-q-fold{width:auto;margin:0;padding:0;border-radius:10px}
+.bt-q-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-q.bt-q-settled[data-open]>.bt-q-fold{border-radius:16px 16px 0 0}
+.bt-q.bt-q-settled[data-open]>.bt-q-fold:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-q-chevron{flex:none;width:20px;height:20px;border-radius:6px;color:var(--bt-ink-3);display:inline-flex;align-items:center;justify-content:center;transition:transform ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},color .12s ease}
+.bt-q.bt-q-settled:hover .bt-q-chevron{color:var(--bt-ink-2)}
+.bt-q.bt-q-settled[data-open] .bt-q-chevron{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-q-settled .bt-q-title{font-size:14px;line-height:20px;font-weight:500}
+.bt-q.bt-q-settled>.bt-q-fold:has(+.bt-q-summary){padding-bottom:6px;margin-bottom:-6px;border-bottom:0;border-radius:16px 16px 0 0}
+.bt-q-summary{margin-top:0}
+.bt-q.bt-q-settled[data-folding]>.bt-q-summary{animation:bt-summary-in .14s ease-out .07s backwards}
+.bt-q-expand{display:flex;flex-direction:column;gap:10px;min-width:0;margin-top:6px;padding-top:10px;border-top:1px solid var(--bt-q-rule);animation:bt-expand-in .18s ease-out backwards}
+.bt-q-expand[data-leaving]{position:absolute;top:var(--bt-fold-top,44px);left:var(--bt-q-px,16px);right:var(--bt-q-px,16px);margin-top:0;z-index:1;border-top-color:transparent;pointer-events:none;animation:bt-expand-out .09s ease-out forwards}
+@keyframes bt-expand-in{from{opacity:0;transform:translateY(-4px)}}
+@keyframes bt-expand-out{to{opacity:0;transform:translateY(-4px)}}
+@keyframes bt-summary-in{from{opacity:0;transform:translateY(3px)}}
+.bt-q-kv-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:3px 8px;font-size:13px;line-height:18px;min-width:0}
+.bt-q-kv-key{flex:none;max-width:45%;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-q-kv-val{flex:1 1 auto;min-width:0;text-align:end;color:var(--bt-ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-tail{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0}
+.bt-tail:empty{display:none}
+.bt-tail>.bt-q-inline{margin:0}
+.bt-tail-host{display:contents}
+.bt-tail-blank-mode>.bt-tail{margin:auto auto 0;width:100%;max-width:var(--bt-chat-w,748px)}
+.bt-tail [data-leaving]{pointer-events:none;animation:bt-dock-out .15s ease-out forwards}
+@keyframes bt-dock-out{to{opacity:0;transform:translateY(6px) scale(.98)}}
+.bt-card-error-boundary{width:100%}
+.bt-card-error-min{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:13px;color:var(--bt-ink-2)}
+.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box}
+body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
+.dsb-tool[data-error]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent)}
+.dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
+.dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
+.dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
+.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
+.dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
+.dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}
+.dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.dsb-tool-head:disabled{cursor:default}
+.dsb-tool-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
+.dsb-tool[data-phase=preparing] .dsb-tool-dot,.dsb-tool[data-phase=start] .dsb-tool-dot{background:var(--bt-accent);animation:dsb-tool-pulse 1.3s ease-in-out infinite}
+.dsb-tool[data-error] .dsb-tool-dot{background:var(--bt-danger);animation:none}
+@keyframes dsb-tool-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.dsb-tool-icon{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-2)}
+.dsb-tool-icon svg{width:14px;height:14px}
+.dsb-tool-name{flex:none;font-weight:500;color:var(--bt-ink);white-space:nowrap}
+.dsb-tool-summary{flex:1 1 auto;min-width:0;color:var(--bt-ink-2);font-family:var(--bt-mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsb-tool-meta{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:6px}
+.dsb-tool-state,.dsb-tool-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dsb-tool-summary+.dsb-tool-state,.dsb-tool-summary+.dsb-tool-time{margin-left:0}
+.dsb-tool[data-error] .dsb-tool-state{color:var(--bt-danger)}
+.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
+.dsb-tool-name+.dsb-tool-chev{margin-left:auto}
+.dsb-tool-chev svg{width:13px;height:13px}
+.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg)}
+.dsb-tool-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 10px 10px;border-top:1px solid var(--bt-line)}
+.dsb-tool-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dsb-tool-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dsb-tool-sec-label{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
+.dsb-tool-sec[data-error] .dsb-tool-sec-label{color:var(--bt-danger)}
+.dsb-tool-copy{flex:none;min-width:28px;min-height:28px;padding:0;display:inline-grid;place-items:center}
+.dsb-tool-copy svg{width:13px;height:13px}
+.dsb-tool-pre{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4.5%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;box-sizing:border-box}
+.dsb-tool-sec[data-error] .dsb-tool-pre{background:var(--bt-danger-soft);color:var(--bt-ink)}
+.dsb-tool-fold{align-self:flex-start;min-height:28px;padding:4px 8px;border:0;border-radius:6px;background:none;color:var(--bt-accent);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
+.dsb-tool-fold:hover{background:var(--bt-hover)}
+.dsb-tool-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.dsb-tool-pill{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:20px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dsb-tool-pill[data-tone=ok]{background:color-mix(in srgb,var(--bt-green) 13%,transparent);color:color-mix(in srgb,var(--bt-green) 72%,var(--bt-ink))}
+.dsb-tool-pill[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.dsb-tool-pill[data-tone=danger]{background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-fail-row{max-width:100%}
+.bt-fail-row .dsb-tool-head{flex-wrap:wrap;align-items:flex-start;padding:8px 10px}
+.bt-fail-row .dsb-tool-dot{margin-top:6px}
+.bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
+.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
+.bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+@media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
+@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
+`;
+
+// src/client/enter-key.js
+var sendsOnEnter = (prefs) => prefs?.enterToSend !== false;
+var runningEnterMode = (prefs) => prefs?.runningEnter === "steer" ? "steer" : "queue";
+function submitModeForKey({ running, enterToSend, runningEnter = "queue", plainEnter, modEnter }) {
+  if (!plainEnter && !modEnter) return null;
+  if (!running) {
+    return (enterToSend ? plainEnter || modEnter : modEnter) ? "queue" : null;
+  }
+  const preferred = runningEnter === "steer" ? "steer" : "queue";
+  const opposite = preferred === "steer" ? "queue" : "steer";
+  if (enterToSend) {
+    if (plainEnter) return preferred;
+    if (modEnter) return opposite;
+    return null;
+  }
+  return modEnter ? preferred : null;
+}
+var isImeComposing = (event) => Boolean(
+  event?.isComposing || event?.nativeEvent?.isComposing || event?.keyCode === 229 || event?.nativeEvent?.keyCode === 229
+);
+function insertComposerNewline(event, inputActions) {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || isImeComposing(event) || event.getModifierState?.("AltGraph")) return false;
+  const target = event.target;
+  if (typeof target?.tagName === "string" && target.tagName.toUpperCase() === "TEXTAREA") return false;
+  if (typeof target?.closest !== "function" || !target.closest("[data-bt-composer] [data-bt-composer-input]")) return false;
+  if (target.closest("[data-bt-composing]")) return false;
+  if (target.ownerDocument?.querySelector('[role="listbox"]')) return false;
+  if (typeof inputActions?.captureInsertion !== "function" || typeof inputActions?.insertText !== "function") return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  inputActions.insertText("\n", inputActions.captureInsertion());
+  return true;
 }
 
 // src/client/ui/scroll-fade.js
@@ -48737,13 +48869,15 @@ function useOptionKeys(count, onPick, ownRef) {
   const pick2 = (0, import_react10.useRef)(onPick);
   pick2.current = onPick;
   const listening2 = (0, import_react10.useSyncExternalStore)(keyCards.subscribe, keyCards.getSnapshot, keyCards.getSnapshot);
+  const confirming = useInlineConfirmCount();
   (0, import_react10.useEffect)(() => {
     if (count === 0 || typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
     keyCards.set((value) => value + 1);
     const onKey = (event) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key?.length !== 1) return;
       if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
-      if (typeof document.querySelector === "function" && document.querySelector('[role="dialog"], [aria-modal="true"]') !== null) return;
+      if (hasActiveInlineConfirm()) return;
+      if (typeof document.querySelector === "function" && document.querySelector('[role="dialog"], [aria-modal="true"], [data-inline-confirm]') !== null) return;
       if (keyCards.getSnapshot() !== 1) return;
       const index = event.key.toUpperCase().charCodeAt(0) - 65;
       if (index >= 0 && index < count) {
@@ -48760,7 +48894,219 @@ function useOptionKeys(count, onPick, ownRef) {
       keyCards.set((value) => value - 1);
     };
   }, [count, ownRef]);
-  return count > 0 && listening2 <= 1;
+  return count > 0 && listening2 <= 1 && confirming === 0;
+}
+function isStepDraftReady(draft) {
+  if (!draft || typeof draft !== "object") return false;
+  return draft.skipped === true || Array.isArray(draft.selected) && draft.selected.length > 0 || String(draft.custom ?? "").trim() !== "";
+}
+function buildStepAnswers(drafts2) {
+  return (Array.isArray(drafts2) ? drafts2 : []).map((draft) => {
+    if (draft?.skipped) return { id: draft.id, selected: [] };
+    const custom = String(draft?.custom ?? "").trim();
+    return {
+      id: draft?.id,
+      selected: Array.isArray(draft?.selected) ? [...draft.selected] : [],
+      ...custom !== "" ? { custom } : {}
+    };
+  });
+}
+function defaultCreateDraft(step) {
+  return {
+    id: step?.id,
+    selected: [],
+    custom: "",
+    skipped: false
+  };
+}
+function DeepViewStepPager({
+  index = 0,
+  total = 0,
+  onPrev = null,
+  onNext = null,
+  busy = false,
+  label = null,
+  prevLabel = null,
+  nextLabel = null,
+  className = ""
+}) {
+  if (total <= 1) return null;
+  const safeIndex = Math.max(0, Math.min(index, total - 1));
+  const text = label ?? t("Question {current} of {total}", { current: safeIndex + 1, total });
+  const prevText = prevLabel ?? t("Previous question");
+  const nextText2 = nextLabel ?? t("Next question");
+  return (0, import_react10.createElement)(
+    "div",
+    { className: ["bt-q-pager", className].filter(Boolean).join(" ") },
+    (0, import_react10.createElement)("span", { className: "bt-q-step" }, text),
+    (0, import_react10.createElement)(
+      "div",
+      { className: "bt-q-nav" },
+      (0, import_react10.createElement)("button", {
+        type: "button",
+        className: "bt-q-nav-btn",
+        disabled: safeIndex === 0 || busy,
+        "aria-label": prevText,
+        title: prevText,
+        onClick: () => {
+          if (!busy && safeIndex > 0) onPrev?.(safeIndex - 1);
+        }
+      }, (0, import_react10.createElement)(ChevronLeftIcon)),
+      (0, import_react10.createElement)("button", {
+        type: "button",
+        className: "bt-q-nav-btn",
+        disabled: safeIndex >= total - 1 || busy,
+        "aria-label": nextText2,
+        title: nextText2,
+        onClick: () => {
+          if (!busy && safeIndex < total - 1) onNext?.(safeIndex + 1);
+        }
+      }, (0, import_react10.createElement)(ChevronRightIcon))
+    )
+  );
+}
+function useStepDrafts(steps, {
+  resetKey = null,
+  createDraft = defaultCreateDraft,
+  loadInitial = null,
+  isReady = isStepDraftReady,
+  onReset = null
+} = {}) {
+  const list = Array.isArray(steps) ? steps : [];
+  const total = list.length;
+  const makeInitial = () => {
+    if (typeof loadInitial === "function") {
+      const restored = loadInitial(resetKey, list);
+      if (restored && Array.isArray(restored.drafts)) {
+        const clamped = Math.max(0, Math.min(restored.index ?? 0, Math.max(0, total - 1)));
+        const visited2 = Array.isArray(restored.visited) && restored.visited.length > 0 ? Array.from(/* @__PURE__ */ new Set([...restored.visited.filter((n) => Number.isInteger(n) && n >= 0 && n < total), clamped])) : [clamped];
+        return { index: clamped, drafts: restored.drafts, visited: visited2, extra: restored };
+      }
+    }
+    return {
+      index: 0,
+      drafts: list.map((step2, idx) => createDraft(step2, idx)),
+      visited: [0],
+      extra: null
+    };
+  };
+  const initial = (0, import_react10.useMemo)(makeInitial, [resetKey]);
+  const [stateKey, setStateKey] = (0, import_react10.useState)(resetKey);
+  const [index, setIndexState] = (0, import_react10.useState)(() => initial.index);
+  const [drafts2, setDraftsState] = (0, import_react10.useState)(() => initial.drafts);
+  const [visited, setVisited] = (0, import_react10.useState)(() => initial.visited);
+  const prevKeyRef = (0, import_react10.useRef)(resetKey);
+  const draftsRef = (0, import_react10.useRef)(drafts2);
+  draftsRef.current = drafts2;
+  const indexRef = (0, import_react10.useRef)(index);
+  indexRef.current = index;
+  const onResetRef = (0, import_react10.useRef)(onReset);
+  onResetRef.current = onReset;
+  (0, import_react10.useEffect)(() => {
+    if (prevKeyRef.current === resetKey) return;
+    prevKeyRef.current = resetKey;
+    const restored = makeInitial();
+    draftsRef.current = restored.drafts;
+    indexRef.current = restored.index;
+    setStateKey(resetKey);
+    setIndexState(restored.index);
+    setDraftsState(restored.drafts);
+    setVisited(restored.visited);
+    onResetRef.current?.(restored.extra ?? restored);
+  }, [resetKey]);
+  (0, import_react10.useEffect)(() => {
+    setVisited((prev) => prev.includes(index) ? prev : [...prev, index]);
+  }, [index]);
+  const safeIndex = Math.max(0, Math.min(index, Math.max(0, total - 1)));
+  const setIndex = (0, import_react10.useCallback)((next) => {
+    const resolved = typeof next === "function" ? next(indexRef.current) : next;
+    const clamped = Math.max(0, Math.min(resolved, Math.max(0, total - 1)));
+    indexRef.current = clamped;
+    setIndexState(clamped);
+  }, [total]);
+  const setDrafts = (0, import_react10.useCallback)((next) => {
+    const resolved = typeof next === "function" ? next(draftsRef.current) : next;
+    draftsRef.current = resolved;
+    setDraftsState(resolved);
+    return resolved;
+  }, []);
+  const updateDraft = (0, import_react10.useCallback)((at3, updater) => {
+    return setDrafts((prev) => prev.map((item, idx) => idx === at3 ? updater(item) : item));
+  }, [setDrafts]);
+  const goPrev = (0, import_react10.useCallback)(() => {
+    setIndex((cur) => Math.max(0, cur - 1));
+  }, [setIndex]);
+  const goNext = (0, import_react10.useCallback)(() => {
+    setIndex((cur) => Math.min(Math.max(0, total - 1), cur + 1));
+  }, [setIndex, total]);
+  const toggleOption = (0, import_react10.useCallback)((at3, value) => {
+    return updateDraft(at3, (cur) => {
+      const selected = Array.isArray(cur.selected) ? cur.selected : [];
+      const has = selected.includes(value);
+      return {
+        ...cur,
+        skipped: false,
+        selected: has ? selected.filter((x) => x !== value) : [...selected, value]
+      };
+    });
+  }, [updateDraft]);
+  const selectOption = (0, import_react10.useCallback)((at3, value) => {
+    return updateDraft(at3, (cur) => ({
+      ...cur,
+      selected: [value],
+      custom: "",
+      skipped: false
+    }));
+  }, [updateDraft]);
+  const setCustom = (0, import_react10.useCallback)((at3, value, { clearSelectedOnText = false } = {}) => {
+    return updateDraft(at3, (cur) => ({
+      ...cur,
+      skipped: false,
+      custom: value,
+      selected: clearSelectedOnText && String(value).trim() !== "" ? [] : cur.selected
+    }));
+  }, [updateDraft]);
+  const skipStep = (0, import_react10.useCallback)((at3) => {
+    return updateDraft(at3, (cur) => ({
+      id: cur.id,
+      selected: [],
+      custom: "",
+      skipped: true
+    }));
+  }, [updateDraft]);
+  const step = list[safeIndex];
+  const draft = drafts2[safeIndex] ?? (step ? createDraft(step, safeIndex) : null);
+  const answeredCount = drafts2.filter(isReady).length;
+  const allReady = total > 0 && drafts2.length === total && drafts2.every(isReady);
+  const allVisited = total <= 1 || visited.length >= total;
+  const currentReady = isReady(draft);
+  return {
+    initial: initial.extra ?? initial,
+    stateKey,
+    index: safeIndex,
+    total,
+    step,
+    draft,
+    drafts: drafts2,
+    draftsRef,
+    visited,
+    answeredCount,
+    currentReady,
+    allReady,
+    allVisited,
+    canPrev: safeIndex > 0,
+    canNext: safeIndex < total - 1,
+    setIndex,
+    goPrev,
+    goNext,
+    setDrafts,
+    updateDraft,
+    toggleOption,
+    selectOption,
+    setCustom,
+    skipStep,
+    buildAnswers: (target = draftsRef.current) => buildStepAnswers(target)
+  };
 }
 function DeepViewOptions({
   options = [],
@@ -49209,6 +49555,13 @@ function useCardAction(send, {
 }
 var DEEP_VIEW_BLOCKS_CSS = `
 .bt-q-options{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-q-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.bt-q-step{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-q-nav{display:inline-flex;align-items:center;gap:4px}
+.bt-q-nav-btn{width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;box-shadow:inset 0 0 0 1px var(--bt-q-rule);color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-q-nav-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-nav-btn:disabled{opacity:.35;cursor:default}
+.bt-q-nav-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-q-list{display:flex;flex-direction:column;gap:2px;min-width:0;box-sizing:border-box;margin:0 -8px}
 .bt-q>.bt-q-head:has(+.bt-q-list),.bt-q>.bt-q-head:has(+.bt-q-options){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}
@@ -52127,13 +52480,67 @@ function SettledQuestion({ question, answer, closed }) {
     ) : null
   );
 }
+function QuestionStepView({
+  titleId,
+  busy,
+  header,
+  title,
+  detail,
+  headMeta,
+  onDismiss,
+  footer,
+  onSubmit,
+  options,
+  multi,
+  selectable,
+  picked,
+  onPick,
+  ownAnswer
+}) {
+  return (0, import_react22.createElement)(
+    DeepView,
+    {
+      as: "form",
+      titleId,
+      busy,
+      header,
+      title,
+      detail,
+      headMeta,
+      onDismiss,
+      dismissLabel: t("Dismiss question"),
+      dismissTitle: t("Dismiss"),
+      dismissDisabled: busy,
+      footer,
+      onSubmit
+    },
+    (0, import_react22.createElement)(DeepViewOptions, {
+      options,
+      multi,
+      selectable,
+      picked,
+      onPick,
+      busy,
+      ownAnswer
+    })
+  );
+}
 function QuestionCard({ sessionId, matched, actions }) {
   const pending = matched;
   const requestId = blockingQuestionId(pending);
   const effectiveSessionId = sessionId ?? pending.sessionId;
   const questions = pending.questions ?? [];
-  const [index, setIndex] = (0, import_react22.useState)(0);
-  const [answers, setAnswers] = (0, import_react22.useState)([]);
+  const titleId = (0, import_react22.useId)();
+  const isStillOpen = typeof pending.getSnapshot === "function" ? () => pending.getSnapshot()?.closed === false : void 0;
+  const stepper = useStepDrafts(questions, {
+    resetKey: requestId,
+    createDraft: (q2, idx) => ({
+      id: q2?.id,
+      selected: [],
+      custom: actions?.readQuestionDraft?.("blocking", requestId, q2?.id ?? String(idx)) ?? "",
+      skipped: false
+    })
+  });
   const { busy, run: runAction } = useCardAction(async ({ outcome, task }) => {
     actions?.beginQuestionSettle?.("blocking", requestId, outcome);
     try {
@@ -52144,35 +52551,165 @@ function QuestionCard({ sessionId, matched, actions }) {
       throw failure;
     }
   });
-  const isStillOpen = typeof pending.getSnapshot === "function" ? () => pending.getSnapshot()?.closed === false : void 0;
-  const question = questions[index];
-  if (question === void 0) return null;
-  const subId = question.id ?? String(index);
-  const initialOwn = actions?.readQuestionDraft?.("blocking", requestId, subId) ?? "";
-  const onOwnChange = (text) => {
-    if (effectiveSessionId) actions?.noteQuestionDraft?.({ kind: "blocking", id: requestId, subId, sessionId: effectiveSessionId, text, isStillOpen });
+  const { index: safeIndex, total, step: question, draft, answeredCount, currentReady, allReady, allVisited } = stepper;
+  if (question === void 0 || draft === null) return null;
+  const options = optionsOf(question);
+  const multi = question.multiSelect === true;
+  const withheld = question.imWithheld;
+  const platform = withheld && imPlatform(withheld.platform)?.name;
+  const noteCustomDraft = (q2, idx, text) => {
+    if (!effectiveSessionId) return;
+    actions?.noteQuestionDraft?.({
+      kind: "blocking",
+      id: requestId,
+      subId: q2?.id ?? String(idx),
+      sessionId: effectiveSessionId,
+      text,
+      isStillOpen
+    });
   };
-  const onAnswer = (answer) => {
+  const submitAll = (targetDrafts = stepper.draftsRef.current) => {
     if (busy) return;
-    const next = [...answers, { id: question.id, ...answer }];
-    if (index + 1 < questions.length) {
-      if (effectiveSessionId) {
-        const keptCustom = typeof answer?.custom === "string" ? answer.custom.trim() : "";
-        actions?.noteQuestionDraft?.({ kind: "blocking", id: requestId, subId, sessionId: effectiveSessionId, text: keptCustom, isStillOpen });
-      }
-      setAnswers(next);
-      setIndex(index + 1);
+    void runAction({
+      outcome: "answered",
+      task: () => pending.answer({ answers: stepper.buildAnswers(targetDrafts) })
+    });
+  };
+  const chooseOption = (label) => {
+    if (busy) return;
+    if (multi) {
+      stepper.toggleOption(safeIndex, label);
       return;
     }
-    void runAction({ outcome: "answered", task: () => pending.answer({ answers: next }) });
+    noteCustomDraft(question, safeIndex, "");
+    const nextDrafts = stepper.selectOption(safeIndex, label);
+    if (total === 1) {
+      submitAll(nextDrafts);
+      return;
+    }
+    const nextUnanswered = nextDrafts.findIndex((item, idx) => idx > safeIndex && !isStepDraftReady(item));
+    if (nextUnanswered >= 0) stepper.setIndex(nextUnanswered);
+    else if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1);
+  };
+  const skipCurrent = () => {
+    if (busy) return;
+    noteCustomDraft(question, safeIndex, "");
+    const nextDrafts = stepper.skipStep(safeIndex);
+    if (total === 1) {
+      submitAll(nextDrafts);
+      return;
+    }
+    if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1);
+  };
+  const handleSubmit = () => {
+    if (busy) return;
+    const latestDrafts = stepper.draftsRef.current;
+    const latestCurrent = latestDrafts[safeIndex];
+    const latestCurrentReady = isStepDraftReady(latestCurrent);
+    const latestAllReady = latestDrafts.length === total && latestDrafts.every(isStepDraftReady);
+    if (total === 1) {
+      if (latestCurrentReady) submitAll(latestDrafts);
+      return;
+    }
+    if (latestAllReady && (allVisited || safeIndex === total - 1)) {
+      submitAll(latestDrafts);
+    } else if (safeIndex < total - 1) {
+      stepper.setIndex(safeIndex + 1);
+    } else {
+      const firstOpen = latestDrafts.findIndex((item) => !isStepDraftReady(item));
+      if (firstOpen >= 0) stepper.setIndex(firstOpen);
+    }
   };
   const onDismiss = () => {
     void runAction({ outcome: "dismissed", task: () => pending.dismiss() });
   };
+  const headMeta = [
+    withheld ? (0, import_react22.createElement)("div", { key: "im", className: "bt-q-detail" }, t("This question wasn't sent to {platform}; answer it here.", { platform: platform ? t(platform) : "IM" })) : null,
+    multi ? (0, import_react22.createElement)("div", { key: "multi", className: "bt-q-detail" }, t("Choose all that apply")) : null
+  ].filter(Boolean);
+  let footActions = null;
+  if (total > 1) {
+    footActions = [
+      { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: skipCurrent },
+      safeIndex < total - 1 && (!allReady || !allVisited) ? { key: "next", label: t("Next question"), variant: "primary", disabled: !currentReady || busy, onClick: stepper.goNext } : { key: "submit", type: "submit", label: t("Submit ({answered}/{total})", { answered: answeredCount, total }), variant: "primary", disabled: !allReady || busy }
+    ];
+  } else if (multi) {
+    footActions = [
+      { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: onDismiss },
+      { key: "submit", label: t("Submit"), variant: "primary", type: "submit", disabled: !currentReady || busy }
+    ];
+  } else if (currentReady) {
+    footActions = [
+      { key: "submit", label: t("Submit"), variant: "primary", type: "submit", disabled: busy }
+    ];
+  }
+  const multiHeader = total > 1 ? (0, import_react22.createElement)(
+    import_react22.Fragment,
+    null,
+    (0, import_react22.createElement)(DeepViewStepPager, {
+      index: safeIndex,
+      total,
+      busy,
+      onPrev: stepper.goPrev,
+      onNext: stepper.goNext
+    }),
+    (0, import_react22.createElement)(
+      "div",
+      { className: "bt-q-head" },
+      (0, import_react22.createElement)(
+        "div",
+        { className: "bt-q-text" },
+        (0, import_react22.createElement)("div", { className: "bt-q-title", id: titleId }, question.header ? `${question.header} · ` : "", question.question),
+        question.detail ? (0, import_react22.createElement)("div", { className: "bt-q-detail" }, question.detail) : null,
+        headMeta.length > 0 ? headMeta : null
+      ),
+      (0, import_react22.createElement)("button", {
+        type: "button",
+        className: "bt-q-x",
+        "aria-label": t("Dismiss question"),
+        title: t("Dismiss"),
+        disabled: busy,
+        onClick: onDismiss
+      }, (0, import_react22.createElement)(CloseIcon))
+    )
+  ) : null;
   return (0, import_react22.createElement)(
     "div",
     { className: "bt-q-inline" },
-    (0, import_react22.createElement)(QuestionView, { key: `${requestId}:${index}`, question, initialOwn, onOwnChange, onAnswer, onDismiss, busy, ownAnswer: true, inlineOwn: false })
+    (0, import_react22.createElement)(QuestionStepView, {
+      key: `${requestId}:${safeIndex}`,
+      titleId,
+      busy,
+      header: multiHeader,
+      title: total > 1 ? null : [question.header ? `${question.header} · ` : "", question.question],
+      detail: total > 1 ? null : question.detail || null,
+      headMeta: total > 1 ? null : headMeta.length > 0 ? headMeta : null,
+      onDismiss,
+      footer: footActions ? (0, import_react22.createElement)(DeepViewActions, {
+        start: total > 1 && draft.skipped ? (0, import_react22.createElement)("span", { className: "bt-q-badge" }, t("Skipped")) : null,
+        actions: footActions
+      }) : null,
+      onSubmit: (event) => {
+        event.preventDefault();
+        handleSubmit();
+      },
+      options,
+      multi,
+      selectable: total > 1,
+      picked: draft.selected,
+      onPick: chooseOption,
+      ownAnswer: {
+        value: draft.custom,
+        row: "row",
+        enterToSend: true,
+        canSubmit: currentReady,
+        onChange: (value) => {
+          noteCustomDraft(question, safeIndex, value);
+          stepper.setCustom(safeIndex, value, { clearSelectedOnText: !multi });
+        },
+        onSubmit: handleSubmit
+      }
+    })
   );
 }
 function PendingQuestion({ sessionId, question, actions, inline, enterToSend = true, bare: bare3 = false }) {
@@ -52408,8 +52945,8 @@ function PendingHandoff({ sessionId, bot, hold, hooks, actions, inline }) {
     ],
     buttons: [
       { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: () => answer("skip") },
-      taken ? null : { key: "takeover", label: t("Take over"), variant: "secondary", disabled: busy, onClick: takeOver },
-      { key: "done", label: t("I'm done"), variant: "primary", disabled: busy, onClick: () => answer("done") }
+      { key: "done", label: t("I'm done"), variant: taken ? "primary" : "secondary", disabled: busy, onClick: () => answer("done") },
+      taken ? null : { key: "takeover", label: t("Take over"), variant: "primary", disabled: busy, onClick: takeOver }
     ]
   });
 }
@@ -52822,13 +53359,13 @@ function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswer = nul
     error,
     title: t("Allow {name} to use {app}?", { name, app: ask.appName }),
     buttons: [
-      { key: "deny", label: t("Deny"), variant: "secondary", disabled: off, onClick: () => {
+      { key: "deny", label: t("Reject"), variant: "secondary", disabled: off, onClick: () => {
         void answer("deny");
       } },
-      { key: "once", label: t("This time"), variant: "secondary", disabled: off, onClick: () => {
+      { key: "once", label: t("Allow once"), variant: "primary", disabled: off, onClick: () => {
         void answer("once");
       } },
-      { key: "always", label: t("Always"), variant: "primary", disabled: off, onClick: () => {
+      { key: "always", label: t("Always allow"), variant: "secondary", disabled: off, onClick: () => {
         void answer("always");
       } },
       {
@@ -52837,6 +53374,12 @@ function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswer = nul
         variant: "danger",
         disabled: off,
         title: t("Allow {name} to use all apps without asking", { name }),
+        confirm: {
+          prompt: t("Allow {name} to use all apps without asking?", { name }),
+          confirmLabel: t("Confirm full access"),
+          cancelLabel: t("Cancel"),
+          variant: "danger"
+        },
         onClick: () => {
           void answer("full");
         }

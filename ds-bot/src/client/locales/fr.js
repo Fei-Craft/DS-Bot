@@ -2542,6 +2542,8 @@ export const FR = {
   "Allow using {tool}?": "Autoriser l'utilisation de {tool} ?",
   "Allow {name} to continue?": "Autoriser {name} à continuer ?",
   "Allow {name} to use all apps without asking": "Autoriser {name} à utiliser toutes les applications sans demander",
+  "Allow {name} to use all apps without asking?": "Autoriser {name} à utiliser toutes les applications sans demander ?",
+  "Confirm full access": "Confirmer l'accès complet",
   "This time": "Cette fois-ci",
   "Always": "Toujours",
   "Needs your confirmation": "Nécessite votre confirmation",

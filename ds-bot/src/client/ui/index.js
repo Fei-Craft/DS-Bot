@@ -26,12 +26,18 @@ export {
   DeepViewFields,
   DeepViewFileRows,
   DeepViewOptions,
+  DeepViewStepPager,
   MaskedInput,
+  buildStepAnswers,
   clipLongText,
+  hasActiveInlineConfirm,
+  isStepDraftReady,
   keyLetter,
   useCardAction,
+  useInlineConfirmCount,
   useOptionKeyCount,
   useOptionKeys,
+  useStepDrafts,
   DEEP_VIEW_BLOCKS_CSS,
 } from './deep-view-blocks.js'
 export { Slider, SLIDER_CSS } from './slider.js'

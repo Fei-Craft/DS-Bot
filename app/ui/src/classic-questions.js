@@ -4,10 +4,17 @@ import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useSta
 import { MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, CopyIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, CopyIcon, SidebarIcon } from '../../../ds-bot/src/client/icons.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { DeepView } from '../../../ds-bot/src/client/ui/deep-view.js'
-import { DeepViewActions, DeepViewOptions } from '../../../ds-bot/src/client/ui/deep-view-blocks.js'
+import {
+  DeepViewActions,
+  DeepViewOptions,
+  DeepViewStepPager,
+  buildStepAnswers,
+  isStepDraftReady,
+  useStepDrafts,
+} from '../../../ds-bot/src/client/ui/deep-view-blocks.js'
 import { PlanModeIcon } from './classic-controls.js'
 
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/iu
@@ -115,22 +122,6 @@ function readStoredProgress(stableKey, questions) {
   }
 }
 
-function isDraftAnswered(draft) {
-  return draft.skipped === true || draft.selected.length > 0 || draft.custom.trim() !== ''
-}
-
-function buildAnswerPayload(drafts) {
-  return drafts.map((draft) => {
-    if (draft.skipped) return { id: draft.id, selected: [] }
-    const custom = draft.custom.trim()
-    return {
-      id: draft.id,
-      selected: [...draft.selected],
-      ...(custom !== '' ? { custom } : {}),
-    }
-  })
-}
-
 function formatCountdown(ms) {
   const secs = Math.max(0, Math.ceil(ms / 1000))
   const mins = Math.floor(secs / 60)
@@ -141,14 +132,8 @@ function formatCountdown(ms) {
 function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
   const questions = (Array.isArray(entry?.questions) ? entry.questions : [])
     .filter(item => item !== null && typeof item === 'object')
-  const total = questions.length
   const stableKey = questionProgressKey(entry)
-  const initialProgress = useMemo(() => readStoredProgress(stableKey, questions), [stableKey])
-  const [progressKey, setProgressKey] = useState(stableKey)
-  const [index, setIndex] = useState(() => initialProgress.index)
-  const [drafts, setDrafts] = useState(() => initialProgress.drafts)
-  const [minimized, setMinimized] = useState(() => initialProgress.minimized)
-  const [visited, setVisited] = useState(() => initialProgress.visited)
+  const [minimized, setMinimized] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const isTimed = entry.mode === 'blocking' && (entry.timed === true || Number.isFinite(entry.deadlineAt))
@@ -163,41 +148,39 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
   const formRef = useRef(null)
   const ownRef = useRef(null)
   const titleId = useId()
-  const prevKeyRef = useRef(stableKey)
   const lastHostHeldRef = useRef(entry.held === true)
 
-  // Restore saved progress when switching to a genuinely different question (`sessionId:callId`),
-  // never when a timed question transitions from blocking `<uuid>` to `continued:<callId>`.
-  useEffect(() => {
-    if (prevKeyRef.current === stableKey) return
-    prevKeyRef.current = stableKey
-    const restored = readStoredProgress(stableKey, questions)
-    setProgressKey(stableKey)
-    setIndex(restored.index)
-    setDrafts(restored.drafts)
-    setMinimized(restored.minimized)
-    setVisited(restored.visited)
-    setBusy(false)
-    setError('')
-    setExplicitHeld(entry.held === true)
-    setFocused(false)
-    setEdited(false)
-    lastHostHeldRef.current = entry.held === true
-  }, [stableKey])
+  const stepper = useStepDrafts(questions, {
+    resetKey: stableKey,
+    createDraft: emptyDraftFor,
+    loadInitial: readStoredProgress,
+    onReset: (restored) => {
+      setMinimized(Boolean(restored?.minimized))
+      setBusy(false)
+      setError('')
+      setExplicitHeld(entry.held === true)
+      setFocused(false)
+      setEdited(false)
+      lastHostHeldRef.current = entry.held === true
+    },
+  })
 
-  // Record every visited question index so multi-question cards with every option marked
-  // `(Recommended)` still guide the user through each question before offering Submit.
-  useEffect(() => {
-    setVisited(prev => (prev.includes(index) ? prev : [...prev, index]))
-  }, [index])
+  // Sync initial minimized state from stored progress on first mount.
+  const initMinimizedRef = useRef(false)
+  if (!initMinimizedRef.current) {
+    initMinimizedRef.current = true
+    if (stepper.initial?.minimized && !minimized) setMinimized(true)
+  }
+
+  const { stateKey: progressKey, index: safeIndex, total, step: question, draft, drafts, visited, setIndex } = stepper
 
   // Persist live progress so switching away from this session and coming back keeps answers.
   // Skip writing when `progressKey !== stableKey` so a reused instance never saves old-session
   // state under a newly selected session's key before the restored state renders.
   useEffect(() => {
     if (!stableKey || progressKey !== stableKey) return
-    classicQuestionProgress.set(stableKey, { index, drafts, minimized, visited })
-  }, [stableKey, progressKey, index, drafts, minimized, visited])
+    classicQuestionProgress.set(stableKey, { index: safeIndex, drafts, minimized, visited })
+  }, [stableKey, progressKey, safeIndex, drafts, minimized, visited])
 
   // Compute local hold intent without feeding host-acknowledged `entry.held` back in,
   // so blurring after a temporary focus hold properly resumes the countdown.
@@ -230,10 +213,6 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
     return () => clearInterval(timer)
   }, [isTimed, countdownPaused, entry.deadlineAt, entry.remainingMs])
 
-  const safeIndex = Math.max(0, Math.min(index, Math.max(0, total - 1)))
-  const question = questions[safeIndex]
-  const draft = drafts[safeIndex] ?? (question ? emptyDraftFor(question) : null)
-
   const noteCustomDraft = (q, idx, text) => {
     if (!stableKey || !entry?.sessionId) return
     actions?.noteQuestionDraft?.({
@@ -245,18 +224,13 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
     })
   }
 
-  const updateDraft = (at, updater) => {
-    setDrafts(prev => prev.map((item, idx) => (idx === at ? updater(item) : item)))
-    setError('')
-  }
-
   const submitDrafts = async (nextDrafts) => {
     if (busy || readOnly) return
     setBusy(true)
     setError('')
     if (stableKey) actions?.beginQuestionSettle?.('blocking', stableKey, 'answered')
     try {
-      await actions.answerUserQuestion(entry.sessionId, entry.id, buildAnswerPayload(nextDrafts))
+      await actions.answerUserQuestion(entry.sessionId, entry.id, buildStepAnswers(nextDrafts))
       if (stableKey) {
         actions?.finishQuestionSettle?.('blocking', stableKey, true)
         classicQuestionProgress.delete(stableKey)
@@ -297,25 +271,16 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
     if (!question || busy || readOnly) return
     setEdited(true)
     if (multi) {
-      updateDraft(safeIndex, cur => {
-        const has = cur.selected.includes(rawLabel)
-        return {
-          ...cur,
-          skipped: false,
-          selected: has ? cur.selected.filter(x => x !== rawLabel) : [...cur.selected, rawLabel],
-        }
-      })
+      stepper.toggleOption(safeIndex, rawLabel)
+      setError('')
       return
     }
     // Single-select: clear custom text and select this option without auto-submitting on click.
     noteCustomDraft(question, safeIndex, '')
-    const nextDrafts = drafts.map((item, idx) => (idx === safeIndex
-      ? { ...item, selected: [rawLabel], custom: '', skipped: false }
-      : item))
-    setDrafts(nextDrafts)
+    const nextDrafts = stepper.selectOption(safeIndex, rawLabel)
     setError('')
     if (total > 1) {
-      const nextUnanswered = nextDrafts.findIndex((item, idx) => idx > safeIndex && !isDraftAnswered(item))
+      const nextUnanswered = nextDrafts.findIndex((item, idx) => idx > safeIndex && !isStepDraftReady(item))
       if (nextUnanswered >= 0) setIndex(nextUnanswered)
       else if (safeIndex < total - 1) setIndex(safeIndex + 1)
     }
@@ -325,10 +290,7 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
     if (!question || busy || readOnly) return
     setEdited(true)
     noteCustomDraft(question, safeIndex, '')
-    const nextDrafts = drafts.map((item, idx) => (idx === safeIndex
-      ? { id: item.id, selected: [], custom: '', skipped: true }
-      : item))
-    setDrafts(nextDrafts)
+    const nextDrafts = stepper.skipStep(safeIndex)
     setError('')
     if (total === 1) {
       void submitDrafts(nextDrafts)
@@ -336,30 +298,28 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
     }
     if (safeIndex < total - 1) {
       setIndex(safeIndex + 1)
-    } else if (nextDrafts.every(isDraftAnswered)) {
+    } else if (nextDrafts.every(isStepDraftReady)) {
       void submitDrafts(nextDrafts)
     }
   }
 
   if (!question || !draft) return null
 
-  const answeredCount = drafts.filter(isDraftAnswered).length
-  const allReady = drafts.every(isDraftAnswered)
-  const allVisited = total <= 1 || visited.length >= total
-  const currentReady = isDraftAnswered(draft)
+  const { answeredCount, allReady, allVisited, currentReady } = stepper
 
   const handleCustomSubmit = () => {
     if (busy || readOnly) return
+    const latestDrafts = stepper.draftsRef.current
     if (total === 1) {
-      if (currentReady) void submitDrafts(drafts)
+      if (isStepDraftReady(latestDrafts[safeIndex])) void submitDrafts(latestDrafts)
       return
     }
-    if (allReady && (allVisited || safeIndex === total - 1)) {
-      void submitDrafts(drafts)
+    if (latestDrafts.every(isStepDraftReady) && (allVisited || safeIndex === total - 1)) {
+      void submitDrafts(latestDrafts)
     } else if (safeIndex < total - 1) {
       setIndex(safeIndex + 1)
     } else {
-      const firstOpen = drafts.findIndex(item => !isDraftAnswered(item))
+      const firstOpen = latestDrafts.findIndex(item => !isStepDraftReady(item))
       if (firstOpen >= 0) setIndex(firstOpen)
     }
   }
@@ -416,25 +376,13 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
     },
     header: h('div', { className: 'bt-q-head' },
       h('div', { className: 'bt-q-text' },
-        total > 1 ? h('div', { className: 'dsb-cq-pager' },
-          h('span', { className: 'dsb-cq-step' }, t('Question {current} of {total}', { current: safeIndex + 1, total })),
-          h('div', { className: 'dsb-cq-nav' },
-            h('button', {
-              type: 'button',
-              className: 'dsb-cq-nav-btn',
-              disabled: safeIndex === 0 || busy,
-              'aria-label': t('Previous question'),
-              title: t('Previous question'),
-              onClick: () => setIndex(Math.max(0, safeIndex - 1)),
-            }, h(ChevronLeftIcon)),
-            h('button', {
-              type: 'button',
-              className: 'dsb-cq-nav-btn',
-              disabled: safeIndex >= total - 1 || busy,
-              'aria-label': t('Next question'),
-              title: t('Next question'),
-              onClick: () => setIndex(Math.min(total - 1, safeIndex + 1)),
-            }, h(ChevronRightIcon)))) : null,
+        h(DeepViewStepPager, {
+          index: safeIndex,
+          total,
+          busy,
+          onPrev: stepper.goPrev,
+          onNext: stepper.goNext,
+        }),
         h('div', { className: 'bt-q-title', id: titleId }, question.header ? `${question.header} · ` : '', question.question),
         question.detail ? h('div', { className: 'bt-q-detail' }, h(MarkdownText, { text: question.detail })) : null,
         multi ? h('div', { className: 'bt-q-detail' }, t('Choose all that apply')) : null),
@@ -501,12 +449,8 @@ function ClassicQuestionCard({ entry, enterToSend, readOnly, actions }) {
         if (busy || readOnly) return
         setEdited(true)
         noteCustomDraft(question, safeIndex, value)
-        updateDraft(safeIndex, cur => ({
-          ...cur,
-          skipped: false,
-          custom: value,
-          selected: !multi && value.trim() !== '' ? [] : cur.selected,
-        }))
+        stepper.setCustom(safeIndex, value, { clearSelectedOnText: !multi })
+        setError('')
       },
       onSubmit: handleCustomSubmit,
     },

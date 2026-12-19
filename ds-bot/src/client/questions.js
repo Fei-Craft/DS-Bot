@@ -1,6 +1,6 @@
-import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { imPlatform } from '../shared/im-platforms.js'
-import { CheckIcon } from './icons.js'
+import { CheckIcon, CloseIcon } from './icons.js'
 import { CellEmpty } from './cell-empty.js'
 import { sendsOnEnter } from './enter-key.js'
 import { t } from './i18n.js'
@@ -9,7 +9,16 @@ import { blockingQuestionId } from './question-draft.js'
 import { SPRING_SLIDE, findScrollParent, noteScrollTop, reducedEffects, reducedMotion, restoreClampedScrollTop, useMorph } from './motion.js'
 import { heldCardKey } from './sources.js'
 import { DeepView } from './ui/deep-view.js'
-import { DeepViewActions, DeepViewOptions, keyLetter, useCardAction, useOptionKeys } from './ui/deep-view-blocks.js'
+import {
+  DeepViewActions,
+  DeepViewOptions,
+  DeepViewStepPager,
+  isStepDraftReady,
+  keyLetter,
+  useCardAction,
+  useOptionKeys,
+  useStepDrafts,
+} from './ui/deep-view-blocks.js'
 
 // -------------------------------------------------------------------------
 // Question cards. `ask_user` cards sit inline at their tool call or in the
@@ -327,13 +336,67 @@ export function SettledQuestion({ question, answer, closed }) {
     : null)
 }
 
+function QuestionStepView({
+  titleId,
+  busy,
+  header,
+  title,
+  detail,
+  headMeta,
+  onDismiss,
+  footer,
+  onSubmit,
+  options,
+  multi,
+  selectable,
+  picked,
+  onPick,
+  ownAnswer,
+}) {
+  return h(DeepView, {
+    as: 'form',
+    titleId,
+    busy,
+    header,
+    title,
+    detail,
+    headMeta,
+    onDismiss,
+    dismissLabel: t('Dismiss question'),
+    dismissTitle: t('Dismiss'),
+    dismissDisabled: busy,
+    footer,
+    onSubmit,
+  },
+  h(DeepViewOptions, {
+    options,
+    multi,
+    selectable,
+    picked,
+    onPick,
+    busy,
+    ownAnswer,
+  }))
+}
+
 export function QuestionCard({ sessionId, matched, actions }) {
   const pending = matched
   const requestId = blockingQuestionId(pending)
   const effectiveSessionId = sessionId ?? pending.sessionId
   const questions = pending.questions ?? []
-  const [index, setIndex] = useState(0)
-  const [answers, setAnswers] = useState([])
+  const titleId = useId()
+  const isStillOpen = typeof pending.getSnapshot === 'function' ? () => pending.getSnapshot()?.closed === false : undefined
+
+  const stepper = useStepDrafts(questions, {
+    resetKey: requestId,
+    createDraft: (q, idx) => ({
+      id: q?.id,
+      selected: [],
+      custom: actions?.readQuestionDraft?.('blocking', requestId, q?.id ?? String(idx)) ?? '',
+      skipped: false,
+    }),
+  })
+
   const { busy, run: runAction } = useCardAction(async ({ outcome, task }) => {
     actions?.beginQuestionSettle?.('blocking', requestId, outcome)
     try {
@@ -344,31 +407,167 @@ export function QuestionCard({ sessionId, matched, actions }) {
       throw failure
     }
   })
-  const isStillOpen = typeof pending.getSnapshot === 'function' ? () => pending.getSnapshot()?.closed === false : undefined
-  const question = questions[index]
-  if (question === undefined) return null
-  const subId = question.id ?? String(index)
-  const initialOwn = actions?.readQuestionDraft?.('blocking', requestId, subId) ?? ''
-  const onOwnChange = (text) => {
-    if (effectiveSessionId) actions?.noteQuestionDraft?.({ kind: 'blocking', id: requestId, subId, sessionId: effectiveSessionId, text, isStillOpen })
+
+  const { index: safeIndex, total, step: question, draft, answeredCount, currentReady, allReady, allVisited } = stepper
+  if (question === undefined || draft === null) return null
+
+  const options = optionsOf(question)
+  const multi = question.multiSelect === true
+  const withheld = question.imWithheld
+  const platform = withheld && imPlatform(withheld.platform)?.name
+
+  const noteCustomDraft = (q, idx, text) => {
+    if (!effectiveSessionId) return
+    actions?.noteQuestionDraft?.({
+      kind: 'blocking',
+      id: requestId,
+      subId: q?.id ?? String(idx),
+      sessionId: effectiveSessionId,
+      text,
+      isStillOpen,
+    })
   }
-  const onAnswer = (answer) => {
+
+  const submitAll = (targetDrafts = stepper.draftsRef.current) => {
     if (busy) return
-    const next = [...answers, { id: question.id, ...answer }]
-    if (index + 1 < questions.length) {
-      if (effectiveSessionId) {
-        const keptCustom = typeof answer?.custom === 'string' ? answer.custom.trim() : ''
-        actions?.noteQuestionDraft?.({ kind: 'blocking', id: requestId, subId, sessionId: effectiveSessionId, text: keptCustom, isStillOpen })
-      }
-      setAnswers(next)
-      setIndex(index + 1)
+    void runAction({
+      outcome: 'answered',
+      task: () => pending.answer({ answers: stepper.buildAnswers(targetDrafts) }),
+    })
+  }
+
+  const chooseOption = (label) => {
+    if (busy) return
+    if (multi) {
+      stepper.toggleOption(safeIndex, label)
       return
     }
-    void runAction({ outcome: 'answered', task: () => pending.answer({ answers: next }) })
+    noteCustomDraft(question, safeIndex, '')
+    const nextDrafts = stepper.selectOption(safeIndex, label)
+    if (total === 1) {
+      submitAll(nextDrafts)
+      return
+    }
+    const nextUnanswered = nextDrafts.findIndex((item, idx) => idx > safeIndex && !isStepDraftReady(item))
+    if (nextUnanswered >= 0) stepper.setIndex(nextUnanswered)
+    else if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1)
   }
+
+  const skipCurrent = () => {
+    if (busy) return
+    noteCustomDraft(question, safeIndex, '')
+    const nextDrafts = stepper.skipStep(safeIndex)
+    if (total === 1) {
+      submitAll(nextDrafts)
+      return
+    }
+    if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1)
+  }
+
+  const handleSubmit = () => {
+    if (busy) return
+    const latestDrafts = stepper.draftsRef.current
+    const latestCurrent = latestDrafts[safeIndex]
+    const latestCurrentReady = isStepDraftReady(latestCurrent)
+    const latestAllReady = latestDrafts.length === total && latestDrafts.every(isStepDraftReady)
+    if (total === 1) {
+      if (latestCurrentReady) submitAll(latestDrafts)
+      return
+    }
+    if (latestAllReady && (allVisited || safeIndex === total - 1)) {
+      submitAll(latestDrafts)
+    } else if (safeIndex < total - 1) {
+      stepper.setIndex(safeIndex + 1)
+    } else {
+      const firstOpen = latestDrafts.findIndex(item => !isStepDraftReady(item))
+      if (firstOpen >= 0) stepper.setIndex(firstOpen)
+    }
+  }
+
   const onDismiss = () => { void runAction({ outcome: 'dismissed', task: () => pending.dismiss() }) }
+
+  const headMeta = [
+    withheld ? h('div', { key: 'im', className: 'bt-q-detail' }, t("This question wasn't sent to {platform}; answer it here.", { platform: platform ? t(platform) : 'IM' })) : null,
+    multi ? h('div', { key: 'multi', className: 'bt-q-detail' }, t('Choose all that apply')) : null,
+  ].filter(Boolean)
+
+  let footActions = null
+  if (total > 1) {
+    footActions = [
+      { key: 'skip', label: t('Skip'), variant: 'secondary', disabled: busy, onClick: skipCurrent },
+      safeIndex < total - 1 && (!allReady || !allVisited)
+        ? { key: 'next', label: t('Next question'), variant: 'primary', disabled: !currentReady || busy, onClick: stepper.goNext }
+        : { key: 'submit', type: 'submit', label: t('Submit ({answered}/{total})', { answered: answeredCount, total }), variant: 'primary', disabled: !allReady || busy },
+    ]
+  } else if (multi) {
+    footActions = [
+      { key: 'skip', label: t('Skip'), variant: 'secondary', disabled: busy, onClick: onDismiss },
+      { key: 'submit', label: t('Submit'), variant: 'primary', type: 'submit', disabled: !currentReady || busy },
+    ]
+  } else if (currentReady) {
+    footActions = [
+      { key: 'submit', label: t('Submit'), variant: 'primary', type: 'submit', disabled: busy },
+    ]
+  }
+
+  const multiHeader = total > 1
+    ? h(Fragment, null,
+        h(DeepViewStepPager, {
+          index: safeIndex,
+          total,
+          busy,
+          onPrev: stepper.goPrev,
+          onNext: stepper.goNext,
+        }),
+        h('div', { className: 'bt-q-head' },
+          h('div', { className: 'bt-q-text' },
+            h('div', { className: 'bt-q-title', id: titleId }, question.header ? `${question.header} · ` : '', question.question),
+            question.detail ? h('div', { className: 'bt-q-detail' }, question.detail) : null,
+            headMeta.length > 0 ? headMeta : null),
+          h('button', {
+            type: 'button',
+            className: 'bt-q-x',
+            'aria-label': t('Dismiss question'),
+            title: t('Dismiss'),
+            disabled: busy,
+            onClick: onDismiss,
+          }, h(CloseIcon))))
+    : null
+
   return h('div', { className: 'bt-q-inline' },
-    h(QuestionView, { key: `${requestId}:${index}`, question, initialOwn, onOwnChange, onAnswer, onDismiss, busy, ownAnswer: true, inlineOwn: false }))
+    h(QuestionStepView, {
+      key: `${requestId}:${safeIndex}`,
+      titleId,
+      busy,
+      header: multiHeader,
+      title: total > 1 ? null : [question.header ? `${question.header} · ` : '', question.question],
+      detail: total > 1 ? null : (question.detail || null),
+      headMeta: total > 1 ? null : (headMeta.length > 0 ? headMeta : null),
+      onDismiss,
+      footer: footActions
+        ? h(DeepViewActions, {
+            start: total > 1 && draft.skipped ? h('span', { className: 'bt-q-badge' }, t('Skipped')) : null,
+            actions: footActions,
+          })
+        : null,
+      onSubmit: (event) => { event.preventDefault(); handleSubmit() },
+      options,
+      multi,
+      selectable: total > 1,
+      picked: draft.selected,
+      onPick: chooseOption,
+      ownAnswer: {
+        value: draft.custom,
+        row: 'row',
+        enterToSend: true,
+        canSubmit: currentReady,
+        onChange: (value) => {
+          noteCustomDraft(question, safeIndex, value)
+          stepper.setCustom(safeIndex, value, { clearSelectedOnText: !multi })
+        },
+        onSubmit: handleSubmit,
+      },
+    }))
 }
 
 export function PendingQuestion({ sessionId, question, actions, inline, enterToSend = true, bare = false }) {
