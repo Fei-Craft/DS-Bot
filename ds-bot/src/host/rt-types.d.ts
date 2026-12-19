@@ -451,6 +451,8 @@ export interface HostRuntime {
   /** @owner src/host/browser-plugins.js, src/host/roster.js (legacy overwrite) */
   deleteBot: any
   /** @owner src/host/roster.js */
+  deleteEmptySection: any
+  /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
   deleteSection: any
@@ -1042,6 +1044,8 @@ export interface HostRuntime {
   markWorkDeliveredPairs: any
   /** @owner src/host/handoffs.js */
   markWorkWorked: any
+  /** @owner src/host/mcp-calls.js */
+  mcpCalls: any
   /** @owner src/host/memory.js */
   memoryAdd: any
   /** @owner src/host/memory.js */
@@ -1622,6 +1626,8 @@ export interface HostRuntime {
   secretsView: any
   /** @owner src/host/secrets.js */
   secretValue: any
+  /** @owner src/host/roster.js */
+  sectionEntryCounts: any
   /** @owner src/host/dsh-adapter.js */
   seedAdoptedLiveTurnEvidence: any
   /** @owner src/host/models.js */

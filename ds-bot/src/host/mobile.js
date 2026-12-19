@@ -1502,6 +1502,9 @@ export function install(rt) {
             if (info?.isFile() !== true) throw unavailable()
             if (chunked) {
               const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+              if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
+                return projectDownload({ unchanged: true, name: file.name || nameOf(file.path), mime: mimeOf(file.path), size: info.size, version })
+              }
               if (body.version !== undefined && body.version !== version) throw unavailable()
               if (offset > info.size) throw unavailable()
               const handle = await open(realPath ?? file.path, 'r')
