@@ -1240,6 +1240,8 @@ export const MODEL_EDITOR_CSS = `
 .bt-pv-picker{display:flex;flex-direction:column;animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-picker-head{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--bt-line)}
 .bt-pv-search{flex:1;display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-3);min-width:0}
+.bt-pv-search:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){.bt-pv-search:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
 .bt-pv-search input{flex:1;min-width:0;border:0;background:none;outline:none;font:inherit;font-size:13px;color:var(--bt-ink)}
 .bt-pv-picker-list{max-height:320px;overflow-y:auto;scrollbar-width:thin;padding:4px}
 .bt-pv-picker-list[data-swiping]{user-select:none;-webkit-user-select:none}
