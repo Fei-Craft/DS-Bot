@@ -988,7 +988,7 @@ function validateScanSchema(scanned) {
   }
 
   for (const name of EXPECTED_SURFACES) {
-    if (!Object.hasOwn(surfaces, name) || !surfaces[name] || typeof surfaces[name] !== 'object') {
+    if (!Object.prototype.hasOwnProperty.call(surfaces, name) || !surfaces[name] || typeof surfaces[name] !== 'object') {
       errors.push(`missing expected surface "${name}" in scan result`)
     }
   }
@@ -1009,7 +1009,7 @@ function validateScanSchema(scanned) {
     }
   }
   for (const anchorName of Object.keys(anchors)) {
-    if (!Object.hasOwn(EXPECTED_ANCHORS, anchorName)) {
+    if (!Object.prototype.hasOwnProperty.call(EXPECTED_ANCHORS, anchorName)) {
       errors.push(`unexpected extra anchor "${anchorName}" in scan result`)
     }
   }
@@ -1040,7 +1040,7 @@ export function evaluateComposerSlots(allowlist, scanned) {
         violations.push(`${surface}: invalid scanned count for "${slot}": ${String(count)}`)
         continue
       }
-      if (Object.hasOwn(allowedMap, slot)) {
+      if (Object.prototype.hasOwnProperty.call(allowedMap, slot)) {
         const maxAllowed = allowedMap[slot]
         if (!Number.isInteger(maxAllowed) || maxAllowed < 0) {
           violations.push(`${surface}: invalid allowlist maxCount for "${slot}": ${String(maxAllowed)}`)
@@ -1049,7 +1049,7 @@ export function evaluateComposerSlots(allowlist, scanned) {
         }
         continue
       }
-      if (Object.hasOwn(legacyMap, slot)) {
+      if (Object.prototype.hasOwnProperty.call(legacyMap, slot)) {
         const maxLegacy = legacyMap[slot]
         if (!Number.isInteger(maxLegacy) || maxLegacy < 0 || count > maxLegacy) {
           violations.push(`${surface}: forbiddenLegacy slot "${slot}" exceeded baseline (${count} > ${String(maxLegacy)})`)
