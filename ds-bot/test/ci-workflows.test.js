@@ -220,6 +220,9 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(triageWf.concurrency?.group || ''), /pr-triage-retarget-/, 'pr-triage-labels.yml must isolate base-retarget concurrency lane')
     const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
     assert.match(triageScript, /base_ref_changed/, 'pr-triage-labels.yml must durably reject approvals predating base_ref_changed')
+    assert.doesNotMatch(triageScript, /const REVIEWED_BY_LABELS\s*=/u, 'pr-triage-labels.yml must not use a static REVIEWED_BY_LABELS removal list')
+    assert.match(triageScript, /startsWith\((?:REVIEWED_BY_PREFIX|'reviewed-by\/')\)/u, 'pr-triage-labels.yml must dynamically match reviewed-by/ prefix labels')
+    assert.equal((triageScript.match(/\.\.\.getReviewedByLabels\(current\)/gu) || []).length, 3, 'pr-triage-labels.yml must dynamically clear reviewed-by/* labels on base retarget, synchronize invalidation, and review/re-review')
     assert.equal(triageWf.jobs['pr-merge-guard'], undefined, 'pr-merge-guard must live in its own workflow file')
 
     // Isolated pr-merge-guard.yml: no issue_comment/pull_request_review triggers, handles all milestone lifecycle events (including deleted), distinct job vs status context names.
@@ -237,6 +240,9 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(guardJob.permissions?.statuses, 'write')
     const guardScript = guardJob.steps.find((s) => s.with?.script)?.with?.script || ''
     assert.match(guardScript, /evaluatePrMergeGuard/u)
+    assert.match(guardScript, /REVIEW_OVERRIDE_LABEL/u)
+    assert.match(guardScript, /verifyMaintainerReviewOverrideLabel/u)
+    assert.match(guardScript, /reviewOverrideVerified/u)
     assert.match(guardScript, /createCommitStatus/u)
     assert.match(guardScript, /context: 'PR merge guard'/u)
     assert.match(guardScript, /context\.eventName === 'milestone'/u)
@@ -1425,6 +1431,139 @@ describe('CI workflow separation and path classification', () => {
       assert.match(bodyChanged.stdout + bodyChanged.stderr, /::warning::Release PR #4500 body changed/u)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('executes pr-triage-labels.yml script to strip all custom reviewed-by/* labels on base retarget, synchronize invalidation, and review/re-review', async () => {
+    const triageWf = loadWorkflow('pr-triage-labels.yml')
+    const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
+    assert.ok(triageScript.length > 0)
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+    const runTriageScript = new AsyncFunction('github', 'context', 'core', 'require', triageScript)
+
+    const customReviewedByLabels = [
+      'reviewed-by/gemini-4-neon',
+      'reviewed-by/swe-2.1-max',
+      'reviewed-by/devin-swe-2.1-max',
+      'reviewed-by/swe-2-1-max',
+      'reviewed-by/antigravity-gemini-4-neon',
+      'reviewed-by/codex',
+    ]
+
+    async function runScenario(eventName, payload, initialLabels) {
+      const labels = new Set(initialLabels)
+      const removed = []
+      const added = []
+      const github = {
+        rest: {
+          issues: {
+            async listLabelsOnIssue() {
+              return { data: [...labels].map((name) => ({ name })) }
+            },
+            async removeLabel({ name }) {
+              removed.push(name)
+              labels.delete(name)
+            },
+            async addLabels({ labels: toAdd }) {
+              for (const name of toAdd) {
+                added.push(name)
+                labels.add(name)
+              }
+            },
+            async listComments() {
+              return { data: [] }
+            },
+            async listEventsForTimeline() {
+              return { data: [] }
+            },
+          },
+          pulls: {
+            async get() {
+              return {
+                data: {
+                  number: 4200,
+                  state: 'open',
+                  base: { ref: 'dev' },
+                  head: { sha: '1234567890abcdef1234567890abcdef12345678' },
+                },
+              }
+            },
+            async listReviews() {
+              return { data: [] }
+            },
+          },
+        },
+        async paginate() {
+          return []
+        },
+      }
+      const context = {
+        repo: { owner: 'Fei-Craft', repo: 'DS-Bot' },
+        eventName,
+        payload,
+      }
+      const core = {
+        info() {},
+        warning() {},
+        error() {},
+      }
+      const nodeRequire = createRequire(import.meta.url)
+      const req = (id) => {
+        if (id === 'node:fs') return { existsSync: () => false }
+        return nodeRequire(id)
+      }
+      await runTriageScript(github, context, core, req)
+      return { remaining: [...labels], removed, added }
+    }
+
+    const baseLabels = ['agent/codex', 'review/approved', ...customReviewedByLabels]
+
+    // 1. Base branch retarget
+    const retarget = await runScenario(
+      'pull_request_target',
+      {
+        action: 'edited',
+        changes: { base: { ref: { from: 'main' } } },
+        pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+      },
+      baseLabels,
+    )
+    assert.deepEqual(retarget.remaining.sort(), ['agent/codex', 'review/re-review'])
+    for (const lbl of customReviewedByLabels) {
+      assert.ok(retarget.removed.includes(lbl), `base retarget must strip ${lbl}`)
+    }
+
+    // 2. Synchronize invalidation
+    const sync = await runScenario(
+      'pull_request_target',
+      {
+        action: 'synchronize',
+        pull_request: { number: 4200, state: 'open', body: '', author_association: 'COLLABORATOR' },
+      },
+      baseLabels,
+    )
+    assert.deepEqual(sync.remaining.sort(), ['agent/codex', 'review/re-review'])
+    for (const lbl of customReviewedByLabels) {
+      assert.ok(sync.removed.includes(lbl), `synchronize invalidation must strip ${lbl}`)
+    }
+
+    // 3. Explicit Review: re-review comment
+    const reReviewComment = await runScenario(
+      'issue_comment',
+      {
+        action: 'created',
+        issue: { number: 4200, state: 'open', pull_request: {} },
+        comment: {
+          user: { type: 'User', login: 'reviewer' },
+          author_association: 'COLLABORATOR',
+          body: 'Review: re-review',
+        },
+      },
+      baseLabels,
+    )
+    assert.deepEqual(reReviewComment.remaining.sort(), ['agent/codex', 'review/re-review'])
+    for (const lbl of customReviewedByLabels) {
+      assert.ok(reReviewComment.removed.includes(lbl), `review/re-review comment must strip ${lbl}`)
     }
   })
 })

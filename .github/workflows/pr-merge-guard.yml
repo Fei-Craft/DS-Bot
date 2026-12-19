@@ -42,7 +42,7 @@ jobs:
             ds-bot/package.json
             scripts/check-release-milestone.mjs
           sparse-checkout-cone-mode: false
-      - name: Evaluate needs-product-ok and future Milestone guards
+      - name: Evaluate review, product-ok, UI, and Milestone guards
         uses: actions/github-script@v7
         with:
           script: |
@@ -61,6 +61,7 @@ jobs:
             const currentVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
             const {
               COMPOSER_SLOT_ALLOWLIST_FILE,
+              REVIEW_OVERRIDE_LABEL,
               UI_ARCH_DEBT_FILE,
               UI_GUARD_ENFORCEMENT_FILES,
               UI_SLOT_APPROVED_LABEL,
@@ -68,9 +69,10 @@ jobs:
               evaluatePrMergeGuard,
             } = await import(pathToFileURL(guardPath).href);
 
-            async function verifyMaintainerUiSlotLabel(pr) {
+            async function verifyMaintainerLabel(pr, targetLabel) {
+              const targetLower = String(targetLabel || '').toLowerCase();
               const hasLabel = (pr.labels || []).some(
-                (l) => String(l?.name || '').toLowerCase() === UI_SLOT_APPROVED_LABEL,
+                (l) => String(l?.name || '').toLowerCase() === targetLower,
               );
               if (!hasLabel) return false;
               const events = await github.paginate(github.rest.issues.listEvents, {
@@ -81,7 +83,7 @@ jobs:
               });
               let lastActor = null;
               for (const ev of events) {
-                if (ev.event === 'labeled' && String(ev.label?.name || '').toLowerCase() === UI_SLOT_APPROVED_LABEL) {
+                if (ev.event === 'labeled' && String(ev.label?.name || '').toLowerCase() === targetLower) {
                   lastActor = ev.actor?.login || null;
                 }
               }
@@ -94,6 +96,21 @@ jobs:
               });
               const role = String(perm?.role_name || '').toLowerCase();
               return perm?.permission === 'admin' || role === 'admin' || role === 'maintain';
+            }
+
+            async function verifyMaintainerUiSlotLabel(pr) {
+              return verifyMaintainerLabel(pr, UI_SLOT_APPROVED_LABEL);
+            }
+
+            async function verifyMaintainerReviewOverrideLabel(pr) {
+              try {
+                return await verifyMaintainerLabel(pr, REVIEW_OVERRIDE_LABEL);
+              } catch (err) {
+                core.warning(
+                  `PR #${pr.number}: failed to verify ${REVIEW_OVERRIDE_LABEL} actor (${err?.message || err}); failing closed.`,
+                );
+                return false;
+              }
             }
 
             async function fetchOpenMilestones() {
@@ -249,6 +266,7 @@ jobs:
                     const { data: fullPr } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
                     uiGuard = await inspectPrUiGuard(fullPr);
                   }
+                  const reviewOverrideVerified = await verifyMaintainerReviewOverrideLabel(pr);
                   const verdict = evaluatePrMergeGuard({
                     baseRef: String(pr.base?.ref || 'dev'),
                     labels: Array.isArray(pr.labels) ? pr.labels : [],
@@ -256,6 +274,7 @@ jobs:
                     currentVersion,
                     milestones: openMilestones,
                     uiGuard,
+                    reviewOverrideVerified,
                   });
                   await publishStatus(pr.number, pr.head?.sha, verdict, { strict: false });
                   summaryLines.push(
@@ -300,7 +319,10 @@ jobs:
                 return;
               }
 
-              const uiGuard = await inspectPrUiGuard(livePr);
+              const [uiGuard, reviewOverrideVerified] = await Promise.all([
+                inspectPrUiGuard(livePr),
+                verifyMaintainerReviewOverrideLabel(livePr),
+              ]);
               verdict = evaluatePrMergeGuard({
                 baseRef: String(livePr.base?.ref || ''),
                 labels: Array.isArray(livePr.labels) ? livePr.labels : [],
@@ -308,6 +330,7 @@ jobs:
                 currentVersion,
                 milestones: openMilestones,
                 uiGuard,
+                reviewOverrideVerified,
               });
             } catch (err) {
               const msg = `PR merge guard failed closed due to evaluation error: ${err?.message || err}`;
