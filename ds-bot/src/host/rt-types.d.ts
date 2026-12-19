@@ -154,6 +154,10 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/turns.js */
+  beginPreparing: any
+  /** @owner src/host/capabilities.js */
+  beginVisibleCapabilities: any
   /** @owner src/host/room-reports.js */
   beginWithdrawingRelay: any
   /** @owner src/host/turns.js */
@@ -182,6 +186,8 @@ export interface HostRuntime {
   browserOpen: any
   /** @owner src/host/browser.js */
   browserOpenUrl: any
+  /** @owner src/host/browser-plugins.js */
+  browserPreStep: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
@@ -246,6 +252,8 @@ export interface HostRuntime {
   capabilityLibraryView: any
   /** @owner src/host/capabilities.js */
   capabilitySave: any
+  /** @owner src/host/capabilities.js */
+  capabilityStartupTelemetry: any
   /** @owner src/host/capabilities.js */
   capabilityStatusesView: any
   /** @owner src/host/im/index.js */
@@ -330,6 +338,8 @@ export interface HostRuntime {
   clearGroupPresented: any
   /** @owner src/host/im/index.js */
   clearImOrigin: any
+  /** @owner src/host/turns.js */
+  clearLostUserPrompt: any
   /** @owner src/host/parts.js */
   clearPartSwitchBackoff: any
   /** @owner src/host/providers.js */
@@ -366,6 +376,8 @@ export interface HostRuntime {
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
   codeModeFor: any
+  /** @owner src/host/bot-tasks.js */
+  collectReissuedSourceIds: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -402,6 +414,8 @@ export interface HostRuntime {
   corruptSessionOf: any
   /** @owner src/host/session-recovery.js */
   corruptSessions: any
+  /** @owner src/host/session-recovery.js */
+  corruptSessionsView: any
   /** @owner src/host/agents.js */
   createAgentSession: any
   /** @owner src/host/roster.js */
@@ -514,6 +528,8 @@ export interface HostRuntime {
   effortReplayTurn: any
   /** @owner src/host/dsh-adapter.js */
   emitWorkSettled: any
+  /** @owner src/host/providers.js */
+  enableAdaptiveCompat: any
   /** @owner src/host/room-reports.js */
   endWithdrawingRelay: any
   /** @owner src/host/engine-settings.js */
@@ -661,6 +677,8 @@ export interface HostRuntime {
   /** @owner src/host/goals.js */
   goalUserStopped: any
   /** @owner src/host/extra-folders.js */
+  grantContextOf: any
+  /** @owner src/host/extra-folders.js */
   grantExtraDirs: any
   /** @owner src/host/roster.js */
   greetingOut: any
@@ -744,6 +762,8 @@ export interface HostRuntime {
   hasSessionControlEndpoint: any
   /** @owner src/host/turns.js */
   hasSubagents: any
+  /** @owner src/host/local-agents/index.js */
+  hasWarmLocalAgentSession: any
   /** @owner src/host/parts.js */
   heldBack: any
   /** @owner src/host/builtin-packs.js */
@@ -794,10 +814,16 @@ export interface HostRuntime {
   indexAgents: any
   /** @owner src/host/schedules.js */
   inScheduledCheck: any
+  /** @owner src/host/bot-tasks.js */
+  inspectBurnedPrompt: any
+  /** @owner src/host/session-recovery.js */
+  inspectCorruptSession: any
   /** @owner src/host/session-pool.js */
   inspectSession: any
   /** @owner index.js */
   installed: any
+  /** @owner index.js */
+  installMs: any
   /** @owner src/host/feed.js */
   invalidateFeedReplay: any
   /** @owner src/host/store.js */
@@ -824,8 +850,12 @@ export interface HostRuntime {
   isComputerBusy: any
   /** @owner src/host/session-recovery.js */
   isCorruptSessionError: any
+  /** @owner src/host/deepseek-services.js */
+  isDeepseekAsrDisabled: any
   /** @owner src/host/bot-tasks.js */
   isDurableProofStillValid: any
+  /** @owner src/host/models.js */
+  isEffortReplayDiscard: any
   /** @owner src/host/folders.js */
   isFolder: any
   /** @owner src/host/permissions.js */
@@ -956,6 +986,8 @@ export interface HostRuntime {
   load: any
   /** @owner src/host/capabilities.js */
   loadedPacksOf: any
+  /** @owner src/host/capabilities.js */
+  loadedPackStatusesOf: any
   /** @owner src/host/secrets.js */
   loadSecrets: any
   /** @owner src/host/local-agents/index.js */
@@ -1073,6 +1105,8 @@ export interface HostRuntime {
   /** @owner src/host/models.js */
   noteProviderStreamDispatch: any
   /** @owner src/host/bot-tasks.js */
+  noteReissuedPrompt: any
+  /** @owner src/host/bot-tasks.js */
   noteRoomLedgerRpcDurable: any
   /** @owner src/host/room-reports.js */
   noteRoomRelayQueued: any
@@ -1080,6 +1114,8 @@ export interface HostRuntime {
   noteSendPrompted: any
   /** @owner src/host/parts.js */
   noteText: any
+  /** @owner src/host/models.js */
+  noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
   noteWorkCompleted: any
   /** @owner src/host/mobile.js */
@@ -1096,6 +1132,8 @@ export interface HostRuntime {
   observeSession: any
   /** @owner src/host/images.js */
   offloadColdImages: any
+  /** @owner src/host/models.js */
+  offRefusalOf: any
   /** @owner src/host/store.js */
   onAdopted: any
   /** @owner src/host/api/runs.js */
@@ -1349,6 +1387,8 @@ export interface HostRuntime {
   /** @owner src/host/secrets.js */
   redactGroupVaultArgument: any
   /** @owner src/host/secrets.js */
+  redactGroupVaultScope: any
+  /** @owner src/host/secrets.js */
   redactSecrets: any
   /** @owner src/host/parts.js */
   redriveInbox: any
@@ -1530,6 +1570,8 @@ export interface HostRuntime {
   routeRefused: any
   /** @owner src/host/steer.js */
   runningJobs: any
+  /** @owner src/host/extra-folders.js */
+  sameGrantContext: any
   /** @owner src/host/handoffs.js */
   sameWork: any
   /** @owner src/host/store.js */
@@ -1864,6 +1906,8 @@ export interface HostRuntime {
   waitForRestore: any
   /** @owner src/host/handoffs.js */
   waitForResultPrunes: any
+  /** @owner src/host/bot-tasks.js */
+  waitForUserMessagePersisted: any
   /** @owner src/host/handoffs.js */
   waitingView: any
   /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
@@ -1882,6 +1926,8 @@ export interface HostRuntime {
   wasReplyDelivered: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
+  /** @owner src/host/turns.js */
+  withLostPromptRecovery: any
   /** @owner src/host/groups.js */
   withoutLocalRoomRetryEchoes: any
   /** @owner src/host/im/index.js */
@@ -1948,8 +1994,6 @@ export interface HostRuntime {
   convertOfficeToPdf?: any
   /** @externalHook test backoff override in dsh-adapter.js */
   coordinationTransientRetryBackoffMs?: any
-  /** @externalHook test timing override in delivery.js */
-  deliveryCapabilityTimeoutMs?: any
   /** @externalHook test timing override in delivery.js */
   deliverySlowLogMs?: any
   /** @externalHook test timing override in dsh-adapter.js and delivery.js */

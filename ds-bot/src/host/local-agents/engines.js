@@ -59,7 +59,7 @@ const CLIS = {
     },
   },
   'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], quota: { probe: probeClaudeQuota }, signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
-  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], quota: { probe: probeCodexQuota }, signedIn: { args: ['login', 'status'] } },
+  'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], quota: { probe: probeCodexQuota }, signedIn: { args: ['login', 'status'], codexCustomProvider: true } },
   'cursor-cli': {
     name: 'Cursor CLI', kind: 'acp', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login',
     // Verified against cursor-agent 2026.11.11's getAuthFilePath(): with
@@ -178,6 +178,10 @@ const CLIS = {
     name: 'Qoder CLI', kind: 'acp', command: 'qodercli', commands: ['qodercli', 'qoder', ...QODER_CN_COMMANDS], args: ['--acp'], version: ['--version'], signIn: 'qodercli',
     signInBy: Object.fromEntries(QODER_CN_COMMANDS.map(command => [command, 'qoderclicn'])),
     signedInBy: Object.fromEntries(QODER_CN_COMMANDS.map(command => [command, QODER_CN_SIGN_IN])),
+    // The international install keeps its login in ~/.qoder/.auth/user. The CN
+    // commands above keep strictly preferring their own ~/.qoder-cn store through
+    // signedInBy, so neither edition ever reads the other's credential.
+    signedIn: { file: ['.qoder', '.auth', 'user'] },
   },
   'minimax-code': { name: 'MiniMax Code', kind: 'acp', command: 'mcode', args: ['acp'], version: ['--version'], signIn: 'mcode' },
   'glm-cli': { name: 'GLM Agent', kind: 'acp', command: 'glm-acp-agent', args: [], version: ['--version'], signIn: 'glm-acp-agent --setup' },
@@ -204,7 +208,20 @@ export function supportsSecretEnv(spec) {
   return spec.kind === 'codex' || spec.kind === 'claude' || spec.kind === 'acp'
 }
 
-const executableCommand = path => typeof path === 'string' ? win32.basename(path).replace(/\.(cmd|exe|bat|com)$/i, '') : undefined
+// Lookup keys (`signedInBy`, `signInBy`) are lowercase command names. Only a
+// real Windows host resolves executables case-insensitively, so the command key
+// is case-folded strictly when `platform === 'win32'` — never guessed from the
+// file extension. A POSIX file legitimately named `QODERCLICN.CMD` is not the CN
+// command, while on Windows the same shim spelling must hit the CN entries
+// instead of falling back to the international probe. The extension is still
+// stripped the same way on every platform so a `.cmd`/`.exe` shim resolves to
+// its command name.
+const executableCommand = (path, platform = process.platform) => {
+  if (typeof path !== 'string') return undefined
+  const base = (platform === 'win32' ? win32 : posix).basename(path)
+  const name = base.replace(/\.(cmd|exe|bat|com)$/i, '')
+  return platform === 'win32' ? name.toLowerCase() : name
+}
 
 function hasControlChars(value) {
   for (let i = 0; i < value.length; i += 1) {
@@ -228,7 +245,7 @@ function quotePowerShellSingle(value) {
 // Isolated profile specs include their config directory environment variable so the user
 // signs into that profile instead of the default global account.
 export function signInFor(spec, path, { platform = process.platform } = {}) {
-  let base = spec?.signInBy?.[executableCommand(path)] ?? spec?.signIn
+  let base = spec?.signInBy?.[executableCommand(path, platform)] ?? spec?.signIn
   if (!base || (typeof path === 'string' && hasControlChars(path))) return undefined
   if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
@@ -249,7 +266,7 @@ export function signInFor(spec, path, { platform = process.platform } = {}) {
   return base
 }
 
-export const signedInFor = (spec, path) => spec?.signedInBy?.[executableCommand(path)] ?? spec?.signedIn
+export const signedInFor = (spec, path, { platform = process.platform } = {}) => spec?.signedInBy?.[executableCommand(path, platform)] ?? spec?.signedIn
 
 export const CUSTOM_PREFIX = `${ROUTE_PREFIX}acp-`
 

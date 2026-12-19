@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
@@ -15,6 +15,19 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
 const FIXTURE = name => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
+const tempDirs = []
+const trackTempDir = (dir) => {
+  tempDirs.push(dir)
+  return dir
+}
+after(() => {
+  // Remove temp directories after all per-test `t.after()` hooks have closed child
+  // processes and SQLite handles (`t.after()` runs FIFO, so early `rmSync` hooks race
+  // with later `engine.close()` / `adapter.dispose()` / `ctx.dispose()` on Windows).
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+  }
+})
 const FIXTURES = {
   acp: FIXTURE('fake-acp.mjs'),
   codex: FIXTURE('fake-codex.mjs'),
@@ -132,8 +145,8 @@ function makeAdapter({
   const origDispose = adapter.dispose.bind(adapter)
   adapter.dispose = async () => {
     try { await origDispose() } finally {
-      rmSync(cwd, { recursive: true, force: true })
-      rmSync(probeDir, { recursive: true, force: true })
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+      rmSync(probeDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
     }
   }
   return adapter
@@ -163,7 +176,7 @@ test('supportsSecretEnv declares explicit per-engine capability, disables shared
 test('Antigravity ACP injects scoped secrets per session, blocks host leaks, isolates cross-Bot, and refreshes on grant/rotate/revoke (#3755)', async (t) => {
   withHostProbeEnv(t)
   const secretDir = mkdtempSync(join(tmpdir(), 'dsb-3755-sf-'))
-  t.after(() => rmSync(secretDir, { recursive: true, force: true }))
+  trackTempDir(secretDir)
   const secretFile = join(secretDir, 'env.secret')
   writeFileSync(secretFile, 'scoped-file-value', { mode: 0o600 })
 
@@ -420,7 +433,7 @@ test('ACP replaces its process cleanly when secrets change while suspended on a 
 test('Claude Code injects scoped secrets per session, blocks host leaks, isolates cross-Bot, and refreshes on grant/rotate/revoke (#3755)', async (t) => {
   withHostProbeEnv(t)
   const secretDir = mkdtempSync(join(tmpdir(), 'dsb-3755-claude-sf-'))
-  t.after(() => rmSync(secretDir, { recursive: true, force: true }))
+  trackTempDir(secretDir)
   const secretFile = join(secretDir, 'env.secret')
   writeFileSync(secretFile, 'scoped-file-value', { mode: 0o600 })
 
@@ -543,7 +556,7 @@ test('Claude Code replaces its process cleanly when secrets change while suspend
 test('an engine opting out with supportsSecretEnv: false never receives secret env and list_secrets reports unavailability truthfully', async (t) => {
   withHostProbeEnv(t)
   const recDir = mkdtempSync(join(tmpdir(), 'dsb-3755-rec-'))
-  t.after(() => rmSync(recDir, { recursive: true, force: true }))
+  trackTempDir(recDir)
   const recordPath = join(recDir, 'acp.jsonl')
   const records = {}
   const adapter = makeAdapter({
@@ -576,7 +589,7 @@ test('an engine opting out with supportsSecretEnv: false never receives secret e
 
   // list_secrets must truthfully state shell env injection is unavailable when capability says supportsSecretEnv: false.
   const home = mkdtempSync(join(tmpdir(), 'dsb-3755-secrets-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  trackTempDir(home)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1,
     mainBotIds: ['m1'],
@@ -743,7 +756,7 @@ test('P1-1a: secretsChanged() immediately terminates suspended secret sessions w
 test('P1-1b: secretsChanged() during a running turn recycles before queued Turn 2 and closes immediately when queue is empty', async (t) => {
   withHostProbeEnv(t)
   const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3755-gate-'))
-  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  trackTempDir(gateDir)
 
   // Sub-case 1: running turn WITH queued follow-up message -> Turn 2 MUST run on a fresh process with updated secrets.
   for (const { provider, extraArgs } of [
@@ -867,7 +880,7 @@ test('P1-1b: secretsChanged() during a running turn recycles before queued Turn 
 
 test('P1-2: closeRetainedSession honors forceRelease during concurrent closing, stale generation, and fires onUnloaded once', async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'dsb-3755-p12-'))
-  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  trackTempDir(cwd)
 
   // Case 1: concurrent non-force + forceRelease while session/close is slow (times out, then later succeeds).
   {
@@ -944,7 +957,7 @@ test('P1-2: closeRetainedSession honors forceRelease during concurrent closing, 
 test('P1-3: late forget(id, { expectedSession }) never poisons a concurrent in-flight secret open', async (t) => {
   withHostProbeEnv(t)
   const cwd = mkdtempSync(join(tmpdir(), 'dsb-3755-p13-'))
-  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  trackTempDir(cwd)
 
   for (const { label, spec } of [
     {
@@ -1064,7 +1077,7 @@ test('P1-4: revoking secrets mid-open immediately kills hanging dedicated secret
 test('P2-2: openInSecretWorker drains and automatically retires a superseded recovery worker with active session or in-flight open', async (t) => {
   withHostProbeEnv(t)
   const cwd = mkdtempSync(join(tmpdir(), 'dsb-3755-p22-'))
-  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  trackTempDir(cwd)
 
   // Sub-case A: recovery worker has an active session (sessions.size === 1) + retained MCP when superseded.
   {
@@ -1171,7 +1184,7 @@ test('P2-2: openInSecretWorker drains and automatically retires a superseded rec
 
 test('createRuntime end-to-end secret-set, file-mode 0600 creation, onSecretPrefsChanged, and secret-delete cleanup', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-3755-e2e-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  trackTempDir(home)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1,
     mainBotIds: ['m1'],
@@ -1230,7 +1243,7 @@ test('createRuntime end-to-end secret-set, file-mode 0600 creation, onSecretPref
 test('probeModels() / listModels() never borrow secret-isolated workers or receive secret env', async (t) => {
   withHostProbeEnv(t)
   const logDir = mkdtempSync(join(tmpdir(), 'dsb-3755-probe-env-'))
-  t.after(() => rmSync(logDir, { recursive: true, force: true }))
+  trackTempDir(logDir)
 
   for (const { provider, isCwdShared } of [
     { provider: 'local-acp-fake', isCwdShared: false },
@@ -1281,7 +1294,7 @@ test('probeModels() / listModels() never borrow secret-isolated workers or recei
 
 test('P2-1: list_secrets, request_secret, savedNote, and adapter instructions stay truthful for supportsSecretEnv: false and group local-agent sessions', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-3755-p21-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  trackTempDir(home)
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1,
     mainBotIds: ['m1'],
@@ -1379,7 +1392,7 @@ test('P2-1: list_secrets, request_secret, savedNote, and adapter instructions st
 
   // 3) Adapter instructions for a group local-agent session explicitly append group no-secret-env rule.
   const recDir = mkdtempSync(join(tmpdir(), 'dsb-3755-grp-rec-'))
-  t.after(() => rmSync(recDir, { recursive: true, force: true }))
+  trackTempDir(recDir)
   const recordPath = join(recDir, 'acp.jsonl')
   const adapter = makeAdapter({
     acpArgs: ['--record', recordPath],
@@ -1448,7 +1461,7 @@ test('secretsChangedPending re-entrancy processes mutations arriving during an i
 test('R2 P1-2: aborting during slow openEngineSession or before sendInput inside reopenStaleLive preserves queued m3 and retries cleanly', async (t) => {
   withHostProbeEnv(t)
   const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3755-r2-p12-'))
-  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  trackTempDir(gateDir)
 
   // Sub-case 1: abort options.signal while openEngineSession() is slow inside reopenStaleLive().
   {
@@ -1605,7 +1618,7 @@ test('R2 P1-2: aborting during slow openEngineSession or before sendInput inside
 test('R2 P1-3: non-fatal prompt error on a secretsStale live with pending calls still closes stale process immediately', async (t) => {
   withHostProbeEnv(t)
   const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3755-r2-p13-'))
-  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  trackTempDir(gateDir)
   const gateFile = join(gateDir, 'error-pending-gate')
 
   let granted = true
@@ -1717,7 +1730,7 @@ test('R2 P2-2: synchronous re-entrant secretsChanged() during secretEnvForSessio
 test('closeLive rechecks engineInUse after awaiting worker exit so a sibling turn on the same cached route survives', async (t) => {
   withHostProbeEnv(t)
   const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3755-sibling-'))
-  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  trackTempDir(gateDir)
   const siblingGate = join(gateDir, 'sibling-gate')
 
   let grantedA = true

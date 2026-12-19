@@ -3,7 +3,7 @@ import { createChunkLoader, createLazyGate, createLazyPass } from '../retryable-
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/secret-card.js'),
-  /\/secret-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'secret-card',
 )
 
 export const SecretToolCell = createLazyPass(loadMod, 'SecretToolCell')

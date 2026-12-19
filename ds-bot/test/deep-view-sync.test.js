@@ -53,6 +53,18 @@ test('upgraded formula engine supports aggregates, strings, math functions, powe
   assert.equal(evalExpr('log(100)'), 2)
 })
 
+test('JSON strings follow object validation and remain distinct from language patches', () => {
+  const view = { type: 'text', text: 'Hello' }
+  const encoded = JSON.stringify(view)
+  assert.deepEqual(resolveViewInput('Card', '  ' + encoded), resolveViewInput('Card', view))
+  assert.equal(coreLite.viewCardText({ title: 'Card', view: encoded }), coreLite.viewCardText({ title: 'Card', view }))
+  assert.match(resolveViewInput('', JSON.stringify({ ...view, text: 'x'.repeat(9000) })).error, /8192/)
+  assert.ok(resolveViewInput('', encoded.slice(0, -1)).error)
+  assert.ok(resolveViewInput('', JSON.stringify(encoded)).error)
+  const base = resolveViewInput('', 'root = Text("Original")')
+  assert.ok(resolveViewInput('', encoded, base).error)
+})
+
 test('deepui-lang compiles complete, partial streaming, and patched views through resolveViewInput', () => {
   const dsl = [
     'title = "Quarterly KPI"',
