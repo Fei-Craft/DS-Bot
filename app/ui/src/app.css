@@ -211,7 +211,7 @@ body[data-ds-dark-theme] .dsb-quote-pill{background:color-mix(in srgb,var(--bt-a
 .dsb-stop:disabled{opacity:.45;cursor:default}
 .dsb-stop svg{width:13px;height:13px}
 /* An empty idle composer offers voice chat where the send button goes; a group chat, dictation. */
-[data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]):not(:has(.dsb-continue-btn)) .bt-voice{display:inline-grid}
+body:not([data-bt-room]) .dsb-chat:not([data-bt-room]) [data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]):not(:has(.dsb-continue-btn)) .bt-voice{display:inline-grid}
 body [data-bt-composer][data-running] .bt-voice{display:none}
 :is(body[data-bt-room],.dsb-chat[data-bt-room]) [data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 .dsb-composer-error{margin:0 0 6px 4px;font-size:12px;line-height:16px;color:var(--bt-danger)}

@@ -384,6 +384,11 @@ test('send and voice buttons tint background-color on hover, matching their tran
   assert.match(css, /\.bt-voice\{[^}]*;transition:background-color \.15s ease|\.bt-mic,\.bt-voice\{[^}]*transition:background-color \.15s ease/)
 })
 
+test('DSH idle-composer voice button rule excludes group chat rooms', () => {
+  const dshCss = readFileSync(new URL('../src/client/styles-dsh.js', import.meta.url), 'utf8')
+  assert.match(dshCss, /body:not\(\[data-bt-room\]\) \[data-composer-card\]:has\(button\[class\*="_primary"\]:disabled\) \.bt-voice\{display:inline-grid\}/)
+})
+
 test('hidden Usage pane suppresses ghost scrollbar and Settings separates Level-2 vs Level-3 headings', () => {
   const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
   const offStart = css.indexOf('.bt-settings-usage[data-off]{')
