@@ -865,6 +865,8 @@ body[data-bt-effects=off] :is(.bt-swatch,.bt-look-theme){animation:none;transiti
 .bt-look-font-btn{width:216px;max-width:100%}
 .bt-menu.bt-sel-menu.bt-font-menu{display:flex;flex-direction:column;padding:0;overflow:hidden}
 .bt-font-search{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:.5px solid var(--bt-line);flex:none}
+.bt-font-search:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px 12px 0 0}
+@supports not selector(:has(*)){.bt-font-search:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px 12px 0 0}}
 .bt-font-search svg{width:14px;height:14px;color:var(--bt-ink-3);flex:none}
 .bt-font-search-input{flex:1 1 auto;min-width:0;border:0;outline:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0}
 .bt-font-search-input::placeholder{color:var(--bt-ink-3)}
