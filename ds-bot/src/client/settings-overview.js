@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
-import { ChevronRightIcon, PlusIcon, SearchIcon } from './icons.js'
+import { ChevronRightIcon, CompassIcon, PlusIcon, SearchIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { KeyEditor, UsedBy, translated, usersOf } from './providers-page.js'
 import { modelLine } from './bot-models-page.js'
@@ -10,6 +10,7 @@ import { platformOf } from './im-page.js'
 import { RANGES, compact, summarize } from './usage-data.js'
 import { effectsOf, layoutOf, themesOf } from './themes.js'
 import { isLocalRoute } from './agent-routes.js'
+import { canAutoStartTour, markTourSeen } from './settings-tour.js'
 import { t } from './i18n.js'
 
 // Settings → Overview: what needs the user first, the team, and one card per area.
@@ -223,11 +224,34 @@ function HomeList({ groups, icons, status, onOpen }) {
         h(ChevronRightIcon))))))
 }
 
-export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onSearch }) {
+function TourBanner({ onStart, onDismiss }) {
+  return h('section', { className: 'bt-ov-tour', 'aria-label': t('New to Settings?') },
+    h('span', { className: 'bt-ov-tour-icon', 'aria-hidden': true }, h(CompassIcon)),
+    h('span', { className: 'bt-ov-tour-copy' },
+      h('span', { className: 'bt-ov-tour-title' }, t('New to Settings?')),
+      h('span', { className: 'bt-ov-tour-desc' }, t('Take a quick 5-step tour of search, models, bots, and appearance anytime.'))),
+    h('span', { className: 'bt-ov-tour-actions' },
+      h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: onStart }, t('Take a quick tour')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-ov-tour-dismiss', onClick: onDismiss }, t('Dismiss'))))
+}
+
+export function OverviewPage({ roster, actions, run, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onSearch, onStartTour }) {
   const [view, setView, loaded] = useProviders(actions)
+  const [showTourBanner, setShowTourBanner] = useState(() => canAutoStartTour())
+  const tourBannerVisible = showTourBanner && typeof onStartTour === 'function' && canAutoStartTour()
+  const startQuickTour = () => {
+    markTourSeen()
+    setShowTourBanner(false)
+    onStartTour()
+  }
+  const dismissTourBanner = () => {
+    markTourSeen()
+    setShowTourBanner(false)
+  }
   return [
     h('button', { key: 'search', type: 'button', className: 'bt-ov-search', 'data-tour': 'search', onClick: onSearch }, h(SearchIcon), h('span', null, t('Search'))),
     h(Attention, { key: 'attention', roster, actions, run, view, setView, loaded, needsModel, keyMissing, onNavigate }),
+    tourBannerVisible ? h(TourBanner, { key: 'tour-banner', onStart: startQuickTour, onDismiss: dismissTourBanner }) : null,
     h(Team, { key: 'team', roster, actions, onNavigate }),
     h(Tiles, { key: 'tiles', roster, actions, icons, view, hasProviders, narrow, onNavigate }),
     h(HomeList, { key: 'home', groups: homeGroups, icons, status: homeStatus, onOpen: onHomeOpen }),

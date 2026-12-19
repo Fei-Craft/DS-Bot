@@ -1111,6 +1111,9 @@ export const ZH = {
   // Settings navigation & walkthrough
   Guide: '引导',
   'Settings guide': '设置引导',
+  'New to Settings?': '初次使用设置？',
+  'Take a quick 5-step tour of search, models, bots, and appearance anytime.': '随时花几秒钟了解搜索、模型、Bot 和外观等 5 项核心设置。',
+  'Take a quick tour': '快速导览',
   Next: '下一步',
   Team: '团队',
   Tools: '工具',
