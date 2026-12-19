@@ -207,6 +207,27 @@ test('ErrorToast keeps error alerts visible without auto-dismissing and auto-dis
   const sharedAlert = walk(tree, n => n.props?.role === 'alert')[0]
   assert.ok(sharedAlert)
   assert.match(textOf(sharedAlert), /Copy failed/)
+
+  // Newer uiToast (epoch-ms token > localToast.token) wins over older localToast.
+  const localToken = getActionFeedbackSnapshot().token
+  tree = expand(react.createElement(ErrorToast, {
+    useUi: pick => pick({ toast: { token: localToken + 10, text: 'Newer UI error' } }),
+    actions,
+  }))
+  flushEffects()
+  const newerUiAlert = walk(tree, n => n.props?.role === 'alert')[0]
+  assert.ok(newerUiAlert)
+  assert.match(textOf(newerUiAlert), /Newer UI error/)
+
+  // Older uiToast (epoch-ms token < localToast.token) yields to newer localToast.
+  tree = expand(react.createElement(ErrorToast, {
+    useUi: pick => pick({ toast: { token: localToken - 10, text: 'Older UI error' } }),
+    actions,
+  }))
+  flushEffects()
+  const newerLocalAlert = walk(tree, n => n.props?.role === 'alert')[0]
+  assert.ok(newerLocalAlert)
+  assert.match(textOf(newerLocalAlert), /Copy failed/)
 })
 
 test('SideEntry cancel surfaces rejection instead of swallowing it', async () => {

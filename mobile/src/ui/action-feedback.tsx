@@ -13,11 +13,11 @@ interface FeedbackContextValue {
   showNotice: (message: string, options?: { tone?: Exclude<FeedbackTone, 'error'>; ownerId?: string }) => number
   dismiss: (id?: number) => void
   dismissByOwner: (ownerId: string) => void
-  modalHostCount: number
   registerModalHost: () => () => void
 }
 
 const FeedbackContext = createContext<FeedbackContextValue | null>(null)
+const ModalHostCountContext = createContext<number>(0)
 
 export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
   const storeRef = useRef<FeedbackStore | null>(null)
@@ -31,14 +31,19 @@ export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
     showNotice: (message, options) => store.show({ tone: options?.tone ?? 'info', message, ownerId: options?.ownerId }),
     dismiss: (id) => store.dismiss(id),
     dismissByOwner: (ownerId) => store.dismissByOwner(ownerId),
-    modalHostCount,
     registerModalHost: () => {
       setModalHostCount(count => count + 1)
       return () => setModalHostCount(count => Math.max(0, count - 1))
     },
-  }), [store, modalHostCount])
+  }), [store])
 
-  return <FeedbackContext.Provider value={value}>{children}</FeedbackContext.Provider>
+  return (
+    <FeedbackContext.Provider value={value}>
+      <ModalHostCountContext.Provider value={modalHostCount}>
+        {children}
+      </ModalHostCountContext.Provider>
+    </FeedbackContext.Provider>
+  )
 }
 
 export function useActionFeedback(): FeedbackContextValue | null {
@@ -61,6 +66,7 @@ function useActiveNotice(store: FeedbackStore | null): FeedbackNotice | null {
 // Non-blocking notices auto-dismiss; errors stay visible until dismissed or retried.
 export function ActionFeedbackToast({ inModal = false }: { inModal?: boolean }) {
   const ctx = useActionFeedback()
+  const modalHostCount = useContext(ModalHostCountContext)
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const notice = useActiveNotice(ctx?.store ?? null)
@@ -72,7 +78,7 @@ export function ActionFeedbackToast({ inModal = false }: { inModal?: boolean }) 
 
   // Yield root toast to an active modal-hosted toast so native Modal windows show
   // the error above the modal scrim without rendering a duplicate on web.
-  const suppressed = !inModal && (ctx?.modalHostCount ?? 0) > 0
+  const suppressed = !inModal && modalHostCount > 0
   const active = suppressed ? null : notice
 
   useEffect(() => {

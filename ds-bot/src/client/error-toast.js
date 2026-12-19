@@ -19,6 +19,8 @@ export function ErrorToast({ useUi, actions }) {
     return subscribeActionFeedback(() => setLocalToast(getActionFeedbackSnapshot()))
   }, [])
 
+  // Both team-core/actions.js (reportError/notice) and action-feedback.js issue
+  // epoch-ms (Date.now()) tokens, so comparing tokens selects the most recent toast.
   const isLocal = Boolean(localToast) && (!uiToast || (localToast.token ?? 0) > (uiToast.token ?? 0))
   const toast = isLocal ? localToast : uiToast
   const dismissNow = (token) => {

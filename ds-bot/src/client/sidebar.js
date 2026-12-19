@@ -1660,6 +1660,7 @@ function UpdateButton({ useUpdate, actions }) {
   const [box, setBox] = useState(null)
   const [error, setError] = useState('')
   const [dshError, setDshError] = useState('')
+  const [openUpdatesError, setOpenUpdatesError] = useState('')
   const [openingUpdates, setOpeningUpdates] = useState(false)
   const button = useRef(null)
   useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
@@ -1693,12 +1694,14 @@ function UpdateButton({ useUpdate, actions }) {
   }
   const startDsh = () => {
     setDshError('')
+    setOpenUpdatesError('')
     void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
   }
   const openUpdates = async () => {
     if (openingUpdates) return
     setOpeningUpdates(true)
     setDshError('')
+    setOpenUpdatesError('')
     try {
       await runDesktopAction(
         () => actions.openAppUpdates(dsh.verified),
@@ -1706,7 +1709,7 @@ function UpdateButton({ useUpdate, actions }) {
           actions,
           where: 'open-app-updates',
           fallback: t('Something went wrong. Please check your network connection and try again.'),
-          onError: text => setDshError(text),
+          onError: text => setOpenUpdatesError(text),
         },
       )
     } finally {
@@ -1722,6 +1725,7 @@ function UpdateButton({ useUpdate, actions }) {
             : t('DSH {version} is available', { version: dsh?.verified })
   const message = error || (phase === 'failed' ? update.error : '')
   const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
+  const dshErrorText = openUpdatesError || (dshMessage ? t('The update did not finish: {reason}', { reason: dshMessage }) : '')
   const dshText = dshPhase === 'installed'
     ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
     : dsh?.available === false && dsh?.blockedBy
@@ -1748,7 +1752,7 @@ function UpdateButton({ useUpdate, actions }) {
       dshRow ? h('div', { className: 'bt-update-dsh' },
         h('div', { className: 'bt-update-title' }, t('DSH {version}', { version: dsh.verified })),
         h('div', { className: 'bt-update-text' }, dshText),
-        dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: dshMessage })) : null,
+        dshErrorText ? h('div', { className: 'bt-update-error', role: 'alert' }, dshErrorText) : null,
         h('div', { className: 'bt-update-actions' },
           dsh.kind === 'app' ? (dsh.available
             ? h('button', { type: 'button', className: 'bt-update-go', disabled: openingUpdates, onClick: () => { void openUpdates() } }, t('Open updates'))

@@ -14,12 +14,13 @@ export { isUnlockCanceledError, normalizeActionError, type AsyncActionResult, ty
 export function useAsyncAction() {
   const { call } = useTeam()
   const feedback = useActionFeedback()
+  const feedbackStore = feedback?.store ?? null
   const ownerId = useId()
   const controllerRef = useRef<AsyncActionController | null>(null)
-  const storeRef = useRef(feedback?.store ?? null)
+  const storeRef = useRef(feedbackStore)
 
-  if (controllerRef.current === null || storeRef.current !== (feedback?.store ?? null)) {
-    storeRef.current = feedback?.store ?? null
+  if (controllerRef.current === null || storeRef.current !== feedbackStore) {
+    storeRef.current = feedbackStore
     controllerRef.current = createAsyncActionController({
       ownerId,
       feedback: storeRef.current,
@@ -29,8 +30,8 @@ export function useAsyncAction() {
   const controller = controllerRef.current
 
   useEffect(() => () => {
-    feedback?.dismissByOwner(ownerId)
-  }, [feedback, ownerId])
+    feedbackStore?.dismissByOwner(ownerId)
+  }, [feedbackStore, ownerId])
 
   const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)
 

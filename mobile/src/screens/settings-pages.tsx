@@ -751,11 +751,9 @@ export function Updates({ navigation }: any) {
     void logAction.once('diagnostics-log', undefined, v => setLog(typeof v === 'string' ? v.split('\n') : []))
   }
   const clearDiag = () => {
-    void clearAction.execute(async () => {
-      await call('diagnostics-clear')
+    void clearAction.once('diagnostics-clear', undefined, () => {
       setLog(null)
-      const next = await call('diagnostics')
-      setDiag(next as typeof diag)
+      loadDiagnostics()
     })
   }
   const installUpdate = () => {

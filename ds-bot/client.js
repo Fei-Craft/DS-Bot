@@ -85733,6 +85733,7 @@ function UpdateButton({ useUpdate, actions }) {
   const [box, setBox] = (0, import_react72.useState)(null);
   const [error, setError] = (0, import_react72.useState)("");
   const [dshError, setDshError] = (0, import_react72.useState)("");
+  const [openUpdatesError, setOpenUpdatesError] = (0, import_react72.useState)("");
   const [openingUpdates, setOpeningUpdates] = (0, import_react72.useState)(false);
   const button = (0, import_react72.useRef)(null);
   useEscape(() => {
@@ -85769,12 +85770,14 @@ function UpdateButton({ useUpdate, actions }) {
   };
   const startDsh = () => {
     setDshError("");
+    setOpenUpdatesError("");
     void actions.installDshUpdate().catch((failure) => setDshError(hostText(failure?.message ?? String(failure))));
   };
   const openUpdates = async () => {
     if (openingUpdates) return;
     setOpeningUpdates(true);
     setDshError("");
+    setOpenUpdatesError("");
     try {
       await runDesktopAction(
         () => actions.openAppUpdates(dsh.verified),
@@ -85782,7 +85785,7 @@ function UpdateButton({ useUpdate, actions }) {
           actions,
           where: "open-app-updates",
           fallback: t("Something went wrong. Please check your network connection and try again."),
-          onError: (text) => setDshError(text)
+          onError: (text) => setOpenUpdatesError(text)
         }
       );
     } finally {
@@ -85792,6 +85795,7 @@ function UpdateButton({ useUpdate, actions }) {
   const label = phase === "installing" ? t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : t("DSH {version} is available", { version: dsh?.verified });
   const message = error || (phase === "failed" ? update.error : "");
   const dshMessage = dshError || (dshPhase === "failed" ? dsh?.error : "");
+  const dshErrorText = openUpdatesError || (dshMessage ? t("The update did not finish: {reason}", { reason: dshMessage }) : "");
   const dshText = dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
   return (0, import_react72.createElement)(
     import_react72.Fragment,
@@ -85833,7 +85837,7 @@ function UpdateButton({ useUpdate, actions }) {
         { className: "bt-update-dsh" },
         (0, import_react72.createElement)("div", { className: "bt-update-title" }, t("DSH {version}", { version: dsh.verified })),
         (0, import_react72.createElement)("div", { className: "bt-update-text" }, dshText),
-        dshMessage ? (0, import_react72.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: dshMessage })) : null,
+        dshErrorText ? (0, import_react72.createElement)("div", { className: "bt-update-error", role: "alert" }, dshErrorText) : null,
         (0, import_react72.createElement)(
           "div",
           { className: "bt-update-actions" },
