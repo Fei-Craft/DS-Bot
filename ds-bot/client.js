@@ -100778,6 +100778,8 @@ function ModelsEditor({
       editable,
       onTestModel,
       modelTests,
+      fetchMissing: editable && canFetchRemote ? () => ask("remote") : void 0,
+      asking,
       onDismissTest,
       onContext: (row, value) => {
         if (value === CUSTOM_CONTEXT) {
@@ -100897,6 +100899,8 @@ function DragList({
   onContext,
   onTestModel,
   modelTests,
+  fetchMissing,
+  asking,
   onDismissTest,
   renderEditor
 }) {
@@ -101058,6 +101062,13 @@ function DragList({
           "div",
           { className: "bt-pv-model-err", role: "alert" },
           (0, import_react98.createElement)("span", { className: "bt-pv-model-err-text" }, rowTest.message),
+          rowTest.unavailable && fetchMissing ? (0, import_react98.createElement)("button", {
+            type: "button",
+            className: "bt-pv-link",
+            disabled: asking,
+            "aria-busy": asking || void 0,
+            onClick: fetchMissing
+          }, asking ? t("Asking…") : t("Fetch models")) : null,
           onDismissTest ? (0, import_react98.createElement)("button", {
             type: "button",
             className: "bt-icon-btn bt-pv-err-close",
@@ -101484,7 +101495,8 @@ var MODEL_EDITOR_CSS = `
 .bt-pv-test-badge[data-state=error]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-pv-model-err{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:-6px;padding:0 8px 8px 40px;font-size:12px;line-height:16px;color:var(--bt-danger);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-model-line:not(:has(.bt-pv-grip))+.bt-pv-model-err{padding-left:16px}
-.bt-pv-model-err-text{min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err .bt-pv-link{flex:none;white-space:nowrap}
 .bt-pv-err-close{flex:none;width:28px;height:28px;border-radius:6px;color:var(--bt-ink-3)}
 .bt-pv-err-close svg{width:12px;height:12px}
 .bt-pv-err-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
@@ -102533,6 +102545,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})));
       if (!live2.current || ticket !== testEpoch.current) return;
+      const unavailable = !result?.ok && Boolean(targetModel) && result.modelMissing === true;
       const entry = result?.ok ? {
         status: "ok",
         mode: result.mode ?? (targetModel ? "model" : "models"),
@@ -102546,7 +102559,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
         latencyMs: result?.latencyMs,
         statusCode: result?.status,
         code: result?.code,
-        message: hostText(result?.error || t("Connection failed"))
+        unavailable,
+        message: unavailable ? t("This model is unavailable or not found. Pick another model.") : hostText(result?.error || t("Connection failed"))
       };
       if (asConnection) setConnTest(entry);
       if (targetModel) setModelTests((current2) => ({ ...current2, [targetModel]: entry }));

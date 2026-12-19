@@ -720,6 +720,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})))
       if (!live.current || ticket !== testEpoch.current) return
+      const unavailable = !result?.ok && Boolean(targetModel) && result.modelMissing === true
       const entry = result?.ok
         ? {
             status: 'ok',
@@ -735,7 +736,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
             latencyMs: result?.latencyMs,
             statusCode: result?.status,
             code: result?.code,
-            message: hostText(result?.error || t('Connection failed')),
+            unavailable,
+            message: unavailable
+              ? t('This model is unavailable or not found. Pick another model.')
+              : hostText(result?.error || t('Connection failed')),
           }
       if (asConnection) setConnTest(entry)
       if (targetModel) setModelTests(current => ({ ...current, [targetModel]: entry }))

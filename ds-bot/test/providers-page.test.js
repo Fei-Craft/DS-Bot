@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { probeHttpModel } from '../src/host/provider-probe.js'
 
 // Settings → Models, rendered with a small stateful React: each component instance keeps
 // its hooks by its place in the tree, effects run after a render, and a state change
@@ -1328,7 +1329,7 @@ test('connection Test and per-model Test show latency and dismissible errors, an
     acts: {
       testProvider: async (body) => {
         calls.test.push(structuredClone(body))
-        if (body.model === 'manual') return { ok: false, mode: 'model', model: 'manual', status: 404, code: 'UNKNOWN_MODEL', error: 'HTTP 404: model not found', latencyMs: 95 }
+        if (body.model === 'manual') return { ok: false, mode: 'model', model: 'manual', status: 404, code: 'UNKNOWN_MODEL', modelMissing: true, error: 'HTTP 404: model not found', latencyMs: 95 }
         if (body.baseURL === 'https://slow.example/v1') return await new Promise((resolve) => { resolveSlow = resolve })
         return { ok: true, mode: 'model', model: body.model, latencyMs: 1340 }
       },
@@ -1344,10 +1345,10 @@ test('connection Test and per-model Test show latency and dismissible errors, an
   // Per-model test failure shows status badge and dismissible error line.
   click(byAria('Test manual'))
   await settle()
-  assert.match(textOf(byClass('bt-pv-model-err')[0]), /HTTP 404: model not found/)
+  assert.match(textOf(byClass('bt-pv-model-err')[0]), /This model is unavailable or not found/)
   assert.equal(byClass('bt-pv-test-badge').at(-1).props['data-state'], 'error')
   assert.equal(textOf(byClass('bt-pv-test-badge').at(-1)), '404')
-  click(all(byClass('bt-pv-model-err')[0]).find(node => node.type === 'button'))
+  click(all(byClass('bt-pv-model-err')[0]).find(node => node.props?.['aria-label'] === 'Dismiss'))
   assert.equal(byClass('bt-pv-model-err').length, 0)
 
   // Editing endpoint while a slow test is in flight clears results and drops the stale reply.
@@ -1657,4 +1658,104 @@ test('#4057: the Off level can be cancelled through the real pointer path and th
   levelsBox().props.onPointerUp({ pointerId: 5 })
   render()
   assert.deepEqual(pressed().filter(label => label !== 'Off').length > 0, true)
+})
+
+const httpProbeResult = (status, payload) => probeHttpModel({
+  baseURL: 'https://relay.example/v1',
+  api: 'openai-completions',
+  model: 'manual',
+  fetchImpl: async () => new Response(JSON.stringify(payload), { status }),
+})
+
+test('a missing model offers manual discovery without changing the provider (#4038)', async () => {
+  for (const [status, payload] of [
+    [404, { error: { message: "The model 'manual' does not exist" } }],
+    [404, { error: { message: 'Unavailable', code: 'model_not_found' } }],
+    [400, { error: { message: 'Unavailable', code: 'model_not_found' } }],
+    [400, { error: 'unknown model' }],
+    [404, { error: { type: 'not_found_error', message: 'model: manual' } }],
+    [404, { error: { message: 'models/manual is not found' } }],
+    [200, { error: { message: 'Unavailable', code: 'model_not_found' } }],
+  ]) {
+    const calls = await open('provider:relay', {
+      roster: teamRoster([]),
+      acts: { testProvider: () => httpProbeResult(status, payload) },
+    })
+    click('Test')
+    await settle()
+    assert.match(textOf(byClass('bt-pv-conn-status')[0]), /This model is unavailable or not found/)
+    const row = byClass('bt-pv-model-err')[0]
+    assert.doesNotMatch(textOf(row), /model_not_found/)
+    assert.equal(calls.discover.length, 0)
+    click(all(row).find(node => node.type === 'button' && textOf(node) === 'Fetch models'))
+    await settle()
+    assert.deepEqual(plain(calls.discover), [{ provider: 'relay', baseURL: 'https://relay.example/v1', api: 'openai-completions' }])
+    assert.equal(all().filter(node => node.props?.role === 'option').length, 2)
+    assert.equal(calls.save.length, 0)
+  }
+})
+
+test('a generic endpoint 404 does not claim the selected model is missing (#4038)', async () => {
+  for (const [status, error] of [
+    [404, { message: 'Route not found' }],
+    [404, { type: 'not_found_error', message: 'thread: abc' }],
+    [400, { message: 'Unsupported model parameter' }],
+    [400, { message: 'Unknown model parameter' }],
+    [403, { code: 'model_not_found', message: 'Forbidden' }],
+    [429, { code: 'model_not_found', message: 'Rate limited' }],
+  ]) {
+    await open('provider:relay', {
+      roster: teamRoster([]),
+      acts: { testProvider: () => httpProbeResult(status, { error }) },
+    })
+    click(byAria('Test manual'))
+    await settle()
+    const row = byClass('bt-pv-model-err')[0]
+    assert.ok(textOf(row).includes(error.message))
+    assert.doesNotMatch(textOf(row), /Fetch models/)
+  }
+})
+
+test('a non-listable provider explains a missing model without offering a remote fetch (#4038)', async () => {
+  const detail = catalogDetail()
+  const calls = await open('provider:bedrock', {
+    detail: { ...detail, id: 'bedrock', name: 'Bedrock', models: { ...detail.models, listable: false, hasCatalog: true } },
+    roster: teamRoster([]),
+    acts: { testProvider: async () => ({ ok: false, modelMissing: true }) },
+  })
+  click('Test')
+  await settle()
+  const row = byClass('bt-pv-model-err')[0]
+  assert.match(textOf(row), /This model is unavailable or not found/)
+  assert.doesNotMatch(textOf(row), /Fetch models/)
+  assert.ok(button('Choose models'))
+  assert.equal(calls.discover.length, 0)
+})
+
+test('missing-model recovery shares the busy state and allows a retry after discovery fails (#4038)', async () => {
+  const pending = Promise.withResolvers()
+  let attempts = 0
+  const calls = await open('provider:relay', {
+    roster: teamRoster([]),
+    acts: {
+      testProvider: async () => ({ ok: false, modelMissing: true }),
+      providerModels: async () => ++attempts === 1 ? pending.promise : [{ id: 'replacement' }],
+    },
+  })
+  click(byAria('Test manual'))
+  await settle()
+  const retry = () => all(byClass('bt-pv-model-err')[0]).find(node => node.type === 'button' && node.props.className === 'bt-pv-link')
+  click(retry())
+  await settle()
+  assert.equal(retry().props.disabled, true)
+  assert.equal(retry().props['aria-busy'], true)
+  pending.reject(new Error('Discovery unavailable'))
+  await settle()
+  assert.equal(retry().props.disabled, false)
+  assert.equal(retry().props['aria-busy'], undefined)
+  click(retry())
+  await settle()
+  assert.equal(attempts, 2)
+  assert.equal(all().filter(node => node.props?.role === 'option').length, 1)
+  assert.equal(calls.save.length, 0)
 })

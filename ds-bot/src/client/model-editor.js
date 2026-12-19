@@ -680,6 +680,8 @@ export function ModelsEditor({
               editable,
               onTestModel,
               modelTests,
+              fetchMissing: editable && canFetchRemote ? () => ask('remote') : undefined,
+              asking,
               onDismissTest,
               onContext: (row, value) => {
                 if (value === CUSTOM_CONTEXT) { setOpen(row.id); setFocusContext(row.id); return }
@@ -743,7 +745,7 @@ function AddModel({ onAdd, onEdit, onClose, error = '' }) {
 // each other; a row opens in place to show its form.
 function DragList({
   listRef, rows, open, draggable, detail, editable, canDelete,
-  onToggle, onMove, onRemove, onContext, onTestModel, modelTests, onDismissTest, renderEditor,
+  onToggle, onMove, onRemove, onContext, onTestModel, modelTests, fetchMissing, asking, onDismissTest, renderEditor,
 }) {
   const drag = useRef(null)
   const [dragging, setDragging] = useState(null)
@@ -859,6 +861,9 @@ function DragList({
             h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': expanded || undefined }, h(ChevronDownIcon))))),
       rowTest?.status === 'error' && rowTest.message ? h('div', { className: 'bt-pv-model-err', role: 'alert' },
         h('span', { className: 'bt-pv-model-err-text' }, rowTest.message),
+        rowTest.unavailable && fetchMissing ? h('button', {
+          type: 'button', className: 'bt-pv-link', disabled: asking, 'aria-busy': asking || undefined, onClick: fetchMissing,
+        }, asking ? t('Asking…') : t('Fetch models')) : null,
         onDismissTest ? h('button', {
           type: 'button', className: 'bt-icon-btn bt-pv-err-close',
           'aria-label': t('Dismiss'), title: t('Dismiss'),
@@ -1177,7 +1182,8 @@ export const MODEL_EDITOR_CSS = `
 .bt-pv-test-badge[data-state=error]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-pv-model-err{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:-6px;padding:0 8px 8px 40px;font-size:12px;line-height:16px;color:var(--bt-danger);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-model-line:not(:has(.bt-pv-grip))+.bt-pv-model-err{padding-left:16px}
-.bt-pv-model-err-text{min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err .bt-pv-link{flex:none;white-space:nowrap}
 .bt-pv-err-close{flex:none;width:28px;height:28px;border-radius:6px;color:var(--bt-ink-3)}
 .bt-pv-err-close svg{width:12px;height:12px}
 .bt-pv-err-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
