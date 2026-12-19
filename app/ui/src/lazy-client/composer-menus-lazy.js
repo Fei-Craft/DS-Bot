@@ -8,6 +8,7 @@ export {
   activeComposerTrigger,
   aliasesOfCommand,
   applyTriggerText,
+  composerOptionId,
   formatClassicFileMention,
   resolveClassicCommand,
 } from '../composer-triggers.js'

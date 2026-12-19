@@ -154,7 +154,7 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
       setTabMenu(null)
     }
     const onKey = (event) => {
-      stepMenuFocus(tabMenuRef.current, event)
+      stepMenuFocus(tabMenuRef.current, event, tabMenu.trigger)
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
@@ -359,7 +359,7 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
             onContextMenu: (event) => {
               event.preventDefault()
               event.stopPropagation()
-              setTabMenu({ tabId: tab.id, index: tabIndex, closable, x: event.clientX, y: event.clientY })
+              setTabMenu({ tabId: tab.id, index: tabIndex, closable, x: event.clientX, y: event.clientY, trigger: event.currentTarget })
             },
           },
             tab.icon ? h('span', { className: 'bt-ptab-globe', 'aria-hidden': true }, h(tab.icon)) : null,

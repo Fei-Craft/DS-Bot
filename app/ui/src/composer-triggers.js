@@ -137,3 +137,5 @@ export function applyTriggerText(text, trigger, replacement) {
   const next = source.slice(0, start) + replacement + source.slice(tailStart)
   return { text: next, caret: start + replacement.length }
 }
+
+export const composerOptionId = (listId, index) => `${listId}-opt-${index}`
