@@ -562,6 +562,8 @@ export const KO = {
   Modified: '수정됨',
   'Show all {count} lines': '{count}줄 모두 표시',
   'Skill update': '스킬 업데이트',
+  'Retire skill': '스킬 제거',
+  'Removed': '제거됨',
   'AGENTS.md update': 'AGENTS.md 업데이트',
   Approve: '승인',
   Decline: '거절',

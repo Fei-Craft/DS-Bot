@@ -559,6 +559,8 @@ export const JA = {
   "Modified": "変更",
   "Show all {count} lines": "全 {count} 行を表示",
   "Skill update": "スキルの更新",
+  "Retire skill": "スキルの削除",
+  "Removed": "削除済み",
   "AGENTS.md update": "AGENTS.md の更新",
   "Approve": "承認",
   "Decline": "却下",

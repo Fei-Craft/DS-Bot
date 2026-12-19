@@ -251,6 +251,8 @@ export interface HostRuntime {
   /** @owner src/host/capabilities.js */
   capabilityLibraryView: any
   /** @owner src/host/capabilities.js */
+  capabilityRetire: any
+  /** @owner src/host/capabilities.js */
   capabilitySave: any
   /** @owner src/host/capabilities.js */
   capabilityStartupTelemetry: any

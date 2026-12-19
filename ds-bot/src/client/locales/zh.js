@@ -422,6 +422,8 @@ export const ZH = {
   Modified: '已修改',
   'Show all {count} lines': '展开全部 {count} 行',
   'Skill update': '技能更新',
+  'Retire skill': '停用技能',
+  'Removed': '已移除',
   'AGENTS.md update': 'AGENTS.md 更新',
   Approve: '批准',
   Decline: '拒绝',

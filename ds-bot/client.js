@@ -470,6 +470,8 @@ var init_zh = __esm({
       Modified: "已修改",
       "Show all {count} lines": "展开全部 {count} 行",
       "Skill update": "技能更新",
+      "Retire skill": "停用技能",
+      "Removed": "已移除",
       "AGENTS.md update": "AGENTS.md 更新",
       Approve: "批准",
       Decline: "拒绝",
@@ -4856,6 +4858,8 @@ var init_ja = __esm({
       "Modified": "変更",
       "Show all {count} lines": "全 {count} 行を表示",
       "Skill update": "スキルの更新",
+      "Retire skill": "スキルの削除",
+      "Removed": "削除済み",
       "AGENTS.md update": "AGENTS.md の更新",
       "Approve": "承認",
       "Decline": "却下",
@@ -9506,6 +9510,8 @@ var init_ko = __esm({
       Modified: "수정됨",
       "Show all {count} lines": "{count}줄 모두 표시",
       "Skill update": "스킬 업데이트",
+      "Retire skill": "스킬 제거",
+      "Removed": "제거됨",
       "AGENTS.md update": "AGENTS.md 업데이트",
       Approve: "승인",
       Decline: "거절",
@@ -14199,6 +14205,8 @@ var init_es = __esm({
       Modified: "Modificado",
       "Show all {count} lines": "Mostrar las {count} líneas",
       "Skill update": "Actualización de habilidad",
+      "Retire skill": "Retirar habilidad",
+      "Removed": "Eliminado",
       "AGENTS.md update": "Actualización de AGENTS.md",
       Approve: "Aprobar",
       Decline: "Rechazar",
@@ -18890,6 +18898,8 @@ var init_fr = __esm({
       "Modified": "Modifié",
       "Show all {count} lines": "Afficher les {count} lignes",
       "Skill update": "Mise à jour de compétence",
+      "Retire skill": "Retirer la compétence",
+      "Removed": "Supprimé",
       "AGENTS.md update": "Mise à jour d’AGENTS.md",
       "Approve": "Approuver",
       "Decline": "Refuser",
@@ -23540,6 +23550,8 @@ var init_de = __esm({
       Modified: "Geändert",
       "Show all {count} lines": "Alle {count} Zeilen anzeigen",
       "Skill update": "Skill-Update",
+      "Retire skill": "Skill entfernen",
+      "Removed": "Entfernt",
       "AGENTS.md update": "AGENTS.md-Update",
       Approve: "Freigeben",
       Decline: "Ablehnen",
@@ -111502,8 +111514,9 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     }
   );
   const update = proposal.action === "update";
+  const retire = proposal.action === "retire";
   const agents = proposal.kind === "agents";
-  const rows2 = (0, import_react114.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows2 = (0, import_react114.useMemo)(() => lineDiff(update || retire ? proposal.previous?.content : "", retire ? "" : proposal.content), [update, retire, proposal.previous?.content, proposal.content]);
   const diffFiles = agents ? [{
     key: "agents",
     name: "AGENTS.md",
@@ -111515,12 +111528,12 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     key: "skill",
     name: "SKILL.md",
     path: `skills/${proposal.name}`,
-    state: update ? "Updated" : "Added",
+    state: retire ? "Removed" : update ? "Updated" : "Added",
     blocks: [rows2],
     why: proposal.why || null
   }];
   const change = (0, import_react114.createElement)(DeepViewDiff, { files: diffFiles });
-  const kind = t(agents ? "AGENTS.md update" : update ? "Skill update" : "New skill");
+  const kind = t(agents ? "AGENTS.md update" : retire ? "Retire skill" : update ? "Skill update" : "New skill");
   if (outcome) {
     const what = agents ? proposal.folder : proposal.name;
     return (0, import_react114.createElement)(DeepView, {
@@ -111550,7 +111563,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react114.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react114.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react114.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react114.createElement)("p", { key: "desc", className: retire ? "bt-learning-description bt-learning-old" : "bt-learning-description" }, retire ? (0, import_react114.createElement)("del", null, proposal.description) : proposal.description) : null
     ],
     badge: (0, import_react114.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react114.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
     footer: (0, import_react114.createElement)(DeepViewActions, {
