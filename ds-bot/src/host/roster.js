@@ -2135,6 +2135,33 @@ export function install(rt) {
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
       try {
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
+        const deletedRecord = {
+          id: bot.id,
+          name: bot.name,
+          role: bot.role ?? '',
+          instructions: bot.instructions ?? '',
+          deletedAt: Date.now(),
+          sessionId: current,
+          sessionIds: [...parts].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''),
+          ...(bot.avatar === undefined ? {} : { avatar: structuredClone(bot.avatar) }),
+          ...(bot.color === undefined ? {} : { color: bot.color }),
+          ...(bot.model === undefined ? {} : { model: bot.model }),
+          ...(bot.appliedModel === undefined ? {} : { appliedModel: bot.appliedModel }),
+          ...(bot.effort === undefined ? {} : { effort: bot.effort }),
+          ...(bot.agentPreset === undefined ? {} : { agentPreset: bot.agentPreset }),
+          ...(bot.codeMode === undefined ? {} : { codeMode: bot.codeMode }),
+          ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
+          ...(Array.isArray(bot.extraDirs) && bot.extraDirs.length > 0 ? { extraDirs: [...bot.extraDirs] } : {}),
+          ...(bot.private === true ? { private: true } : {}),
+          ...(bot.permission === undefined ? {} : { permission: bot.permission }),
+          ...(Array.isArray(bot.capabilities) && bot.capabilities.length > 0 ? { capabilities: structuredClone(bot.capabilities) } : {}),
+          ...(Array.isArray(bot.packs) && bot.packs.length > 0 ? { packs: structuredClone(bot.packs) } : {}),
+          ...(bot.browserGrants === undefined ? {} : { browserGrants: structuredClone(bot.browserGrants) }),
+          ...(bot.sectionId === undefined ? {} : { sectionId: bot.sectionId }),
+          ...(Array.isArray(bot.segments) && bot.segments.length > 0 ? { segments: structuredClone(bot.segments) } : {}),
+          ...(bot.createdAt === undefined ? {} : { createdAt: bot.createdAt }),
+          ...(bot.createdBy === undefined ? {} : { createdBy: bot.createdBy }),
+        }
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
@@ -2201,11 +2228,13 @@ export function install(rt) {
         await followMemberNames(touched)
         await rt.forgetBotSecrets(id)
         const archivePath = await archived
+        if (archivePath !== undefined) deletedRecord.archivePath = archivePath
         if (closedArchive !== undefined) {
           // No path means nothing was moved: a memory that stayed in place is a region already.
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
           delete closedArchive.archiving
         }
+        state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
         const failed = await saveForDelete()
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
@@ -2238,6 +2267,143 @@ export function install(rt) {
       return error
     }
   }
+
+  const DEFAULT_RECYCLE_BIN_DAYS = 30
+  const DAY_MS = 24 * 60 * 60 * 1000
+
+  const retentionDays = () => {
+    const raw = state.prefs?.deletedBotRetentionDays
+    return Number.isInteger(raw) && raw >= 1 && raw <= 365 ? raw : DEFAULT_RECYCLE_BIN_DAYS
+  }
+
+  function assertWritable() {
+    if (rt.readOnly?.() !== undefined) throw new Error('This window is read-only')
+  }
+
+  async function restoreBot(id) {
+    assertWritable()
+    const targetId = String(id ?? '')
+    const entry = (state.deletedBots ?? []).find(item => item.id === targetId)
+    if (entry === undefined) throw new Error('Deleted Bot not found')
+    if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
+    const restoredName = freshName(entry.name || 'Bot')
+    return holdName('bot', restoredName, async () => {
+      const stillThere = (state.deletedBots ?? []).find(item => item.id === targetId)
+      if (stillThere === undefined) throw new Error('Deleted Bot not found')
+      if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
+      const sectionExists = stillThere.sectionId !== undefined && (state.sections ?? []).some(sec => sec.id === stillThere.sectionId)
+      const bot = {
+        id: stillThere.id,
+        name: restoredName,
+        role: stillThere.role ?? '',
+        instructions: stillThere.instructions ?? '',
+        createdAt: stillThere.createdAt ?? Date.now(),
+        createdBy: stillThere.createdBy ?? null,
+        capabilities: Array.isArray(stillThere.capabilities) ? structuredClone(stillThere.capabilities) : [],
+        packs: Array.isArray(stillThere.packs) ? structuredClone(stillThere.packs) : [],
+        ...(stillThere.avatar === undefined ? {} : { avatar: structuredClone(stillThere.avatar) }),
+        ...(stillThere.color === undefined ? {} : { color: stillThere.color }),
+        ...(stillThere.model === undefined ? {} : { model: stillThere.model }),
+        ...(stillThere.appliedModel === undefined ? {} : { appliedModel: stillThere.appliedModel }),
+        ...(stillThere.effort === undefined ? {} : { effort: stillThere.effort }),
+        ...(stillThere.agentPreset === undefined ? {} : { agentPreset: stillThere.agentPreset }),
+        ...(stillThere.codeMode === undefined ? {} : { codeMode: stillThere.codeMode }),
+        ...(stillThere.workDir === undefined ? {} : { workDir: stillThere.workDir }),
+        ...(Array.isArray(stillThere.extraDirs) && stillThere.extraDirs.length > 0 ? { extraDirs: [...stillThere.extraDirs] } : {}),
+        ...(stillThere.private === true ? { private: true } : {}),
+        ...(stillThere.permission === undefined ? {} : { permission: stillThere.permission }),
+        ...(stillThere.browserGrants === undefined ? {} : { browserGrants: structuredClone(stillThere.browserGrants) }),
+        ...(sectionExists ? { sectionId: stillThere.sectionId } : {}),
+        ...(Array.isArray(stillThere.segments) && stillThere.segments.length > 0 ? { segments: structuredClone(stillThere.segments) } : {}),
+        ...(typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' && stillThere.sessionId !== stillThere.id ? { sessionId: stillThere.sessionId } : {}),
+      }
+      if (stillThere.archivePath !== undefined) {
+        await rt.restoreBotMemory?.(targetId, stillThere.archivePath)
+      }
+      state.bots[targetId] = bot
+      state.deletedBots = (state.deletedBots ?? []).filter(item => item.id !== targetId)
+      state.privateArchives = (state.privateArchives ?? []).filter(item => item.id !== targetId)
+      const primarySessionId = typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' ? stillThere.sessionId : targetId
+      if (typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+        await ctx.workspaceRegistry.unarchiveSession(primarySessionId)
+          .catch(error => rt.warn('ds-bot: session %s for restored Bot %s could not be unarchived: %s', primarySessionId, restoredName, error))
+      }
+      if (restoredName !== stillThere.name && typeof ctx.sessionTitle?.rename === 'function') {
+        try {
+          const agent = await rt.resolveAgent?.(primarySessionId)
+          if (agent?.session !== undefined) await ctx.sessionTitle.rename(agent.session, restoredName)
+        } catch (error) {
+          rt.warn('ds-bot: title for restored Bot %s not updated: %s', restoredName, error)
+        }
+      }
+      await rt.save()
+      return { bot, renamed: restoredName !== stillThere.name }
+    })
+  }
+
+  async function purgeDeletedBot(id) {
+    assertWritable()
+    const targetId = String(id ?? '')
+    const entry = (state.deletedBots ?? []).find(item => item.id === targetId)
+    if (entry === undefined) throw new Error('Deleted Bot not found')
+    if (entry.archivePath !== undefined) {
+      await rt.purgeBotMemory?.(entry.archivePath)
+    }
+    state.deletedBots = (state.deletedBots ?? []).filter(item => item.id !== targetId)
+    state.privateArchives = (state.privateArchives ?? []).filter(item => item.id !== targetId)
+    await rt.save()
+    return { id: targetId }
+  }
+
+  async function emptyDeletedBots() {
+    assertWritable()
+    const entries = [...(state.deletedBots ?? [])]
+    if (entries.length === 0) return { purged: 0 }
+    for (const entry of entries) {
+      if (entry.archivePath !== undefined) {
+        await rt.purgeBotMemory?.(entry.archivePath)
+      }
+    }
+    const purgedIds = new Set(entries.map(entry => entry.id))
+    state.deletedBots = (state.deletedBots ?? []).filter(item => !purgedIds.has(item.id))
+    state.privateArchives = (state.privateArchives ?? []).filter(item => !purgedIds.has(item.id))
+    await rt.save()
+    return { purged: entries.length }
+  }
+
+  async function purgeExpiredDeletedBots(now = Date.now()) {
+    if (rt.readOnly?.() !== undefined) return { purged: 0 }
+    const entries = state.deletedBots ?? []
+    if (entries.length === 0) return { purged: 0 }
+    const cutoff = now - retentionDays() * DAY_MS
+    const expired = entries.filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff)
+    if (expired.length === 0) return { purged: 0 }
+    for (const entry of expired) {
+      if (entry.archivePath !== undefined) {
+        await rt.purgeBotMemory?.(entry.archivePath)
+      }
+    }
+    const expiredIds = new Set(expired.map(entry => entry.id))
+    state.deletedBots = (state.deletedBots ?? []).filter(item => !expiredIds.has(item.id))
+    state.privateArchives = (state.privateArchives ?? []).filter(item => !expiredIds.has(item.id))
+    await rt.save()
+    return { purged: expired.length }
+  }
+
+  const deletedBotsView = () => [...(state.deletedBots ?? [])]
+    .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+    .map(entry => ({
+      id: entry.id,
+      name: entry.name,
+      role: entry.role ?? '',
+      deletedAt: entry.deletedAt,
+      ...(entry.avatar === undefined ? {} : { avatar: entry.avatar }),
+      ...(entry.color === undefined ? {} : { color: entry.color }),
+      ...(entry.private === true ? { private: true } : {}),
+      ...(entry.workDir === undefined ? {} : { workDir: entry.workDir }),
+      hasMemory: Boolean(entry.archivePath),
+      hasSessions: Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0,
+    }))
 
   async function bootstrap() {
     await rt.load()
@@ -2287,6 +2453,6 @@ export function install(rt) {
     saveSection, reorderSections, reorderPinned, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
-    setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+    setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })
 }

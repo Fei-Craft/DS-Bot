@@ -471,6 +471,127 @@ function MainBotsSection({ roster, actions, run }) {
       })) : null)
 }
 
+const RECYCLE_BIN_DAY_MS = 24 * 60 * 60 * 1000
+const RECYCLE_BIN_RETENTION_CHOICES = [30, 14, 7]
+
+function deletedAgoText(deletedAt, now) {
+  if (!Number.isFinite(deletedAt)) return t('Deleted recently')
+  const elapsedMs = Math.max(0, now - deletedAt)
+  const hours = Math.floor(elapsedMs / (60 * 60 * 1000))
+  if (hours < 1) return t('Deleted just now')
+  if (hours < 24) return t('Deleted {count}h ago', { count: hours })
+  const days = Math.floor(hours / 24)
+  return t('Deleted {count}d ago', { count: days })
+}
+
+function daysLeftText(deletedAt, retentionDays, now) {
+  if (!Number.isFinite(deletedAt)) return t('{count} days left', { count: retentionDays })
+  const remainingMs = Math.max(0, (deletedAt + retentionDays * RECYCLE_BIN_DAY_MS) - now)
+  const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS)
+  if (days <= 1) return t('1 day left')
+  return t('{count} days left', { count: days })
+}
+
+function RecentlyDeletedSection({ roster, actions, run }) {
+  const readOnly = Boolean(roster?.readOnly)
+  const deleted = roster.deletedBots ?? []
+  const rawDays = roster.prefs?.deletedBotRetentionDays
+  const retentionDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 30
+  const [confirmPurge, setConfirmPurge] = useState(null)
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
+  const [busy, setBusy] = useState(null)
+  useEffect(() => {
+    if (confirmPurge === null) return undefined
+    const timer = setTimeout(() => setConfirmPurge(null), 4000)
+    return () => clearTimeout(timer)
+  }, [confirmPurge])
+  useEffect(() => {
+    if (!confirmEmpty) return undefined
+    const timer = setTimeout(() => setConfirmEmpty(false), 4000)
+    return () => clearTimeout(timer)
+  }, [confirmEmpty])
+  const retentionOptions = useMemo(() => {
+    const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays)
+      ? RECYCLE_BIN_RETENTION_CHOICES
+      : [retentionDays, ...RECYCLE_BIN_RETENTION_CHOICES]
+    return daysList.map(days => ({ value: String(days), label: t('Keep {days} days', { days }) }))
+  }, [retentionDays])
+  const now = Date.now()
+  const handleRestore = (entry) => {
+    if (readOnly || busy !== null) return
+    setConfirmPurge(null)
+    setConfirmEmpty(false)
+    setBusy(`restore:${entry.id}`)
+    void Promise.resolve(run(actions.restoreBot(entry.id).then(() => {
+      actions.notice?.(t('{name} restored. Re-attach secrets and group chats if needed.', { name: entry.name }), { tone: 'info' })
+    }))).finally(() => setBusy(null))
+  }
+  const handlePurge = (entry) => {
+    if (readOnly || busy !== null) return
+    if (confirmPurge !== entry.id) { setConfirmPurge(entry.id); setConfirmEmpty(false); return }
+    setConfirmPurge(null)
+    setBusy(`purge:${entry.id}`)
+    void Promise.resolve(run(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null))
+  }
+  const handleEmpty = () => {
+    if (readOnly || busy !== null || deleted.length === 0) return
+    if (!confirmEmpty) { setConfirmEmpty(true); setConfirmPurge(null); return }
+    setConfirmEmpty(false)
+    setBusy('empty')
+    void Promise.resolve(run(actions.emptyDeletedBots())).finally(() => setBusy(null))
+  }
+  const headerActions = h('div', { className: 'bt-la-sec-actions bt-trash-head-actions' },
+    h(SelectMenu, {
+      'aria-label': t('Retention period'),
+      value: String(retentionDays),
+      disabled: readOnly || busy !== null,
+      options: retentionOptions,
+      onChange: (value) => {
+        const nextDays = Number(value)
+        if (!readOnly && Number.isInteger(nextDays) && nextDays !== retentionDays) {
+          void run(actions.setPrefs({ deletedBotRetentionDays: nextDays }))
+        }
+      },
+    }),
+    h('button', {
+      type: 'button',
+      className: 'bt-soft bt-soft-sm bt-danger-btn',
+      disabled: readOnly || deleted.length === 0 || busy !== null,
+      onClick: handleEmpty,
+    }, confirmEmpty ? t('Confirm empty?') : t('Empty bin')))
+  const title = deleted.length > 0 ? t('Recently deleted · {count}', { count: deleted.length }) : t('Recently deleted')
+  return h(SetSection, { title, action: headerActions, settingId: 'recently-deleted-bots' },
+    deleted.length === 0
+      ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No recently deleted Bots.')))
+      : deleted.map((entry) => {
+          const isPrivate = entry.private === true
+          const detail = [
+            deletedAgoText(entry.deletedAt, now),
+            daysLeftText(entry.deletedAt, retentionDays, now),
+            isPrivate ? t('Folder stays closed until restored') : t('Instructions, memory, and chats saved'),
+          ].join(' · ')
+          return h('div', { key: entry.id, className: 'bt-set-row bt-trash-row' },
+            h('div', { className: 'bt-set-copy' },
+              h('div', { className: 'bt-trash-title' },
+                h('span', { className: 'bt-row-title' }, entry.name),
+                isPrivate ? h('span', { className: 'bt-tag' }, t('Private')) : null),
+              h('span', { className: 'bt-set-hint bt-trash-meta' }, detail)),
+            h('div', { className: 'bt-set-control bt-trash-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bt-soft bt-soft-sm bt-trash-restore',
+                disabled: readOnly || busy !== null,
+                onClick: () => handleRestore(entry),
+              }, t('Restore')),
+              h('button', {
+                type: 'button',
+                className: `bt-soft bt-soft-sm bt-trash-purge${confirmPurge === entry.id ? ' bt-danger-btn' : ' bt-danger'}`,
+                disabled: readOnly || busy !== null,
+                onClick: () => handlePurge(entry),
+              }, confirmPurge === entry.id ? t('Confirm delete?') : t('Delete forever'))))
+        }))
+}
+
 function BotsPage({ roster, actions, run }) {
   const readOnly = Boolean(roster?.readOnly)
   const newBotBtn = h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-bot', disabled: readOnly, onClick: () => actions.openSettings('bots', 'new') }, h(PlusIcon), t('New Bot'))
@@ -489,6 +610,7 @@ function BotsPage({ roster, actions, run }) {
           bot.blocked !== undefined ? h('span', { className: 'bt-tag', 'data-tone': 'warn' }, t('Needs fix')) : null),
         h('span', { className: 'bt-set-hint bt-set-bot-model' }, modelLine(bot, roster)),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))))),
+    h(RecentlyDeletedSection, { key: 'deleted', roster, actions, run }),
     h(KeptPrivateSection, { key: 'kept', roster, actions, run, Section: SetSection, Row: SetRow }),
   ]
 }

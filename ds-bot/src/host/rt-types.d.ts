@@ -451,6 +451,8 @@ export interface HostRuntime {
   /** @owner src/host/browser-plugins.js, src/host/roster.js (legacy overwrite) */
   deleteBot: any
   /** @owner src/host/roster.js */
+  deletedBotsView: any
+  /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
   deleteSection: any
@@ -528,6 +530,8 @@ export interface HostRuntime {
   effortReplayTurn: any
   /** @owner src/host/dsh-adapter.js */
   emitWorkSettled: any
+  /** @owner src/host/roster.js */
+  emptyDeletedBots: any
   /** @owner src/host/providers.js */
   enableAdaptiveCompat: any
   /** @owner src/host/room-reports.js */
@@ -1306,6 +1310,12 @@ export interface HostRuntime {
   publishFeed: any
   /** @owner src/host/feed.js */
   publishLocalFeed: any
+  /** @owner src/host/memory.js */
+  purgeBotMemory: any
+  /** @owner src/host/roster.js */
+  purgeDeletedBot: any
+  /** @owner src/host/roster.js */
+  purgeExpiredDeletedBots: any
   /** @owner src/host/secrets.js */
   purgeGroupTombstones: any
   /** @owner src/host/secrets.js */
@@ -1478,6 +1488,10 @@ export interface HostRuntime {
   resolveWorkspaceRoots: any
   /** @owner src/host/workspace-panel.js */
   resolveWorkspaceTarget: any
+  /** @owner src/host/roster.js */
+  restoreBot: any
+  /** @owner src/host/memory.js */
+  restoreBotMemory: any
   /** @owner src/host/parts.js */
   restoreStepInput: any
   /** @owner src/host/turns.js */

@@ -26,7 +26,7 @@
 // anyway), freezes it anew.
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from 'node:fs'
-import { appendFile, mkdir, open as openFile, readdir, readFile, rename, stat, truncate, unlink } from 'node:fs/promises'
+import { appendFile, mkdir, open as openFile, readdir, readFile, rename, rm, stat, truncate, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -1288,18 +1288,25 @@ export function install(rt) {
   /** @type {Map<string, Promise<unknown>>} */
   const snapshotOps = new Map()
   const pruneInBackground = () => pruneSnapshotsAsync().catch(error => rt.warn('ds-bot: memory snapshot cleanup failed: %s', error))
+  const RECYCLE_BIN_SWEEP_MS = 24 * 60 * 60 * 1000
+  const sweepRecycleBin = () => rt.purgeExpiredDeletedBots?.().catch(error => rt.warn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
   ctx.effect(() => {
     void rt.load().then(async () => {
       if (snapshotPruneStopped) return
       await recover()
       if (snapshotPruneStopped) return
       await pruneInBackground()
+      if (snapshotPruneStopped) return
+      await sweepRecycleBin()
     }).catch(error => rt.warn('ds-bot: memory recovery failed: %s', error?.message ?? error))
     const timer = setInterval(() => void pruneInBackground(), SNAPSHOT_PRUNE_MS)
     timer.unref?.()
+    const recycleTimer = setInterval(() => { if (!snapshotPruneStopped) void sweepRecycleBin() }, RECYCLE_BIN_SWEEP_MS)
+    recycleTimer.unref?.()
     return async () => {
       snapshotPruneStopped = true
       clearInterval(timer)
+      clearInterval(recycleTimer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
       if (activePrunes.size > 0 || snapshotOps.size > 0) {
         await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
@@ -1734,6 +1741,68 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: archive of the memory of %s not logged: %s', bot?.name ?? botId, error))
       return join(root, 'archive', name)
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
+  }
+
+  // Only paths strictly inside `<memoryRoot>/archive/` may be restored or permanently removed.
+  const archivedPathInside = (archivePath) => {
+    if (typeof archivePath !== 'string' || archivePath.trim() === '') return undefined
+    const archiveRoot = resolve(join(root, 'archive'))
+    const target = resolve(archivePath)
+    if (target === archiveRoot || !inside(archiveRoot, target)) return undefined
+    return target
+  }
+
+  // Moves a soft-deleted Bot's archived memory directory back to its active Bot memory folder.
+  function restoreBotMemory(botId, archivePath) {
+    const targetArchive = archivedPathInside(archivePath)
+    if (targetArchive === undefined) return Promise.resolve(false)
+    const dir = dirOf(ownScope(botId))
+    summaries.delete(botId)
+    summaryFailures.delete(botId)
+    news.delete(botId)
+    windows.delete(botId)
+    contextRuntime.clearWindowCache()
+    mainCache.delete(dir)
+    recallCache.delete(dir)
+    tailsRead.delete(join(dir, 'journal.jsonl'))
+    return queued(async () => {
+      if (!canWriteNow()) return false
+      const lease = captureWriteLease('memory/restore')
+      await recoverPending()
+      assertWriteLease(lease, 'memory/restore')
+      if (!await existsAsync(targetArchive)) return false
+      if (await existsAsync(dir)) return false
+      await mkdir(dirname(dir), { recursive: true })
+      assertWriteLease(lease, 'memory/restore')
+      await rename(targetArchive, dir)
+      mainCache.delete(dir)
+      recallCache.delete(dir)
+      tailsRead.delete(join(dir, 'journal.jsonl'))
+      await journalRow({ id: randomUUID(), time: nextRowTime(), op: 'restore', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user', from: `archive/${basename(targetArchive)}` }, lease)
+        .catch(error => rt.warn('ds-bot: restore of the memory of %s not logged: %s', botId, error))
+      return true
+    }).catch((error) => {
+      rt.warn('ds-bot: memory of %s not restored: %s', botId, error)
+      return false
+    })
+  }
+
+  // Permanently deletes an archived Bot memory directory when purged from the recycle bin.
+  function purgeBotMemory(archivePath) {
+    const targetArchive = archivedPathInside(archivePath)
+    if (targetArchive === undefined) return Promise.resolve(false)
+    return queued(async () => {
+      if (!canWriteNow()) return false
+      const lease = captureWriteLease('memory/purge')
+      await recoverPending()
+      assertWriteLease(lease, 'memory/purge')
+      if (!await existsAsync(targetArchive)) return false
+      await rm(targetArchive, { recursive: true, force: true })
+      return true
+    }).catch((error) => {
+      rt.warn('ds-bot: archived memory %s not purged: %s', targetArchive, error)
+      return false
+    })
   }
 
   // A deleted group chat's memory moves to the archive, whole. Called before the
@@ -4020,7 +4089,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, restoreBotMemory, purgeBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
     memoryAdd: body => withMemoryProjection(body, () => memoryAdd(body)),
     hasGroupMemory: roomId => existsSync(dirOf(groupScope(roomId))) || existsSync(summaryPath(roomId)),

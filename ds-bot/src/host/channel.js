@@ -593,6 +593,8 @@ export function install(rt) {
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
       return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
+    // Soft-deleted Bots waiting in the recycle bin until restored or purged.
+    deletedBots: rt.deletedBotsView?.() ?? [],
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
     exchangeTurns: state.exchangeTurns,
@@ -955,6 +957,12 @@ export function install(rt) {
       if (seconds === null) delete state.prefs.backgroundAfterSec
       else if (Number.isInteger(seconds) && seconds >= 0 && seconds <= BACKGROUND_AFTER_MAX_SEC) state.prefs.backgroundAfterSec = seconds
       else throw invalid(`The background wait is 0 to ${BACKGROUND_AFTER_MAX_SEC} seconds`)
+    }
+    if (body.deletedBotRetentionDays !== undefined) {
+      const days = body.deletedBotRetentionDays
+      if (days === null || days === 30) delete state.prefs.deletedBotRetentionDays
+      else if (Number.isInteger(days) && days >= 1 && days <= 365) state.prefs.deletedBotRetentionDays = days
+      else throw invalid('Retention period must be between 1 and 365 days')
     }
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
@@ -1358,6 +1366,18 @@ export function install(rt) {
         case 'delete-bot':
           await rt.load()
           await rt.deleteBot(body.id)
+          return ok(view())
+        case 'restore-bot':
+          await rt.load()
+          await rt.restoreBot(String(body.id ?? ''))
+          return ok(view())
+        case 'purge-deleted-bot':
+          await rt.load()
+          await rt.purgeDeletedBot(String(body.id ?? ''))
+          return ok(view())
+        case 'empty-deleted-bots':
+          await rt.load()
+          await rt.emptyDeletedBots()
           return ok(view())
         case 'private-release':
           await rt.load()
