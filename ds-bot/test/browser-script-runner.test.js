@@ -63,6 +63,25 @@ test('the script cannot reach Node: process, require, import(), fetch and constr
   await assert.rejects(runIsolatedScript('await import("node:fs")', {}))
 })
 
+test('catching a dynamic import() error never leaks a host-realm constructor', async () => {
+  const raw = await runIsolatedScript(`
+    try { await import('ds-bot-inert-probe') }
+    catch (e) {
+      let ctorProbe = 'blocked'
+      try { ctorProbe = typeof e.constructor.constructor('return process')() } catch {}
+      return JSON.stringify({
+        code: e?.code ?? null,
+        hostRealmError: !(e instanceof Error) || e?.constructor !== globalThis[e?.name],
+        ctorProbe,
+      })
+    }
+  `, {})
+  const parsed = JSON.parse(raw)
+  assert.equal(parsed.hostRealmError, false)
+  assert.notEqual(parsed.code, 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING')
+  assert.ok(parsed.ctorProbe === 'undefined' || parsed.ctorProbe === 'blocked', `got ${parsed.ctorProbe}`)
+})
+
 test('a script that never yields is killed at the timeout and the host keeps running', async () => {
   const started = Date.now()
   await assert.rejects(runIsolatedScript('while (true) {}', {}, { timeout: 500 }), /longer than 0.5 seconds/)
