@@ -53,7 +53,8 @@ test('the lower bound tracks the DSH version the test harness pins', () => {
 test('standalone CLI installs use the harness baseline for every DSH peer', () => {
   const { peerDependencies } = readJson(join(here, '..', 'package.json'))
   const lock = readJson(join(here, '..', 'package-lock.json')).packages['']
-  const baseline = harnessDshVersion()
+  const baseline = parseSemver(harnessDshVersion())?.clean ?? null
+  assert.notEqual(baseline, null, 'expected a valid pinned DSH version')
   for (const [name, range] of Object.entries(peerDependencies)) {
     if (!name.startsWith('@deepseek-ai/dsh-')) continue
     assert.equal(lowerBound(range), baseline, name)

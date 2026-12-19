@@ -111,6 +111,7 @@ export function apply(ctx, config = {}) {
 }
 
 export function createRuntime(ctx, config = {}, codeMode) {
+  const bootStartedAt = performance.now()
   const dshHome = folders.dshHomeOf(process.env.DSH_HOME)
   const home = config.home ?? join(dshHome, 'bot')
   const rt = {
@@ -125,6 +126,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
     // False while MODULES are still installing so per-agent `tools/execute` hooks
     // (steer.js) defer until host-level privacy/secrets wrappers have registered.
     installed: false,
+    installMs: 0,
     defaults: {
       mainName: config.mainName ?? 'Chief',
       mainRole: config.mainRole ?? 'Chief of Staff',
@@ -133,6 +135,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
   rt.installed = true
+  rt.installMs = Math.max(0, Math.round(performance.now() - bootStartedAt))
   // A live Agent can be scoped before the last module has added its tools (the memory
   // module starts a load during install): complete the scope now that every tool is in.
   rt.syncScopedTools?.()

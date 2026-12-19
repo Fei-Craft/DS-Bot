@@ -158,6 +158,20 @@ export const WORK_STATUSES = Object.freeze([
 export const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
 export const CALL_STATUSES = Object.freeze(['open', 'done', 'failed', 'stopped'])
 export const CALL_DELIVERY_STATUSES = Object.freeze(['pending', 'delivered', 'undeliverable', 'archived'])
+
+export function secretWaitTargetOf(request) {
+  if (typeof request === 'string') {
+    return request !== '' ? { key: request, targetId: `secret:${request}`, hasExplicitId: true } : undefined
+  }
+  if (!request || typeof request !== 'object') return undefined
+  if (typeof request.id === 'string' && request.id !== '') {
+    return { key: request.id, targetId: `secret:${request.id}`, hasExplicitId: true }
+  }
+  if (typeof request.name === 'string' && request.name !== '') {
+    return { key: request.name, targetId: `secret:${request.name}`, hasExplicitId: false }
+  }
+  return undefined
+}
 export const INBOX_KINDS = Object.freeze(['request', 'revise', 'ask', 'answer', 'result', 'note'])
 export const WAIT_KINDS = Object.freeze(['call', 'ask', 'approval', 'user_question', 'secret'])
 export const WAIT_STATUSES = Object.freeze(['open', 'resolved', 'cancelled'])
@@ -2630,6 +2644,7 @@ export function openCoordinationDb({
     workId,
     claimToken,
     throughSeq,
+    exactSeq,
     idempotencyKey,
     sessionId,
   }) {
@@ -2641,29 +2656,52 @@ export function openCoordinationDb({
         throw new CoordinationError('coordination/claim_mismatch', `Claim token mismatch on work ${workId}`)
       }
       const attempt = (work.delivery_attempt ?? 0) + 1
-      const deliveryThroughSeq = Math.max(0, Math.trunc(throughSeq ?? work.claimed_inbox_seq ?? 0))
+      const hasExactSeq = Number.isInteger(exactSeq) && exactSeq > 0
+      const deliveryThroughSeq = hasExactSeq
+        ? 0
+        : Math.max(0, Math.trunc(throughSeq ?? work.claimed_inbox_seq ?? 0))
       const bound = Math.max(work.last_delivered_seq ?? 0, deliveryThroughSeq)
-      const deliveryKey = idempotencyKey ?? `coord:${workId}:rev${work.revision}:seq${bound}:a${attempt}`
+      const deliveryKey = idempotencyKey ?? (hasExactSeq
+        ? `coord:${workId}:rev${work.revision}:exact${exactSeq}:a${attempt}`
+        : `coord:${workId}:rev${work.revision}:seq${bound}:a${attempt}`)
       const ts = now()
+      if (hasExactSeq) {
+        db.prepare(`
+          UPDATE inbox
+          SET dsh_idempotency_key = ?
+          WHERE work_id = ? AND seq = ? AND read_at IS NULL
+        `).run(deliveryKey, workId, exactSeq)
+      }
       const meta = fromJson(work.meta_json) ?? {}
       const nextMeta = {
         ...meta,
         activeDelivery: {
           idempotencyKey: deliveryKey,
           throughSeq: deliveryThroughSeq,
-          consumesInbox: deliveryThroughSeq > 0,
+          ...(hasExactSeq ? { exactSeq } : {}),
+          consumesInbox: hasExactSeq || deliveryThroughSeq > 0,
         },
       }
       db.prepare(`
         UPDATE works
         SET delivery_attempt = ?,
             active_delivery_key = ?,
+            claimed_inbox_seq = ?,
             last_delivered_seq = MAX(last_delivered_seq, ?),
             session_id = COALESCE(?, session_id),
             meta_json = ?,
             updated_at = ?
         WHERE work_id = ?
-      `).run(attempt, deliveryKey, bound, toSql(sessionId), toJson(nextMeta), ts, workId)
+      `).run(
+        attempt,
+        deliveryKey,
+        hasExactSeq ? (work.last_consumed_seq ?? 0) : work.claimed_inbox_seq,
+        bound,
+        toSql(sessionId),
+        toJson(nextMeta),
+        ts,
+        workId,
+      )
       return {
         deliveryKey,
         attempt,
@@ -2694,12 +2732,32 @@ export function openCoordinationDb({
       }
       const ts = now()
       const attempt = (work.delivery_attempt ?? 0) + 1
+      const prevDeliveryKey = work.active_delivery_key
       const meta = fromJson(work.meta_json) ?? {}
+      const prevActiveDelivery = meta.activeDelivery && typeof meta.activeDelivery === 'object'
+        ? meta.activeDelivery
+        : undefined
+      const activeExactSeq = Number.isInteger(prevActiveDelivery?.exactSeq) && prevActiveDelivery.exactSeq > 0
+        ? prevActiveDelivery.exactSeq
+        : null
+      if (activeExactSeq !== null) {
+        db.prepare(`
+          UPDATE inbox
+          SET dsh_idempotency_key = ?
+          WHERE work_id = ? AND seq = ? AND read_at IS NULL
+        `).run(nextDeliveryKey, workId, activeExactSeq)
+      } else if (typeof prevDeliveryKey === 'string' && prevDeliveryKey !== '') {
+        db.prepare(`
+          UPDATE inbox
+          SET dsh_idempotency_key = ?
+          WHERE work_id = ? AND dsh_idempotency_key = ? AND read_at IS NULL
+        `).run(nextDeliveryKey, workId, prevDeliveryKey)
+      }
       const nextMeta = {
         ...meta,
-        activeDelivery: meta.activeDelivery && typeof meta.activeDelivery === 'object'
+        activeDelivery: prevActiveDelivery !== undefined
           ? {
-              ...meta.activeDelivery,
+              ...prevActiveDelivery,
               idempotencyKey: nextDeliveryKey,
             }
           : {
@@ -2989,40 +3047,48 @@ export function openCoordinationDb({
           ? stmt.countInboxByIdempotencyKeyForSession.get(workId, deliveryKey, scopedTargetSessionId).n > 0
           : stmt.countInboxByIdempotencyKey.get(workId, deliveryKey).n > 0)
       const consumeDelivered = () => {
+        if (scopedTargetSessionId !== undefined) {
+          if (hasKeyedRows) {
+            stmt.ackInboxByIdempotencyKeyForSession.run(ts, workId, deliveryKey, scopedTargetSessionId)
+            const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
+            return Math.max(work.last_consumed_seq, contiguous)
+          }
+          return work.last_consumed_seq
+        }
+        const meta = fromJson(work.meta_json) ?? {}
+        const activeDelivery = meta.activeDelivery && typeof meta.activeDelivery === 'object' ? meta.activeDelivery : undefined
+        const rawExactSeq = deliveryStatus.exactSeq
+          ?? deliveryStatus.coordExactSeq
+          ?? (activeDelivery?.idempotencyKey === deliveryKey ? activeDelivery.exactSeq : null)
+        const resolvedExactSeq = Number.isInteger(rawExactSeq) && rawExactSeq > 0 ? rawExactSeq : null
+        if (resolvedExactSeq !== null) {
+          stmt.ackInboxExact.run(ts, workId, resolvedExactSeq)
+          const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
+          return Math.max(work.last_consumed_seq, contiguous)
+        }
         if (hasKeyedRows) {
           // Exact key-based consumption: ONLY marks inbox rows tagged with THIS deliveryKey
           // (skipping `targetSessionId`-scoped notes unless matched explicitly), and advances
           // `last_consumed_seq` only to the contiguous consumed watermark so earlier unread
           // `result`/`answer`/`note` rows (including unread scoped notes) are never crossed.
-          if (scopedTargetSessionId !== undefined) {
-            stmt.ackInboxByIdempotencyKeyForSession.run(ts, workId, deliveryKey, scopedTargetSessionId)
-          } else {
-            stmt.ackInboxByIdempotencyKey.run(ts, workId, deliveryKey)
-          }
+          stmt.ackInboxByIdempotencyKey.run(ts, workId, deliveryKey)
           const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
           return Math.max(work.last_consumed_seq, contiguous)
         }
-        if (scopedTargetSessionId !== undefined) return work.last_consumed_seq
         // A card continuation consumes no inbox rows at all. Never let its completed
         // delivery reuse an older batch watermark: that would ack unread input the card
         // turn never saw. Prefer the durable shape recorded when the delivery started;
         // explicit reconciliation fields override it, and the key-prefix test is only a
         // compatibility fallback for scheduler batches that predate exact inbox-key stamping.
-        const meta = fromJson(work.meta_json) ?? {}
-        const activeDelivery = meta.activeDelivery && typeof meta.activeDelivery === 'object' ? meta.activeDelivery : undefined
-        const exactSeq = Number.isInteger(deliveryStatus.exactSeq)
-          ? deliveryStatus.exactSeq
-          : (Number.isInteger(deliveryStatus.coordExactSeq) ? deliveryStatus.coordExactSeq : null)
         const explicitThroughSeq = Number.isInteger(deliveryStatus.throughSeq)
           ? Math.max(0, Math.trunc(deliveryStatus.throughSeq))
           : (Number.isInteger(deliveryStatus.coordThroughSeq) ? Math.max(0, Math.trunc(deliveryStatus.coordThroughSeq)) : null)
         const legacyBatchDelivery = typeof deliveryKey === 'string'
           && deliveryKey.startsWith('coord:')
           && !deliveryKey.startsWith('coord-direct:')
-        const carriesInboxInput = exactSeq !== null
-          || (explicitThroughSeq !== null
-            ? explicitThroughSeq > 0
-            : (activeDelivery?.idempotencyKey === deliveryKey ? activeDelivery.consumesInbox === true : legacyBatchDelivery))
+        const carriesInboxInput = explicitThroughSeq !== null
+          ? explicitThroughSeq > 0
+          : (activeDelivery?.idempotencyKey === deliveryKey ? activeDelivery.consumesInbox === true : legacyBatchDelivery)
         if (!carriesInboxInput) return work.last_consumed_seq
         const bound = Math.max(work.last_consumed_seq, work.last_delivered_seq)
         if (bound > work.last_consumed_seq) {
@@ -4502,7 +4568,7 @@ export function openCoordinationDb({
     return hasIdleSweepCandidateStmt.get() !== undefined
   }
 
-  function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds } = {}) {
+  function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds, pendingSecretTargetIds } = {}) {
     if (!includeStrandedIdleChildren && !hasRuntimeReconcileCandidates()) {
       return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
     }
@@ -4539,9 +4605,27 @@ export function openCoordinationDb({
           ts,
         )
       }
-      const cancelledWaits = stmt.cancelActiveWorksStaleRequiredCallWaits.run(ts, ts).changes
+      let cancelledWaits = stmt.cancelActiveWorksStaleRequiredCallWaits.run(ts, ts).changes
         + stmt.cancelActiveWorksOrphanedCallWaits.run(ts, ts).changes
         + stmt.cancelActiveWorksStaleAskWaits.run(ts, ts).changes
+      const pendingSecrets = pendingSecretTargetIds instanceof Set || Array.isArray(pendingSecretTargetIds)
+        ? JSON.stringify([...pendingSecretTargetIds])
+        : null
+      // Runtime reconciliation has no card snapshot. A settled legacy name on one
+      // Bot must not cancel a live card with the same name on another Bot.
+      if (includeStrandedIdleChildren || pendingSecrets !== null) {
+        cancelledWaits += db.prepare(`
+          UPDATE waits
+          SET status = 'cancelled', resolution_json = json_object('reason', 'orphaned_secret_request'),
+              updated_at = ?, resolved_at = ?
+          WHERE kind = 'secret' AND status = 'open'
+            AND CASE WHEN ? IS NULL THEN EXISTS (
+              SELECT 1 FROM waits sibling
+              WHERE sibling.kind = 'secret' AND sibling.target_id = waits.target_id
+                AND sibling.status IN ('resolved', 'cancelled')
+            ) ELSE target_id NOT IN (SELECT value FROM json_each(?)) END
+        `).run(ts, ts, pendingSecrets, pendingSecrets).changes
+      }
       const archivedCalls = stmt.archiveOrphanedOpenCalls.run(ts, ts).changes
 
       const results = []
@@ -5164,9 +5248,9 @@ export function openCoordinationDb({
       for (const [botId, list] of Object.entries(secretReqs)) {
         for (const req of Array.isArray(list) ? list : []) {
           if (!req || req.status !== 'pending' || req.roomId !== undefined) continue
-          const hasExplicitReqId = typeof req.id === 'string' && req.id !== ''
-          const reqId = hasExplicitReqId ? req.id : String(req.name ?? '')
-          if (!reqId) continue
+          const target = secretWaitTargetOf(req)
+          if (target === undefined) continue
+          const { key: reqId, targetId: secretTargetId, hasExplicitId: hasExplicitReqId } = target
           const wId = (req.sessionId && (sessionToWorkId.get(req.sessionId) ?? stmt.getWorkBySession.get(req.sessionId)?.work_id))
             ?? ensureForegroundWork({ botId }).work.workId
           const targetWork = stmt.getWork.get(wId)
@@ -5175,7 +5259,6 @@ export function openCoordinationDb({
             continue
           }
           const legacySecretWaitId = `wt_legacy_sec_${botId}_${reqId}`
-          const secretTargetId = `secret:${reqId}`
           const alreadyTracked = hasExplicitReqId
             ? existingSecretWaitByTargetStmt.get(secretTargetId)
             : existingSecretWaitByWorkTargetStmt.get(wId, secretTargetId)
