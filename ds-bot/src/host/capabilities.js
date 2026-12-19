@@ -3,10 +3,10 @@ import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
+import { createMcpClientLoader } from './mcp-client-loader.js'
 import { own } from './store.js'
 import { activeTasksOf, isMissingSessionError } from './threads.js'
 
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const SECRET_REFERENCE = /\$\{DSH_SECRET_([A-Z][A-Z0-9_]*)\}|\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const ENSURE_TIMEOUT_MS = 15_000
@@ -209,7 +209,6 @@ export function install(rt) {
   const frozenCatalogs = new Map()
   let statusesCache
   let statusesKey
-  let pluginPromise
   let scheduled = null
   let syncLoadingSecrets = 0
   let secretRevision = 0
@@ -1043,17 +1042,7 @@ export function install(rt) {
     ...(item.ownedSecrets ? { ownedSecrets: [...item.ownedSecrets] } : {}),
   }))
 
-  async function loadMcpPlugin() {
-    if (!pluginPromise) {
-      pluginPromise = (async () => {
-        const loader = ctx.get?.('loader')
-        if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load MCP servers.')
-        const exports = await loader.import(MCP_CLIENT)
-        return loader.unwrapExports?.(exports) ?? exports?.default ?? exports
-      })()
-    }
-    return pluginPromise
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load MCP servers.' })
   function secretFor(name, botId, item) {
     const owned = Array.isArray(item?.ownedSecrets) && item.ownedSecrets.includes(name)
     const value = (rt.canUseSecret(name, botId) || owned) ? rt.secretValue(name) : undefined

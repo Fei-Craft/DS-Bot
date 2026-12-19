@@ -3226,7 +3226,7 @@ export const JA = {
   "Search fonts…": "フォントを検索…",
   "No matching fonts": "一致するフォントがありません",
   "Use \"{font}\"": "「{font}」を使用",
-  "Built-in engine": "内蔵エンジン",
+  "Model API": "モデル API",
   "No newline at end of file": "ファイル末尾に改行がありません",
   "Binary": "バイナリ",
   "Large": "大容量",

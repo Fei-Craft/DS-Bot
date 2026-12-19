@@ -2993,7 +2993,7 @@ export const ZH = {
   "Search fonts…": "搜索字体…",
   "No matching fonts": "没有匹配的字体",
   "Use \"{font}\"": "使用「{font}」",
-  "Built-in engine": "内置引擎",
+  "Model API": "模型 API",
   "No newline at end of file": "文件末尾无换行符",
   "Binary": "二进制",
   "Large": "大文件",

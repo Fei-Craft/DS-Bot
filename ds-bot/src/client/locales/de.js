@@ -3259,7 +3259,7 @@ export const DE = {
   "Search fonts…": "Schriften suchen…",
   "No matching fonts": "Keine passenden Schriften",
   "Use \"{font}\"": "„{font}“ verwenden",
-  "Built-in engine": "Integrierte Engine",
+  "Model API": "Modell-API",
   "No newline at end of file": "Kein Zeilenumbruch am Dateiende",
   "Binary": "Binär",
   "Large": "Groß",
