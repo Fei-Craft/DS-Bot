@@ -11,10 +11,9 @@ import { createChannelRegistry } from '../src/host/channel-registry.js'
 import { fakeContext } from './fake-ctx.js'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
-// Ratchet baseline for remaining inline `switch (endpoint)` cases in `src/host/channel.js`
-// (#3140 Step 2: 212 original cases minus 3 `diagnostics` and 5 `telemetry` pilot routes).
-// This number may only move down as domains migrate onto `registerChannelRoutes`.
-const MAX_INLINE_CHANNEL_CASES = 204
+// Ratchet baseline for remaining inline `switch (endpoint)` cases in `src/host/channel.js`.
+// All non-prefix endpoints have migrated onto `registerChannelRoutes`.
+const MAX_INLINE_CHANNEL_CASES = 0
 
 const TEAM = {
   version: 1,
@@ -466,9 +465,9 @@ test('runtime rt.registerChannelRoutes enforces collisions, read-only policy, an
   const { ctx, rt, call } = openRuntime(home)
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
 
-  // Collisions against migrated, inline, and prefix routes all throw synchronously.
+  // Collisions against migrated and prefix routes all throw synchronously.
   assert.throws(() => rt.registerChannelRoutes('dup', { diagnostics: { handler: () => true } }), /already registered/)
-  assert.throws(() => rt.registerChannelRoutes('dup', { state: { handler: () => true } }), /inline channel\.js switch case/)
+  assert.throws(() => rt.registerChannelRoutes('dup', { state: { handler: () => true } }), /already registered/)
   assert.throws(() => rt.registerChannelRoutes('dup', { 'computer-stop': { handler: () => true } }), /prefix domain "computer"/)
 
   rt.registerChannelRoutes('sample-domain', {
