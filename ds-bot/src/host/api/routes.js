@@ -8,6 +8,7 @@ import { openTasksOf } from '../tasks.js'
 import { API_ACTOR } from '../roster.js'
 import { AvatarValidationError, mimeOf } from '../avatar.js'
 import { cleanText } from '../diagnostics.js'
+import { effectiveWorkStyle } from '../../shared/work-style.js'
 import { createSseEnder, createSseLeaseManager, destroyResponseAndSocket } from './sse-leases.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
@@ -42,7 +43,7 @@ const SSE_REPLAY_DRAIN_TIMEOUT_MS = 15_000
 // (sse-leases.js) to flush and close before the response is destroyed —
 // guaranteeing revoked streams actually disconnect instead of lingering
 // half-open forever.
-const BOT_FIELDS = new Set(['name', 'role', 'instructions', 'color', 'avatar', 'model', 'effort'])
+const BOT_FIELDS = new Set(['name', 'role', 'instructions', 'color', 'avatar', 'model', 'effort', 'workStyle'])
 const GROUP_FIELDS = new Set(['name', 'notice', 'mode', 'members', 'add', 'remove', 'avatar'])
 
 function safeFields(body, allowed) {
@@ -723,6 +724,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       private: bot.private === true,
       engine: rt.localAgentBadge?.(bot.model ?? bot.appliedModel) ?? 'dsh',
       model: bot.model ?? bot.appliedModel ?? rt.cachedDefault?.() ?? null,
+      workStyle: bot.workStyle ?? null,
+      effectiveWorkStyle: effectiveWorkStyle(bot, state.prefs),
       busy,
       activeTaskCount: activeTasks.length,
       sessionId: sid ?? null,
