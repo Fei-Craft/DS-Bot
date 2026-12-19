@@ -707,6 +707,11 @@ var init_zh = __esm({
       "Top up ↗": "去充值 ↗",
       Retry: "重试",
       "Reload window": "重新加载窗口",
+      "Reload page": "重新加载页面",
+      "Could not load model providers": "无法加载模型提供商",
+      "Could not load provider": "无法加载提供商",
+      "Could not load usage": "无法加载用量数据",
+      "Retrying automatically every 10 seconds.": "每 10 秒自动重试一次。",
       "Reload window?": "重新加载窗口？",
       "Unsent attachments will be removed.": "未发送的附件将会被移除。",
       "Unsent messages and attachments could not be saved and will be removed.": "未发送的消息和附件未能保存，重载后将会丢失。",
@@ -5088,6 +5093,11 @@ var init_ja = __esm({
       "Top up ↗": "チャージする ↗",
       "Retry": "再試行",
       "Reload window": "ウィンドウを再読み込み",
+      "Reload page": "ページを再読み込み",
+      "Could not load model providers": "モデルプロバイダーを読み込めませんでした",
+      "Could not load provider": "プロバイダーを読み込めませんでした",
+      "Could not load usage": "使用量を読み込めませんでした",
+      "Retrying automatically every 10 seconds.": "10 秒ごとに自動で再試行します。",
       "Reload window?": "ウィンドウを再読み込みしますか？",
       "Unsent attachments will be removed.": "未送信の添付ファイルは削除されます。",
       "Unsent messages and attachments could not be saved and will be removed.": "未送信のメッセージと添付ファイルを保存できなかったため、再読み込みすると削除されます。",
@@ -9742,6 +9752,11 @@ var init_ko = __esm({
       "Top up ↗": "충전하기 ↗",
       Retry: "재시도",
       "Reload window": "창 새로고침",
+      "Reload page": "페이지 새로고침",
+      "Could not load model providers": "모델 제공자를 불러올 수 없습니다",
+      "Could not load provider": "제공자를 불러올 수 없습니다",
+      "Could not load usage": "사용량을 불러올 수 없습니다",
+      "Retrying automatically every 10 seconds.": "10초마다 자동으로 다시 시도합니다.",
       "Reload window?": "창을 새로고침할까요?",
       "Unsent attachments will be removed.": "보내지 않은 첨부 파일은 제거됩니다.",
       "Unsent messages and attachments could not be saved and will be removed.": "보내지 않은 메시지와 첨부 파일을 저장하지 못해 새로고침하면 제거됩니다.",
@@ -14435,6 +14450,11 @@ var init_es = __esm({
       "Top up ↗": "Recargar ↗",
       Retry: "Reintentar",
       "Reload window": "Recargar ventana",
+      "Reload page": "Recargar página",
+      "Could not load model providers": "No se pudieron cargar los proveedores de modelos",
+      "Could not load provider": "No se pudo cargar el proveedor",
+      "Could not load usage": "No se pudo cargar el uso",
+      "Retrying automatically every 10 seconds.": "Reintentando automáticamente cada 10 segundos.",
       "Reload window?": "¿Recargar la ventana?",
       "Unsent attachments will be removed.": "Se eliminarán los archivos adjuntos sin enviar.",
       "Unsent messages and attachments could not be saved and will be removed.": "No se pudieron guardar los mensajes y archivos adjuntos sin enviar y se eliminarán.",
@@ -19122,6 +19142,11 @@ var init_fr = __esm({
       "Top up ↗": "Recharger ↗",
       "Retry": "Réessayer",
       "Reload window": "Recharger la fenêtre",
+      "Reload page": "Recharger la page",
+      "Could not load model providers": "Impossible de charger les fournisseurs de modèles",
+      "Could not load provider": "Impossible de charger le fournisseur",
+      "Could not load usage": "Impossible de charger l'utilisation",
+      "Retrying automatically every 10 seconds.": "Nouvelle tentative automatique toutes les 10 secondes.",
       "Reload window?": "Recharger la fenêtre ?",
       "Unsent attachments will be removed.": "Les pièces jointes non envoyées seront supprimées.",
       "Unsent messages and attachments could not be saved and will be removed.": "Les messages et pièces jointes non envoyés n'ont pas pu être enregistrés et seront supprimés.",
@@ -23776,6 +23801,11 @@ var init_de = __esm({
       "Top up ↗": "Aufladen ↗",
       Retry: "Erneut versuchen",
       "Reload window": "Fenster neu laden",
+      "Reload page": "Seite neu laden",
+      "Could not load model providers": "Modellanbieter konnten nicht geladen werden",
+      "Could not load provider": "Anbieter konnte nicht geladen werden",
+      "Could not load usage": "Nutzung konnte nicht geladen werden",
+      "Retrying automatically every 10 seconds.": "Automatischer Wiederholungsversuch alle 10 Sekunden.",
       "Reload window?": "Fenster neu laden?",
       "Unsent attachments will be removed.": "Nicht gesendete Anhänge werden entfernt.",
       "Unsent messages and attachments could not be saved and will be removed.": "Nicht gesendete Nachrichten und Anhänge konnten nicht gespeichert werden und werden entfernt.",
@@ -48669,6 +48699,95 @@ function StatusAlert({ error = "", notice = "", className = "" }) {
     role: error ? "alert" : "status"
   }, error || notice);
 }
+function WarningTriangleIcon() {
+  return (0, import_react9.createElement)(
+    "svg",
+    {
+      viewBox: "0 0 20 20",
+      width: 18,
+      height: 18,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.6,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true
+    },
+    (0, import_react9.createElement)("path", { d: "M8.57 3.45 2.18 14.5a1.65 1.65 0 0 0 1.43 2.48h12.78a1.65 1.65 0 0 0 1.43-2.48L11.43 3.45a1.65 1.65 0 0 0-2.86 0Z" }),
+    (0, import_react9.createElement)("path", { d: "M10 8v3.5" }),
+    (0, import_react9.createElement)("circle", { cx: 10, cy: 14.2, r: 0.7, fill: "currentColor", stroke: "none" })
+  );
+}
+function RecoverableError({
+  title = "",
+  message = "",
+  hint = "",
+  icon: icon4 = null,
+  retryLabel = "",
+  onRetry = null,
+  retrying = false,
+  secondaryLabel = "",
+  onSecondary = null,
+  className = ""
+}) {
+  const [busy, setBusy] = (0, import_react9.useState)(false);
+  const inFlight = (0, import_react9.useRef)(false);
+  const alive = (0, import_react9.useRef)(true);
+  (0, import_react9.useEffect)(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const active = Boolean(retrying) || busy;
+  const handleRetry = () => {
+    if (typeof onRetry !== "function" || active || inFlight.current) return;
+    let outcome;
+    try {
+      outcome = onRetry();
+    } catch {
+      return;
+    }
+    if (outcome && typeof outcome.then === "function") {
+      inFlight.current = true;
+      setBusy(true);
+      void outcome.finally(() => {
+        inFlight.current = false;
+        if (alive.current) setBusy(false);
+      });
+    }
+  };
+  const hasPrimary = typeof onRetry === "function";
+  const hasSecondary = typeof onSecondary === "function" && Boolean(secondaryLabel);
+  const primaryText = active ? t("Retrying…") : retryLabel || t("Retry");
+  return (0, import_react9.createElement)(
+    "section",
+    {
+      className: ["bt-set-card", "bt-rec-err", className].filter(Boolean).join(" "),
+      role: "alert",
+      "aria-live": "polite"
+    },
+    (0, import_react9.createElement)("span", { className: "bt-rec-err-mark", "aria-hidden": true }, icon4 || (0, import_react9.createElement)(WarningTriangleIcon)),
+    title ? (0, import_react9.createElement)("h3", { className: "bt-rec-err-title" }, title) : null,
+    message ? (0, import_react9.createElement)("p", { className: "bt-rec-err-msg" }, message) : null,
+    hint ? (0, import_react9.createElement)("p", { className: "bt-rec-err-hint" }, hint) : null,
+    hasPrimary || hasSecondary ? (0, import_react9.createElement)(
+      "div",
+      { className: "bt-rec-err-actions" },
+      hasPrimary ? (0, import_react9.createElement)("button", {
+        type: "button",
+        className: "bt-rec-err-primary",
+        disabled: active,
+        onClick: handleRetry
+      }, primaryText) : null,
+      hasSecondary ? (0, import_react9.createElement)("button", {
+        type: "button",
+        className: "bt-rec-err-secondary",
+        onClick: onSecondary
+      }, secondaryLabel) : null
+    ) : null
+  );
+}
 function EmptyState({ children, className = "" }) {
   return (0, import_react9.createElement)("div", { className: className ? `bt-empty ${className}` : "bt-empty" }, children);
 }
@@ -48706,6 +48825,18 @@ var CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
+:where(.bt-rec-err){width:100%;max-width:448px;margin:24px auto;padding:28px 24px;box-sizing:border-box;align-items:center;text-align:center;gap:8px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
+.bt-set-card.bt-rec-err>*+*{border-top:0}
+:where(.bt-rec-err-mark){display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin-bottom:4px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink-2);flex:none}
+:where(.bt-rec-err-title){margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
+:where(.bt-rec-err-msg){margin:0;font-size:13px;line-height:20px;color:var(--bt-danger);max-width:100%;overflow-wrap:anywhere}
+:where(.bt-rec-err-hint){margin:2px 0 0;font-size:12px;line-height:17px;color:var(--bt-ink-3)}
+:where(.bt-rec-err-actions){display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:12px}
+:where(.bt-rec-err-primary){display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 16px;border:0;border-radius:8px;background:var(--bt-user);color:var(--bt-user-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .15s ease}
+:where(.bt-rec-err-primary:hover:not(:disabled)){opacity:.88}
+:where(.bt-rec-err-primary:disabled){opacity:.55;cursor:default}
+:where(.bt-rec-err-secondary){display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 14px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .15s ease,color .15s ease}
+:where(.bt-rec-err-secondary:hover){background:var(--bt-hover);color:var(--bt-ink)}
 `;
 
 // src/client/ui/deep-view-blocks.js
@@ -73795,6 +73926,7 @@ function History({ owner, actions, undo, now: now3 }) {
   const [more, setMore] = (0, import_react51.useState)(null);
   const [paging, setPaging] = (0, import_react51.useState)(false);
   const [loadError, setLoadError] = (0, import_react51.useState)("");
+  const reloading = (0, import_react51.useRef)(false);
   const load = (0, import_react51.useCallback)(async (before) => {
     try {
       setLoadError("");
@@ -73810,9 +73942,15 @@ function History({ owner, actions, undo, now: now3 }) {
     void load();
   }, [owner.id]);
   const reload = async () => {
-    setRows(null);
-    setMore(null);
-    await load();
+    if (reloading.current) return;
+    reloading.current = true;
+    try {
+      setRows(null);
+      setMore(null);
+      await load();
+    } finally {
+      reloading.current = false;
+    }
   };
   const undoRow = async (row) => await undo(row) ? reload() : false;
   const moreClick = async () => {
@@ -73824,7 +73962,12 @@ function History({ owner, actions, undo, now: now3 }) {
     }
   };
   if (rows2 === null) return (0, import_react51.createElement)(Skeleton);
-  if (loadError) return (0, import_react51.createElement)("div", { className: "bt-error", role: "alert" }, hostText(loadError));
+  if (loadError) {
+    return (0, import_react51.createElement)(RecoverableError, {
+      message: hostText(loadError),
+      onRetry: reload
+    });
+  }
   if (rows2.length === 0) return (0, import_react51.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
   return (0, import_react51.createElement)(
     "div",
@@ -73862,6 +74005,7 @@ function useMemoryView(id, actions) {
   const timer3 = (0, import_react51.useRef)(0);
   const latest = (0, import_react51.useRef)(0);
   const alive = (0, import_react51.useRef)(true);
+  const inFlight = (0, import_react51.useRef)(false);
   const show2 = (0, import_react51.useCallback)((next) => {
     setView(next);
     setError("");
@@ -73870,6 +74014,8 @@ function useMemoryView(id, actions) {
   const load = (0, import_react51.useCallback)(async (flags = {}) => {
     clearTimeout(timer3.current);
     const ticket = ++latest.current;
+    inFlight.current = true;
+    setError("");
     try {
       const next = await actions.memoryView(id, flags);
       if (!alive.current || ticket !== latest.current) return;
@@ -73877,8 +74023,14 @@ function useMemoryView(id, actions) {
       if (next.summarizing) timer3.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS2);
     } catch (failure) {
       if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure));
+    } finally {
+      if (ticket === latest.current) inFlight.current = false;
     }
   }, [id]);
+  const retry = (0, import_react51.useCallback)((flags = { summarize: true }) => {
+    if (inFlight.current) return void 0;
+    return load(flags);
+  }, [load]);
   (0, import_react51.useEffect)(() => {
     alive.current = true;
     void load({ summarize: true });
@@ -73887,7 +74039,7 @@ function useMemoryView(id, actions) {
       clearTimeout(timer3.current);
     };
   }, [id]);
-  return { view, error, load, show: show2 };
+  return { view, error, load, retry, show: show2 };
 }
 function useNow(every) {
   const [now3, setNow] = (0, import_react51.useState)(Date.now());
@@ -73898,7 +74050,7 @@ function useNow(every) {
   return now3;
 }
 function MemoryDialog({ owner, actions, leaving = false }) {
-  const { view, error, load, show: show2 } = useMemoryView(owner.id, actions);
+  const { view, error, load, retry, show: show2 } = useMemoryView(owner.id, actions);
   const [page, setPage] = (0, import_react51.useState)("summary");
   const [menu, setMenu] = (0, import_react51.useState)(false);
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS3);
@@ -74071,7 +74223,7 @@ function MemoryDialog({ owner, actions, leaving = false }) {
       (0, import_react51.createElement)(
         "div",
         { className: "bt-mem-body" },
-        error ? (0, import_react51.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, hostText(error)) : null,
+        error ? (0, import_react51.createElement)(RecoverableError, { message: hostText(error), onRetry: () => retry({ summarize: page === "summary" }) }) : null,
         view === null ? error ? null : (0, import_react51.createElement)(Skeleton) : page === "entries" ? (0, import_react51.createElement)(Entries, { owner, view, remove, pin, layer, openMove, undoTidy }) : page === "history" ? (0, import_react51.createElement)(History, { owner, actions, undo, now: now3 }) : (0, import_react51.createElement)(Summary, { owner, view, regenerate })
       ),
       (0, import_react51.createElement)(
@@ -102116,18 +102268,37 @@ function keyState(key) {
 function ProvidersPage({ actions, roster, Section: Section2 }) {
   const [view, setView] = (0, import_react100.useState)(null);
   const [error, setError] = (0, import_react100.useState)("");
-  (0, import_react100.useEffect)(() => {
-    let live2 = true;
-    void translated(actions.providers()).then((next) => {
-      if (live2) setView(next);
+  const live2 = (0, import_react100.useRef)(true);
+  const loads = (0, import_react100.useRef)(0);
+  const inFlight = (0, import_react100.useRef)(false);
+  const load = () => {
+    if (inFlight.current) return void 0;
+    inFlight.current = true;
+    const ticket = ++loads.current;
+    setError("");
+    setView(null);
+    return translated(actions.providers()).then((next) => {
+      if (live2.current && ticket === loads.current) setView(next);
     }, (failure) => {
-      if (live2) setError(failure.message);
+      if (live2.current && ticket === loads.current) setError(failure.message);
+    }).finally(() => {
+      if (ticket === loads.current) inFlight.current = false;
     });
+  };
+  (0, import_react100.useEffect)(() => {
+    live2.current = true;
+    void load();
     return () => {
-      live2 = false;
+      live2.current = false;
     };
   }, []);
-  if (error) return (0, import_react100.createElement)("p", { className: "bt-set-hint", "data-error": "" }, error);
+  if (error) {
+    return (0, import_react100.createElement)(RecoverableError, {
+      title: t("Could not load model providers"),
+      message: error,
+      onRetry: load
+    });
+  }
   if (view === null) return (0, import_react100.createElement)(Skeleton2, { rows: 3 });
   if (!view.available) return (0, import_react100.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot set up model providers."));
   const open = (id) => actions.openSettings("models", `provider:${id}`);
@@ -102189,18 +102360,37 @@ function AddChooser({ actions }) {
   const [billingFilter, setBillingFilter] = (0, import_react100.useState)("all");
   const [regionFilter, setRegionFilter] = (0, import_react100.useState)("all");
   const [error, setError] = (0, import_react100.useState)("");
-  (0, import_react100.useEffect)(() => {
-    let live2 = true;
-    void translated(actions.providers()).then((next) => {
-      if (live2) setView(next);
+  const live2 = (0, import_react100.useRef)(true);
+  const loads = (0, import_react100.useRef)(0);
+  const inFlight = (0, import_react100.useRef)(false);
+  const load = () => {
+    if (inFlight.current) return void 0;
+    inFlight.current = true;
+    const ticket = ++loads.current;
+    setError("");
+    setView(null);
+    return translated(actions.providers()).then((next) => {
+      if (live2.current && ticket === loads.current) setView(next);
     }, (failure) => {
-      if (live2) setError(failure.message);
+      if (live2.current && ticket === loads.current) setError(failure.message);
+    }).finally(() => {
+      if (ticket === loads.current) inFlight.current = false;
     });
+  };
+  (0, import_react100.useEffect)(() => {
+    live2.current = true;
+    void load();
     return () => {
-      live2 = false;
+      live2.current = false;
     };
   }, []);
-  if (error) return (0, import_react100.createElement)("p", { className: "bt-set-hint", "data-error": "" }, error);
+  if (error) {
+    return (0, import_react100.createElement)(RecoverableError, {
+      title: t("Could not load model providers"),
+      message: error,
+      onRetry: load
+    });
+  }
   if (view === null) return (0, import_react100.createElement)(Skeleton2, { rows: 4 });
   const needle = query.trim().toLowerCase();
   const tokens = needle === "" ? [] : needle.split(/\s+/).filter(Boolean);
@@ -102376,6 +102566,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const live2 = (0, import_react100.useRef)(true);
   const busy = (0, import_react100.useRef)(false);
   const loads = (0, import_react100.useRef)(0);
+  const loadingDetail = (0, import_react100.useRef)(false);
   const page = (0, import_react100.useRef)(null);
   const endpointInput = (0, import_react100.useRef)(null);
   const testEpoch = (0, import_react100.useRef)(0);
@@ -102412,6 +102603,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const load = (keepDraft2 = true) => {
     const ticket = ++loads.current;
+    loadingDetail.current = true;
     const current2 = () => live2.current && ticket === loads.current;
     return translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0)).then((next) => {
       if (!current2()) return;
@@ -102423,7 +102615,14 @@ function ProviderEditor({ kind, id, actions, roster }) {
       adopt2(next, keepDraft2);
     }, (failure) => {
       if (current2()) setLoadError(failure.message);
+    }).finally(() => {
+      if (ticket === loads.current) loadingDetail.current = false;
     });
+  };
+  const retryLoad = () => {
+    if (loadingDetail.current) return void 0;
+    setLoadError("");
+    return load(true);
   };
   (0, import_react100.useEffect)(() => {
     void load(true);
@@ -102449,7 +102648,13 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return next;
     });
   };
-  if (loadError) return (0, import_react100.createElement)("div", { className: "bt-pv-page" }, (0, import_react100.createElement)("p", { className: "bt-set-hint", "data-error": "", role: "alert" }, loadError));
+  if (loadError) {
+    return (0, import_react100.createElement)("div", { className: "bt-pv-page" }, (0, import_react100.createElement)(RecoverableError, {
+      title: t("Could not load provider"),
+      message: loadError,
+      onRetry: retryLoad
+    }));
+  }
   if (detail === null || draft === null) return (0, import_react100.createElement)("div", { className: "bt-pv-page" }, (0, import_react100.createElement)(Skeleton2, { rows: 4 }));
   const writable = detail.writable !== false;
   const isChatGPT = detail.auth === "chatgpt";
@@ -105616,15 +105821,20 @@ function UsagePage({ roster, actions, focusId }) {
     setColorRev((n) => n + 1);
     flushModelColors();
   };
+  const retryRef = (0, import_react105.useRef)(null);
   (0, import_react105.useEffect)(() => {
     let stopped = false;
     let timer3;
+    let inFlight = false;
     const schedule = (ms) => {
       clearTimeout(timer3);
       if (stopped || typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      timer3 = setTimeout(load, ms);
+      timer3 = setTimeout(() => void load(), ms);
     };
     const load = async () => {
+      if (inFlight || stopped) return;
+      inFlight = true;
+      clearTimeout(timer3);
       try {
         const value = await actions.usage();
         if (stopped) return;
@@ -105635,7 +105845,14 @@ function UsagePage({ roster, actions, focusId }) {
         if (stopped) return;
         setError(failure?.message ?? String(failure));
         schedule(1e4);
+      } finally {
+        inFlight = false;
       }
+    };
+    retryRef.current = () => {
+      if (inFlight || stopped) return void 0;
+      setError("");
+      return load();
     };
     const onVisibility2 = () => {
       if (document.visibilityState === "hidden") clearTimeout(timer3);
@@ -105645,6 +105862,7 @@ function UsagePage({ roster, actions, focusId }) {
     void load();
     return () => {
       stopped = true;
+      retryRef.current = null;
       clearTimeout(timer3);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
     };
@@ -105724,7 +105942,12 @@ function UsagePage({ roster, actions, focusId }) {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
   }, [focusId]);
   if (!view) {
-    return error ? (0, import_react105.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : (0, import_react105.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react105.createElement)(Skeleton3));
+    return error ? (0, import_react105.createElement)(RecoverableError, {
+      title: t("Could not load usage"),
+      message: hostText(error),
+      hint: t("Retrying automatically every 10 seconds."),
+      onRetry: () => retryRef.current?.()
+    }) : (0, import_react105.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react105.createElement)(Skeleton3));
   }
   if (view.rows.length === 0) {
     return (0, import_react105.createElement)(
@@ -106646,19 +106869,33 @@ function GroupsPage({ roster, actions, run: run2 }) {
   ];
 }
 var PageBoundary = class extends import_react106.Component {
-  state = { failed: false, reset: this.props.reset };
+  state = { failed: false, reset: this.props.reset, retryCount: 0 };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   static getDerivedStateFromProps(props, state) {
-    return props.reset === state.reset ? null : { failed: false, reset: props.reset };
+    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0 };
   }
   componentDidCatch(error) {
     console.error("ds-bot: a settings page failed", error);
     noteClientError("settings-page", error);
   }
+  retry = () => {
+    this.setState((prev) => ({
+      failed: false,
+      retryCount: (prev?.retryCount ?? 0) + 1
+    }));
+  };
   render() {
-    return this.state.failed ? (0, import_react106.createElement)("div", { className: "bt-error", role: "alert" }, t("This page could not be shown.")) : this.props.children;
+    if (this.state.failed) {
+      return (0, import_react106.createElement)(RecoverableError, {
+        title: t("This page could not be shown."),
+        onRetry: this.retry,
+        secondaryLabel: t("Reload page"),
+        onSecondary: () => requestWindowReload()
+      });
+    }
+    return this.state.retryCount > 0 ? (0, import_react106.createElement)(import_react106.Fragment, { key: this.state.retryCount }, this.props.children) : this.props.children;
   }
 };
 var PaletteBoundary = class extends import_react106.Component {

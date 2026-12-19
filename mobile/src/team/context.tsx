@@ -27,10 +27,12 @@ export interface TeamCtx {
   linked?: boolean
   error: string | null
   authError?: string | null
+  pairingRejected?: boolean
   call: (endpoint: string, payload?: unknown) => Promise<unknown>
   callBinary?: BinaryCall
   supportsBinary?: boolean
   refresh?: () => void
+  reconnect?: () => void
   computer: SavedComputer | null
   hello?: { api: number | null; capabilities: string[]; boot: string; seq: number } | null
   onFeed?: (handler: (event: string, data: any) => void) => () => void
@@ -92,14 +94,16 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     linked: link.linked,
     error: link.error,
     authError: link.authError,
+    pairingRejected: link.pairingRejected,
     call: link.call,
     callBinary: link.supportsBinary ? link.callBinary : undefined,
     supportsBinary: link.supportsBinary,
     refresh: link.refresh,
+    reconnect: link.reconnect,
     computer,
     hello: link.hello,
     onFeed: link.onFeed,
-  }), [link.team, link.online, link.linked, link.error, link.authError, link.call, link.callBinary, link.supportsBinary, link.refresh, link.hello, link.onFeed, computer])
+  }), [link.team, link.online, link.linked, link.error, link.authError, link.pairingRejected, link.call, link.callBinary, link.supportsBinary, link.refresh, link.reconnect, link.hello, link.onFeed, computer])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

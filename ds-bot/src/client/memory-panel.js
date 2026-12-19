@@ -5,6 +5,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { RecoverableError } from './ui/controls.js'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, MoveIcon, PinIcon, TrashIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { summaryBlocks } from './text.js'
@@ -250,6 +251,7 @@ export function History({ owner, actions, undo, now }) {
   const [more, setMore] = useState(null)
   const [paging, setPaging] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const reloading = useRef(false)
   const load = useCallback(async (before) => {
     try {
       setLoadError('')
@@ -262,14 +264,29 @@ export function History({ owner, actions, undo, now }) {
     }
   }, [owner.id])
   useEffect(() => { void load() }, [owner.id])
-  const reload = async () => { setRows(null); setMore(null); await load() }
+  const reload = async () => {
+    if (reloading.current) return
+    reloading.current = true
+    try {
+      setRows(null)
+      setMore(null)
+      await load()
+    } finally {
+      reloading.current = false
+    }
+  }
   const undoRow = async row => (await undo(row) ? reload() : false)
   const moreClick = async () => {
     setPaging(true)
     try { await load(more) } finally { setPaging(false) }
   }
   if (rows === null) return h(Skeleton)
-  if (loadError) return h('div', { className: 'bt-error', role: 'alert' }, hostText(loadError))
+  if (loadError) {
+    return h(RecoverableError, {
+      message: hostText(loadError),
+      onRetry: reload,
+    })
+  }
   if (rows.length === 0) return h('div', { className: 'bt-mem-none' }, t('No changes yet'))
   return h('div', { className: 'bt-mem-entries' },
     h('ul', { className: 'bt-mem-list' }, rows.map(row => h(HistoryRow, { key: row.id, row, undo: undoRow, now }))),
@@ -299,6 +316,7 @@ function useMemoryView(id, actions) {
   const timer = useRef(0)
   const latest = useRef(0)
   const alive = useRef(true)
+  const inFlight = useRef(false)
   const show = useCallback((next) => {
     setView(next)
     setError('')
@@ -307,6 +325,8 @@ function useMemoryView(id, actions) {
   const load = useCallback(async (flags = {}) => {
     clearTimeout(timer.current)
     const ticket = ++latest.current
+    inFlight.current = true
+    setError('')
     try {
       const next = await actions.memoryView(id, flags)
       if (!alive.current || ticket !== latest.current) return
@@ -314,14 +334,20 @@ function useMemoryView(id, actions) {
       if (next.summarizing) timer.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS)
     } catch (failure) {
       if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure))
+    } finally {
+      if (ticket === latest.current) inFlight.current = false
     }
   }, [id])
+  const retry = useCallback((flags = { summarize: true }) => {
+    if (inFlight.current) return undefined
+    return load(flags)
+  }, [load])
   useEffect(() => {
     alive.current = true
     void load({ summarize: true })
     return () => { alive.current = false; clearTimeout(timer.current) }
   }, [id])
-  return { view, error, load, show }
+  return { view, error, load, retry, show }
 }
 
 function useNow(every) {
@@ -334,7 +360,7 @@ function useNow(every) {
 }
 
 export function MemoryDialog({ owner, actions, leaving = false }) {
-  const { view, error, load, show } = useMemoryView(owner.id, actions)
+  const { view, error, load, retry, show } = useMemoryView(owner.id, actions)
   const [page, setPage] = useState('summary')
   const [menu, setMenu] = useState(false)
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS)
@@ -474,7 +500,7 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
           h('button', { type: 'button', role: 'menuitem', disabled: count === 0 || view?.summarizing, onClick: regenerate },
             h('span', { className: 'bt-menu-label' }, t('Regenerate summary')))) : null),
       h('div', { className: 'bt-mem-body' },
-        error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, hostText(error)) : null,
+        error ? h(RecoverableError, { message: hostText(error), onRetry: () => retry({ summarize: page === 'summary' }) }) : null,
         view === null ? (error ? null : h(Skeleton))
           : page === 'entries' ? h(Entries, { owner, view, remove, pin, layer, openMove, undoTidy })
             : page === 'history' ? h(History, { owner, actions, undo, now })

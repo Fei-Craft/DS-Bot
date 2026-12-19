@@ -2047,3 +2047,54 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
 })
+
+test('useTeamLink sets pairingRejected on NOT_PAIRED and PAIRING_REJECTED, halts auto-reconnect, and resets on computer switch or manual reconnect', async (t) => {
+  for (const code of ['NOT_PAIRED', 'PAIRING_REJECTED'] as const) {
+    let shouldReject = true
+    let cloudListener: (() => void) | undefined
+    const h = mountUseTeamLink({
+      onOpen: async () => {
+        if (shouldReject) throw Object.assign(new Error('rejected'), { code })
+      },
+      onStateCall: async () => ({ revision: 1, bots: [], rooms: [] }) as TeamState,
+      linkHooks: {
+        subscribeCloudAuth: (fn: () => void) => {
+          cloudListener = fn
+          return () => { cloudListener = undefined }
+        },
+      },
+    })
+    t.after(h.cleanup)
+
+    assert.equal(h.render().pairingRejected, false)
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    const rejectedSnap = h.render()
+    assert.equal(rejectedSnap.pairingRejected, true, `${code} must set pairingRejected`)
+    assert.equal(rejectedSnap.authError, null)
+    assert.equal(rejectedSnap.team, null)
+    const opensAfterReject = h.openArgs.length
+    assert.equal(opensAfterReject, 1)
+
+    // Background/foreground and cloud-auth events must not restart automatic dials while rejected.
+    h.appState('background')
+    h.appState('active')
+    cloudListener?.()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(h.openArgs.length, opensAfterReject, `${code} must keep automatic reconnect halted`)
+
+    // Manual reconnect() clears pairingRejected and initiates a fresh dial.
+    shouldReject = false
+    h.render().reconnect()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(h.openArgs.length, opensAfterReject + 1)
+    assert.equal(h.render().pairingRejected, false)
+    assert.equal(h.render().online, true)
+
+    // Switching computers after another rejection resets pairingRejected immediately.
+    shouldReject = true
+    const switched = h.render({ server: 'wss://b', hostDeviceId: 'h2', hostKey: 'k2', name: 'Other Mac' })
+    assert.equal(switched.pairingRejected, false)
+  }
+})
+

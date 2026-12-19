@@ -1,11 +1,13 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Dimensions, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from '../storage'
 import { onPrefsChange, readPrefs } from '../store.ts'
 import { canBackOpenDrawer } from './drawer-back.ts'
+import { ComputersCtx } from './computers.ts'
+import { resolveConnectFallback } from './connect-fallback.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
@@ -14,6 +16,7 @@ import { clearChatNotifications, deliverSystemNotice } from '../team/notificatio
 import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
 import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
+import { RecoveryState } from '../ui/recovery-state.tsx'
 import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -297,7 +300,8 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, on
 }
 
 function ChatScreenB({ route, navigation }: any) {
-  const { team, error, authError, linked, call, computer } = useTeam()
+  const { team, error, authError, pairingRejected, linked, call, computer } = useTeam()
+  const computers = useContext(ComputersCtx)
   const { p, dark } = useTheme()
   const drawer = useDrawer()
   const params = route.params as ChatTarget | undefined
@@ -322,23 +326,34 @@ function ChatScreenB({ route, navigation }: any) {
   }, [missing])
   const openAccount = () => navigation.navigate('Settings', { screen: 'Account', initial: false })
   const header = <Header title={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} bot={bot} room={room} agent={agent} bots={team?.bots ?? []} onMenu={() => drawer.open()} onPill={agent !== undefined ? undefined : () => { if (bot) navigation.navigate('BotDetails', { botId: bot.id }); else if (room) navigation.navigate('GroupDetails', { roomId: room.id }) }} onSide={bot !== undefined && bot.sessionId !== undefined ? () => navigation.navigate('Side', { bot, sessionId: bot.sessionId }) : undefined} onSignIn={openAccount} />
-  if (team === null) return (
-    <View style={{ flex: 1, backgroundColor: p.main }}>
-      {header}
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
-        {authError ? null : <ActivityIndicator color={p.accent} />}
-        <Text style={[typeScale.caption, { color: authError ? p.danger : p.ink3, textAlign: 'center' }]}>{error ?? t('Connecting…')}</Text>
-        {authError ? (
-          <Pressable accessibilityRole="button" onPress={openAccount} hitSlop={8} style={{ minHeight: 40, borderRadius: 20, paddingHorizontal: 18, backgroundColor: p.accent, justifyContent: 'center' }}>
-            <Text style={[typeScale.settingsRow, { color: p.accentInk, fontWeight: '600' }]}>{t('Sign in')}</Text>
-          </Pressable>
-        ) : null}
-        <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Settings', { screen: 'Computers', initial: false })} hitSlop={8} style={{ minHeight: 44, justifyContent: 'center' }}>
-          <Text style={[typeScale.caption, { color: p.accent }]}>{t('Computers')}</Text>
-        </Pressable>
+  if (team === null) {
+    const fallbackState = resolveConnectFallback({ error, authError, pairingRejected }, t)
+    const actionLabel = fallbackState.primaryAction === 'pair'
+      ? t('Pair again')
+      : fallbackState.primaryAction === 'signin'
+        ? t('Sign in')
+        : undefined
+    const onAction = fallbackState.primaryAction === 'pair'
+      ? () => computers.add()
+      : fallbackState.primaryAction === 'signin'
+        ? openAccount
+        : undefined
+    return (
+      <View style={{ flex: 1, backgroundColor: p.main }}>
+        {header}
+        <RecoveryState
+          loading={fallbackState.loading}
+          tone={fallbackState.tone}
+          message={fallbackState.message}
+          actionLabel={actionLabel}
+          onAction={onAction}
+          secondaryLabel={t('Computers')}
+          onSecondary={() => navigation.navigate('Settings', { screen: 'Computers', initial: false })}
+          backgroundColor="transparent"
+        />
       </View>
-    </View>
-  )
+    )
+  }
   const onMissing = () => { void SecureStore.deleteItemAsync(LAST_KEY); if (fallback !== undefined) navigation.setParams({ kind: 'bot', id: fallback.id }) }
   return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} agent={agent} focus={params?.focus} focusToken={params} header={header} onMissing={onMissing} />
 }
