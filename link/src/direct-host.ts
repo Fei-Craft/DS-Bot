@@ -124,7 +124,6 @@ class DirectError extends Error {
 export class DirectHostLink {
   private readonly options: DirectHostLinkOptions
   private readonly pool: TunnelPool<DirectTunnel>
-  private readonly statusWaiters: Set<() => void>
   private upgradeRejector: UpgradeRejector
   private server?: Server
   private wss?: WebSocketServer
@@ -164,7 +163,6 @@ export class DirectHostLink {
       createError: (code, message) => new DirectError(code, message),
       errorCode: (error, fallback) => (error instanceof DirectError ? error.code : fallback),
     })
-    this.statusWaiters = this.pool.statusWaiters
     this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs)
   }
 

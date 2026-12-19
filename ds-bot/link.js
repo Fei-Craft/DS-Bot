@@ -11952,6 +11952,7 @@ var TunnelError = class extends Error {
 var HostLink = class {
   options;
   pool;
+  // Retained as a direct property reference for white-box tests in link/test/relay.test.ts.
   statusWaiters;
   tunnelsByHex = /* @__PURE__ */ new Map();
   socket;
@@ -14241,7 +14242,6 @@ var DirectError = class extends Error {
 var DirectHostLink = class {
   options;
   pool;
-  statusWaiters;
   upgradeRejector;
   server;
   wss;
@@ -14280,7 +14280,6 @@ var DirectHostLink = class {
       createError: (code, message) => new DirectError(code, message),
       errorCode: (error, fallback) => error instanceof DirectError ? error.code : fallback
     });
-    this.statusWaiters = this.pool.statusWaiters;
     this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs);
   }
   get status() {

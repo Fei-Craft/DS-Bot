@@ -89,6 +89,7 @@ class TunnelError extends Error {
 export class HostLink {
   private readonly options: HostLinkOptions
   private readonly pool: TunnelPool<Tunnel>
+  // Retained as a direct property reference for white-box tests in link/test/relay.test.ts.
   private readonly statusWaiters: Set<() => void>
   private readonly tunnelsByHex = new Map<string, Tunnel>()
   private socket?: WebSocket
