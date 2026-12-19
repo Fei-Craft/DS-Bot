@@ -504,14 +504,22 @@ export function install(rt) {
     }
     return undefined
   }
-  rt.liveRoomActivityJobTurn = (id, { except } = {}) => {
+  rt.liveRoomActivityJobTurn = (id, { except, reportId } = {}) => {
     const jobTurns = roomJobTurns.get(id)
     if (jobTurns === undefined) return undefined
     const running = new Set((rt.runningJobs?.(id) ?? []).map(job => job.id))
+    if (reportId !== undefined) {
+      // Only followup (nextTurn) requests a wake. A passive nextStep notice
+      // cannot keep a report waiting for a turn that might never start.
+      for (const msg of liveAgentInMemory(id)?.inbox?.nextTurn ?? []) {
+        if (msg.source?.kind === 'tool-jobs') running.add(extractToolJobId(msg.source, msg.content))
+      }
+    }
     let found
-    for (const [jobId, jobTurn] of jobTurns) {
-      if (!running.has(jobId) || jobTurn === except) continue
-      found = jobTurn
+    for (const [jobId, { turn, reportIds }] of jobTurns) {
+      if (!running.has(jobId) || turn === except) continue
+      if (reportId !== undefined && (!reportIds?.has(reportId) || isToolJobSuppressed(id, { jobId }))) continue
+      found = turn
     }
     return found
   }
@@ -527,7 +535,7 @@ export function install(rt) {
   const roomActivityJobIds = (id, turn) => {
     const jobTurns = roomJobTurns.get(id)
     return jobTurns === undefined ? [] : (rt.runningJobs?.(id) ?? [])
-      .filter(job => jobTurns.get(job.id) === turn).map(job => job.id)
+      .filter(job => jobTurns.get(job.id)?.turn === turn).map(job => job.id)
   }
   const pendingRoomActivityFlushes = new Map()
   const notePendingRoomActivityFlush = (key, patch) => {
@@ -2907,8 +2915,22 @@ export function install(rt) {
           || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) break
         let jobTurns = roomJobTurns.get(id)
         if (jobTurns === undefined) roomJobTurns.set(id, jobTurns = new Map())
-        jobTurns.set(jobId, entry.turn)
+        // Bind once: an older job must not hold a later request in the same room.
+        const reportIds = speaksInGroup(id, entry.info)
+          ? rt.trackingRoomReportIds?.(rt.groupOwners.get(id).roomId, rt.selfOf(id))
+          : undefined
+        jobTurns.set(jobId, { turn: entry.turn, reportIds })
         if (jobTurns.size > STOPPED_KEPT) jobTurns.delete(jobTurns.keys().next().value)
+        break
+      }
+      case 'job/settled': {
+        const owner = rt.groupOwners.get(id)
+        if (owner === undefined || entry.turn !== undefined || !roomJobTurns.get(id)?.get(event.data?.jobId)?.reportIds?.size) break
+        // DSH appends job/settled before tool-jobs wakes the member. Recheck after
+        // that handoff, including jobs that finish without a completion notice.
+        queueMicrotask(() => {
+          void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+        })
         break
       }
       case 'subagent/catalog': {
