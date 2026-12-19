@@ -121882,8 +121882,13 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     if (pane.view === "side" && sideChat === void 0) actions.setPanelView("details");
   }, [pane.view, sideChat]);
   (0, import_react141.useEffect)(() => {
-    if (pane.view === "activity" && !hasActivity) actions.setPanelView("details");
-  }, [pane.view, hasActivity]);
+    if (pane.activity && !hasActivity) {
+      if (typeof actions.closeGroupActivity === "function") actions.closeGroupActivity();
+      else if (pane.view === "activity") actions.setPanelView("details");
+    } else if (pane.view === "activity" && !hasActivity) {
+      actions.setPanelView("details");
+    }
+  }, [pane.view, pane.activity, hasActivity]);
   (0, import_react141.useEffect)(() => {
     if (isFileApp(pane.view) && fileTab === void 0) actions.setPanelView("details");
   }, [pane.view, fileTab]);
@@ -125486,7 +125491,7 @@ ${rules.join("\n")}` : rules.join("\n");
       },
       isAgentSession: (id) => isAgentSessionId(id),
       openTeamSession: ({ id, target, fromInbox, message }) => {
-        ui.set((state) => state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null } : state);
+        ui.set((state) => state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.inbox || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, inbox: false, inboxTarget: fromInbox ? target : null } : state);
         setPlain(false);
         show2(target);
         const jump = messageJumpTarget(id, message);

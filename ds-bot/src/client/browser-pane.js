@@ -1268,10 +1268,15 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   useEffect(() => {
     if (pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')
   }, [pane.view, sideChat])
-  // Group activity whose member or room is no longer valid folds back into details.
+  // Group activity whose member or room is no longer valid clears stale activity state and folds back into details.
   useEffect(() => {
-    if (pane.view === 'activity' && !hasActivity) actions.setPanelView('details')
-  }, [pane.view, hasActivity])
+    if (pane.activity && !hasActivity) {
+      if (typeof actions.closeGroupActivity === 'function') actions.closeGroupActivity()
+      else if (pane.view === 'activity') actions.setPanelView('details')
+    } else if (pane.view === 'activity' && !hasActivity) {
+      actions.setPanelView('details')
+    }
+  }, [pane.view, pane.activity, hasActivity])
   // A file tab closed in another window, or one the panel never knew, folds back too.
   useEffect(() => {
     if (isFileApp(pane.view) && fileTab === undefined) actions.setPanelView('details')

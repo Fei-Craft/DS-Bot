@@ -755,14 +755,14 @@ export function createTeam({ onPluginsChange } = {}) {
         show(target)
         ui.set((state) => {
           const messageJump = target === id ? messageJumpTarget(id, message) : null
-          const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
+          const dropOverlay = Boolean(state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.shortcuts || state.inbox || state.inboxTarget || state.pendingOpen)
           const rp = switched ? switchWorkspaceForSession(prevShown, target, state.rightPanel, Boolean(state.details)) : state.rightPanel
           const foldWorkspace = switched && state.view === 'workspace' && rp === null
           if (!dropOverlay && rp === state.rightPanel && !foldWorkspace && !messageJump && !state.messageJump) return state
           return {
             ...state,
             messageJump,
-            ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? target : null, pendingOpen: null } : {}),
+            ...(dropOverlay ? { newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, shortcuts: false, inbox: false, inboxTarget: fromInbox ? target : null, pendingOpen: null } : {}),
             ...(foldWorkspace ? { view: 'details' } : {}),
             rightPanel: rp,
           }
