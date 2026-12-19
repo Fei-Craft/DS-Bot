@@ -122,7 +122,7 @@ export function install(rt) {
     if (pauseAlerts.length > PAUSE_ALERTS_MAX) pauseAlerts.length = PAUSE_ALERTS_MAX
     rt.inboxChanged?.()
     if (rt.readOnly?.() === undefined) {
-      const privateBotId = privateBotIdForTarget(watch?.target, watch?.createdBy)
+      const privateBotId = privateBotIdForTarget(watch?.target, watch?.createdBy, null, watch?.config?.botId)
       await eventLedger.recordEvent({
         watchId: watch?.id ?? null,
         source: { kind: 'host', id: watch?.id ?? 'events', name: label },
@@ -200,12 +200,27 @@ export function install(rt) {
     return mergeCausalChains(chains)
   }
 
-  function privateBotIdForTarget(target, createdBy) {
+  function privateBotIdForTarget(target, createdBy, sourceScope, configBotId) {
     if (target?.kind === 'bot' && rt.botOf?.(target.botId)?.private === true) {
       return target.botId
     }
     if (createdBy && createdBy !== 'user' && rt.botOf?.(createdBy)?.private === true) {
       return createdBy
+    }
+    const scopeBotId = sourceScope?.botId
+    if (
+      scopeBotId
+      && (sourceScope?.private === true || rt.botOf?.(scopeBotId)?.private === true)
+      && (target == null || (target.kind === 'bot' && target.botId === scopeBotId))
+    ) {
+      return scopeBotId
+    }
+    if (
+      configBotId
+      && rt.botOf?.(configBotId)?.private === true
+      && (target == null || (target.kind === 'bot' && target.botId === configBotId))
+    ) {
+      return configBotId
     }
     return undefined
   }
@@ -290,7 +305,7 @@ export function install(rt) {
 
     const sourceKind = String(input.source?.kind ?? watch?.kind ?? 'external')
     const trust = normalizeTrust(input.trust, sourceKind)
-    const privateBotId = explicitPrivateBotId ?? privateBotIdForTarget(target, watch?.createdBy)
+    const privateBotId = explicitPrivateBotId ?? privateBotIdForTarget(target, watch?.createdBy, input.sourceScope, watch?.config?.botId)
 
     const guardRes = await eventLedger.withDedupeGuard(input.dedupeKey, { privateBotId, nowMs }, async () => {
       const eventId = input.id || eventLedger.newEventId()
@@ -319,6 +334,7 @@ export function install(rt) {
         target,
         ...(input.sourceScope ? { sourceScope: input.sourceScope } : {}),
         ...(input.causalChain ? { causalChain: input.causalChain } : {}),
+        ...(input.payload !== undefined ? { payload: input.payload } : {}),
         ...(privateBotId ? { privateBotId } : {}),
         ...(meta !== undefined ? { meta } : {}),
       }
@@ -591,18 +607,41 @@ export function install(rt) {
   // --- External HTTP API ingestor (`POST /v1/events`) ---
   async function eventsIngest(payload, { keyId, tokenName, principal } = {}) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      throw invalid('Event body must be a JSON object')
+      throw apiInvalid('Event body must be a JSON object')
     }
     const sourceId = String(payload.sourceId ?? payload.source ?? '').trim().slice(0, 120)
-    if (sourceId === '') throw invalid('sourceId is required')
+    if (sourceId === '') throw apiInvalid('sourceId is required')
     const eventType = String(payload.eventType ?? payload.type ?? 'event').trim().slice(0, 120)
-    if (eventType === '') throw invalid('eventType is required')
-    const summary = String(payload.summary ?? payload.title ?? '').trim().slice(0, 500)
-    if (summary === '') throw invalid('summary is required')
+    if (eventType === '') throw apiInvalid('eventType is required')
 
+    const hasRawBody = payload.body !== undefined && payload.body !== null && (typeof payload.body !== 'string' || payload.body.trim() !== '')
+    const hasStructuredPayload = payload.payload !== undefined
+    let serializedPayload = ''
+    if (hasStructuredPayload) {
+      try {
+        serializedPayload = typeof payload.payload === 'string'
+          ? payload.payload
+          : JSON.stringify(payload.payload)
+      } catch {
+        throw apiInvalid('payload must be JSON-serializable')
+      }
+      if (typeof serializedPayload !== 'string') serializedPayload = ''
+      serializedPayload = serializedPayload.slice(0, 200_000)
+    }
     const body = typeof payload.body === 'string'
       ? payload.body.slice(0, 200_000)
-      : (payload.body !== undefined ? JSON.stringify(payload.body).slice(0, 200_000) : '')
+      : (payload.body !== undefined && payload.body !== null
+        ? JSON.stringify(payload.body).slice(0, 200_000)
+        : serializedPayload)
+
+    let summary = String(payload.summary ?? payload.title ?? '').trim().slice(0, 500)
+    if (summary === '') {
+      if (!hasRawBody && !hasStructuredPayload) {
+        throw apiInvalid('Event requires title, summary, body, or payload')
+      }
+      const firstLine = body.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? ''
+      summary = (firstLine || eventType).slice(0, 200)
+    }
     const threadKey = String(payload.threadKey ?? '').trim().slice(0, 200)
     const entityKey = String(payload.entityKey ?? threadKey).trim().slice(0, 200)
     const eventId = typeof payload.eventId === 'string' && payload.eventId.trim() !== ''
@@ -668,9 +707,10 @@ export function install(rt) {
       threadKey,
       entityKey: entityKey || threadKey || sourceId,
       dedupeKey,
-      title: String(payload.title ?? summary).slice(0, 240),
+      title: String(payload.title || summary).slice(0, 240),
       summary,
       body,
+      ...(hasStructuredPayload ? { payload: payload.payload } : {}),
       meta: {
         ...(payload.url ? { url: String(payload.url).slice(0, 500) } : {}),
         ...(keyId ? { keyId } : {}),
@@ -750,6 +790,19 @@ export function install(rt) {
     return {
       ...decision,
       messages: [...decision.messages, ...injected],
+    }
+  }
+
+  // Invoked by time-context.js if an abort or error occurs AFTER rt.eventsPreStep
+  // already marked context items as `handed_off`, so claims roll back immediately
+  // instead of waiting for a host restart reconciliation pass.
+  rt.rollbackEventsPreStep = (sessionId, decision) => {
+    if (!sessionId || !Array.isArray(decision?.messages)) return
+    for (const msg of decision.messages) {
+      const src = msg?.source
+      if (src && typeof src === 'object' && src.contextClaimId && src.contextId) {
+        try { router.releaseContextClaim(sessionId, src.contextClaimId, [src.contextId]) } catch { /* best effort */ }
+      }
     }
   }
 

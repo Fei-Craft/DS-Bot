@@ -198,6 +198,9 @@ export function canBotReadEvent(rt, botId, event) {
   if (privateBotId && privateBotId !== botId) {
     return { allowed: false, reason: 'Cannot access another private Bot event' }
   }
+  if (event.target?.kind === 'bot' && rt?.botOf?.(event.target.botId)?.private === true && event.target.botId !== botId) {
+    return { allowed: false, reason: 'Cannot access another private Bot event' }
+  }
   if (scope?.roomId) {
     const room = rt?.roomOf?.(scope.roomId)
     if (!room || !room.members.includes(botId)) {

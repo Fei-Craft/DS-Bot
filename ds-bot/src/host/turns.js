@@ -3360,7 +3360,7 @@ export function install(rt) {
             ...(source.via !== undefined ? { via: source.via } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
-        } else if (source?.kind === SOURCE_KIND && source.role === 'event' && rt.roomOf(id)) {
+        } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true && rt.roomOf(id)) {
           const roomId = rt.roomOf(id).id
           const files = (Array.isArray(event.data.content) ? event.data.content : []).filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
           queueRoomMessage(roomId, {

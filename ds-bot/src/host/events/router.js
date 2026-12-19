@@ -711,6 +711,36 @@ export function createEventRouter(rt, eventLedger, {
     return watch?.config?.fastPath ?? watch?.fastPath ?? { maxPerHour: DEFAULT_MAX_PER_HOUR, coalesceMs: DEFAULT_COALESCE_MS }
   }
 
+  function isWorkPrivateForWatch(watch, callerBotId) {
+    const workId = watch?.config?.workId ? String(watch.config.workId).trim() : ''
+    const rawRef = watch?.config?.workRef ? String(watch.config.workRef).trim().replace(/^#/, '').toUpperCase() : ''
+    const workRef = /^W\d+$/.test(rawRef) ? rawRef : ''
+    if (!workId && !workRef) return false
+    let work = null
+    if (rt.coordDb) {
+      if (workId) work = rt.coordDb.getWork?.(workId) ?? null
+      if (!work && workRef) work = rt.coordDb.getWorkByRef?.(workRef) ?? rt.coordDb.getWork?.(workRef) ?? null
+    }
+    if (!work && typeof rt.resolveWork === 'function') {
+      const resolved = rt.resolveWork(workRef || workId)
+      if (resolved) {
+        work = {
+          workId: resolved.workId ?? resolved.id ?? (workRef || workId),
+          botId: resolved.botId ?? resolved.toId,
+          meta: { callerBotId: resolved.callerBotId ?? resolved.fromId, fromId: resolved.fromId },
+        }
+      }
+    }
+    if (!work) return false
+    const isPriv = work.botId && rt.botOf?.(work.botId)?.private === true
+    if (!isPriv) return false
+    if (work.botId === callerBotId) return false
+    if (work.meta?.callerBotId === callerBotId || work.meta?.fromId === callerBotId) return false
+    const call = rt.coordDb?.getIncomingCallForChildWork?.(work.workId)
+    if (call?.callerBotId === callerBotId) return false
+    return true
+  }
+
   function watchVisibleTo(watch, { isUser = true, callerBotId } = {}) {
     if (isUser) return true
     if (isTargetPrivate(watch.target) && watch.target.botId !== callerBotId) return false
@@ -719,13 +749,16 @@ export function createEventRouter(rt, eventLedger, {
       const watchedBotId = watch.config?.botId
       if (watchedBotId && rt.botOf(watchedBotId)?.private === true && watchedBotId !== callerBotId) return false
     }
+    if (watch.kind === 'work' || watch.kind === 'watchdog') {
+      if (isWorkPrivateForWatch(watch, callerBotId)) return false
+    }
     if (watch.target?.kind === 'room') {
       const room = rt.roomOf(watch.target.roomId)
-      if (room && !rt.isMain?.(callerBotId) && !room.members.includes(callerBotId)) return false
+      if (!rt.isMain?.(callerBotId) && (!room || !room.members.includes(callerBotId))) return false
     }
     if (watch.kind === 'room' && watch.config?.roomId) {
       const room = rt.roomOf(watch.config.roomId)
-      if (room && !rt.isMain?.(callerBotId) && !room.members.includes(callerBotId)) return false
+      if (!rt.isMain?.(callerBotId) && (!room || !room.members.includes(callerBotId))) return false
     }
     return true
   }
@@ -1232,8 +1265,10 @@ export function createEventRouter(rt, eventLedger, {
     if (chatOwnerBotId !== undefined) return { tKey: `bot:${chatOwnerBotId}`, isRoomSession: false }
     const groupOwner = rt.groupOwners?.get(sessionId)
     if (groupOwner !== undefined) return { tKey: `room:${groupOwner.roomId}`, isRoomSession: false }
-    const room = rt.roomOf?.(sessionId)
-    if (room !== undefined) return { tKey: `room:${room.id}`, isRoomSession: true }
+    // Never claim `room:<id>` context items on the synthetic room coordinator session
+    // (`rt.roomOf(sessionId)`): it only runs `group_relay`, not a member LLM turn, and
+    // claiming there would both leak into the group transcript and drop context before
+    // member Bot sessions (`rt.groupOwners`) consume it silently.
     return { tKey: null, isRoomSession: false }
   }
 
@@ -1259,8 +1294,6 @@ export function createEventRouter(rt, eventLedger, {
         if (claim?.state === 'handed_off') seen.add(sid)
       }
       const targetRoom = rt.roomOf?.(item.targetKey.slice(5))
-      const roomSid = targetRoom ? rt.sessionOfRoom?.(targetRoom) : undefined
-      if (roomSid && seen.has(roomSid)) return false
       const memberSessions = targetRoom
         ? Object.values(targetRoom.sessions ?? {}).filter(Boolean)
         : []
@@ -3361,7 +3394,11 @@ export function createEventRouter(rt, eventLedger, {
         if (inFlightDeliveries.has(w.claimedDeliveryKey)) continue
         if (pendingDeliveries.some(p => p.deliveryKey === w.claimedDeliveryKey)) continue
         const tKey = targetKey(w.target)
-        const privId = isTargetPrivate(w.target) ? w.target.botId : undefined
+        const privId = isTargetPrivate(w.target)
+          ? w.target.botId
+          : (w.createdBy && w.createdBy !== 'user' && rt.botOf?.(w.createdBy)?.private === true
+            ? w.createdBy
+            : (w.config?.botId && rt.botOf?.(w.config.botId)?.private === true ? w.config.botId : undefined))
         if (eventLedger.hasTerminalDecision?.(w.claimedDeliveryKey, {
           watchId: w.id,
           targetKey: tKey,

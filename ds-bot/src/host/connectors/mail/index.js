@@ -1764,12 +1764,45 @@ export function install(rt, host) {
     ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
   })
 
+  const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, limit = 20 } = {}) => {
+    await rt.load()
+    if (botId && (state.connectors?.mail?.offFor ?? []).includes(botId)) {
+      return { ok: false, skipped: 'mail_off_for_bot', messages: [] }
+    }
+    const list = accountList()
+    if (list.length === 0) {
+      return { ok: false, skipped: 'mail_not_configured', messages: [] }
+    }
+    const account = accountOf(accountArg)
+    if (account === undefined) {
+      return { ok: false, skipped: 'mail_account_ambiguous', messages: [] }
+    }
+    let session
+    try {
+      session = await connect(account)
+      const rows = await session.search({
+        folder: folder || 'INBOX',
+        ...(from ? { from } : {}),
+        ...(subject ? { subject } : {}),
+        unread: true,
+        limit: limit ?? 20,
+      })
+      return { ok: true, messages: Array.isArray(rows) ? rows : [] }
+    } catch (error) {
+      const stale = session ?? sessions.get(account.id)
+      if (sessions.get(account.id) === stale) sessions.delete(account.id)
+      void stale?.close?.().catch(() => {})
+      throw error
+    }
+  }
+
   syncTools()
   if (rt.hasLoaded?.() !== false) reconcileStrandedMailSends()
 
   return {
     hasAccounts,
     mailView,
+    searchUnread,
     connect,
     async endpoint(name, body) {
       if (disposed) throw new Error('Mail connector is closed')

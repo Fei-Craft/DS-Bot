@@ -1670,6 +1670,28 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
         limit: cfg.limit ?? 20,
       })
       messages = Array.isArray(res) ? res : (Array.isArray(res?.messages) ? res.messages : [])
+    } else if (typeof rt.mailSearchUnread === 'function') {
+      const candidateBotId = watchObj.createdBy !== 'user'
+        ? watchObj.createdBy
+        : (watchObj.target?.kind === 'bot' ? watchObj.target.botId : undefined)
+      const res = await rt.mailSearchUnread({
+        botId: candidateBotId,
+        folder: cfg.folder || 'INBOX',
+        ...(cfg.account ? { account: cfg.account } : {}),
+        ...(cfg.from ? { from: cfg.from } : {}),
+        ...(cfg.subject ? { subject: cfg.subject } : {}),
+        limit: cfg.limit ?? 20,
+      })
+      if (res?.skipped) {
+        return { events: [], changed: false, skipped: res.skipped }
+      }
+      if (res?.error) {
+        if (/not configured|no mail|not set up|off/i.test(String(res.error))) {
+          return { events: [], changed: false, skipped: 'mail_not_configured' }
+        }
+        throw new Error(String(res.error))
+      }
+      messages = Array.isArray(res?.messages) ? res.messages : (Array.isArray(res) ? res : [])
     } else {
       const view = rt.mailView?.()
       const accounts = Array.isArray(view?.accounts) ? view.accounts : []
@@ -1694,19 +1716,41 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAler
           ...(cfg.subject ? { subject: cfg.subject } : {}),
           limit: cfg.limit ?? 20,
         },
-        { sessionId },
+        { agent: { id: sessionId }, sessionId },
       )
-      const parsed = typeof rawRes === 'string'
-        ? safeJsonParse(rawRes, null)
-        : (typeof rawRes?.content === 'string' ? safeJsonParse(rawRes.content, null) : rawRes)
-      if (!parsed || parsed.error) {
-        if (parsed?.error && /not configured|no mail|not set up|off/i.test(String(parsed.error))) {
-          return { events: [], changed: false, skipped: 'mail_not_configured' }
+      const rawText = typeof rawRes === 'string'
+        ? rawRes
+        : (typeof rawRes?.content === 'string' ? rawRes.content : null)
+      const parsed = rawText !== null ? safeJsonParse(rawText, null) : rawRes
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.error) {
+          if (/not configured|no mail|not set up|off/i.test(String(parsed.error))) {
+            return { events: [], changed: false, skipped: 'mail_not_configured' }
+          }
+          throw new Error(String(parsed.error))
         }
-        if (parsed?.error) throw new Error(String(parsed.error))
+        messages = Array.isArray(parsed.messages) ? parsed.messages : (Array.isArray(parsed) ? parsed : [])
+      } else if (typeof rawText === 'string') {
+        const trimmed = rawText.trim()
+        if (/^no matching mail\.?$/i.test(trimmed)) {
+          messages = []
+        } else if (/no mail account|turned off|not configured/i.test(trimmed)) {
+          return { events: [], changed: false, skipped: 'mail_not_configured' }
+        } else if (/^only bots on the team/i.test(trimmed) || /^name the account:/i.test(trimmed)) {
+          throw new Error(trimmed)
+        } else {
+          // Parse formatted mail_search lines: `- [uid] date from → to — subject (unread)`
+          messages = []
+          for (const line of trimmed.split(/\r?\n/)) {
+            const m = /^-\s*\[([^\]]+)\]\s+(\S+)\s+(.+?)\s+→\s+(.+?)\s+—\s+(.+?)(?:\s+\(unread\))?(?:\s+★)?$/.exec(line.trim())
+            if (m) {
+              messages.push({ uid: m[1], date: m[2], from: m[3].trim(), to: m[4].trim(), subject: m[5].trim() })
+            }
+          }
+        }
+      } else {
         return { events: [], changed: false }
       }
-      messages = Array.isArray(parsed.messages) ? parsed.messages : (Array.isArray(parsed) ? parsed : [])
     }
 
     const seenUids = new Set(Array.isArray(rtState.seenMailUids) ? rtState.seenMailUids : [])

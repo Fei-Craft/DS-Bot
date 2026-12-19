@@ -1045,6 +1045,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   logRoom: any
   /** @owner src/host/connectors/index.js */
+  mailSearchUnread: any
+  /** @owner src/host/connectors/index.js */
   mailView: any
   /** @owner src/host/groups.js */
   markExplicitRoomCall: any
@@ -1528,6 +1530,8 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/events/index.js */
+  rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
   roomActive: any
   /** @owner src/host/groups.js */

@@ -2693,3 +2693,233 @@ test('R6-P2-1: Persisted hourHits survive cold restart and lock takeover, prune 
   const diskAfterResume = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
   assert.equal(diskAfterResume.hits[watch.id], undefined, 'resumeWatch must clear persisted rate hits for the watch')
 })
+
+// =============================================================================
+// R7-P1-1: probeMail works against real rt.mailSearchUnread & text mail_search
+// =============================================================================
+test('R7-P1-1: probeMail uses rt.mailSearchUnread structured rows and fallback text mail_search with {agent:{id}}', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  let unreadRows = [{ uid: '101', from: 'ci@example.com', to: 'me@example.com', subject: 'Initial baseline', date: '2026-12-19' }]
+  const calls = []
+  h.rt.mailSearchUnread = async (opts) => {
+    calls.push(opts)
+    return { ok: true, messages: unreadRows }
+  }
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Mail real connector',
+      kind: 'mail',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { folder: 'INBOX' },
+    },
+  })).value.watch
+
+  // 1st poll seeds baseline without flooding.
+  const poll1 = await h.rt.events.pollWatch(w.id)
+  assert.equal(poll1.ok, true)
+  assert.equal(poll1.emitted, 0)
+  assert.equal(calls.length, 1)
+
+  // 2nd poll sees new unread row -> emits mail.unread!
+  unreadRows = [
+    ...unreadRows,
+    { uid: '102', from: 'alerts@example.com', to: 'me@example.com', subject: 'Build broken', date: '2026-12-19' },
+  ]
+  const poll2 = await h.rt.events.pollWatch(w.id)
+  assert.equal(poll2.ok, true)
+  assert.equal(poll2.emitted, 1)
+  assert.ok(h.followups.some(f => f.sessionId === 'b1' && /Build broken/.test(f.msg.content[0].text)))
+
+  // Also test fallback mail_search tool path (when rt.mailSearchUnread is absent):
+  // must pass { agent: { id } } and parse plain-text markdown lines!
+  delete h.rt.mailSearchUnread
+  h.rt.mailView = () => ({ accounts: [{ id: 'a1', address: 'me@example.com' }] })
+  const toolExecs = []
+  const origTools = h.rt.teamTools
+  h.rt.teamTools = [
+    ...origTools.filter(x => x?.name !== 'mail_search'),
+    {
+      name: 'mail_search',
+      async execute(_args, exec) {
+        toolExecs.push(exec)
+        assert.ok(exec?.agent?.id, 'fallback mail_search MUST pass exec.agent.id')
+        return '- [103] 2026-12-19 ops@example.com → me@example.com — Disk alert (unread)'
+      },
+    },
+  ]
+  const poll3 = await h.rt.events.pollWatch(w.id)
+  assert.equal(poll3.ok, true)
+  assert.equal(poll3.emitted, 1)
+  assert.equal(toolExecs.length, 1)
+  assert.ok(h.followups.some(f => f.sessionId === 'b1' && /Disk alert/.test(f.msg.content[0].text)))
+})
+
+// =============================================================================
+// R7-P1-2: mode:'context' room watch is NOT claimed by coordinator session r1
+// =============================================================================
+test('R7-P1-2: mode:context room watch skips synthetic room coordinator session so member Bot sessions receive it silently', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Room context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'ctx-coord' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-coord', name: 'CtxCoord' },
+    eventType: 'status.note',
+    summary: 'Silent group context note',
+    dedupeKey: 'r7-ctx-coord-1',
+  })
+
+  // Running pre-step on the synthetic room coordinator session (`r1`) must NOT claim or inject!
+  const coordDec = await h.runPreStep('r1', [{ role: 'user', content: [{ type: 'text', text: 'Group user msg' }] }])
+  assert.equal(coordDec.messages.some(m => m?.source?.role === 'event'), false, 'coordinator session r1 must NOT claim room context')
+  assert.equal(h.rt.events.router.listPendingContext('room:r1', { includeHandedOff: true }).length, 1, 'context item must remain intact for member sessions')
+
+  // Member Bot sessions (`g_b1`, `g_b2`) MUST receive it silently!
+  const b1Dec = await h.runPreStep('g_b1', [{ role: 'user', content: [{ type: 'text', text: 'Member 1 turn' }] }])
+  assert.ok(b1Dec.messages.some(m => m?.source?.role === 'event' && m?.source?.silent === true && /Silent group context note/.test(m.content[0].text)))
+})
+
+// =============================================================================
+// R7-P1-4: Private Bot mode:'notify' (target:null) stays in private ledger
+// =============================================================================
+test('R7-P1-4: user-created mode:notify (target:null) watch on a Private Bot writes only to private ledger', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Private notify watch',
+      kind: 'session',
+      mode: 'notify',
+      target: null,
+      config: { botId: 'priv1', events: ['idle'] },
+    },
+  })).value.watch
+  assert.equal(w.target, null)
+
+  const res = await h.rt.events.acceptEvent({
+    watchId: w.id,
+    source: { kind: 'session', id: 'priv1', name: 'VaultBot' },
+    trust: 'internal',
+    eventType: 'session.idle',
+    summary: 'Confidential private Bot reply summary',
+    body: 'Top-secret private Bot output',
+    sourceScope: { kind: 'bot', botId: 'priv1', private: true },
+    dedupeKey: 'r7-priv-notify-1',
+  }, { watch: w })
+
+  assert.equal(res.event.privateBotId, 'priv1', 'event must be tagged with privateBotId')
+  const sharedEvents = h.rt.events.ledger.listEvents({ includeShared: true })
+  assert.equal(sharedEvents.some(e => e.id === res.event.id), false, 'private Bot notify event must NOT leak into shared ledger')
+  const privEvents = h.rt.events.ledger.listEvents({ privateBotId: 'priv1', includeShared: false })
+  assert.equal(privEvents.some(e => e.id === res.event.id), true, 'private Bot notify event must exist in private ledger')
+})
+
+// =============================================================================
+// R7-P1-5: Deleted room, private work watches, and later-private Bot fail closed
+// =============================================================================
+test('R7-P1-5: watchVisibleTo and canBotReadEvent fail closed for deleted rooms, private work watches, and later-private Bots', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // 1. Watch targeting room r1 -> delete r1 -> non-main non-member b2 must NOT see it!
+  const roomW = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Deleted room watch',
+      kind: 'push',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'del-room' } },
+    },
+  })).value.watch
+  delete h.rt.state.rooms.r1
+  const b2Watches = h.rt.events.router.listWatches({ isUser: false, callerBotId: 'b2' })
+  assert.equal(b2Watches.some(w => w.id === roomW.id), false, 'deleted room watch must fail closed for non-main Bots')
+
+  // 2. User-created notify work watch on a Private Bot work -> non-authorized b2 must NOT see it!
+  const origResolveWork = h.rt.resolveWork
+  h.rt.resolveWork = (ref) => (ref === 'W99' ? { workId: 'w_priv_99', botId: 'priv1', fromId: 'priv1' } : origResolveWork?.(ref))
+  const privWorkW = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Private work watch',
+      kind: 'work',
+      mode: 'notify',
+      target: null,
+      config: { workRef: 'W99' },
+    },
+  })).value.watch
+  const b2AfterWork = h.rt.events.router.listWatches({ isUser: false, callerBotId: 'b2' })
+  assert.equal(b2AfterWork.some(w => w.id === privWorkW.id), false, 'private work watch must be hidden from unrelated Bots')
+  const privAfterWork = h.rt.events.router.listWatches({ isUser: false, callerBotId: 'priv1' })
+  assert.equal(privAfterWork.some(w => w.id === privWorkW.id), true, 'private Bot itself can see its own private work watch')
+
+  // 3. External event targeting Bot b1, then b1 later becomes private:true -> b2 must be denied in canBotReadEvent!
+  const extEvent = {
+    id: 'ev_later_priv',
+    source: { kind: 'api', id: 'ext', name: 'Ext' },
+    trust: 'external_untrusted',
+    eventType: 'deploy.done',
+    summary: 'External alert for b1',
+    target: { kind: 'bot', botId: 'b1' },
+  }
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', extEvent).allowed, true)
+  h.rt.state.bots.b1.private = true
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b2', extEvent).allowed, false, 'later-private target Bot must block other Bots from reading event')
+  assert.equal(envelopeMod.canBotReadEvent(h.rt, 'b1', extEvent).allowed, true, 'target private Bot itself can still read its own event')
+})
+
+// =============================================================================
+// R7-P1-6: eventsIngest supports body-only / payload-only POST /v1/events,
+// preserves payload in ledger, and throws HTTP 400 api/invalid on empty input
+// =============================================================================
+test('R7-P1-6: rt.eventsIngest accepts body-only and payload-only requests, persists payload, and returns 400 on empty input', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const principal = {
+    keyId: 'k-r7',
+    name: 'CI',
+    canAccessBot: () => true,
+    canAccessRoom: () => true,
+  }
+
+  // Payload-only (no title/summary/body) MUST succeed and preserve structured payload!
+  const payloadRes = await h.rt.eventsIngest({
+    sourceId: 'ci',
+    eventType: 'deploy.done',
+    payload: { sha: 'abc123', env: 'prod' },
+    botId: 'b1',
+  }, { keyId: 'k-r7', tokenName: 'CI', principal })
+  assert.equal(payloadRes.status, 'accepted')
+  assert.deepEqual(payloadRes.event.payload, { sha: 'abc123', env: 'prod' })
+  assert.match(payloadRes.event.body, /abc123/)
+  const stored = h.rt.events.ledger.readEvent(payloadRes.event.id)
+  assert.deepEqual(stored.payload, { sha: 'abc123', env: 'prod' })
+
+  // Body-only (no title/summary) MUST succeed!
+  const bodyRes = await h.rt.eventsIngest({
+    sourceId: 'ci',
+    eventType: 'deploy.note',
+    body: 'Deploy completed cleanly',
+    botId: 'b1',
+  }, { keyId: 'k-r7', tokenName: 'CI', principal })
+  assert.equal(bodyRes.status, 'accepted')
+  assert.equal(bodyRes.event.summary, 'Deploy completed cleanly')
+
+  // Missing all of title/summary/body/payload MUST throw status 400 api/invalid!
+  await assert.rejects(
+    () => h.rt.eventsIngest({ sourceId: 'ci', eventType: 'empty' }, { keyId: 'k-r7', tokenName: 'CI', principal }),
+    err => err?.status === 400 && err?.code === 'api/invalid',
+  )
+})

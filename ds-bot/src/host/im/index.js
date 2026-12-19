@@ -1037,7 +1037,10 @@ export function install(rt) {
         rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
         return 0
       }
-      safeText = rt.redactGroupVault?.(sessionId, safeText) ?? safeText
+      const roomId = expectedBinding.slice(5)
+      safeText = typeof rt.redactGroupVaultScope === 'function'
+        ? (rt.redactGroupVaultScope({ sessionId, botId, roomId }, safeText) ?? safeText)
+        : (rt.redactGroupVault?.(sessionId ?? rt.sessionOfRoom?.(rt.roomOf?.(roomId)), safeText) ?? safeText)
     } else if (rt.secretStoreStatus?.().locked === true) {
       rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
       return 0
@@ -4935,13 +4938,19 @@ export function install(rt) {
               if (origins.has(session.id)) dropOrigin(session.id)
               roomWebRounds.add(room.id)
               if (!proactiveTainted.has(session.id) && !origins.has(session.id) && !mixed.has(session.id) && !apiOrigins.has(session.id)) {
-                proactiveTurns.set(session.id, {
-                  seq: ++proactiveSeq,
-                  kind: proactiveTrigger.kind,
-                  turn: turnWork.get(session.id)?.turn,
-                  triggerId: proactiveTrigger.triggerId,
-                  at: Date.now(),
-                })
+                const prior = proactiveTurns.get(session.id)
+                if (prior && prior.kind !== proactiveTrigger.kind) {
+                  proactiveTurns.delete(session.id)
+                  proactiveTainted.add(session.id)
+                } else {
+                  proactiveTurns.set(session.id, {
+                    seq: ++proactiveSeq,
+                    kind: proactiveTrigger.kind,
+                    turn: turnWork.get(session.id)?.turn,
+                    triggerId: proactiveTrigger.triggerId,
+                    at: Date.now(),
+                  })
+                }
               }
             } else if (!preservesRoomOrigin) {
               // Any non-IM input joining a group (Web/Desktop/App user message, external
@@ -4979,13 +4988,19 @@ export function install(rt) {
               if (!origins.has(session.id)) nonImTurn.add(session.id)
               nonImInput.add(session.id)
               if (!proactiveTainted.has(session.id) && !origins.has(session.id) && !mixed.has(session.id) && !apiOrigins.has(session.id)) {
-                proactiveTurns.set(session.id, {
-                  seq: ++proactiveSeq,
-                  kind: proactiveTrigger.kind,
-                  turn: turnWork.get(session.id)?.turn,
-                  triggerId: proactiveTrigger.triggerId,
-                  at: Date.now(),
-                })
+                const prior = proactiveTurns.get(session.id)
+                if (prior && prior.kind !== proactiveTrigger.kind) {
+                  proactiveTurns.delete(session.id)
+                  proactiveTainted.add(session.id)
+                } else {
+                  proactiveTurns.set(session.id, {
+                    seq: ++proactiveSeq,
+                    kind: proactiveTrigger.kind,
+                    turn: turnWork.get(session.id)?.turn,
+                    triggerId: proactiveTrigger.triggerId,
+                    at: Date.now(),
+                  })
+                }
               }
             } else {
               if (!origins.has(session.id)) nonImTurn.add(session.id)

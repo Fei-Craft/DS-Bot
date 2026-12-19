@@ -573,3 +573,24 @@ test('mode: notify Watch pushes alert to opted-in IM chat with zero LLM wake and
   assert.equal(followups, 0, 'mode: notify must not wake the Bot LLM')
   assert.equal(s.fake.sent.some(m => m.text.includes('tok-notify-secret-9999')), false, 'notify IM push must redact secrets')
 })
+
+test('R7-P1-3: room mode:notify proactive IM push uses redactGroupVaultScope even with sessionId undefined', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: false, events: true })
+
+  const scopeCalls = []
+  const origScope = s.rt.redactGroupVaultScope
+  s.rt.redactGroupVaultScope = (scope, value) => {
+    scopeCalls.push(scope)
+    return typeof value === 'string' ? value.replace(/GROUP_VAULT_TOMBSTONE_42/g, '[redacted]') : value
+  }
+  t.after(() => { s.rt.redactGroupVaultScope = origScope })
+
+  const delivered = s.rt.imDeliverProactiveNotify('room:r1', 'Room alert: GROUP_VAULT_TOMBSTONE_42 leaked', { deliveryKey: 'r7-im-room-1' })
+  assert.equal(delivered, 1)
+  assert.ok(scopeCalls.some(sc => sc?.roomId === 'r1'), 'room notify must pass roomId to redactGroupVaultScope')
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Room alert:')), {
+    label: 'redacted room notify reaches opted-in IM group',
+  })
+  assert.equal(s.fake.sent.some(m => m.text.includes('GROUP_VAULT_TOMBSTONE_42')), false, 'group vault tombstone must be redacted before sending to IM')
+})

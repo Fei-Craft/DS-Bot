@@ -153,7 +153,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
             }
             if (d?.target?.kind === 'room') {
               const r = rt.roomOf?.(d.target.roomId)
-              if (r && !rt.isMain?.(botId) && !r.members.includes(botId)) return false
+              if (!rt.isMain?.(botId) && (!r || !r.members.includes(botId))) return false
             }
             return true
           })
