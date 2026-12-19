@@ -1,0 +1,519 @@
+// Floating Quick Assistant window and OS-wide global shortcut manager.
+// Keeps the floating BrowserWindow isolated from the main window's tray-close lifecycle:
+// dismissing or closing it hides it without triggering the tray notice or quitting DS Bot.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
+export const DEFAULT_QUICK_ASSISTANT_SIZE = Object.freeze({ width: 640, height: 460 })
+export const MIN_QUICK_ASSISTANT_SIZE = Object.freeze({ width: 480, height: 360 })
+
+export const DEFAULT_QUICK_ASSISTANT_BINDING = Object.freeze({
+  code: 'Space',
+  mod: false,
+  ctrl: false,
+  alt: true,
+  shift: true,
+})
+
+const FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/
+const MODIFIER_CODES = new Set([
+  'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
+  'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock',
+])
+const ELECTRON_CODE_MAP = {
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Space: 'Space',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Escape: 'Escape',
+  Insert: 'Insert',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  NumpadAdd: 'numadd',
+  NumpadSubtract: 'numsub',
+  NumpadMultiply: 'nummult',
+  NumpadDivide: 'numdiv',
+  NumpadDecimal: 'numdec',
+}
+
+export function isWaylandSession(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return false
+  const sessionType = String(env?.XDG_SESSION_TYPE ?? '').trim().toLowerCase()
+  return sessionType === 'wayland' || Boolean(env?.WAYLAND_DISPLAY)
+}
+
+export function normalizeGlobalBinding(raw) {
+  if (raw === null) return null
+  if (!raw || typeof raw !== 'object' || typeof raw.code !== 'string' || raw.code === '') return undefined
+  if (MODIFIER_CODES.has(raw.code)) return undefined
+  return {
+    code: raw.code.slice(0, 32),
+    mod: raw.mod === true,
+    ctrl: raw.ctrl === true,
+    alt: raw.alt === true,
+    shift: raw.shift === true,
+  }
+}
+
+export function bindingToAccelerator(binding, platform = process.platform) {
+  if (!binding || typeof binding.code !== 'string' || !binding.code) return null
+  if (MODIFIER_CODES.has(binding.code)) return null
+  let key = null
+  if (binding.code.startsWith('Key') && binding.code.length === 4) {
+    key = binding.code.slice(3).toUpperCase()
+  } else if (binding.code.startsWith('Digit') && binding.code.length === 6) {
+    key = binding.code.slice(5)
+  } else if (FUNCTION_CODE.test(binding.code)) {
+    key = binding.code
+  } else if (/^Numpad[0-9]$/.test(binding.code)) {
+    key = `num${binding.code.slice(6)}`
+  } else if (ELECTRON_CODE_MAP[binding.code]) {
+    key = ELECTRON_CODE_MAP[binding.code]
+  }
+  if (!key) return null
+  const mac = platform === 'darwin'
+  const meta = mac ? binding.mod === true : false
+  const ctrl = mac ? binding.ctrl === true : (binding.mod === true || binding.ctrl === true)
+  const parts = []
+  if (ctrl) parts.push('Control')
+  if (binding.alt === true) parts.push('Alt')
+  if (binding.shift === true) parts.push('Shift')
+  if (meta) parts.push('Command')
+  parts.push(key)
+  return parts.join('+')
+}
+
+export function computeQuickAssistantBounds(workArea, size = DEFAULT_QUICK_ASSISTANT_SIZE) {
+  const areaX = Number.isFinite(workArea?.x) ? workArea.x : 0
+  const areaY = Number.isFinite(workArea?.y) ? workArea.y : 0
+  const areaWidth = Number.isFinite(workArea?.width) && workArea.width > 0 ? workArea.width : 1280
+  const areaHeight = Number.isFinite(workArea?.height) && workArea.height > 0 ? workArea.height : 800
+  const desiredWidth = Number.isFinite(size?.width) && size.width > 0 ? size.width : DEFAULT_QUICK_ASSISTANT_SIZE.width
+  const desiredHeight = Number.isFinite(size?.height) && size.height > 0 ? size.height : DEFAULT_QUICK_ASSISTANT_SIZE.height
+  const width = Math.min(Math.round(desiredWidth), Math.max(320, areaWidth - 24))
+  const height = Math.min(Math.round(desiredHeight), Math.max(300, areaHeight - 24))
+  const x = Math.max(areaX, Math.min(areaX + areaWidth - width, areaX + Math.round((areaWidth - width) / 2)))
+  const y = Math.max(areaY, Math.min(areaY + areaHeight - height, areaY + Math.round((areaHeight - height) / 2)))
+  return { x, y, width, height }
+}
+
+function readSavedBindings(storageFile) {
+  if (typeof storageFile !== 'string' || storageFile === '') return {}
+  try {
+    const parsed = JSON.parse(readFileSync(storageFile, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || !parsed.items || typeof parsed.items !== 'object') return {}
+    const out = {}
+    if (Object.prototype.hasOwnProperty.call(parsed.items, 'quick-assistant')) {
+      const normalized = normalizeGlobalBinding(parsed.items['quick-assistant'])
+      if (normalized !== undefined) out['quick-assistant'] = normalized
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeSavedBindings(storageFile, bindings, log) {
+  if (typeof storageFile !== 'string' || storageFile === '') return
+  try {
+    mkdirSync(dirname(storageFile), { recursive: true })
+    writeFileSync(storageFile, JSON.stringify({ items: bindings }, null, 2))
+  } catch (error) {
+    log?.warn?.(`DS Bot: could not save global shortcuts: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Manages OS-wide Electron `globalShortcut` registrations with persistence,
+ * live updates, OS conflict reporting, Wayland detection, and clean `will-quit` teardown.
+ */
+export function createGlobalShortcutManager({
+  globalShortcut,
+  platform = process.platform,
+  env = process.env,
+  storageFile = '',
+  onTrigger = () => {},
+  onChanged = () => {},
+  log = console,
+} = {}) {
+  const wayland = isWaylandSession(platform, env)
+  const saved = readSavedBindings(storageFile)
+  const initialBinding = Object.prototype.hasOwnProperty.call(saved, 'quick-assistant')
+    ? saved['quick-assistant']
+    : { ...DEFAULT_QUICK_ASSISTANT_BINDING }
+
+  let disposed = false
+  let entry = {
+    id: 'quick-assistant',
+    binding: initialBinding,
+    accelerator: initialBinding ? bindingToAccelerator(initialBinding, platform) : null,
+    registered: false,
+    error: null,
+  }
+
+  const snapshot = () => ({
+    wayland,
+    items: {
+      'quick-assistant': {
+        id: entry.id,
+        binding: entry.binding ? { ...entry.binding } : null,
+        accelerator: entry.accelerator,
+        registered: entry.registered,
+        error: entry.error,
+      },
+    },
+  })
+
+  const persist = () => {
+    writeSavedBindings(storageFile, { 'quick-assistant': entry.binding }, log)
+  }
+
+  const tryRegister = (accelerator, id) => {
+    if (!accelerator || !globalShortcut || typeof globalShortcut.register !== 'function') return false
+    try {
+      return globalShortcut.register(accelerator, () => {
+        if (!disposed) onTrigger(id)
+      }) === true
+    } catch (error) {
+      log.warn(`DS Bot: failed to register global shortcut ${accelerator}: ${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
+  }
+
+  const tryUnregister = (accelerator) => {
+    if (!accelerator || !globalShortcut || typeof globalShortcut.unregister !== 'function') return
+    try { globalShortcut.unregister(accelerator) } catch { /* ignore */ }
+  }
+
+  const emitChange = () => {
+    try { onChanged(snapshot()) } catch { /* ignore */ }
+  }
+
+  const install = () => {
+    if (disposed) return snapshot()
+    if (!entry.binding) {
+      entry = { ...entry, accelerator: null, registered: false, error: null }
+      emitChange()
+      return snapshot()
+    }
+    const accelerator = bindingToAccelerator(entry.binding, platform)
+    if (!accelerator) {
+      entry = { ...entry, accelerator: null, registered: false, error: 'invalid' }
+      emitChange()
+      return snapshot()
+    }
+    const ok = tryRegister(accelerator, entry.id)
+    entry = {
+      ...entry,
+      accelerator,
+      registered: ok,
+      error: ok ? null : 'os-conflict',
+    }
+    if (!ok) {
+      log.warn(`DS Bot: global shortcut ${accelerator} could not be registered (already in use or restricted)`)
+    }
+    emitChange()
+    return snapshot()
+  }
+
+  const set = (id, rawBinding) => {
+    if (id !== 'quick-assistant') return { ok: false, reason: 'unknown', state: snapshot() }
+    const nextBinding = normalizeGlobalBinding(rawBinding)
+    if (nextBinding === undefined) return { ok: false, reason: 'invalid', state: snapshot() }
+
+    const prevEntry = { ...entry }
+    if (prevEntry.registered && prevEntry.accelerator) {
+      tryUnregister(prevEntry.accelerator)
+    }
+
+    if (nextBinding === null) {
+      entry = { id, binding: null, accelerator: null, registered: false, error: null }
+      persist()
+      const state = snapshot()
+      emitChange()
+      return { ok: true, state }
+    }
+
+    const nextAccelerator = bindingToAccelerator(nextBinding, platform)
+    if (!nextAccelerator) {
+      if (prevEntry.registered && prevEntry.accelerator) tryRegister(prevEntry.accelerator, id)
+      return { ok: false, reason: 'invalid', state: snapshot() }
+    }
+
+    const ok = tryRegister(nextAccelerator, id)
+    if (!ok) {
+      // Restore the previous working binding so the user does not lose an active hotkey on conflict.
+      let restored = false
+      if (prevEntry.registered && prevEntry.accelerator) {
+        restored = tryRegister(prevEntry.accelerator, id)
+      }
+      entry = {
+        ...prevEntry,
+        registered: restored,
+        error: restored ? null : prevEntry.error,
+      }
+      const state = snapshot()
+      emitChange()
+      return { ok: false, reason: 'os-conflict', accelerator: nextAccelerator, state }
+    }
+
+    entry = {
+      id,
+      binding: nextBinding,
+      accelerator: nextAccelerator,
+      registered: true,
+      error: null,
+    }
+    persist()
+    const state = snapshot()
+    emitChange()
+    return { ok: true, state }
+  }
+
+  const reset = (id) => {
+    if (id !== 'quick-assistant') return { ok: false, reason: 'unknown', state: snapshot() }
+    return set(id, { ...DEFAULT_QUICK_ASSISTANT_BINDING })
+  }
+
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    try {
+      if (typeof globalShortcut?.unregisterAll === 'function') globalShortcut.unregisterAll()
+      else if (entry.registered && entry.accelerator) tryUnregister(entry.accelerator)
+    } catch (error) {
+      log.warn(`DS Bot: failed to unregister global shortcuts: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    entry = { ...entry, registered: false }
+  }
+
+  return {
+    install,
+    set,
+    reset,
+    getState: snapshot,
+    getAccelerator: (id = 'quick-assistant') => (id === 'quick-assistant' && entry.registered ? entry.accelerator : undefined),
+    dispose,
+  }
+}
+
+/**
+ * Manages the dedicated floating Quick Assistant BrowserWindow.
+ * Loads `${origin}/?view=quick-assistant` using the same preload and sandboxed session
+ * as the main window, positions on the cursor's active display, auto-hides on blur when
+ * unpinned, and cleanly destroys itself on quit.
+ */
+export function createQuickAssistant({
+  BrowserWindow,
+  screen,
+  app,
+  nativeTheme,
+  platform = process.platform,
+  origin,
+  preload,
+  windowIcon,
+  ready = () => true,
+  isMainVisible = () => false,
+  openMain = () => {},
+  sendToFrame = (contents, channel, ...args) => {
+    if (contents && !contents.isDestroyed?.()) contents.send?.(channel, ...args)
+  },
+  log = console,
+}) {
+  let win = null
+  let pinned = false
+  let destroying = false
+  let blurGuardUntil = 0
+
+  const currentOrigin = () => (typeof origin === 'function' ? origin() : origin)
+  const targetUrl = () => {
+    const base = currentOrigin()
+    return base ? `${base}/?view=quick-assistant` : ''
+  }
+
+  const getCursorDisplayWorkArea = () => {
+    try {
+      const point = screen?.getCursorScreenPoint?.()
+      const display = (point && screen?.getDisplayNearestPoint?.(point)) || screen?.getPrimaryDisplay?.()
+      return display?.workArea ?? { x: 0, y: 0, width: 1280, height: 800 }
+    } catch {
+      return { x: 0, y: 0, width: 1280, height: 800 }
+    }
+  }
+
+  const placeOnCursorDisplay = (target) => {
+    if (!target || target.isDestroyed?.()) return
+    const currentBounds = typeof target.getBounds === 'function' ? target.getBounds() : DEFAULT_QUICK_ASSISTANT_SIZE
+    const bounds = computeQuickAssistantBounds(getCursorDisplayWorkArea(), {
+      width: currentBounds?.width || DEFAULT_QUICK_ASSISTANT_SIZE.width,
+      height: currentBounds?.height || DEFAULT_QUICK_ASSISTANT_SIZE.height,
+    })
+    try { target.setBounds?.(bounds) } catch { /* ignore */ }
+  }
+
+  const notifyState = () => {
+    if (!win || win.isDestroyed?.()) return
+    sendToFrame(win.webContents, 'ds-bot:quick-assistant-state', { pinned })
+  }
+
+  const ensureWindow = () => {
+    if (win && !win.isDestroyed?.()) return win
+    const baseOrigin = currentOrigin()
+    const url = targetUrl()
+    if (!baseOrigin || !url) return null
+
+    const bounds = computeQuickAssistantBounds(getCursorDisplayWorkArea(), DEFAULT_QUICK_ASSISTANT_SIZE)
+    const dark = Boolean(nativeTheme?.shouldUseDarkColors)
+    const created = new BrowserWindow({
+      ...bounds,
+      minWidth: MIN_QUICK_ASSISTANT_SIZE.width,
+      minHeight: MIN_QUICK_ASSISTANT_SIZE.height,
+      title: 'DS Bot Quick Assistant',
+      icon: windowIcon,
+      frame: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: true,
+      movable: true,
+      fullscreenable: false,
+      maximizable: false,
+      minimizable: false,
+      hasShadow: true,
+      show: false,
+      backgroundColor: dark ? '#18181b' : '#ffffff',
+      webPreferences: {
+        preload,
+        contextIsolation: true,
+        sandbox: true,
+        additionalArguments: [`--ds-bot-origin=${baseOrigin}`, '--ds-bot-quick-assistant=1'],
+      },
+    })
+
+    if (platform === 'darwin') {
+      try { created.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true }) } catch { /* ignore */ }
+      try { created.setAlwaysOnTop?.(true, 'floating') } catch { /* ignore */ }
+    } else {
+      try { created.setAlwaysOnTop?.(true, 'floating') } catch {
+        try { created.setAlwaysOnTop?.(true) } catch { /* ignore */ }
+      }
+    }
+
+    // Closing the floating window hides it; it never triggers the tray close notice or quits DS Bot.
+    created.on('close', (event) => {
+      if (destroying) return
+      event?.preventDefault?.()
+      hide()
+    })
+
+    created.on('blur', () => {
+      if (destroying || pinned) return
+      if (Date.now() < blurGuardUntil) return
+      hide()
+    })
+
+    created.on('closed', () => {
+      if (win === created) win = null
+    })
+
+    win = created
+    Promise.resolve(created.loadURL?.(url)).catch((error) => {
+      log.warn(`DS Bot: Quick Assistant failed to load: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    return created
+  }
+
+  const show = () => {
+    if (destroying || !ready()) return false
+    const target = ensureWindow()
+    if (!target || target.isDestroyed?.()) return false
+    placeOnCursorDisplay(target)
+    if (platform === 'darwin') {
+      try { target.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true }) } catch { /* ignore */ }
+      try { target.setAlwaysOnTop?.(true, 'floating') } catch { /* ignore */ }
+    }
+    blurGuardUntil = Date.now() + 180
+    target.show?.()
+    target.focus?.()
+    sendToFrame(target.webContents, 'ds-bot:quick-assistant-shown', { pinned })
+    return true
+  }
+
+  const hide = () => {
+    if (!win || win.isDestroyed?.()) return false
+    if (typeof win.isVisible === 'function' && !win.isVisible()) return false
+    win.hide?.()
+    // On macOS, if the main window is hidden, return OS focus cleanly to the previous app.
+    if (platform === 'darwin' && !isMainVisible()) {
+      try { app?.hide?.() } catch { /* ignore */ }
+    }
+    return true
+  }
+
+  const toggle = () => {
+    if (win && !win.isDestroyed?.() && win.isVisible?.()) {
+      return hide()
+    }
+    return show()
+  }
+
+  const setPinned = (next) => {
+    pinned = Boolean(next)
+    if (win && !win.isDestroyed?.()) {
+      try { win.setAlwaysOnTop?.(true, 'floating') } catch {
+        try { win.setAlwaysOnTop?.(true) } catch { /* ignore */ }
+      }
+    }
+    notifyState()
+    return { pinned }
+  }
+
+  const openInMain = (sessionId) => {
+    if (win && !win.isDestroyed?.() && win.isVisible?.()) {
+      win.hide?.()
+    }
+    openMain(typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : undefined)
+  }
+
+  const destroy = () => {
+    destroying = true
+    const target = win
+    win = null
+    if (!target || target.isDestroyed?.()) return
+    try {
+      if (typeof target.destroy === 'function') target.destroy()
+      else target.close?.()
+    } catch (error) {
+      log.warn(`DS Bot: Quick Assistant did not destroy cleanly: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  return {
+    show,
+    hide,
+    toggle,
+    setPinned,
+    openInMain,
+    destroy,
+    getState: () => ({ pinned }),
+    isPinned: () => pinned,
+    isVisible: () => Boolean(win && !win.isDestroyed?.() && win.isVisible?.()),
+    window: () => win,
+  }
+}

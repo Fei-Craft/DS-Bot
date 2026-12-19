@@ -301,6 +301,7 @@ export function trayLabels() {
     waiting: t('Waiting for you'),
     unread: t('Unread activity'),
     open: t('Open DS Bot'),
+    quickAssistant: t('Quick Assistant'),
     reloadTeam: t('Reload team view'),
     settings: t('Settings…'),
     quit: t('Quit DS Bot'),

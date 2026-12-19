@@ -227,3 +227,42 @@ test('the reload entry follows the team view\'s language, not only the system\'s
   app.tray.setBots({ bots: [], labels: { reloadTeam: '重新载入团队界面' } })
   assert.ok(app.menus.at(-1).some(item => item.label === '重新载入团队界面'))
 })
+
+test('the tray shows Quick Assistant with its accelerator, invokes it, and updates on accelerator change', () => {
+  const menus = []
+  const Menu = { buildFromTemplate: template => template }
+  const Tray = class extends EventEmitter {
+    constructor(image) { super(); this.image = image }
+    setToolTip() {}
+    setTitle() {}
+    setContextMenu(menu) { menus.push(menu) }
+    destroy() {}
+  }
+  let toggled = 0
+  const tray = createTray({
+    Tray, Menu, platform: 'darwin', image: { empty: false }, tooltip: 'DS Bot',
+    open: { label: 'Open', run: () => {} },
+    quickAssistant: { label: 'Quick Assistant', accelerator: 'Alt+Shift+Space', run: () => { toggled += 1 } },
+    quit: { label: 'Quit', run: () => {} },
+    log: { warn: () => {} },
+  })
+  const firstMenu = menus.at(-1)
+  const qaItem = firstMenu.find(item => item.label === 'Quick Assistant')
+  assert.ok(qaItem)
+  assert.equal(qaItem.accelerator, 'Alt+Shift+Space')
+  qaItem.click()
+  assert.equal(toggled, 1)
+
+  const countBefore = menus.length
+  tray.setQuickAssistantAccelerator('Alt+Shift+Space')
+  assert.equal(menus.length, countBefore, 'identical accelerator skips menu rebuild')
+
+  tray.setQuickAssistantAccelerator('CommandOrControl+Shift+K')
+  assert.equal(menus.length, countBefore + 1)
+  assert.equal(menus.at(-1).find(item => item.label === 'Quick Assistant')?.accelerator, 'CommandOrControl+Shift+K')
+
+  tray.setBots({ bots: [], labels: { quickAssistant: '快捷助手' } })
+  const localizedItem = menus.at(-1).find(item => item.label === '快捷助手')
+  assert.ok(localizedItem)
+  assert.equal(localizedItem.accelerator, 'CommandOrControl+Shift+K')
+})

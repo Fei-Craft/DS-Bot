@@ -82,7 +82,7 @@ function normalizeBots(input) {
   const rawLabels = !Array.isArray(input) && input?.labels && typeof input.labels === 'object' ? input.labels : null
   const labels = {}
   if (rawLabels) {
-    for (const key of ['recentBots', 'working', 'waiting', 'unread', 'open', 'reloadTeam', 'settings', 'quit', 'stopAll']) {
+    for (const key of ['recentBots', 'working', 'waiting', 'unread', 'open', 'quickAssistant', 'reloadTeam', 'settings', 'quit', 'stopAll']) {
       if (typeof rawLabels[key] === 'string' && rawLabels[key].trim() !== '') {
         labels[key] = sanitizeLine(rawLabels[key], 40)
       }
@@ -120,7 +120,7 @@ function normalizeBots(input) {
  *   dispose: () => void,
  * }}
  */
-export function createTray({ Tray, Menu, platform, osRelease, image, tooltip, open, reload, settings, quit, computer, bots, log = console }) {
+export function createTray({ Tray, Menu, platform, osRelease, image, tooltip, open, quickAssistant, reload, settings, quit, computer, bots, log = console }) {
   const tray = new Tray(image)
   const useSublabel = supportsTraySublabel(platform, osRelease)
   let disposed = false
@@ -130,6 +130,7 @@ export function createTray({ Tray, Menu, platform, osRelease, image, tooltip, op
   let labelOverrides = {}
   let botsKey = botsSignature([], {})
   let badge = 0
+  let quickAssistantAccelerator = typeof quickAssistant?.accelerator === 'string' ? quickAssistant.accelerator : ''
   const iconCache = new Map()
 
   const iconOf = (dataUrl) => {
@@ -204,6 +205,14 @@ export function createTray({ Tray, Menu, platform, osRelease, image, tooltip, op
     const appItems = [
       { label: labelOverrides.open ?? open.label, click: () => { open.run() } },
     ]
+    if (quickAssistant) {
+      const quickItem = {
+        label: labelOverrides.quickAssistant ?? quickAssistant.label,
+        click: () => { quickAssistant.run() },
+      }
+      if (quickAssistantAccelerator) quickItem.accelerator = quickAssistantAccelerator
+      appItems.push(quickItem)
+    }
     // A blank or frozen team window cannot show its own recovery card; the tray still works.
     if (reload) appItems.push({ label: labelOverrides.reloadTeam ?? reload.label, click: () => { reload.run() } })
     if (settings) {
@@ -255,6 +264,13 @@ export function createTray({ Tray, Menu, platform, osRelease, image, tooltip, op
       if (n === badge) return
       badge = n
       if (!disposed) updateTitle()
+    },
+    /** Updates the displayed global accelerator for the Quick Assistant menu entry. */
+    setQuickAssistantAccelerator(next) {
+      const clean = typeof next === 'string' ? next.trim() : ''
+      if (clean === quickAssistantAccelerator) return
+      quickAssistantAccelerator = clean
+      if (!disposed) relabel()
     },
     /** Take the icon away; the app leaves no dead icon behind. */
     dispose() {

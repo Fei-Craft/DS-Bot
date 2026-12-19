@@ -2774,6 +2774,17 @@ var init_zh = __esm({
       "Already used by {name}": "已被“{name}”占用",
       "Include a modifier key (or use F1–F12)": "请搭配修饰键（或使用 F1–F12）",
       "Reserved system shortcut": "系统保留快捷键，无法绑定",
+      "Global shortcuts": "全局快捷键",
+      "Quick Assistant": "快捷助手",
+      "Use keyboard keys for global shortcuts": "全局快捷键仅支持键盘按键",
+      "Could not register {shortcut} — already used by another app": "无法注册 {shortcut} — 已被其他应用占用",
+      "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland 会话下全局快捷键受限，请通过系统托盘菜单打开快捷助手。",
+      "Pin on top": "置顶固定",
+      "Open in DS Bot": "在 DS Bot 中打开",
+      "Ask {name} anything…": "向 {name} 提问…",
+      "to toggle": "切换",
+      "to hide": "隐藏",
+      "Switch Bot": "切换 Bot",
       "Toggle sidebar": "切换侧边栏",
       "New line": "换行",
       "Close active tab or overlay": "关闭当前标签页或浮层",
@@ -7250,6 +7261,17 @@ var init_ja = __esm({
       "Already used by {name}": "{name} で使用中です",
       "Include a modifier key (or use F1–F12)": "修飾キーを含めてください（または F1–F12）",
       "Reserved system shortcut": "システム予約済みのショートカットです",
+      "Global shortcuts": "グローバルショートカット",
+      "Quick Assistant": "クイックアシスタント",
+      "Use keyboard keys for global shortcuts": "グローバルショートカットにはキーボードのキーを使用してください",
+      "Could not register {shortcut} — already used by another app": "{shortcut} を登録できませんでした — 他のアプリで使用されています",
+      "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland ではグローバルショートカットが制限されています。システムトレイメニューからクイックアシスタントを開いてください。",
+      "Pin on top": "常に手前に固定",
+      "Open in DS Bot": "DS Bot で開く",
+      "Ask {name} anything…": "{name} に何でも聞く…",
+      "to toggle": "切り替え",
+      "to hide": "非表示",
+      "Switch Bot": "Bot を切り替え",
       "Toggle sidebar": "サイドバーの切り替え",
       "New line": "改行",
       "Close active tab or overlay": "現在のタブまたはオーバーレイを閉じる",
@@ -11946,6 +11968,17 @@ var init_ko = __esm({
       "Already used by {name}": "{name}에서 이미 사용 중입니다",
       "Include a modifier key (or use F1–F12)": "보조 키를 함께 누르세요 (또는 F1–F12)",
       "Reserved system shortcut": "예약된 시스템 단축키입니다",
+      "Global shortcuts": "전역 단축키",
+      "Quick Assistant": "빠른 도우미",
+      "Use keyboard keys for global shortcuts": "전역 단축키에는 키보드 키를 사용하세요",
+      "Could not register {shortcut} — already used by another app": "{shortcut}을(를) 등록할 수 없습니다 — 다른 앱에서 사용 중입니다",
+      "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland에서는 전역 단축키가 제한됩니다. 시스템 트레이 메뉴에서 빠른 도우미를 열어주세요.",
+      "Pin on top": "항상 위에 고정",
+      "Open in DS Bot": "DS Bot에서 열기",
+      "Ask {name} anything…": "{name}에게 무엇이든 물어보세요…",
+      "to toggle": "전환",
+      "to hide": "숨기기",
+      "Switch Bot": "Bot 전환",
       "Toggle sidebar": "사이드바 전환",
       "New line": "줄바꿈",
       "Close active tab or overlay": "현재 탭 또는 오버레이 닫기",
@@ -16643,6 +16676,17 @@ var init_es = __esm({
       "Already used by {name}": "Ya lo usa {name}",
       "Include a modifier key (or use F1–F12)": "Incluye una tecla modificadora (o usa F1–F12)",
       "Reserved system shortcut": "Atajo reservado del sistema",
+      "Global shortcuts": "Atajos globales",
+      "Quick Assistant": "Asistente rápido",
+      "Use keyboard keys for global shortcuts": "Usa teclas del teclado para los atajos globales",
+      "Could not register {shortcut} — already used by another app": "No se pudo registrar {shortcut}: ya lo usa otra aplicación",
+      "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Los atajos globales están restringidos en Wayland. Usa el menú de la bandeja del sistema para abrir el Asistente rápido.",
+      "Pin on top": "Fijar encima",
+      "Open in DS Bot": "Abrir en DS Bot",
+      "Ask {name} anything…": "Pregunta lo que quieras a {name}…",
+      "to toggle": "para alternar",
+      "to hide": "para ocultar",
+      "Switch Bot": "Cambiar de Bot",
       "Toggle sidebar": "Mostrar u ocultar la barra lateral",
       "New line": "Nueva línea",
       "Close active tab or overlay": "Cerrar pestaña o ventana superpuesta activa",
@@ -21296,6 +21340,17 @@ var init_fr = __esm({
       "Already used by {name}": "Déjà utilisé par {name}",
       "Include a modifier key (or use F1–F12)": "Ajoutez une touche de modification (ou utilisez F1–F12)",
       "Reserved system shortcut": "Raccourci système réservé",
+      "Global shortcuts": "Raccourcis globaux",
+      "Quick Assistant": "Assistant rapide",
+      "Use keyboard keys for global shortcuts": "Utilisez des touches du clavier pour les raccourcis globaux",
+      "Could not register {shortcut} — already used by another app": "Impossible d’enregistrer {shortcut} — déjà utilisé par une autre application",
+      "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Les raccourcis globaux sont restreints sous Wayland. Utilisez le menu de la barre d’état système pour ouvrir l’Assistant rapide.",
+      "Pin on top": "Épingler au premier plan",
+      "Open in DS Bot": "Ouvrir dans DS Bot",
+      "Ask {name} anything…": "Demandez n’importe quoi à {name}…",
+      "to toggle": "pour basculer",
+      "to hide": "pour masquer",
+      "Switch Bot": "Changer de Bot",
       "Toggle sidebar": "Afficher ou masquer la barre latérale",
       "New line": "Nouvelle ligne",
       "Close active tab or overlay": "Fermer l’onglet ou la superposition active",
@@ -25992,6 +26047,17 @@ var init_de = __esm({
       "Already used by {name}": "Bereits von {name} belegt",
       "Include a modifier key (or use F1–F12)": "Mit Zusatztaste kombinieren (oder F1–F12 nutzen)",
       "Reserved system shortcut": "Reserviertes System-Tastenkürzel",
+      "Global shortcuts": "Globale Tastenkürzel",
+      "Quick Assistant": "Schnellassistent",
+      "Use keyboard keys for global shortcuts": "Verwende Tastaturtasten für globale Tastenkürzel",
+      "Could not register {shortcut} — already used by another app": "{shortcut} konnte nicht registriert werden — wird bereits von einer anderen App verwendet",
+      "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Globale Tastenkürzel sind unter Wayland eingeschränkt. Nutze das Systembereich-Menü, um den Schnellassistenten zu öffnen.",
+      "Pin on top": "Im Vordergrund anheften",
+      "Open in DS Bot": "In DS Bot öffnen",
+      "Ask {name} anything…": "Frag {name} etwas…",
+      "to toggle": "zum Umschalten",
+      "to hide": "zum Ausblenden",
+      "Switch Bot": "Bot wechseln",
       "Toggle sidebar": "Seitenleiste ein-/ausblenden",
       "New line": "Neue Zeile",
       "Close active tab or overlay": "Aktiven Tab oder Overlay schließen",
@@ -87799,6 +87865,87 @@ function visibleClassicSessions(roster, sessionsById = {}) {
     updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
   })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
 }
+var GLOBAL_SHORTCUT_DEFS = [
+  {
+    id: "quick-assistant",
+    group: "global",
+    hosts: DESKTOP_ONLY,
+    label: "Quick Assistant",
+    defaultBinding: b("Space", { alt: true, shift: true })
+  }
+];
+var GLOBAL_SHORTCUT_BY_ID = Object.fromEntries(GLOBAL_SHORTCUT_DEFS.map((def) => [def.id, def]));
+var ELECTRON_CODE_MAP = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Escape",
+  Insert: "Insert",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  NumpadAdd: "numadd",
+  NumpadSubtract: "numsub",
+  NumpadMultiply: "nummult",
+  NumpadDivide: "numdiv",
+  NumpadDecimal: "numdec"
+};
+function bindingToElectronAccelerator(binding, mac = isMacPlatform()) {
+  if (!binding || typeof binding.code !== "string" || !binding.code) return null;
+  if (isMouseBindingCode(binding.code) || MODIFIER_CODES.has(binding.code)) return null;
+  let key = null;
+  if (binding.code.startsWith("Key") && binding.code.length === 4) {
+    key = binding.code.slice(3).toUpperCase();
+  } else if (binding.code.startsWith("Digit") && binding.code.length === 6) {
+    key = binding.code.slice(5);
+  } else if (FUNCTION_CODE.test(binding.code)) {
+    key = binding.code;
+  } else if (/^Numpad[0-9]$/.test(binding.code)) {
+    key = `num${binding.code.slice(6)}`;
+  } else if (ELECTRON_CODE_MAP[binding.code]) {
+    key = ELECTRON_CODE_MAP[binding.code];
+  }
+  if (!key) return null;
+  const mods = resolveModifiers(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Command");
+  parts.push(key);
+  return parts.join("+");
+}
+function validateGlobalBinding(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code || MODIFIER_CODES.has(binding.code)) {
+    return { ok: false, reason: "modifier-only" };
+  }
+  if (isMouseBindingCode(binding.code)) {
+    return { ok: false, reason: "keyboard-only" };
+  }
+  const base = validateBinding(binding, mac);
+  if (!base.ok) return base;
+  if (!bindingToElectronAccelerator(binding, mac)) {
+    return { ok: false, reason: "reserved" };
+  }
+  return { ok: true };
+}
 
 // src/client/quota-strip.js
 var import_react75 = require("react");
@@ -104593,7 +104740,10 @@ function labelForDef(def, classic = false) {
   const key = classic && def.classicLabel ? def.classicLabel : def.label;
   return def.labelVars ? t(key, def.labelVars) : t(key);
 }
-function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore, resetFilterToken = 0 }) {
+var GLOBAL_PREFIX = "global:";
+var isGlobalRecordId = (id) => typeof id === "string" && id.startsWith(GLOBAL_PREFIX);
+var stripGlobalPrefix = (id) => isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id;
+function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore, globalShortcuts = globalThis.dsBotApp?.globalShortcuts, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store);
   const mac = isMacPlatform();
   const classic = surfaceMode === "agent";
@@ -104610,15 +104760,61 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
   }, [resetFilterToken]);
   const [recordingId, setRecordingId] = (0, import_react104.useState)(null);
   const [notice, setNotice] = (0, import_react104.useState)(null);
+  const [globalState, setGlobalState] = (0, import_react104.useState)(null);
   const recordingRef = (0, import_react104.useRef)(null);
   recordingRef.current = recordingId;
   const noticeRef = (0, import_react104.useRef)(null);
   noticeRef.current = notice;
   (0, import_react104.useEffect)(() => {
+    if (!globalShortcuts || typeof globalShortcuts.getState !== "function") {
+      setGlobalState(null);
+      return void 0;
+    }
+    let alive = true;
+    Promise.resolve(globalShortcuts.getState()).then((next) => {
+      if (alive && next && typeof next === "object") setGlobalState(next);
+    }).catch(() => {
+    });
+    const off = typeof globalShortcuts.onChange === "function" ? globalShortcuts.onChange((next) => {
+      if (alive && next && typeof next === "object") setGlobalState(next);
+    }) : void 0;
+    return () => {
+      alive = false;
+      if (typeof off === "function") off();
+    };
+  }, [globalShortcuts]);
+  (0, import_react104.useEffect)(() => {
     if (!recordingId) return void 0;
     setShortcutRecording(true);
     const applyRecordedBinding = (currentId, binding) => {
       if (!currentId || !binding) return false;
+      if (isGlobalRecordId(currentId)) {
+        const gid = stripGlobalPrefix(currentId);
+        const check = validateGlobalBinding(binding, mac);
+        if (!check.ok) {
+          const message = check.reason === "keyboard-only" ? t("Use keyboard keys for global shortcuts") : check.reason === "need-modifier" ? t("Include a modifier key (or use F1–F12)") : t("Reserved system shortcut");
+          setNotice({ id: currentId, kind: "error", message });
+          return true;
+        }
+        setRecordingId(null);
+        setNotice(null);
+        if (typeof globalShortcuts?.set === "function") {
+          Promise.resolve(globalShortcuts.set(gid, binding)).then((res) => {
+            if (!res) return;
+            if (res.state) setGlobalState(res.state);
+            if (!res.ok) {
+              const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
+              setNotice({
+                id: currentId,
+                kind: "error",
+                message: t("Could not register {shortcut} — already used by another app", { shortcut: shortcutText })
+              });
+            }
+          }).catch(() => {
+          });
+        }
+        return true;
+      }
       const result = store.setBinding(currentId, binding);
       if (result.ok) {
         setRecordingId(null);
@@ -104669,6 +104865,18 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         return;
       }
       if ((event.key === "Backspace" || event.key === "Delete") && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (isGlobalRecordId(currentId)) {
+          const gid = stripGlobalPrefix(currentId);
+          setRecordingId(null);
+          setNotice(null);
+          if (typeof globalShortcuts?.set === "function") {
+            Promise.resolve(globalShortcuts.set(gid, null)).then((res) => {
+              if (res?.state) setGlobalState(res.state);
+            }).catch(() => {
+            });
+          }
+          return;
+        }
         store.setBinding(currentId, null);
         setRecordingId(null);
         setNotice(null);
@@ -104730,9 +104938,23 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       window.removeEventListener("mouseup", onMouseUp, true);
       window.removeEventListener("auxclick", onAuxClick, true);
     };
-  }, [recordingId, mac, store]);
+  }, [recordingId, mac, store, globalShortcuts]);
   useEscape(() => setNotice(null), Boolean(notice && !recordingId), { priority: ESCAPE_PRIORITY.RECORDING });
   const wanted = query.trim().toLowerCase();
+  const visibleGlobalDefs = (0, import_react104.useMemo)(() => {
+    if (!globalShortcuts) return [];
+    return GLOBAL_SHORTCUT_DEFS.filter((def) => {
+      if (!wanted) return true;
+      const entry = globalState?.items?.[def.id];
+      const binding = entry !== void 0 ? entry.binding : def.defaultBinding;
+      const label = labelForDef(def, classic).toLowerCase();
+      const rawLabel = def.label.toLowerCase();
+      const rawCaps = formatBindingCaps(binding, mac);
+      const caps = rawCaps.join(" ").toLowerCase();
+      const localizedCaps = rawCaps.map(displayCap).join(" ").toLowerCase();
+      return label.includes(wanted) || rawLabel.includes(wanted) || caps.includes(wanted) || localizedCaps.includes(wanted);
+    });
+  }, [globalShortcuts, globalState, classic, wanted, mac]);
   const visibleDefs = (0, import_react104.useMemo)(() => {
     const capabilities = { hasSurface, hasBrowser, hasInbox, hasDetails, hasMemory, hasGroupSearch };
     return shortcutsForHost("desktop").filter((def) => {
@@ -104796,6 +105018,27 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       setNotice(null);
     }
   };
+  const resetGlobal = (id) => {
+    const rowId = `${GLOBAL_PREFIX}${id}`;
+    setRecordingId(null);
+    setNotice(null);
+    if (typeof globalShortcuts?.reset === "function") {
+      Promise.resolve(globalShortcuts.reset(id)).then((res) => {
+        if (!res) return;
+        if (res.state) setGlobalState(res.state);
+        if (!res.ok) {
+          const def = GLOBAL_SHORTCUT_DEFS.find((d) => d.id === id);
+          const shortcutText = formatBindingCaps(def?.defaultBinding, mac).map(displayCap).join(" + ");
+          setNotice({
+            id: rowId,
+            kind: "error",
+            message: t("Could not register {shortcut} — already used by another app", { shortcut: shortcutText })
+          });
+        }
+      }).catch(() => {
+      });
+    }
+  };
   const acceptConflict = () => {
     if (!notice || notice.kind !== "conflict") return;
     if (notice.fromReset) store.resetBinding(notice.id, { replaceConflict: true });
@@ -104838,7 +105081,72 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         }
       }, t("Reset all")) : null
     ),
-    grouped3.length === 0 && fixedRows.length === 0 ? (0, import_react104.createElement)("div", { className: "bt-empty" }, t("No matching shortcuts")) : null,
+    visibleGlobalDefs.length === 0 && grouped3.length === 0 && fixedRows.length === 0 ? (0, import_react104.createElement)("div", { className: "bt-empty" }, t("No matching shortcuts")) : null,
+    visibleGlobalDefs.length > 0 ? (0, import_react104.createElement)(
+      Section2,
+      { key: "global", title: t("Global shortcuts") },
+      globalState?.wayland ? (0, import_react104.createElement)(
+        "div",
+        { className: "bt-sc-note", role: "status" },
+        t("Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.")
+      ) : null,
+      visibleGlobalDefs.map((def) => {
+        const rowId = `${GLOBAL_PREFIX}${def.id}`;
+        const entry = globalState?.items?.[def.id];
+        const binding = entry !== void 0 ? entry.binding : def.defaultBinding;
+        const caps = formatBindingCaps(binding, mac);
+        const customized = !bindingsEqual(binding, def.defaultBinding, mac);
+        const isRecording = recordingId === rowId;
+        const rowNotice = notice?.id === rowId ? notice : null;
+        const registrationError = !rowNotice && entry?.error === "os-conflict" && binding ? t("Could not register {shortcut} — already used by another app", { shortcut: caps.map(displayCap).join(" + ") }) : null;
+        const label = labelForDef(def, classic);
+        return (0, import_react104.createElement)(
+          "div",
+          { key: rowId, className: "bt-sc-item", "data-shortcut-row": rowId, "data-setting": `shortcut:${rowId}` },
+          (0, import_react104.createElement)(
+            Row4,
+            {
+              label: (0, import_react104.createElement)(
+                "span",
+                { className: "bt-sc-name" },
+                label,
+                customized ? (0, import_react104.createElement)("span", { className: "bt-sc-dot", "aria-label": t("Customized") }) : null
+              )
+            },
+            (0, import_react104.createElement)(
+              "div",
+              { className: "bt-sc-controls" },
+              customized ? (0, import_react104.createElement)("button", {
+                type: "button",
+                className: "bt-mini bt-sc-reset",
+                onClick: () => resetGlobal(def.id)
+              }, t("Reset")) : null,
+              (0, import_react104.createElement)(
+                "button",
+                {
+                  type: "button",
+                  className: "bt-sc-keybtn",
+                  "data-recording": isRecording ? "" : void 0,
+                  "data-empty": !isRecording && caps.length === 0 ? "" : void 0,
+                  "aria-label": isRecording ? t("Press keys for {name}", { name: label }) : `${label}: ${caps.length > 0 ? caps.map(displayCap).join(" ") : t("Not set")}`,
+                  onClick: () => startRecording(rowId)
+                },
+                isRecording ? (0, import_react104.createElement)("span", { className: "bt-sc-prompt" }, t("Press keys…")) : caps.length > 0 ? (0, import_react104.createElement)(KeyCaps, { caps }) : (0, import_react104.createElement)("span", { className: "bt-sc-unset" }, t("Not set"))
+              )
+            )
+          ),
+          rowNotice?.kind === "error" ? (0, import_react104.createElement)(
+            "div",
+            { className: "bt-sc-alert", role: "alert" },
+            (0, import_react104.createElement)("span", { className: "bt-sc-alert-text" }, rowNotice.message)
+          ) : registrationError ? (0, import_react104.createElement)(
+            "div",
+            { className: "bt-sc-alert", role: "alert" },
+            (0, import_react104.createElement)("span", { className: "bt-sc-alert-text" }, registrationError)
+          ) : null
+        );
+      })
+    ) : null,
     grouped3.map((group) => (0, import_react104.createElement)(
       Section2,
       { key: group.id, title: t(group.label) },
@@ -104941,6 +105249,7 @@ var SHORTCUTS_PAGE_CSS = `
 .bt-sc-keybtn[data-empty]{border-style:dashed}
 .bt-sc-prompt{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-accent);white-space:nowrap}
 .bt-sc-unset{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-sc-note{margin:10px 12px 2px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 8%,var(--bt-card));color:var(--bt-ink-2);font-size:12px;line-height:16px}
 .bt-sc-alert{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 12px 10px;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-danger) 10%,var(--bt-card));color:var(--bt-danger);font-size:12px;line-height:16px}
 .bt-sc-alert-text{min-width:0}
 .bt-sc-alert-actions{display:inline-flex;align-items:center;gap:6px;flex:none}
@@ -109526,6 +109835,7 @@ function trayLabels() {
     waiting: t("Waiting for you"),
     unread: t("Unread activity"),
     open: t("Open DS Bot"),
+    quickAssistant: t("Quick Assistant"),
     reloadTeam: t("Reload team view"),
     settings: t("Settings…"),
     quit: t("Quit DS Bot"),
@@ -109672,7 +109982,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
       recencyRank
     });
     const labels2 = trayLabels();
-    const labelsSig = `${labels2.recentBots}\0${labels2.working}\0${labels2.waiting}\0${labels2.unread}\0${labels2.open}\0${labels2.reloadTeam}\0${labels2.settings}\0${labels2.quit}\0${labels2.stopAll}`;
+    const labelsSig = `${labels2.recentBots}\0${labels2.working}\0${labels2.waiting}\0${labels2.unread}\0${labels2.open}\0${labels2.quickAssistant}\0${labels2.reloadTeam}\0${labels2.settings}\0${labels2.quit}\0${labels2.stopAll}`;
     const iconKeys = selected.map((entry) => trayIconKey(entry.look, { dark: systemDark }));
     const send = (icons) => {
       const sigParts = [labelsSig];

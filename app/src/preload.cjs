@@ -136,6 +136,50 @@ if (startPage !== undefined) {
       ipcRenderer.on('ds-bot:shortcut', handler)
       return () => { ipcRenderer.removeListener('ds-bot:shortcut', handler) }
     },
+    globalShortcuts: {
+      getState: () => ipcRenderer.invoke('ds-bot:global-shortcuts-state'),
+      set: (id, binding) => ipcRenderer.invoke(
+        'ds-bot:global-shortcuts-set',
+        String(id ?? '').slice(0, 64),
+        binding === null
+          ? null
+          : binding && typeof binding === 'object' && typeof binding.code === 'string'
+            ? {
+                code: binding.code.slice(0, 32),
+                mod: binding.mod === true,
+                ctrl: binding.ctrl === true,
+                alt: binding.alt === true,
+                shift: binding.shift === true,
+              }
+            : undefined,
+      ),
+      reset: (id) => ipcRenderer.invoke('ds-bot:global-shortcuts-reset', String(id ?? '').slice(0, 64)),
+      onChange: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }
+        ipcRenderer.on('ds-bot:global-shortcuts-changed', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:global-shortcuts-changed', handler) }
+      },
+    },
+    quickAssistant: {
+      isQuickAssistant: argument('ds-bot-quick-assistant') === '1',
+      hide: () => { ipcRenderer.send('ds-bot:quick-assistant-hide') },
+      setPinned: (pinned) => ipcRenderer.invoke('ds-bot:quick-assistant-pin', pinned === true),
+      getState: () => ipcRenderer.invoke('ds-bot:quick-assistant-state'),
+      openInMain: (sessionId) => { ipcRenderer.send('ds-bot:quick-assistant-open-main', typeof sessionId === 'string' ? sessionId.slice(0, 160) : '') },
+      onShown: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, state) => { run(state && typeof state === 'object' ? state : {}) }
+        ipcRenderer.on('ds-bot:quick-assistant-shown', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:quick-assistant-shown', handler) }
+      },
+      onState: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }
+        ipcRenderer.on('ds-bot:quick-assistant-state', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:quick-assistant-state', handler) }
+      },
+    },
     onNavigateHistory: (run) => {
       if (typeof run !== 'function') return () => {}
       const handler = (_event, direction) => {
@@ -299,7 +343,7 @@ if (startPage !== undefined) {
     const labels = {}
     const rawLabels = !Array.isArray(value) && value.labels !== null && typeof value.labels === 'object' ? value.labels : null
     if (rawLabels !== null) {
-      for (const key of ['recentBots', 'working', 'waiting', 'unread', 'open', 'reloadTeam', 'settings', 'quit', 'stopAll']) {
+      for (const key of ['recentBots', 'working', 'waiting', 'unread', 'open', 'quickAssistant', 'reloadTeam', 'settings', 'quit', 'stopAll']) {
         if (typeof rawLabels[key] === 'string' && rawLabels[key].trim() !== '') {
           labels[key] = rawLabels[key].trim().slice(0, 40)
         }

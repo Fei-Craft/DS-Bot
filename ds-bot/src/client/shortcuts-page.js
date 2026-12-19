@@ -2,7 +2,9 @@ import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { CloseIcon, SearchIcon } from './icons.js'
 import {
+  GLOBAL_SHORTCUT_DEFS,
   SHORTCUT_GROUPS,
+  bindingsEqual,
   effectiveBinding,
   eventToBinding,
   formatBindingCaps,
@@ -15,6 +17,7 @@ import {
   setShortcutRecording,
   shortcutsForHost,
   shortcutsStore,
+  validateGlobalBinding,
 } from './shortcuts-model.js'
 import { isImeComposing, sendsOnEnter } from './enter-key.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -48,7 +51,11 @@ function labelForDef(def, classic = false) {
   return def.labelVars ? t(key, def.labelVars) : t(key)
 }
 
-export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, Row, store = shortcutsStore, resetFilterToken = 0 }) {
+const GLOBAL_PREFIX = 'global:'
+const isGlobalRecordId = id => typeof id === 'string' && id.startsWith(GLOBAL_PREFIX)
+const stripGlobalPrefix = id => (isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id)
+
+export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, Row, store = shortcutsStore, globalShortcuts = globalThis.dsBotApp?.globalShortcuts, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store)
   const mac = isMacPlatform()
   const classic = surfaceMode === 'agent'
@@ -64,16 +71,67 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
   useEffect(() => { if (resetFilterToken) setQuery('') }, [resetFilterToken])
   const [recordingId, setRecordingId] = useState(null)
   const [notice, setNotice] = useState(null) // { id, kind: 'conflict' | 'error', conflict?, binding?, fromReset?, message? }
+  const [globalState, setGlobalState] = useState(null)
   const recordingRef = useRef(null)
   recordingRef.current = recordingId
   const noticeRef = useRef(null)
   noticeRef.current = notice
 
   useEffect(() => {
+    if (!globalShortcuts || typeof globalShortcuts.getState !== 'function') {
+      setGlobalState(null)
+      return undefined
+    }
+    let alive = true
+    Promise.resolve(globalShortcuts.getState()).then((next) => {
+      if (alive && next && typeof next === 'object') setGlobalState(next)
+    }).catch(() => {})
+    const off = typeof globalShortcuts.onChange === 'function'
+      ? globalShortcuts.onChange((next) => {
+        if (alive && next && typeof next === 'object') setGlobalState(next)
+      })
+      : undefined
+    return () => {
+      alive = false
+      if (typeof off === 'function') off()
+    }
+  }, [globalShortcuts])
+
+  useEffect(() => {
     if (!recordingId) return undefined
     setShortcutRecording(true)
     const applyRecordedBinding = (currentId, binding) => {
       if (!currentId || !binding) return false
+      if (isGlobalRecordId(currentId)) {
+        const gid = stripGlobalPrefix(currentId)
+        const check = validateGlobalBinding(binding, mac)
+        if (!check.ok) {
+          const message = check.reason === 'keyboard-only'
+            ? t('Use keyboard keys for global shortcuts')
+            : check.reason === 'need-modifier'
+              ? t('Include a modifier key (or use F1–F12)')
+              : t('Reserved system shortcut')
+          setNotice({ id: currentId, kind: 'error', message })
+          return true
+        }
+        setRecordingId(null)
+        setNotice(null)
+        if (typeof globalShortcuts?.set === 'function') {
+          Promise.resolve(globalShortcuts.set(gid, binding)).then((res) => {
+            if (!res) return
+            if (res.state) setGlobalState(res.state)
+            if (!res.ok) {
+              const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(' + ')
+              setNotice({
+                id: currentId,
+                kind: 'error',
+                message: t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText }),
+              })
+            }
+          }).catch(() => {})
+        }
+        return true
+      }
       const result = store.setBinding(currentId, binding)
       if (result.ok) {
         setRecordingId(null)
@@ -128,6 +186,17 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
       }
       // Plain Backspace or Delete clears (unbinds) the shortcut.
       if ((event.key === 'Backspace' || event.key === 'Delete') && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (isGlobalRecordId(currentId)) {
+          const gid = stripGlobalPrefix(currentId)
+          setRecordingId(null)
+          setNotice(null)
+          if (typeof globalShortcuts?.set === 'function') {
+            Promise.resolve(globalShortcuts.set(gid, null)).then((res) => {
+              if (res?.state) setGlobalState(res.state)
+            }).catch(() => {})
+          }
+          return
+        }
         store.setBinding(currentId, null)
         setRecordingId(null)
         setNotice(null)
@@ -189,11 +258,26 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
       window.removeEventListener('mouseup', onMouseUp, true)
       window.removeEventListener('auxclick', onAuxClick, true)
     }
-  }, [recordingId, mac, store])
+  }, [recordingId, mac, store, globalShortcuts])
 
   useEscape(() => setNotice(null), Boolean(notice && !recordingId), { priority: ESCAPE_PRIORITY.RECORDING })
 
   const wanted = query.trim().toLowerCase()
+  const visibleGlobalDefs = useMemo(() => {
+    if (!globalShortcuts) return []
+    return GLOBAL_SHORTCUT_DEFS.filter((def) => {
+      if (!wanted) return true
+      const entry = globalState?.items?.[def.id]
+      const binding = entry !== undefined ? entry.binding : def.defaultBinding
+      const label = labelForDef(def, classic).toLowerCase()
+      const rawLabel = def.label.toLowerCase()
+      const rawCaps = formatBindingCaps(binding, mac)
+      const caps = rawCaps.join(' ').toLowerCase()
+      const localizedCaps = rawCaps.map(displayCap).join(' ').toLowerCase()
+      return label.includes(wanted) || rawLabel.includes(wanted) || caps.includes(wanted) || localizedCaps.includes(wanted)
+    })
+  }, [globalShortcuts, globalState, classic, wanted, mac])
+
   const visibleDefs = useMemo(() => {
     const capabilities = { hasSurface, hasBrowser, hasInbox, hasDetails, hasMemory, hasGroupSearch }
     return shortcutsForHost('desktop').filter((def) => {
@@ -264,6 +348,27 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
     }
   }
 
+  const resetGlobal = (id) => {
+    const rowId = `${GLOBAL_PREFIX}${id}`
+    setRecordingId(null)
+    setNotice(null)
+    if (typeof globalShortcuts?.reset === 'function') {
+      Promise.resolve(globalShortcuts.reset(id)).then((res) => {
+        if (!res) return
+        if (res.state) setGlobalState(res.state)
+        if (!res.ok) {
+          const def = GLOBAL_SHORTCUT_DEFS.find(d => d.id === id)
+          const shortcutText = formatBindingCaps(def?.defaultBinding, mac).map(displayCap).join(' + ')
+          setNotice({
+            id: rowId,
+            kind: 'error',
+            message: t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText }),
+          })
+        }
+      }).catch(() => {})
+    }
+  }
+
   const acceptConflict = () => {
     if (!notice || notice.kind !== 'conflict') return
     if (notice.fromReset) store.resetBinding(notice.id, { replaceConflict: true })
@@ -299,8 +404,64 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
           onClick: () => { setRecordingId(null); setNotice(null); store.resetAll() },
         }, t('Reset all'))
         : null),
-    grouped.length === 0 && fixedRows.length === 0
+    visibleGlobalDefs.length === 0 && grouped.length === 0 && fixedRows.length === 0
       ? h('div', { className: 'bt-empty' }, t('No matching shortcuts'))
+      : null,
+    visibleGlobalDefs.length > 0
+      ? h(Section, { key: 'global', title: t('Global shortcuts') },
+        globalState?.wayland
+          ? h('div', { className: 'bt-sc-note', role: 'status' },
+            t('Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.'))
+          : null,
+        visibleGlobalDefs.map((def) => {
+          const rowId = `${GLOBAL_PREFIX}${def.id}`
+          const entry = globalState?.items?.[def.id]
+          const binding = entry !== undefined ? entry.binding : def.defaultBinding
+          const caps = formatBindingCaps(binding, mac)
+          const customized = !bindingsEqual(binding, def.defaultBinding, mac)
+          const isRecording = recordingId === rowId
+          const rowNotice = notice?.id === rowId ? notice : null
+          const registrationError = !rowNotice && entry?.error === 'os-conflict' && binding
+            ? t('Could not register {shortcut} — already used by another app', { shortcut: caps.map(displayCap).join(' + ') })
+            : null
+          const label = labelForDef(def, classic)
+          return h('div', { key: rowId, className: 'bt-sc-item', 'data-shortcut-row': rowId, 'data-setting': `shortcut:${rowId}` },
+            h(Row, {
+              label: h('span', { className: 'bt-sc-name' },
+                label,
+                customized ? h('span', { className: 'bt-sc-dot', 'aria-label': t('Customized') }) : null),
+            },
+            h('div', { className: 'bt-sc-controls' },
+              customized
+                ? h('button', {
+                  type: 'button',
+                  className: 'bt-mini bt-sc-reset',
+                  onClick: () => resetGlobal(def.id),
+                }, t('Reset'))
+                : null,
+              h('button', {
+                type: 'button',
+                className: 'bt-sc-keybtn',
+                'data-recording': isRecording ? '' : undefined,
+                'data-empty': !isRecording && caps.length === 0 ? '' : undefined,
+                'aria-label': isRecording
+                  ? t('Press keys for {name}', { name: label })
+                  : `${label}: ${caps.length > 0 ? caps.map(displayCap).join(' ') : t('Not set')}`,
+                onClick: () => startRecording(rowId),
+              },
+              isRecording
+                ? h('span', { className: 'bt-sc-prompt' }, t('Press keys…'))
+                : caps.length > 0
+                  ? h(KeyCaps, { caps })
+                  : h('span', { className: 'bt-sc-unset' }, t('Not set'))))),
+            rowNotice?.kind === 'error'
+              ? h('div', { className: 'bt-sc-alert', role: 'alert' },
+                h('span', { className: 'bt-sc-alert-text' }, rowNotice.message))
+              : registrationError
+                ? h('div', { className: 'bt-sc-alert', role: 'alert' },
+                  h('span', { className: 'bt-sc-alert-text' }, registrationError))
+                : null)
+        }))
       : null,
     grouped.map(group => h(Section, { key: group.id, title: t(group.label) },
       group.items.map((def) => {
@@ -382,6 +543,7 @@ export const SHORTCUTS_PAGE_CSS = `
 .bt-sc-keybtn[data-empty]{border-style:dashed}
 .bt-sc-prompt{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-accent);white-space:nowrap}
 .bt-sc-unset{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-sc-note{margin:10px 12px 2px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 8%,var(--bt-card));color:var(--bt-ink-2);font-size:12px;line-height:16px}
 .bt-sc-alert{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 12px 10px;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-danger) 10%,var(--bt-card));color:var(--bt-danger);font-size:12px;line-height:16px}
 .bt-sc-alert-text{min-width:0}
 .bt-sc-alert-actions{display:inline-flex;align-items:center;gap:6px;flex:none}

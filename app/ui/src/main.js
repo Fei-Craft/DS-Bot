@@ -49,8 +49,9 @@ installLocale(appLocale, {
 // Start prefetching both the active locale pack and the initial team `state` (plus its
 // opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
 // plugin setup, and initial React mount.
+const isQuickAssistantView = new URLSearchParams(window.location.search).get('view') === 'quick-assistant'
 const guessedLang = appLocale.getLocale().active
-startInitialStatePrefetch(guessedLang, openSessionFollow)
+if (!isQuickAssistantView) startInitialStatePrefetch(guessedLang, openSessionFollow)
 const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
   console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
   noteClientError('i18n-load', err)
@@ -137,6 +138,12 @@ void initialSystemLanguage.then(async () => {
     initialLoad,
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
+  if (isQuickAssistantView) {
+    const { QuickAssistantApp } = await import('./quick-assistant.js')
+    document.documentElement.lang = appLocale.getLocale().active
+    root.render(h(ChatErrorBoundary, { name: 'quick-assistant', variant: 'pane' }, h(QuickAssistantApp)))
+    return { quickAssistant: true }
+  }
   // Start the team store immediately before first render (without blocking FCP) so
   // already-prefetched state and session streams connect without waiting for post-paint useEffect.
   const team = createTeam({ onPluginsChange })
@@ -162,6 +169,7 @@ void initialSystemLanguage.then(async () => {
   noteClientError('boot-setup', err)
   return null
 }).then((initialTeam) => {
+  if (initialTeam?.quickAssistant) return
   initialTeam ??= { team: createTeam({ onPluginsChange }) }
   const targetTeam = initialTeam.team
   let dshServicesReady = null

@@ -13,6 +13,7 @@ export const SHELL_TEXT = {
     waiting: 'Waiting for you',
     unread: 'Unread activity',
     open: 'Open DS Bot',
+    quickAssistant: 'Quick Assistant',
     reloadTeam: 'Reload team view',
     settings: 'Settings…',
     quit: 'Quit DS Bot',
@@ -31,6 +32,7 @@ export const SHELL_TEXT = {
     waiting: '等你处理',
     unread: '有未读',
     open: '打开 DS Bot',
+    quickAssistant: '快捷助手',
     reloadTeam: '重新载入团队界面',
     settings: '设置…',
     quit: '退出 DS Bot',
@@ -49,6 +51,7 @@ export const SHELL_TEXT = {
     waiting: '等你處理',
     unread: '有未讀',
     open: '打開 DS Bot',
+    quickAssistant: '快捷助手',
     reloadTeam: '重新載入團隊介面',
     settings: '設定…',
     quit: '結束 DS Bot',
@@ -67,6 +70,7 @@ export const SHELL_TEXT = {
     waiting: '確認待ち',
     unread: '未読あり',
     open: 'DS Bot を開く',
+    quickAssistant: 'クイックアシスタント',
     reloadTeam: 'チーム画面を再読み込み',
     settings: '設定…',
     quit: 'DS Bot を終了',
@@ -85,6 +89,7 @@ export const SHELL_TEXT = {
     waiting: '확인 대기',
     unread: '읽지 않은 활동',
     open: 'DS Bot 열기',
+    quickAssistant: '빠른 도우미',
     reloadTeam: '팀 화면 다시 불러오기',
     settings: '설정…',
     quit: 'DS Bot 종료',
@@ -103,6 +108,7 @@ export const SHELL_TEXT = {
     waiting: 'Esperándote',
     unread: 'Actividad sin leer',
     open: 'Abrir DS Bot',
+    quickAssistant: 'Asistente rápido',
     reloadTeam: 'Recargar la vista del equipo',
     settings: 'Ajustes…',
     quit: 'Salir de DS Bot',
@@ -121,6 +127,7 @@ export const SHELL_TEXT = {
     waiting: 'En attente',
     unread: 'Activité non lue',
     open: 'Ouvrir DS Bot',
+    quickAssistant: 'Assistant rapide',
     reloadTeam: 'Recharger la vue d’équipe',
     settings: 'Réglages…',
     quit: 'Quitter DS Bot',
@@ -139,6 +146,7 @@ export const SHELL_TEXT = {
     waiting: 'Wartet auf dich',
     unread: 'Ungelesene Aktivität',
     open: 'DS Bot öffnen',
+    quickAssistant: 'Schnellassistent',
     reloadTeam: 'Teamansicht neu laden',
     settings: 'Einstellungen…',
     quit: 'DS Bot beenden',
@@ -258,6 +266,15 @@ export function createShell(options) {
         Tray: electron.Tray, Menu: electron.Menu, platform, osRelease: options.osRelease,
         image, tooltip: text().tooltip,
         open: { label: text().open, run: () => { open() } },
+        quickAssistant: typeof options.toggleQuickAssistant === 'function'
+          ? {
+              label: text().quickAssistant ?? 'Quick Assistant',
+              accelerator: typeof options.quickAssistantAccelerator === 'function'
+                ? options.quickAssistantAccelerator()
+                : options.quickAssistantAccelerator,
+              run: () => { options.toggleQuickAssistant() },
+            }
+          : undefined,
         reload: typeof options.reloadTeamView === 'function'
           ? { label: text().reloadTeam ?? 'Reload team view', run: () => { open(); options.reloadTeamView() } }
           : undefined,
@@ -376,6 +393,8 @@ export function createShell(options) {
     setBots: payload => { tray?.setBots(payload) },
     /** Unread/waiting count reflected beside the macOS tray icon. */
     setBadge: count => { tray?.setBadge(count) },
+    /** Active global hotkey displayed beside the tray's Quick Assistant item. */
+    setQuickAssistantAccelerator: accel => { tray?.setQuickAssistantAccelerator?.(accel) },
     hasTray: () => tray !== undefined,
     isQuitting: () => quitting,
     isHidden: (target) => hidden.has(target),
