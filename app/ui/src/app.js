@@ -5,7 +5,7 @@ import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/header.js'
 import { hasActiveTodos, TodoIslandPod } from '../../../ds-bot/src/client/todo-island.js'
-import { DynamicIsland } from '../../../ds-bot/src/client/ui/island.js'
+import { DynamicIsland, IslandLiveProvider } from '../../../ds-bot/src/client/ui/island.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { SidebarIcon } from '../../../ds-bot/src/client/icons.js'
 import { inkText, paintCss } from '../../../ds-bot/src/client/inks.js'
@@ -350,16 +350,18 @@ export function StandaloneIsland({ useConnection, onReconnect, sessionId = null,
     document.body.dataset.btClassicIsland = pods.length > 1 ? '2' : ''
     return () => { delete document.body.dataset.btClassicIsland }
   }, [classic, pods.length])
-  if (pods.length === 0) return null
   const morphKey = pods.map(p => `${p.id}:${p.open ? '1' : '0'}`).join(',') + (status ? `:${status}` : '')
-  return h('div', { className: 'dsb-head-conn' },
-    h(DynamicIsland, {
-      pill: null,
-      morphKey,
-      expanded: todoOpen && showTodos,
-      onClose: () => setTodoOpen(false),
-      pods,
-    }))
+  const islandContent = pods.length === 0
+    ? null
+    : h('div', { className: 'dsb-head-conn' },
+        h(DynamicIsland, {
+          pill: null,
+          morphKey,
+          expanded: todoOpen && showTodos,
+          onClose: () => setTodoOpen(false),
+          pods,
+        }))
+  return h(IslandLiveProvider, { children: islandContent }, islandContent)
 }
 
 export function App({ initialTeam } = {}) {

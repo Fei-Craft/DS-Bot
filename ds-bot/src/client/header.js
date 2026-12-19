@@ -14,7 +14,7 @@ import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
-import { IslandLiveProvider, IslandNotice, IslandPod } from './ui/island.js'
+import { IslandLiveNodes, IslandLiveScope, IslandNotice, IslandPod, useIslandLiveRegion } from './ui/island.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -544,11 +544,15 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const headRef = useRef(null)
-  const islandSlot = showIsland
+  const islandLive = useIslandLiveRegion()
+  const goalIsland = showIsland
     ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill })
+    : null
+  const islandSlot = showIsland
+    ? h(IslandLiveScope, { channel: islandLive.channel, children: goalIsland }, goalIsland)
     : pill
   return h('div', { ref: headRef, className: 'bt-head' },
-    h(IslandLiveProvider, { children: islandSlot }, islandSlot),
+    islandSlot,
     cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     room !== undefined && !away
       ? h('button', {
@@ -557,7 +561,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }, h(SearchIcon))
       : null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
-    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
+    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }),
+    h(IslandLiveNodes, { polite: islandLive.polite, assertive: islandLive.assertive }))
 }
 
 // Checks whether the scroller is currently unpinned from the bottom using DS Bot's

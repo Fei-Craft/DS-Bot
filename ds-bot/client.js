@@ -49725,6 +49725,7 @@ var DIALOG_CSS = `
 `;
 
 // src/client/ui/island.js
+var React2 = __toESM(require("react"), 1);
 var import_react12 = require("react");
 init_i18n();
 function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", className = "" }) {
@@ -49759,7 +49760,8 @@ function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite"
     }, shown ? label : "") : null
   );
 }
-var IslandLiveContext = (0, import_react12.createContext)(null);
+var IslandLiveContext = typeof React2.createContext === "function" ? React2.createContext(null) : null;
+var useIslandLiveContext = IslandLiveContext && typeof React2.useContext === "function" ? () => React2.useContext(IslandLiveContext) : () => null;
 function useIslandLiveRegion() {
   const entriesRef = (0, import_react12.useRef)(/* @__PURE__ */ new Map());
   const [liveState, setLiveState] = (0, import_react12.useState)({ polite: "", assertive: "" });
@@ -49814,10 +49816,13 @@ function IslandLiveNodes({ polite, assertive }) {
     }, assertive)
   );
 }
+function IslandLiveScope({ channel: channel3, children }) {
+  return IslandLiveContext?.Provider ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: channel3, children }, children) : children;
+}
 function IslandLiveProvider({ children }) {
   const ownLive = useIslandLiveRegion();
   const content = (0, import_react12.createElement)(import_react12.Fragment, null, children, (0, import_react12.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }));
-  return IslandLiveContext?.Provider ? (0, import_react12.createElement)(IslandLiveContext.Provider, { value: ownLive.channel, children: content }, content) : content;
+  return (0, import_react12.createElement)(IslandLiveScope, { channel: ownLive.channel, children: content }, content);
 }
 var ISLAND_EXIT_MS = 230;
 var canAnimateExit = () => typeof Element !== "undefined" && typeof Element.prototype?.animate === "function" && !reducedEffects() && !reducedMotion();
@@ -49912,7 +49917,7 @@ function IslandPod({
   }, ...content) : (0, import_react12.createElement)("div", { className: barClasses, ...barAttrs }, ...content);
   const liveRole = live2 === "assertive" ? "alert" : live2 === "polite" ? "status" : void 0;
   const liveText = announcement !== null && announcement !== void 0 ? String(announcement) : typeof label === "string" || typeof label === "number" ? String(label) : "";
-  const liveChannel = (0, import_react12.useContext)(IslandLiveContext);
+  const liveChannel = useIslandLiveContext();
   const podTokenRef = (0, import_react12.useRef)(null);
   if (!podTokenRef.current) podTokenRef.current = /* @__PURE__ */ Symbol("island-pod");
   (0, import_react12.useEffect)(() => {
@@ -50029,7 +50034,7 @@ function DynamicIsland({
   const suppressFocusReveal = (0, import_react12.useRef)(false);
   const [hovered, setHovered] = (0, import_react12.useState)(false);
   const [focused, setFocused] = (0, import_react12.useState)(false);
-  const parentLive = (0, import_react12.useContext)(IslandLiveContext);
+  const parentLive = useIslandLiveContext();
   const ownLive = useIslandLiveRegion();
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const hasPods = visiblePods.length > 0;
@@ -114543,11 +114548,13 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   );
   const approvalPod = showApprovals ? (0, import_react123.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
   const headRef = (0, import_react123.useRef)(null);
-  const islandSlot = showIsland ? (0, import_react123.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill;
+  const islandLive = useIslandLiveRegion();
+  const goalIsland = showIsland ? (0, import_react123.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : null;
+  const islandSlot = showIsland ? (0, import_react123.createElement)(IslandLiveScope, { channel: islandLive.channel, children: goalIsland }, goalIsland) : pill;
   return (0, import_react123.createElement)(
     "div",
     { ref: headRef, className: "bt-head" },
-    (0, import_react123.createElement)(IslandLiveProvider, { children: islandSlot }, islandSlot),
+    islandSlot,
     cleanHistory ? (0, import_react123.createElement)(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     room2 !== void 0 && !away ? (0, import_react123.createElement)("button", {
       type: "button",
@@ -114557,7 +114564,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       onClick: () => actions.openGroupSearch(room2.id)
     }, (0, import_react123.createElement)(SearchIcon)) : null,
     (0, import_react123.createElement)(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
-    (0, import_react123.createElement)(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive: useLive3, useWork, actions })
+    (0, import_react123.createElement)(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive: useLive3, useWork, actions }),
+    (0, import_react123.createElement)(IslandLiveNodes, { polite: islandLive.polite, assertive: islandLive.assertive })
   );
 }
 function pinWatch() {

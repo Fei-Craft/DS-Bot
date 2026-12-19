@@ -4,7 +4,8 @@
 // Every top-of-conversation notification, status pod, approval deck, background-task
 // deck, goal bar, pending-learning review, or connection alert mounts inside this single
 // morphing glass surface rather than inventing ad-hoc top banners or popups.
-import { createContext, createElement as h, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import * as React from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, reducedMotion, spring, useMorph } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
@@ -38,9 +39,12 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', class
       : null)
 }
 
-const IslandLiveContext = createContext(null)
+const IslandLiveContext = typeof React.createContext === 'function' ? React.createContext(null) : null
+const useIslandLiveContext = IslandLiveContext && typeof React.useContext === 'function'
+  ? () => React.useContext(IslandLiveContext)
+  : () => null
 
-function useIslandLiveRegion() {
+export function useIslandLiveRegion() {
   const entriesRef = useRef(new Map())
   const [liveState, setLiveState] = useState({ polite: '', assertive: '' })
   const channel = useMemo(() => ({
@@ -75,7 +79,7 @@ function useIslandLiveRegion() {
   return { channel, polite: liveState.polite, assertive: liveState.assertive }
 }
 
-function IslandLiveNodes({ polite, assertive }) {
+export function IslandLiveNodes({ polite, assertive }) {
   return h(Fragment, null,
     h('span', {
       className: 'bt-sr',
@@ -93,14 +97,18 @@ function IslandLiveNodes({ polite, assertive }) {
     }, assertive))
 }
 
+export function IslandLiveScope({ channel, children }) {
+  return IslandLiveContext?.Provider
+    ? h(IslandLiveContext.Provider, { value: channel, children }, children)
+    : children
+}
+
 // Persistent pre-mounted live region host for DynamicIsland pods so screen readers
 // reliably announce the initial message when a conditional pod mounts for the first time.
 export function IslandLiveProvider({ children }) {
   const ownLive = useIslandLiveRegion()
   const content = h(Fragment, null, children, h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }))
-  return IslandLiveContext?.Provider
-    ? h(IslandLiveContext.Provider, { value: ownLive.channel, children: content }, content)
-    : content
+  return h(IslandLiveScope, { channel: ownLive.channel, children: content }, content)
 }
 
 const ISLAND_EXIT_MS = 230
@@ -212,7 +220,7 @@ export function IslandPod({
     : typeof label === 'string' || typeof label === 'number'
       ? String(label)
       : ''
-  const liveChannel = useContext(IslandLiveContext)
+  const liveChannel = useIslandLiveContext()
   const podTokenRef = useRef(null)
   if (!podTokenRef.current) podTokenRef.current = Symbol('island-pod')
   useEffect(() => {
@@ -330,7 +338,7 @@ export function DynamicIsland({
   const suppressFocusReveal = useRef(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
-  const parentLive = useContext(IslandLiveContext)
+  const parentLive = useIslandLiveContext()
   const ownLive = useIslandLiveRegion()
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
