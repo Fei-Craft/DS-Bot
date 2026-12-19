@@ -700,6 +700,20 @@ test('setPrefs validates backgroundAfterSec bounds and integer requirement', asy
   await stop()
 })
 
+test('setPrefs persists explicit runningEnter=queue and clears default runningEnter=steer/null', async () => {
+  const { stop, rt, call } = await start()
+  const res = (body) => call('set-prefs', body)
+  assert.equal((await res({ runningEnter: 'queue' })).ok, true)
+  assert.equal(rt.state.prefs.runningEnter, 'queue')
+  assert.equal((await res({ runningEnter: 'steer' })).ok, true)
+  assert.equal(rt.state.prefs.runningEnter, undefined)
+  assert.equal((await res({ runningEnter: 'queue' })).ok, true)
+  assert.equal(rt.state.prefs.runningEnter, 'queue')
+  assert.equal((await res({ runningEnter: null })).ok, true)
+  assert.equal(rt.state.prefs.runningEnter, undefined)
+  await stop()
+})
+
 // Real-contract harness: mounts DSH's actual LocalJobRegistry + dsh-tool-jobs +
 // dsh-tool-bash so we exercise real waitOnJob, job/registered lifecycle,
 // job_output, tool-jobs completion delivery, approveEscalation, and AbortSignal

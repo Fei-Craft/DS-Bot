@@ -3459,8 +3459,10 @@ var init_zh = __esm({
       "Attach files to this message": "为这条消息添加附件",
       "Share feedback about this session…": "写下你对这次会话的反馈…",
       "Feedback recorded": "已记录反馈",
-      "Send now": "立即发送",
+      "Send now": "立即插话",
+      "Send now ({shortcut} to queue)": "立即插话（{shortcut} 排队）",
       "Queue for next turn": "加入下一轮排队",
+      "Queue for next turn ({shortcut} to steer)": "加入下一轮排队（{shortcut} 插话）",
       "Press {shortcut} to steer queued messages": "按 {shortcut} 插话发送排队消息",
       "Press {shortcut} to send queued messages": "按 {shortcut} 发送排队消息",
       "Waiting to continue": "等待继续",
@@ -8116,7 +8118,9 @@ var init_ja = __esm({
       "Share feedback about this session…": "このセッションのフィードバックを入力…",
       "Feedback recorded": "フィードバックを記録しました",
       "Send now": "今すぐ送信",
+      "Send now ({shortcut} to queue)": "今すぐ送信（{shortcut} でキュー）",
       "Queue for next turn": "次のターンにキュー",
+      "Queue for next turn ({shortcut} to steer)": "次のターンにキュー（{shortcut} で割り込み）",
       "Press {shortcut} to steer queued messages": "{shortcut} でキュー中のメッセージを割り込み送信",
       "Press {shortcut} to send queued messages": "{shortcut} でキュー中のメッセージを送信",
       "Waiting to continue": "続行待ち",
@@ -12812,7 +12816,9 @@ var init_ko = __esm({
       "Share feedback about this session…": "이 세션에 대한 피드백을 남겨 주세요…",
       "Feedback recorded": "피드백이 기록되었습니다",
       "Send now": "지금 보내기",
+      "Send now ({shortcut} to queue)": "지금 보내기 ({shortcut}로 대기열 추가)",
       "Queue for next turn": "다음 턴 대기열에 추가",
+      "Queue for next turn ({shortcut} to steer)": "다음 턴 대기열에 추가 ({shortcut}로 바로 끼어들기)",
       "Press {shortcut} to steer queued messages": "{shortcut}를 눌러 대기 중인 메시지 끼워 보내기",
       "Press {shortcut} to send queued messages": "{shortcut}를 눌러 대기 중인 메시지 보내기",
       "Waiting to continue": "계속 대기 중",
@@ -17509,7 +17515,9 @@ var init_es = __esm({
       "Share feedback about this session…": "Comparte comentarios sobre esta sesión…",
       "Feedback recorded": "Comentarios registrados",
       "Send now": "Enviar ahora",
+      "Send now ({shortcut} to queue)": "Enviar ahora ({shortcut} para encolar)",
       "Queue for next turn": "Encolar para el siguiente turno",
+      "Queue for next turn ({shortcut} to steer)": "Encolar para el siguiente turno ({shortcut} para intervenir)",
       "Press {shortcut} to steer queued messages": "Pulsa {shortcut} para enviar ahora los mensajes en cola",
       "Press {shortcut} to send queued messages": "Pulsa {shortcut} para enviar los mensajes en cola",
       "Waiting to continue": "Esperando para continuar",
@@ -22162,7 +22170,9 @@ var init_fr = __esm({
       "Share feedback about this session…": "Partagez vos retours sur cette session…",
       "Feedback recorded": "Retour enregistré",
       "Send now": "Envoyer maintenant",
+      "Send now ({shortcut} to queue)": "Envoyer maintenant ({shortcut} pour mettre en file)",
       "Queue for next turn": "Mettre en file pour le tour suivant",
+      "Queue for next turn ({shortcut} to steer)": "Mettre en file pour le tour suivant ({shortcut} pour intervenir)",
       "Press {shortcut} to steer queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file",
       "Press {shortcut} to send queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file d’attente",
       "Waiting to continue": "En attente de reprise",
@@ -26858,7 +26868,9 @@ var init_de = __esm({
       "Share feedback about this session…": "Feedback zu dieser Sitzung teilen…",
       "Feedback recorded": "Feedback gespeichert",
       "Send now": "Jetzt senden",
+      "Send now ({shortcut} to queue)": "Jetzt senden ({shortcut} zum Einreihen)",
       "Queue for next turn": "Für nächsten Zug einreihen",
+      "Queue for next turn ({shortcut} to steer)": "Für nächsten Zug einreihen ({shortcut} zum Einwerfen)",
       "Press {shortcut} to steer queued messages": "{shortcut} drücken, um eingereihte Nachrichten sofort zu senden",
       "Press {shortcut} to send queued messages": "{shortcut} drücken, um eingereihte Nachrichten zu senden",
       "Waiting to continue": "Wartet auf Fortsetzung",
@@ -47556,13 +47568,13 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 
 // src/client/enter-key.js
 var sendsOnEnter = (prefs) => prefs?.enterToSend !== false;
-var runningEnterMode = (prefs) => prefs?.runningEnter === "steer" ? "steer" : "queue";
-function submitModeForKey({ running, enterToSend, runningEnter = "queue", plainEnter, modEnter }) {
+var runningEnterMode = (prefs) => prefs?.runningEnter === "queue" ? "queue" : "steer";
+function submitModeForKey({ running, enterToSend, runningEnter = "steer", plainEnter, modEnter }) {
   if (!plainEnter && !modEnter) return null;
   if (!running) {
     return (enterToSend ? plainEnter || modEnter : modEnter) ? "queue" : null;
   }
-  const preferred = runningEnter === "steer" ? "steer" : "queue";
+  const preferred = runningEnter === "queue" ? "queue" : "steer";
   const opposite = preferred === "steer" ? "queue" : "steer";
   if (enterToSend) {
     if (plainEnter) return preferred;
@@ -106317,7 +106329,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         (0, import_react106.createElement)(Choice, {
           label: t("Enter while running"),
           value: runningEnterMode(prefs),
-          options: [["queue", "Queue"], ["steer", "Steer"]],
+          options: [["steer", "Steer"], ["queue", "Queue"]],
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })

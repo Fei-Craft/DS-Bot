@@ -1011,6 +1011,7 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
   let slowRemoveMode = false
   const team = makeTeam({
     running: true,
+    roster: { prefs: { enterToSend: true, runningEnter: 'queue' } },
     queues: {
       b1: [
         { id: 'q1', content: [{ type: 'text', text: 'queued first' }], source: { kind: 'user' } },
@@ -1304,6 +1305,7 @@ test('remounted composer re-keys direct-restored failed attachments and guards e
   const steerCalls = []
   const team = makeTeam({
     running: true,
+    roster: { prefs: { enterToSend: true, runningEnter: 'queue' } },
     queues: {
       b1: [
         { id: 'q1', content: [{ type: 'text', text: 'already queued' }], source: { kind: 'user' } },

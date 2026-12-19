@@ -491,7 +491,7 @@ test('W6 PR C: running Enter defaults to queue, setting flips to steer, Cmd/Ctrl
   })
   assert.ok(dmFiles.some(item => item.insertText === '@src/app.js '), 'Bot @ menu should include workspace @file items')
 
-  // 2. Running Enter = queue, Cmd+Enter = steer; with runningEnter: 'steer', Enter = steer, Cmd+Enter = queue.
+  // 2. Running Enter defaults to steer (Cmd+Enter = queue); with runningEnter: 'queue', Enter = queue, Cmd+Enter = steer.
   const makeComposer = (sessionId, prefs) => mount(Composer, {
     sessionId,
     placeholder: 'Message',
@@ -506,9 +506,34 @@ test('W6 PR C: running Enter defaults to queue, setting flips to steer, Cmd/Ctrl
     useSessionQueues: s => s({}),
   })
 
-  const queueInst = makeComposer('b1', {})
-  let tree = queueInst.render()
+  const defaultInst = makeComposer('b1', {})
+  let tree = defaultInst.render()
+  const defaultSendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  assert.equal(defaultSendBtn.props['data-send-mode'], 'steer')
+  assert.match(defaultSendBtn.props.title, /to queue/i)
   let ta = all(tree, n => n.type === 'textarea')[0]
+  ta.props.onChange({ target: { value: 'now steer', selectionStart: 9 } })
+  tree = defaultInst.render()
+  ta = all(tree, n => n.type === 'textarea')[0]
+  ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+  await tick()
+  assert.deepEqual(plain(sent.at(-1)), { sessionId: 'b1', text: 'now steer', mode: 'steer' })
+
+  tree = defaultInst.render()
+  ta = all(tree, n => n.type === 'textarea')[0]
+  ta.props.onChange({ target: { value: 'ctrl queue', selectionStart: 10 } })
+  tree = defaultInst.render()
+  ta = all(tree, n => n.type === 'textarea')[0]
+  ta.props.onKeyDown({ key: 'Enter', ctrlKey: true, preventDefault() {}, stopPropagation() {} })
+  await tick()
+  assert.deepEqual(plain(sent.at(-1)), { sessionId: 'b1', text: 'ctrl queue', mode: 'queue' })
+
+  const queueInst = makeComposer('b1', { runningEnter: 'queue' })
+  tree = queueInst.render()
+  const queueSendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  assert.equal(queueSendBtn.props['data-send-mode'], 'queue')
+  assert.match(queueSendBtn.props.title, /to steer/i)
+  ta = all(tree, n => n.type === 'textarea')[0]
   ta.props.onChange({ target: { value: 'queued msg', selectionStart: 10 } })
   tree = queueInst.render()
   ta = all(tree, n => n.type === 'textarea')[0]
@@ -524,25 +549,6 @@ test('W6 PR C: running Enter defaults to queue, setting flips to steer, Cmd/Ctrl
   ta.props.onKeyDown({ key: 'Enter', metaKey: true, preventDefault() {}, stopPropagation() {} })
   await tick()
   assert.deepEqual(plain(sent.at(-1)), { sessionId: 'b1', text: 'steered msg', mode: 'steer' })
-
-  const steerInst = makeComposer('b1', { runningEnter: 'steer' })
-  tree = steerInst.render()
-  ta = all(tree, n => n.type === 'textarea')[0]
-  ta.props.onChange({ target: { value: 'now steer', selectionStart: 9 } })
-  tree = steerInst.render()
-  ta = all(tree, n => n.type === 'textarea')[0]
-  ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
-  await tick()
-  assert.deepEqual(plain(sent.at(-1)), { sessionId: 'b1', text: 'now steer', mode: 'steer' })
-
-  tree = steerInst.render()
-  ta = all(tree, n => n.type === 'textarea')[0]
-  ta.props.onChange({ target: { value: 'ctrl queue', selectionStart: 10 } })
-  tree = steerInst.render()
-  ta = all(tree, n => n.type === 'textarea')[0]
-  ta.props.onKeyDown({ key: 'Enter', ctrlKey: true, preventDefault() {}, stopPropagation() {} })
-  await tick()
-  assert.deepEqual(plain(sent.at(-1)), { sessionId: 'b1', text: 'ctrl queue', mode: 'queue' })
 
   // 3. Typing bare `/goal` in a group chat and submitting runs composeGoal instead of sending text.
   const roomInst = makeComposer('r1', {})
