@@ -326,13 +326,14 @@ test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in w
     '      # - uses: actions/checkout@v4',
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
     '      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3',
+    '      - uses: docker://alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   ].join('\n') + '\n')
 
   const clean = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
   assert.equal(clean.status, 0, clean.stdout)
   assert.deepEqual(mustFixIds(clean.findings, '.github/workflows/valid.yml'), [])
 
-  // Unpinned mutable tags, branch refs, and short SHAs must fail as must-fix in .yml and .yaml.
+  // Unpinned mutable tags, branch refs, short SHAs, and unpinned docker:// refs must fail as must-fix in .yml and .yaml.
   writeFileSync(join(wfDir, 'bad.yaml'), [
     'name: Bad',
     'on: push',
@@ -343,6 +344,8 @@ test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in w
     '      - uses: actions/checkout@v4',
     '      - uses: actions/setup-node@main',
     '      - uses: actions/cache/restore@0057852',
+    '      - uses: docker://alpine:3.20',
+    '      - uses: docker://alpine@sha256:deadbeef',
   ].join('\n') + '\n')
 
   const bad = runScan(join(repo, 'scripts', 'scan.mjs'), repo)
@@ -352,6 +355,8 @@ test('scan.mjs enforces 40-character SHA pinning on external GitHub Actions in w
     ['unpinned-github-action', 7],
     ['unpinned-github-action', 8],
     ['unpinned-github-action', 9],
+    ['unpinned-github-action', 10],
+    ['unpinned-github-action', 11],
   ])
 })
 
