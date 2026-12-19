@@ -82,10 +82,21 @@ function activeModalsIn(doc) {
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc)
   if (modals.length === 0) return false
-  let selfIdx = -1
+  let selfIdx = modals.indexOf(container)
+  if (selfIdx >= 0) {
+    for (let i = selfIdx + 1; i < modals.length; i += 1) {
+      const modal = modals[i]
+      if (modal === container) continue
+      // Ignore non-modal inline alertdialogs inside this modal, but yield to
+      // nested aria-modal="true" dialogs (e.g. SettingsPalette inside Settings).
+      if (typeof container.contains === 'function' && container.contains(modal) && modal.getAttribute?.('aria-modal') !== 'true') continue
+      return true
+    }
+    return false
+  }
   for (let i = 0; i < modals.length; i += 1) {
     const modal = modals[i]
-    if (modal === container || (typeof container.contains === 'function' && container.contains(modal))) {
+    if (typeof container.contains === 'function' && container.contains(modal)) {
       selfIdx = i
     }
   }

@@ -82,17 +82,9 @@ function RiskConfirmDialog({ preset, busy, error, onConfirm, onCancel }) {
   const titleId = useId()
   const descId = useId()
   const cancelRef = useRef(null)
-  const previousFocus = useRef(null)
-
   useEffect(() => {
-    if (!preset) return undefined
+    if (!preset) return
     setAck(false)
-    previousFocus.current = typeof document !== 'undefined' ? document.activeElement : null
-    cancelRef.current?.focus?.()
-    return () => {
-      const prev = previousFocus.current
-      if (prev && prev.isConnected && typeof prev.focus === 'function') prev.focus()
-    }
   }, [preset])
 
   if (!shown) return null
@@ -112,7 +104,7 @@ function RiskConfirmDialog({ preset, busy, error, onConfirm, onCancel }) {
     className: 'dsb-risk-dialog',
     closeOnBackdrop: !busy && !leaving,
     escapePriority: 30,
-    autoFocus: false,
+    initialFocusRef: cancelRef,
     onClose: () => { if (!busy) onCancel() },
     dataAttrs: {
       'aria-describedby': descId,

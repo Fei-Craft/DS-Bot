@@ -630,6 +630,7 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
     variant: 'palette',
     local: true,
     label: t('Search settings'),
+    initialFocusRef: inputRef,
     onClose,
     className: 'bt-set-palette',
   },

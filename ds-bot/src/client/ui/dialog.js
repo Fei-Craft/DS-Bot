@@ -25,7 +25,7 @@ import { ESCAPE_PRIORITY, useCloseLayer, useEscape, useModalFocusTrap } from '..
 import { ownedPopups } from '../popup-ownership.js'
 import { t } from '../i18n.js'
 
-const mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: 'card', mask: true, trap: false, ariaModal: true, autoFocus: true, escapePriority, dismiss: 'escape+backdrop' })
+const mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: 'card', mask: true, trap: true, ariaModal: true, autoFocus: true, escapePriority, dismiss: 'escape+backdrop' })
 const bare = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: 'none', frame: 'none', mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra })
 
 export const DIALOG_VARIANTS = Object.freeze({
@@ -111,7 +111,7 @@ export function Dialog({
   const dismissMode = dismiss ?? cfg.dismiss
   const ariaModalEffective = ariaModal ?? cfg.ariaModal
   const autoFocusEffective = autoFocus ?? cfg.autoFocus
-  const trapEffective = focusTrap ?? cfg.trap
+  const trapEffective = focusTrap ?? (cfg.trap || ariaModalEffective)
   const escapePriorityEffective = escapePriority ?? cfg.escapePriority ?? ESCAPE_PRIORITY.DIALOG
   const hasMask = cfg.mask
   const backdropEnabled = dismiss !== undefined ? dismiss.includes('backdrop') : closeOnBackdrop
