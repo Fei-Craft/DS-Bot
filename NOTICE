@@ -294,6 +294,12 @@ their ideas; it does not contain their code.
     projection, and foreground wait with approval pause and background
     continuation). All code, prompts, and protocols in DS Bot are original
     implementations.
+  - DSH Go (AGPL-3.0): architectural inspiration for mobile Live Activity /
+    Dynamic Island lifecycle design (gating Android 16 Live Updates and Xiaomi
+    HyperOS Focus Notifications at runtime to avoid unpromoted ongoing
+    notifications, plus ActivityKit background hold and stale-date refresh).
+    All Kotlin, Swift, Objective-C, TypeScript, and Expo config plugin code in
+    DS Bot is an original Apache-2.0 implementation.
 
 Agent logos (ds-bot/src/client/agent-logos.js)
 The logos name the agent CLI a Bot runs on. Each is a trademark of its owner:
@@ -315,12 +321,6 @@ Microsoft Azure, GitHub Copilot, Cloudflare, Vercel, Cognition / Devin, Cursor,
 Antigravity, OpenCode, Cline, and Windsurf. DS Bot is not affiliated with or endorsed by
 these owners. Marks reuse agent-logos.js, Simple Icons (CC0-1.0), and official vendor
 icons.
-
-Plugin logos (ds-bot/src/client/plugin-marks.js)
-The browser plugin marks identify their respective projects. Each is a trademark
-of its owner: Playwright (Microsoft, official SVG mark from playwright.dev,
-Apache-2.0) and Chrome (Google). DS Bot is not affiliated with or endorsed by
-these owners.
 
 Browser logos (ds-bot/src/client/browser-marks.js)
 The browser marks identify browsers installed on the user's machine for cookie

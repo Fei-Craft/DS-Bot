@@ -4,6 +4,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
+  clearDraftIfContentMatches,
   clearDraftIfMatches,
   keepDraft,
   keepDraftFiles,
@@ -522,36 +523,50 @@ export function clearDraftQuotes() {
   draftQuotesByChat.clear()
 }
 
-registerDraftConfirmReconciler((chatKey, confirmedIds) => {
+registerDraftConfirmReconciler((chatKey, confirmedIds, { recoveredIds } = {}) => {
   const live = liveDraftsByChat.get(chatKey)
   const pendingDraft = draftSends.get(chatKey)
   const scopeId = pendingDraft?.draftScopeId ?? live?.scopeId?.() ?? chatKey
   let matchedDraft = null
   let reqId = ''
+  let matchedRecovered = false
   if (pendingDraft) {
     const candidateId = typeof pendingDraft.request?.requestId === 'string' ? pendingDraft.request.requestId.trim() : ''
-    if (candidateId !== '' && confirmedIds.has(candidateId) && pendingDraft.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+    const isUnknownPhase = pendingDraft.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+    const isRecoveredNotDelivered = recoveredIds?.has(candidateId) === true
+      && (pendingDraft.request?.phase === undefined || pendingDraft.request?.phase === DELIVERY_PHASE.NOT_DELIVERED)
+    if (candidateId !== '' && confirmedIds.has(candidateId) && (isUnknownPhase || isRecoveredNotDelivered)) {
       matchedDraft = pendingDraft
       reqId = candidateId
+      matchedRecovered = !isUnknownPhase
       draftSends.delete(chatKey)
     }
   }
   if (!matchedDraft && scopeId) {
     const stored = readDraftPendingSend(scopeId)
-    if (stored && stored.pendingSend.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN && confirmedIds.has(stored.pendingSend.requestId)) {
-      reqId = stored.pendingSend.requestId
-      matchedDraft = {
-        chatKey,
-        draftScopeId: scopeId,
-        part: stored.part,
-        rawText: stored.text,
-        textEdited: false,
-        quotes: stored.quotes,
-        files: [],
-        items: [],
-        request: { requestId: reqId, phase: DELIVERY_PHASE.DELIVERED_UNKNOWN },
-        mode: stored.pendingSend.mode,
-        draftRev: stored.rev ?? null,
+    if (stored && confirmedIds.has(stored.pendingSend.requestId)) {
+      const isUnknownPhase = stored.pendingSend.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const isRecoveredNotDelivered = recoveredIds?.has(stored.pendingSend.requestId) === true
+        && stored.pendingSend.phase === DELIVERY_PHASE.NOT_DELIVERED
+      if (isUnknownPhase || isRecoveredNotDelivered) {
+        reqId = stored.pendingSend.requestId
+        matchedRecovered = !isUnknownPhase
+        matchedDraft = {
+          chatKey,
+          draftScopeId: scopeId,
+          part: stored.part,
+          rawText: stored.text,
+          textEdited: false,
+          quotes: stored.quotes,
+          files: [],
+          items: [],
+          request: {
+            requestId: reqId,
+            phase: isUnknownPhase ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED,
+          },
+          mode: stored.pendingSend.mode,
+          draftRev: stored.rev ?? null,
+        }
       }
     }
   }
@@ -559,16 +574,18 @@ registerDraftConfirmReconciler((chatKey, confirmedIds) => {
   // Conditionally clear shared browser storage ONLY if the live storage slot still holds
   // this exact unconfirmed draft (`requestId`, `part`, `text`, `quotes`), so a stale receipt
   // in one window can never erase a newer draft saved by another window.
+  const clearOpts = {
+    chatId: scopeId,
+    part: matchedDraft.part,
+    text: matchedDraft.rawText,
+    quotes: matchedDraft.quotes ?? [],
+    requestId: reqId,
+    expectedRev: matchedDraft.draftRev ?? null,
+    expectedEditId: matchedDraft.localEditId ?? null,
+  }
   const clearedStorage = scopeId
-    ? clearDraftIfMatches({
-        chatId: scopeId,
-        part: matchedDraft.part,
-        text: matchedDraft.rawText,
-        quotes: matchedDraft.quotes ?? [],
-        requestId: reqId,
-        expectedRev: matchedDraft.draftRev ?? null,
-        expectedEditId: matchedDraft.localEditId ?? null,
-      })
+    ? (clearDraftIfMatches(clearOpts)
+        || (matchedRecovered && pendingDraft ? clearDraftIfContentMatches(clearOpts) : false))
     : false
   if (clearedStorage) {
     draftQuotesByChat.delete(chatKey)
@@ -1557,11 +1574,13 @@ export const Composer = memo(function Composer({
         && currentItems.length === prevSnap.itemsCount
       if (snapMatches) {
         if (scopeId) {
-          const pendingMeta = prevSnap.canKeepIdentity
-            && (entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
+          const entryPhase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+            ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+            : (entry.code === 'bot/error' ? DELIVERY_PHASE.NOT_DELIVERED : null)
+          const pendingMeta = prevSnap.canKeepIdentity && entryPhase !== null && entry.request?.requestId
             ? {
                 requestId: entry.request.requestId,
-                phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+                phase: entryPhase,
                 ...(entry.mode ? { mode: entry.mode } : {}),
                 ...(incomingItems.length > 0 ? { attachmentCount: incomingItems.length } : {}),
               }
@@ -1622,10 +1641,13 @@ export const Composer = memo(function Composer({
     const restoredQuotes = hasStructuredQuotes ? hydrateDraftQuotes(entry.quotes) : []
     const nextQuotes = restoredQuotes.length > 0 ? [...(quotesRef.current ?? []), ...restoredQuotes] : (quotesRef.current ?? [])
     const canKeepIdentity = Boolean(entry.request) && missingAtt === 0 && composerWasEmpty
-    const pendingMeta = canKeepIdentity && (entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
+    const restoreEntryPhase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+      : (entry.code === 'bot/error' ? DELIVERY_PHASE.NOT_DELIVERED : null)
+    const pendingMeta = canKeepIdentity && restoreEntryPhase !== null && entry.request?.requestId
       ? {
           requestId: entry.request.requestId,
-          phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+          phase: restoreEntryPhase,
           ...(entry.mode ? { mode: entry.mode } : {}),
           ...(incomingItems.length > 0 ? { attachmentCount: incomingItems.length } : {}),
         }
@@ -2265,6 +2287,7 @@ export const Composer = memo(function Composer({
     const previous = draftSends.get(originChatKey)
     let request
     let mode
+    let isFreshRequest = false
     if (sameSendDraft(previous, originChatKey, value, files)) {
       request = previous.request
       mode = previous.mode
@@ -2288,10 +2311,12 @@ export const Composer = memo(function Composer({
       } else {
         request = { requestId: newSendRequestId() }
         mode = options?.mode
+        isFreshRequest = true
       }
     } else {
       request = { requestId: newSendRequestId() }
       mode = options?.mode
+      isFreshRequest = true
     }
     const requestId = request.requestId
     const preSubmitDraftRev = originDraftId ? readDraftRev(originDraftId) : null
@@ -2359,6 +2384,7 @@ export const Composer = memo(function Composer({
     try {
       const sendOptions = {
         request,
+        ...(isFreshRequest ? { fresh: true } : {}),
         ...(mode ? { mode } : {}),
         pendingUploads: uploadPromisesRef.current,
         limits: attachmentLimitsOf(rosterRef.current),
@@ -2410,10 +2436,10 @@ export const Composer = memo(function Composer({
         }
         return { ...item }
       })
-      const pendingSendMeta = phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const pendingSendMeta = (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || errCode === 'bot/error')
         ? {
             requestId: effectiveRequestId,
-            phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+            phase,
             ...(mode ? { mode } : {}),
             ...(files.length > 0 ? { attachmentCount: files.length } : {}),
           }
