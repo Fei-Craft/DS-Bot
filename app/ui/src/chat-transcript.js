@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
@@ -377,25 +377,41 @@ function writeCachedRoomChat(cache, roomId, entry) {
   }
 }
 
-function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pageCursor, isIncremental, refresh }) {
+const EMPTY_PENDING_INBOX = Object.freeze([])
+
+function samePendingInboxList(a, b) {
+  const listA = Array.isArray(a) ? a : EMPTY_PENDING_INBOX
+  const listB = Array.isArray(b) ? b : EMPTY_PENDING_INBOX
+  if (listA === listB) return true
+  if (listA.length !== listB.length) return false
+  for (let i = 0; i < listA.length; i += 1) {
+    if (!itemsEqual(listA[i], listB[i])) return false
+  }
+  return true
+}
+
+function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageItems, pagePendingInbox, pageCursor, isIncremental, refresh }) {
+  const nextPendingInbox = samePendingInboxList(current.pendingInbox, pagePendingInbox)
+    ? (current.pendingInbox ?? EMPTY_PENDING_INBOX)
+    : (pagePendingInbox.length > 0 ? pagePendingInbox : EMPTY_PENDING_INBOX)
   if (isIncremental) {
     if (
       current.sessionId === pageSessionId
       && (pagePartSessionId === null || current.partSessionId === pagePartSessionId)
     ) {
       const nextItems = mergeIncrementalItems(current.items, pageItems)
-      if (nextItems === current.items && !current.loading && !current.failed) return current
-      return { ...current, items: nextItems, loading: false, failed: false, refreshFailed: false }
+      if (nextItems === current.items && nextPendingInbox === (current.pendingInbox ?? EMPTY_PENDING_INBOX) && !current.loading && !current.failed) return current
+      return { ...current, items: nextItems, pendingInbox: nextPendingInbox, loading: false, failed: false, refreshFailed: false }
     }
     return current.loading ? { ...current, loading: false } : current
   }
   if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
     const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor)
     const nextCursor = merged.cursor ?? null
-    if (merged.items === current.items && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
-    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: nextCursor, loading: false, failed: false, refreshFailed: false }
+    if (merged.items === current.items && nextPendingInbox === (current.pendingInbox ?? EMPTY_PENDING_INBOX) && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
+    return { ...current, partSessionId: pagePartSessionId, items: merged.items, pendingInbox: nextPendingInbox, cursor: nextCursor, loading: false, failed: false, refreshFailed: false }
   }
-  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, cursor: pageCursor ?? null, loading: false, failed: false, refreshFailed: false }
+  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, pendingInbox: nextPendingInbox, cursor: pageCursor ?? null, loading: false, failed: false, refreshFailed: false }
 }
 
 function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, pageCursor }) {
@@ -421,7 +437,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   feedRef.current = feed
   const [view, setView] = useState(() => {
     const cached = active ? readCachedRoomChat(getRoomChatCache(feed, localCacheRef), roomId) : null
-    return cached ? cached.view : { sessionId: null, partSessionId: null, items: [], cursor: null, loading: active, failed: false }
+    return cached ? cached.view : { sessionId: null, partSessionId: null, items: [], pendingInbox: EMPTY_PENDING_INBOX, cursor: null, loading: active, failed: false }
   })
   const viewRef = useRef(view)
   viewRef.current = view
@@ -464,6 +480,9 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       })
       if (gen.current !== myGen) return
       const pageItems = adaptRoomItems(page.items)
+      const pagePendingInbox = Array.isArray(page.pendingInbox) && page.pendingInbox.length > 0
+        ? adaptRoomItems(page.pendingInbox)
+        : EMPTY_PENDING_INBOX
       const pageSessionId = roomId ?? part
       const pagePartSessionId = page.tip?.sessionId ?? null
       if (cursor === undefined) {
@@ -485,6 +504,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
           pageSessionId,
           pagePartSessionId,
           pageItems,
+          pagePendingInbox,
           pageCursor: page.cursor,
           isIncremental: page.incremental === true,
           refresh,
@@ -496,7 +516,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         const initial = !hasLoaded.current
         hasLoaded.current = true
         const freshUsers = []
-        for (const item of pageItems) {
+        for (const item of pagePendingInbox.length > 0 ? [...pageItems, ...pagePendingInbox] : pageItems) {
           if (item.kind !== 'user') continue
           const key = userItemKey(item)
           const alreadySeen = knownUserIds.current.has(key)
@@ -582,7 +602,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       setView(cached.view)
       void loadRef.current(undefined, undefined, true, { incremental: false })
     } else {
-      const emptyView = { sessionId: null, partSessionId: null, items: [], cursor: null, loading: active, failed: false }
+      const emptyView = { sessionId: null, partSessionId: null, items: [], pendingInbox: EMPTY_PENDING_INBOX, cursor: null, loading: active, failed: false }
       viewRef.current = emptyView
       cursorRef.current = null
       setView(emptyView)
@@ -590,9 +610,12 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     }
     return () => {
       if (active && viewRef.current.sessionId === roomId && viewRef.current.items.length > 0 && !viewRef.current.failed) {
+        const cachedTip = tipRef.current && tipRef.current.pendingInboxSig !== undefined
+          ? { ...tipRef.current, pendingInboxSig: undefined }
+          : tipRef.current
         writeCachedRoomChat(cache, roomId, {
-          view: { ...viewRef.current, loading: false, failed: false },
-          tip: tipRef.current,
+          view: { ...viewRef.current, pendingInbox: EMPTY_PENDING_INBOX, loading: false, failed: false },
+          tip: cachedTip,
         })
       }
       if (gen.current === myGen) gen.current += 1
@@ -730,6 +753,7 @@ export const Transcript = memo(function Transcript({
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
   const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
+  const hasCorruptRecord = hooks.useRoster(r => Boolean(activeSessionId && r?.corruptSessions?.[activeSessionId]))
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
 
   const earlierTopRef = useRef(null)
@@ -884,6 +908,7 @@ export const Transcript = memo(function Transcript({
   const dmDisplaySessionId = dmChat.displaySessionId ?? viewedSessionId
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
+    && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
     && (
       (roster?.exchangeTurns && dmDisplaySessionId ? isHiddenTurn(roster, dmDisplaySessionId, dmChat.log.writing.turn) : false)
       || isBareHandoffTurn(dmChat.log, dmChat.log.writing.turn)
@@ -1437,7 +1462,12 @@ export const Transcript = memo(function Transcript({
           }, t('Load earlier'))
           : null)
 
-  const sessionNotice = !isRoom && (dmChat.terminalError || dmChat.failed)
+  const hasRecoveryCard = !isRoom
+    && !viewingSubagent
+    && viewedSessionId === activeSessionId
+    && dmChat.terminalError?.code === 'bot/session-corrupt'
+    && hasCorruptRecord
+  const sessionNotice = !isRoom && !hasRecoveryCard && (dmChat.terminalError || dmChat.failed)
     ? h('div', { className: 'dsb-session-error', role: 'alert' },
       h('span', null, dmChat.terminalError?.code === 'bot/stream-overflow'
         ? t('Live updates paused: message too large')
@@ -1548,10 +1578,23 @@ export const Transcript = memo(function Transcript({
       if (idleId !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
     }
   }, [isRoom, deferRoomHead, roomHydrated, rawRoomMounted, room?.id, roomMounted, roomTotal])
-  const visibleRoomItems = useMemo(
-    () => (deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items),
-    [deferRoomHead, roomChat.view.items, roomMounted],
-  )
+  const visibleRoomItems = useMemo(() => {
+    const base = deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items
+    const pendingInbox = roomChat.view.pendingInbox
+    if (!Array.isArray(pendingInbox) || pendingInbox.length === 0) return base
+    const committedRids = new Set()
+    for (const item of roomChat.view.items) {
+      if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
+        committedRids.add(item.requestId.trim())
+      }
+    }
+    const tail = pendingInbox.filter(item => !(
+      typeof item?.requestId === 'string'
+      && item.requestId.trim() !== ''
+      && committedRids.has(item.requestId.trim())
+    ))
+    return tail.length > 0 ? [...base, ...tail] : base
+  }, [deferRoomHead, roomChat.view.items, roomChat.view.pendingInbox, roomMounted])
 
   return h(Fragment, null,
     viewingSubagent ? h(SubagentLineageBar, {

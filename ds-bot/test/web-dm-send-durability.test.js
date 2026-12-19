@@ -611,31 +611,41 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
     }
     return prompt(args, signal)
   }
-  const first = send(requestId, 'one delivery')
-  await settle(() => entered === 1)
-  // Let the retry reach the loaded host before allowing DSH to admit the first.
-  // The Bot id and its current part are aliases of the same logical chat.
-  const loaded = Promise.withResolvers()
-  const load = host.rt.load
-  host.rt.load = async (...args) => {
-    const result = await load(...args)
-    loaded.resolve()
-    return result
+  // Different requests can enter admission independently, but the session's
+  // lost-prompt recovery serializes the actual DSH prompts. Holding the first
+  // while awaiting the second response would deadlock that queue.
+  const otherId = randomUUID()
+  const admissions = []
+  const { sendUser, sendAdmissionKey } = host.rt
+  let lookups = 0
+  host.rt.sendAdmissionKey = (sessionId, id, ref) => {
+    if (id === requestId) lookups++
+    return sendAdmissionKey(sessionId, id, ref)
   }
-  const retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue' })
+  host.rt.sendUser = args => {
+    admissions.push(args.requestId)
+    return sendUser(args)
+  }
+  const first = send(requestId, 'one delivery')
+  let retry
+  let unrelated
   try {
-    await loaded.promise
-    // An unrelated request must still be able to reach DSH during the overlap.
-    assert.equal((await send(randomUUID(), 'unrelated')).body.ok, true)
+    await settle(() => entered === 1)
+    // The Bot id and its current part are aliases of the same logical chat.
+    retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue' })
+    unrelated = send(otherId, 'unrelated')
+    await settle(() => lookups === 2 && admissions.includes(otherId))
   } finally {
-    host.rt.load = load
+    Object.assign(host.rt, { sendUser, sendAdmissionKey })
     release.resolve()
   }
-  const results = await Promise.all([first, retry])
-  assert.deepEqual(results.map(res => res.body), [{ ok: true, value: true }, { ok: true, value: true }])
+  const results = await Promise.all([first, retry, unrelated])
+  for (const result of results) assert.deepEqual(result.body, { ok: true, value: true })
+  assert.deepEqual(admissions, [requestId, otherId])
   const disk = host.snapshotCrashDisk()
   const { agent } = await controller.resolveAgent(chief.sessionId)
   assert.equal(agent.inbox.nextTurn.filter(msg => msg.source?.rpcId === requestId).length, 1)
+  assert.equal(agent.inbox.nextTurn.filter(msg => msg.source?.rpcId === otherId).length, 1)
   assert.equal(entered, 1)
   assert.equal(forwardedZone, 'Asia/Shanghai')
   const restarted = await createRealDshWebHost(t, { baseDir: disk })

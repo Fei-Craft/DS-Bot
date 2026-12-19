@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isWorkTool, SOURCE_KIND, STEER_CUT } from './constants.js'
+import { secretWaitTargetOf } from './coordination-db.js'
 import { textOf } from './text.js'
 import { isActiveTask } from './threads.js'
 import { terminalWorkResultText } from './work-result.js'
@@ -1273,7 +1274,16 @@ export function install(rt) {
             busySessionIds.add(sid)
           }
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds })
+        const pendingSecretTargetIds = new Set()
+        for (const requests of Object.values(rt.state.secretRequests ?? {})) {
+          if (!Array.isArray(requests)) continue
+          for (const req of requests) {
+            if (!req || (req.status !== 'pending' && req.answerPending !== true)) continue
+            const target = secretWaitTargetOf(req)
+            if (target !== undefined) pendingSecretTargetIds.add(target.targetId)
+          }
+        }
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
@@ -1295,6 +1305,12 @@ export function install(rt) {
 
   const notePendingDelivery = (sessionId, entry) => {
     if (typeof sessionId !== 'string' || sessionId === '' || !entry?.exchangeId) return
+    const previousSessionId = pendingDirectIndex.get(entry.exchangeId)
+    if (previousSessionId !== undefined && previousSessionId !== sessionId) {
+      const previous = pendingDirectBySession.get(previousSessionId)
+      previous?.delete(entry.exchangeId)
+      if (previous !== undefined && previous.size === 0) pendingDirectBySession.delete(previousSessionId)
+    }
     let map = pendingDirectBySession.get(sessionId)
     if (map === undefined) pendingDirectBySession.set(sessionId, map = new Map())
     map.set(entry.exchangeId, entry)
@@ -1323,6 +1339,20 @@ export function install(rt) {
       if (map.size === 0) pendingDirectBySession.delete(sessionId)
     }
   }
+
+  const forgetSessionDeliveries = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const map = pendingDirectBySession.get(sessionId)
+    if (map === undefined) return
+    pendingDirectBySession.delete(sessionId)
+    for (const exchangeId of map.keys()) {
+      if (pendingDirectIndex.get(exchangeId) === sessionId) pendingDirectIndex.delete(exchangeId)
+    }
+  }
+
+  rt.onSessionReleased?.((sessionId, { reason } = {}) => {
+    if (reason !== 'idle-unload') forgetSessionDeliveries(sessionId)
+  })
 
   // Compatibility helpers backed by `rt.coordDb` + process-local pending direct deliveries (zero `inflight.json`).
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
