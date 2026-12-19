@@ -72,6 +72,8 @@ if (startPage !== undefined) {
     updates: updatesBridge(),
     // The app's own network proxy setting (system / custom / direct), applied live.
     proxy: proxyBridge(),
+    // The app's own launch-at-login setting (Windows / macOS / Linux).
+    loginItem: loginItemBridge(),
     // Computer use: the OS idle time behind the foreground gate, and the floating
     // indicator's entries; the window answers its buttons.
     idleSeconds: () => ipcRenderer.invoke('ds-bot:idle-seconds'),
@@ -863,6 +865,16 @@ function proxyBridge() {
         url: typeof next.url === 'string' ? next.url : '',
         bypass: typeof next.bypass === 'string' ? next.bypass : '',
       })
+    },
+  }
+}
+
+function loginItemBridge() {
+  return {
+    get: () => ipcRenderer.invoke('ds-bot:login-item-get'),
+    set: (enabled) => {
+      if (typeof enabled !== 'boolean') return Promise.reject(new Error('Invalid login item setting'))
+      return ipcRenderer.invoke('ds-bot:login-item-set', enabled)
     },
   }
 }

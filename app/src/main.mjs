@@ -14,6 +14,7 @@ import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
 import { createProxyBridge } from './proxy-bridge.mjs'
 import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfig, writeProxyPrefs } from './proxy-prefs.mjs'
+import { createLoginItemManager, LOGIN_ITEM_PREFS_FILE } from './login-item.mjs'
 import { createWebFetchBridge } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
@@ -99,6 +100,7 @@ const IPC = {
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
+  loginItemGet: 'ds-bot:login-item-get', loginItemSet: 'ds-bot:login-item-set',
 }
 // A cookie export larger than this is not a cookie export.
 const IMPORT_FILE_MAX = 32 * 1024 * 1024
@@ -194,6 +196,8 @@ let updaterLoginBound = false
 const UPDATE_HEADERS_TIMEOUT_MS = 15_000
 const proxyPrefsFile = () => join(app.getPath('userData'), 'proxy-prefs.json')
 const currentProxyPrefs = () => (proxyPrefs ??= readProxyPrefs(proxyPrefsFile()))
+const loginItemPrefsFile = () => join(app.getPath('userData'), LOGIN_ITEM_PREFS_FILE)
+const loginItem = createLoginItemManager({ app, prefsFile: loginItemPrefsFile })
 const routedFetch = (...args) => (appFetch ?? globalThis.fetch)(...args)
 const routedUpdateFetch = (...args) => (updateFetch ?? appFetch ?? globalThis.fetch)(...args)
 
@@ -531,6 +535,11 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
   quitLogs = flushBeforeQuit(app, logs)
   const finishReady = async () => {
     startupStep('whenReady', bannerAt)
+    try {
+      loginItem.reconcile()
+    } catch (error) {
+      console.warn('DS Bot: could not reconcile launch-at-login setting:', error)
+    }
     const trayAt = Date.now()
     shell.install()
     startupStep('shell.install', trayAt)
@@ -1749,6 +1758,15 @@ function handleIpc() {
     proxyPrefs = saved
     await applyProxyToAllSessions()
     return saved
+  })
+  ipcMain.handle(IPC.loginItemGet, (event) => {
+    assertWindow(event)
+    return loginItem.get()
+  })
+  ipcMain.handle(IPC.loginItemSet, (event, enabled) => {
+    assertWindow(event)
+    if (typeof enabled !== 'boolean') throw new Error('DS Bot: loginItem enabled must be a boolean')
+    return loginItem.set(enabled)
   })
   // The plugin keeps the team workspace; the app remembers it for its own checks.
   ipcMain.on(IPC.teamWorkspace, (event, path) => {

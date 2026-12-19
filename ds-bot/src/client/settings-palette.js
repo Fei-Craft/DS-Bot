@@ -25,6 +25,7 @@ export const SEARCH_ENTRIES = [
   { id: 'default-agent-preset', label: 'Agent preset', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-agent-preset', keywords: 'new bots team default preset agent 新建 默认预设 预设 角色' },
   { id: 'permission', label: 'Default permissions', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'permission', requiresDshItem: 'permission', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问' },
   { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
+  { id: 'launch-at-login', label: 'Launch at login', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'launch-at-login', requiresDesktopLoginItem: true, keywords: 'launch login startup boot autostart auto start open at login 开机自启 开机启动 自动启动 登录启动 自启动' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
   { id: 'enter-while-running', label: 'Enter while running', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-while-running', keywords: 'enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送' },
   { id: 'approval-model', label: 'Approval model', group: 'General', section: 'Approvals', page: 'general', icon: 'general', settingId: 'approval-model', keywords: 'approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查' },
@@ -452,10 +453,12 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
       : []),
   ]
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy)
+  const hasDesktopLoginItem = Boolean(globalThis.dsBotApp?.loginItem)
   const baseSettings = SEARCH_ENTRIES
     .filter(entry => pageAvailable(entry.page)
       && (!entry.requiresSurface || hasSurface)
       && (!entry.requiresDesktopProxy || hasDesktopProxy)
+      && (!entry.requiresDesktopLoginItem || hasDesktopLoginItem)
       && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)
       && (!entry.requiresLearning || roster.learningAvailable === true)
       && (!entry.requiresOwnWindow || ownWindow)

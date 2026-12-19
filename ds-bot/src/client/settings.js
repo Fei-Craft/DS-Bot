@@ -196,6 +196,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
+      h(LaunchAtLoginRow, { readOnly }),
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
       !basicDsh.includes('composer-enter')
@@ -257,6 +258,79 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
           h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
         ...more.map(id => dshItem(dsh, id)),
       ] : null),
+  ]
+}
+
+// Desktop-only launch-at-login toggle in General → Basics; hidden in browser or standalone DSH sessions.
+function LaunchAtLoginRow({ readOnly = false }) {
+  const loginItemApi = globalThis.dsBotApp?.loginItem
+  const [enabled, setEnabled] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [supported, setSupported] = useState(true)
+  const [reason, setReason] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const epochRef = useRef(0)
+
+  useEffect(() => {
+    if (!loginItemApi) return
+    let active = true
+    void Promise.resolve(loginItemApi.get()).then((info) => {
+      if (!active || epochRef.current !== 0 || !info || typeof info !== 'object') return
+      setEnabled(info.enabled === true)
+      setSupported(info.supported !== false)
+      setReason(typeof info.reason === 'string' ? info.reason : null)
+      setLoaded(true)
+    }, () => {
+      if (!active || epochRef.current !== 0) return
+      setLoaded(true)
+    })
+    return () => { active = false }
+  }, [loginItemApi])
+
+  if (!loginItemApi) return null
+
+  const toggle = (next) => {
+    if (busy || readOnly || !supported) return
+    const prev = enabled
+    const seq = ++epochRef.current
+    setEnabled(next)
+    setBusy(true)
+    setError('')
+    void Promise.resolve(loginItemApi.set(next)).then((result) => {
+      if (seq !== epochRef.current) return
+      setEnabled(result?.enabled === true)
+      setSupported(result?.supported !== false)
+      setReason(typeof result?.reason === 'string' ? result.reason : null)
+    }, () => {
+      if (seq !== epochRef.current) return
+      setEnabled(prev)
+      setError(t('Could not update launch at login. Try again.'))
+    }).finally(() => {
+      if (seq === epochRef.current) setBusy(false)
+    })
+  }
+
+  const hint = !supported
+    ? (reason === 'unpackaged'
+      ? t('Available in the installed desktop app.')
+      : t('Not supported on this platform.'))
+    : t('Start DS Bot automatically when you sign in so Bots stay online after a reboot.')
+
+  return [
+    h(SetRow, {
+      key: 'launch-at-login',
+      label: t('Launch at login'),
+      hint,
+      settingId: 'launch-at-login',
+    },
+    h(Switch, {
+      label: t('Launch at login'),
+      on: enabled,
+      disabled: readOnly || busy || !loaded || !supported,
+      onChange: toggle,
+    })),
+    error ? h('div', { key: 'launch-at-login-error', className: 'bt-set-note bt-danger', role: 'alert' }, error) : null,
   ]
 }
 

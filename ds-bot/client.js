@@ -1117,6 +1117,11 @@ var init_zh = __esm({
       "Bubble width": "气泡宽度",
       "Text width": "正文宽度",
       "Show thinking": "显示思考过程",
+      "Launch at login": "开机自启动",
+      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "登录系统时自动启动 DS Bot，重启后 Bot 也能保持在线。",
+      "Available in the installed desktop app.": "仅在已安装的桌面应用中可用。",
+      "Not supported on this platform.": "当前平台不支持此选项。",
+      "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
       "Enter sends message": "回车发送消息",
       "Background work": "后台工作",
       "Background commands after (seconds)": "命令转后台（秒）",
@@ -5462,6 +5467,11 @@ var init_ja = __esm({
       "Bubble width": "バブルの幅",
       "Text width": "本文の幅",
       "Show thinking": "思考プロセスを表示",
+      "Launch at login": "ログイン時に起動",
+      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "サインイン時に DS Bot を自動起動し、再起動後も Bot をオンラインに保ちます。",
+      "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
+      "Not supported on this platform.": "このプラットフォームではサポートされていません。",
+      "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
       "Enter sends message": "Enter キーでメッセージを送信",
       "Bring up related memory": "関連するメモリを自動的に参照",
       "Group memory size": "グループメモリの容量",
@@ -10133,6 +10143,11 @@ var init_ko = __esm({
       "Bubble width": "말풍선 너비",
       "Text width": "본문 너비",
       "Show thinking": "사고 과정 표시",
+      "Launch at login": "로그인 시 자동 실행",
+      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "로그인할 때 DS Bot을 자동으로 시작하여 재부팅 후에도 Bot이 온라인 상태를 유지합니다.",
+      "Available in the installed desktop app.": "설치된 데스크톱 앱에서 사용할 수 있습니다.",
+      "Not supported on this platform.": "이 플랫폼에서는 지원되지 않습니다.",
+      "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
       "Enter sends message": "Enter 키로 메시지 전송",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
       "Group memory size": "그룹 메모리 용량",
@@ -14830,6 +14845,11 @@ var init_es = __esm({
       "Bubble width": "Ancho de burbuja",
       "Text width": "Ancho de texto",
       "Show thinking": "Mostrar razonamiento",
+      "Launch at login": "Iniciar al iniciar sesión",
+      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Inicia DS Bot automáticamente al iniciar sesión para que los Bots sigan en línea tras reiniciar.",
+      "Available in the installed desktop app.": "Disponible en la aplicación de escritorio instalada.",
+      "Not supported on this platform.": "No compatible con esta plataforma.",
+      "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
       "Enter sends message": "Enter envía el mensaje",
       "Bring up related memory": "Traer memoria relacionada",
       "Group memory size": "Tamaño de memoria del grupo",
@@ -19508,6 +19528,11 @@ var init_fr = __esm({
       "Bubble width": "Largeur des bulles",
       "Text width": "Largeur du texte",
       "Show thinking": "Afficher la réflexion",
+      "Launch at login": "Lancer à la connexion",
+      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Démarre automatiquement DS Bot à la connexion afin que les Bots restent en ligne après un redémarrage.",
+      "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
+      "Not supported on this platform.": "Non pris en charge sur cette plateforme.",
+      "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
       "Enter sends message": "Entrée envoie le message",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
       "Group memory size": "Capacité de mémoire du groupe",
@@ -24179,6 +24204,11 @@ var init_de = __esm({
       "Bubble width": "Blasenbreite",
       "Text width": "Textbreite",
       "Show thinking": "Denkprozess anzeigen",
+      "Launch at login": "Bei Anmeldung starten",
+      "Start DS Bot automatically when you sign in so Bots stay online after a reboot.": "Startet DS Bot automatisch bei der Anmeldung, damit Bots nach einem Neustart online bleiben.",
+      "Available in the installed desktop app.": "In der installierten Desktop-App verfügbar.",
+      "Not supported on this platform.": "Auf dieser Plattform nicht unterstützt.",
+      "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
       "Enter sends message": "Enter sendet Nachricht",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
       "Group memory size": "Kapazität des Gruppengedächtnisses",
@@ -103963,6 +103993,7 @@ var SEARCH_ENTRIES = [
   { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
   { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "launch-at-login", label: "Launch at login", group: "General", section: "Basics", page: "general", icon: "general", settingId: "launch-at-login", requiresDesktopLoginItem: true, keywords: "launch login startup boot autostart auto start open at login 开机自启 开机启动 自动启动 登录启动 自启动" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
@@ -104334,7 +104365,8 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+  const hasDesktopLoginItem = Boolean(globalThis.dsBotApp?.loginItem);
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresDesktopLoginItem || hasDesktopLoginItem) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
     return {
@@ -106306,6 +106338,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       SettingSection,
       { key: "basics", title: t("Basics") },
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
+      (0, import_react106.createElement)(LaunchAtLoginRow, { readOnly }),
       (0, import_react106.createElement)(
         SettingRow,
         { label: t("Enter sends message"), settingId: "enter-send" },
@@ -106423,6 +106456,73 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         ...more.map((id) => dshItem(dsh, id))
       ] : null
     )
+  ];
+}
+function LaunchAtLoginRow({ readOnly = false }) {
+  const loginItemApi = globalThis.dsBotApp?.loginItem;
+  const [enabled, setEnabled] = (0, import_react106.useState)(false);
+  const [loaded, setLoaded] = (0, import_react106.useState)(false);
+  const [supported, setSupported] = (0, import_react106.useState)(true);
+  const [reason, setReason] = (0, import_react106.useState)(null);
+  const [busy, setBusy] = (0, import_react106.useState)(false);
+  const [error, setError] = (0, import_react106.useState)("");
+  const epochRef = (0, import_react106.useRef)(0);
+  (0, import_react106.useEffect)(() => {
+    if (!loginItemApi) return;
+    let active = true;
+    void Promise.resolve(loginItemApi.get()).then((info) => {
+      if (!active || epochRef.current !== 0 || !info || typeof info !== "object") return;
+      setEnabled(info.enabled === true);
+      setSupported(info.supported !== false);
+      setReason(typeof info.reason === "string" ? info.reason : null);
+      setLoaded(true);
+    }, () => {
+      if (!active || epochRef.current !== 0) return;
+      setLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [loginItemApi]);
+  if (!loginItemApi) return null;
+  const toggle = (next) => {
+    if (busy || readOnly || !supported) return;
+    const prev = enabled;
+    const seq = ++epochRef.current;
+    setEnabled(next);
+    setBusy(true);
+    setError("");
+    void Promise.resolve(loginItemApi.set(next)).then((result) => {
+      if (seq !== epochRef.current) return;
+      setEnabled(result?.enabled === true);
+      setSupported(result?.supported !== false);
+      setReason(typeof result?.reason === "string" ? result.reason : null);
+    }, () => {
+      if (seq !== epochRef.current) return;
+      setEnabled(prev);
+      setError(t("Could not update launch at login. Try again."));
+    }).finally(() => {
+      if (seq === epochRef.current) setBusy(false);
+    });
+  };
+  const hint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Not supported on this platform.") : t("Start DS Bot automatically when you sign in so Bots stay online after a reboot.");
+  return [
+    (0, import_react106.createElement)(
+      SettingRow,
+      {
+        key: "launch-at-login",
+        label: t("Launch at login"),
+        hint,
+        settingId: "launch-at-login"
+      },
+      (0, import_react106.createElement)(Switch, {
+        label: t("Launch at login"),
+        on: enabled,
+        disabled: readOnly || busy || !loaded || !supported,
+        onChange: toggle
+      })
+    ),
+    error ? (0, import_react106.createElement)("div", { key: "launch-at-login-error", className: "bt-set-note bt-danger", role: "alert" }, error) : null
   ];
 }
 function LocationsSection({ actions, run: run2, readOnly = false }) {

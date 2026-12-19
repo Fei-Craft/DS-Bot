@@ -1,0 +1,262 @@
+// Unit tests for cross-platform launch-at-login management (Windows, macOS, Linux).
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import {
+  buildLinuxDesktopEntry,
+  createLoginItemManager,
+  formatDesktopExec,
+  LINUX_DESKTOP_FILE,
+  linuxAutostartFile,
+  LOGIN_ITEM_PREFS_FILE,
+  readLoginItemPrefs,
+  resolveExecutablePath,
+  writeLoginItemPrefs,
+} from '../src/login-item.mjs'
+
+function makeTempDir(prefix = 'ds-bot-login-item-') {
+  return mkdtempSync(join(tmpdir(), prefix))
+}
+
+function makeFakeApp({ packaged = true, initialOpenAtLogin = false, setError = null } = {}) {
+  const calls = []
+  let openAtLogin = initialOpenAtLogin
+  return {
+    calls,
+    get isPackaged() { return packaged },
+    setPackaged(value) { packaged = value },
+    setExternalState(value) { openAtLogin = value },
+    getLoginItemSettings(options) {
+      calls.push({ method: 'get', options })
+      return { openAtLogin }
+    },
+    setLoginItemSettings(settings) {
+      calls.push({ method: 'set', settings })
+      if (setError !== null) throw setError
+      openAtLogin = settings.openAtLogin === true
+    },
+  }
+}
+
+test('readLoginItemPrefs and writeLoginItemPrefs persist atomically and default to false', () => {
+  const dir = makeTempDir()
+  try {
+    const file = join(dir, LOGIN_ITEM_PREFS_FILE)
+    assert.deepEqual(readLoginItemPrefs(file), { openAtLogin: false })
+
+    writeLoginItemPrefs(file, true)
+    assert.deepEqual(readLoginItemPrefs(file), { openAtLogin: true })
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { openAtLogin: true })
+
+    writeLoginItemPrefs(file, false)
+    assert.deepEqual(readLoginItemPrefs(file), { openAtLogin: false })
+
+    // Corrupt JSON falls back safely to false.
+    writeFileSync(file, '{not-json')
+    assert.deepEqual(readLoginItemPrefs(file), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Windows packaged app uses process.execPath and PORTABLE_EXECUTABLE_FILE when present', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const fakeApp = makeFakeApp({ packaged: true })
+    const standard = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+
+    assert.deepEqual(standard.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(standard.set(true), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(fakeApp.calls.at(-1), {
+      method: 'set',
+      settings: { openAtLogin: true, path: 'C:\\Program Files\\DS Bot\\DS Bot.exe' },
+    })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true })
+
+    // External OS change (e.g. Windows Startup apps) is reflected live on get().
+    fakeApp.setExternalState(false)
+    assert.deepEqual(standard.get(), { enabled: false, supported: true, reason: null })
+
+    // Portable executable path takes precedence on Windows.
+    const portableApp = makeFakeApp({ packaged: true })
+    const portable = createLoginItemManager({
+      app: portableApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\Users\\test\\AppData\\Local\\Temp\\nsx123\\DS Bot.exe',
+      env: { PORTABLE_EXECUTABLE_FILE: 'D:\\Portable\\DS Bot.exe' },
+    })
+    assert.deepEqual(portable.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(portableApp.calls.at(-1), {
+      method: 'set',
+      settings: { openAtLogin: true, path: 'D:\\Portable\\DS Bot.exe' },
+    })
+    assert.equal(
+      resolveExecutablePath({
+        platform: 'win32',
+        execPath: 'C:\\Temp\\DS Bot.exe',
+        env: { PORTABLE_EXECUTABLE_FILE: 'D:\\Portable\\DS Bot.exe' },
+      }),
+      'D:\\Portable\\DS Bot.exe',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('macOS packaged app calls setLoginItemSettings/getLoginItemSettings and reflects live OS state', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const fakeApp = makeFakeApp({ packaged: true })
+    const manager = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'darwin',
+      execPath: '/Applications/DS Bot.app/Contents/MacOS/DS Bot',
+      env: {},
+    })
+
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(fakeApp.calls.at(-1), {
+      method: 'set',
+      settings: { openAtLogin: true },
+    })
+
+    // External toggle off in macOS System Settings is read live.
+    fakeApp.setExternalState(false)
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+
+    assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Linux writes and removes XDG autostart dsbot.desktop with APPIMAGE, quoting, fallback, and ENOENT safety', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-config')
+    const fakeApp = makeFakeApp({ packaged: true })
+    const manager = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_dsbot/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/home/user/My Apps/DS Bot.AppImage' },
+      homeDir: join(dir, 'home'),
+    })
+
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    assert.equal(existsSync(desktopPath), false)
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+
+    // Disabling when file does not exist ignores ENOENT cleanly.
+    assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
+
+    // Enabling writes quoted Exec= for paths with spaces.
+    assert.deepEqual(manager.set(true), { enabled: true, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), true)
+    const content = readFileSync(desktopPath, 'utf8')
+    assert.match(content, /^\[Desktop Entry\]$/mu)
+    assert.match(content, /^Exec="\/home\/user\/My Apps\/DS Bot\.AppImage"$/mu)
+    assert.match(content, /^Icon=dsbot$/mu)
+    assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
+
+    // External Hidden=true in .desktop file reports disabled on live get().
+    writeFileSync(desktopPath, `${content}Hidden=true\n`)
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+
+    // Startup reconcile re-writes the .desktop entry with the current path.
+    assert.deepEqual(manager.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
+
+    // Disabling removes the .desktop file.
+    assert.deepEqual(manager.set(false), { enabled: false, supported: true, reason: null })
+    assert.equal(existsSync(desktopPath), false)
+
+    // Missing XDG_CONFIG_HOME falls back to ~/.config/autostart/dsbot.desktop.
+    const fallbackHome = join(dir, 'fallback-home')
+    assert.equal(
+      linuxAutostartFile({ env: {}, homeDir: fallbackHome }),
+      join(fallbackHome, '.config', 'autostart', LINUX_DESKTOP_FILE),
+    )
+
+    // formatDesktopExec leaves simple paths unquoted and escapes quotes/backslashes/spaces.
+    assert.equal(formatDesktopExec('/usr/bin/dsbot'), '/usr/bin/dsbot')
+    assert.equal(formatDesktopExec('/opt/DS Bot/dsbot'), '"/opt/DS Bot/dsbot"')
+    assert.match(buildLinuxDesktopEntry('/usr/bin/dsbot'), /^Exec=\/usr\/bin\/dsbot$/mu)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('unpackaged apps skip OS writes and report reason unpackaged', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(prefsFile, true)
+    const xdgHome = join(dir, 'xdg-unpackaged')
+    const fakeApp = makeFakeApp({ packaged: false })
+
+    const winManager = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\dev\\electron.exe',
+      env: {},
+    })
+    assert.deepEqual(winManager.get(), { enabled: false, supported: false, reason: 'unpackaged' })
+    assert.deepEqual(winManager.set(true), { enabled: false, supported: false, reason: 'unpackaged' })
+    assert.deepEqual(winManager.reconcile(), { enabled: false, supported: false, reason: 'unpackaged' })
+    assert.equal(fakeApp.calls.length, 0)
+
+    const linuxManager = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'linux',
+      execPath: '/usr/bin/electron',
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: dir,
+    })
+    assert.deepEqual(linuxManager.set(true), { enabled: false, supported: false, reason: 'unpackaged' })
+    assert.equal(existsSync(join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('OS registration failure throws without overwriting persisted prefs and rejects non-booleans', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    mkdirSync(dir, { recursive: true })
+    writeLoginItemPrefs(prefsFile, false)
+    const fakeApp = makeFakeApp({ packaged: true, setError: new Error('registry access denied') })
+    const manager = createLoginItemManager({
+      app: fakeApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+
+    assert.throws(() => manager.set(true), /registry access denied/)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+    assert.throws(() => manager.set('yes'), /must be a boolean/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

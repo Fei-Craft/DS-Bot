@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+
+const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+
+async function loadBundle(contents) {
+  const { outputFiles } = await build({
+    stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  return outputFiles[0].text
+}
+
+function makeStatefulReact() {
+  const states = new Map()
+  const effects = new Map()
+  const prevDeps = new Map()
+  const cleanups = new Map()
+  let activePath = ''
+  let hookIdx = 0
+  const nextSlot = () => `${activePath}#${hookIdx++}`
+  const depsChanged = (a, b) => {
+    if (!a || !b || a.length !== b.length) return true
+    return a.some((v, i) => !Object.is(v, b[i]))
+  }
+  const React = {
+    Fragment: Symbol('Fragment'),
+    Component: class {
+      constructor(props) { this.props = props; this.state = {} }
+      setState(patch) { Object.assign(this.state, typeof patch === 'function' ? patch(this.state) : patch) }
+    },
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: props ?? {},
+        children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true),
+      }
+    },
+    useState(init) {
+      const key = nextSlot()
+      if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init)
+      return [states.get(key), (next) => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next) }]
+    },
+    useRef(init) {
+      const key = nextSlot()
+      if (!states.has(key)) states.set(key, { current: init })
+      return states.get(key)
+    },
+    useMemo(fn) { return fn() },
+    useCallback(fn) { return fn },
+    useId() { return 'bt-id' },
+    createContext(v) { return { Provider: ({ children }) => children, _v: v } },
+    useContext(c) { return c?._v },
+    useEffect(fn, deps) { effects.set(nextSlot(), { fn, deps }) },
+    useLayoutEffect(fn, deps) { effects.set(nextSlot(), { fn, deps }) },
+  }
+  const expand = (node, path = 'root') => {
+    if (Array.isArray(node)) return node.map((child, idx) => expand(child, `${path}[${idx}]`))
+    if (!node || typeof node !== 'object') return node
+    if (node.type === React.Fragment) return expand(node.children, `${path}.F`)
+    if (typeof node.type === 'function') {
+      const name = node.type.name || 'Fn'
+      const compPath = `${path}/${name}:${node.props?.key ?? ''}`
+      if (node.type.prototype && typeof node.type.prototype.render === 'function') {
+        const inst = new node.type({ ...node.props, children: node.children })
+        return expand(inst.render(), compPath)
+      }
+      const prevPath = activePath
+      const prevIdx = hookIdx
+      activePath = compPath
+      hookIdx = 0
+      try {
+        return expand(node.type({ ...node.props, children: node.children }), compPath)
+      } finally {
+        activePath = prevPath
+        hookIdx = prevIdx
+      }
+    }
+    return { ...node, children: expand(node.children ?? [], `${path}/${String(node.type)}`) }
+  }
+  const flushEffects = () => {
+    for (const [key, { fn, deps }] of effects) {
+      if (depsChanged(prevDeps.get(key), deps)) {
+        cleanups.get(key)?.()
+        const cleanup = fn()
+        if (typeof cleanup === 'function') cleanups.set(key, cleanup)
+        prevDeps.set(key, deps)
+      }
+    }
+    effects.clear()
+  }
+  return { React, expand, flushEffects }
+}
+
+function collectNodes(node, pred, out = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) collectNodes(child, pred, out)
+    return out
+  }
+  if (!node || typeof node !== 'object') return out
+  if (pred(node)) out.push(node)
+  if (Array.isArray(node.children)) collectNodes(node.children, pred, out)
+  return out
+}
+
+function textOf(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (!node || typeof node !== 'object') return ''
+  return textOf(node.children ?? [])
+}
+
+function runInSandbox(code, React) {
+  const primStub = new Proxy({}, { get: (_t, prop) => () => React.createElement('span', { 'data-icon': String(prop) }) })
+  const mod = { exports: {} }
+  const req = (id) => {
+    if (id === 'react') return React
+    if (id === 'react-dom') return { createPortal: n => n }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primStub
+    throw new Error(`unexpected require: ${id}`)
+  }
+  new Function('require', 'module', 'exports', code)(req, mod, mod.exports)
+  return mod.exports
+}
+
+const bundleCode = await loadBundle(`
+  export { GeneralPage } from './src/client/settings.js'
+  export { searchHits } from './src/client/settings-palette.js'
+`)
+
+const baseRoster = {
+  bots: [],
+  byId: {},
+  mainBotIds: [],
+  models: [],
+  defaultModel: '',
+  prefs: {},
+}
+
+const baseActions = {
+  setPrefs: async () => {},
+  agentPresets: async () => ({ presets: [], dsBotDefault: '' }),
+  folders: async () => ({ dataDir: '', workspace: '' }),
+}
+
+function withDomGlobals(fn) {
+  const prevWindow = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  }
+  globalThis.document = {
+    body: { dataset: {} },
+    documentElement: { dataset: {} },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const restore = () => {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+  }
+  const res = fn()
+  if (res && typeof res.then === 'function') return res.finally(restore)
+  restore()
+  return res
+}
+
+test('Launch at login is hidden in General Basics and Settings search when dsBotApp.loginItem is absent', () => withDomGlobals(() => {
+  const prevApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage, searchHits } = runInSandbox(bundleCode, React)
+    const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+    flushEffects()
+
+    const rows = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+    assert.equal(rows.length, 0)
+
+    const hits = searchHits('launch at login', { roster: baseRoster })
+    assert.equal(hits.some(hit => hit.id === 'launch-at-login'), false)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('Launch at login renders in General Basics, toggles via bridge, reverts with inline error on failure, and appears in search', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: false, supported: true, reason: null }
+  let failNextSet = false
+  const setCalls = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        setCalls.push(next)
+        if (failNextSet) throw new Error('OS rejected registration')
+        current = { enabled: next, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage, searchHits } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    let tree = render()
+
+    const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    assert.ok(launchRow, 'Launch at login row rendered')
+    assert.match(textOf(launchRow), /Start DS Bot automatically when you sign in/)
+
+    // Positioned before "Enter sends message" inside Basics.
+    const settingIds = collectNodes(tree, n => typeof n.props?.['data-setting'] === 'string').map(n => n.props['data-setting'])
+    assert.ok(settingIds.indexOf('launch-at-login') < settingIds.indexOf('enter-send'))
+
+    const toggleSwitch = collectNodes(launchRow, n => n.props?.role === 'switch')[0]
+    assert.equal(toggleSwitch.props['aria-checked'], false)
+    assert.equal(toggleSwitch.props.disabled, false)
+
+    // Toggle on succeeds.
+    toggleSwitch.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    const onSwitch = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+      .flatMap(r => collectNodes(r, n => n.props?.role === 'switch'))[0]
+    assert.equal(onSwitch.props['aria-checked'], true)
+    assert.deepEqual(setCalls, [true])
+
+    // Toggle off fails -> reverts back to true and shows inline role="alert" error.
+    failNextSet = true
+    onSwitch.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = render()
+    const revertedSwitch = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+      .flatMap(r => collectNodes(r, n => n.props?.role === 'switch'))[0]
+    assert.equal(revertedSwitch.props['aria-checked'], true)
+    const alert = collectNodes(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(alert, 'inline alert rendered on failure')
+    assert.match(textOf(alert), /Could not update launch at login/)
+
+    // Search palette finds launch-at-login in English and Chinese.
+    assert.equal(searchHits('launch at login', { roster: baseRoster }).some(h => h.id === 'launch-at-login'), true)
+    assert.equal(searchHits('开机自启', { roster: baseRoster }).some(h => h.id === 'launch-at-login'), true)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))
+
+test('Launch at login disables switch with unpackaged hint when supported is false', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: false, reason: 'unpackaged' }),
+      set: async () => ({ enabled: false, supported: false, reason: 'unpackaged' }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage } = runInSandbox(bundleCode, React)
+
+    const render = () => {
+      const tree = expand(React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      flushEffects()
+      return tree
+    }
+
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = render()
+
+    const launchRow = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    assert.match(textOf(launchRow), /Available in the installed desktop app\./)
+    const toggleSwitch = collectNodes(launchRow, n => n.props?.role === 'switch')[0]
+    assert.equal(toggleSwitch.props.disabled, true)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))

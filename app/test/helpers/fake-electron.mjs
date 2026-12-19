@@ -70,6 +70,8 @@ export const state = {
   // The same proxy configurations, by partition ('default' for the default session).
   partitionProxies: new Map(),
   resolvedProxy: 'DIRECT',
+  loginItemSettings: { openAtLogin: false },
+  loginItemCalls: [],
   dock: { setIcon: () => {} },
 }
 
@@ -417,6 +419,15 @@ class FakeApp extends EventEmitter {
     this.focus = () => {}
     this.setAboutPanelOptions = () => {}
     this.setAsDefaultProtocolClient = () => {}
+    this.getLoginItemSettings = (options) => {
+      state.loginItemCalls.push({ method: 'get', options })
+      return { ...state.loginItemSettings }
+    }
+    this.setLoginItemSettings = (settings) => {
+      state.loginItemCalls.push({ method: 'set', settings })
+      if (typeof state.loginItemSetError === 'string') throw new Error(state.loginItemSetError)
+      state.loginItemSettings = { ...state.loginItemSettings, ...settings }
+    }
   }
 
   get isPackaged() { return state.packaged === true }
