@@ -941,6 +941,27 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.mobile, 'true')
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.docker, 'false')
+    assert.equal(fast.telemetry, 'false')
+  })
+
+  it('wires telemetry and host allowlist changes to telemetry without triggering unrelated runners', () => {
+    const workerOnly = runClassifier('test.yml', ['telemetry/src/validate.js'])
+    assert.equal(workerOnly.telemetry, 'true')
+    assert.equal(workerOnly.ds_bot, 'false')
+    assert.equal(workerOnly.ds_bot_win, 'false')
+    assert.equal(workerOnly.mobile, 'false')
+    assert.equal(workerOnly.cloud_auth, 'false')
+    assert.equal(workerOnly.docker, 'false')
+
+    for (const file of ['ds-bot/src/host/telemetry.js', 'ds-bot/src/host/provider-presets.js']) {
+      const hostAllowlist = runClassifier('test.yml', [file])
+      assert.equal(hostAllowlist.telemetry, 'true', `${file} must trigger telemetry`)
+      assert.equal(hostAllowlist.ds_bot, 'true', `${file} must trigger ds_bot`)
+      assert.equal(hostAllowlist.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
+    }
+
+    const unrelated = runClassifier('test.yml', ['README.md'])
+    assert.equal(unrelated.telemetry, 'false')
   })
 
   it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
@@ -984,6 +1005,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.telemetry, 'true')
       assert.equal(fast.docker, 'true')
     }
 
@@ -1137,6 +1159,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.ds_bot_browser, 'true')
     assert.equal(mainTestPush.ds_bot_win, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
+    assert.equal(mainTestPush.telemetry, 'true')
     assert.equal(mainTestPush.docker, 'true')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
