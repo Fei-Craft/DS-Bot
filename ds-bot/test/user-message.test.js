@@ -136,16 +136,22 @@ test('attachments, references and skills go to the host as it draws them itself'
     { type: 'text', text: '看 @Docs' }, { type: 'image', attachment: image }, { type: 'file', attachment: file }, extra,
   ], { data: { referenceLabels: ['Docs'], skillNames: ['pdf'] } })
   const tree = render(current, props)
-  const { input } = drawn.find(item => item.name === 'conversation.chat.user.content')
-  // The reference line is DS Bot's, under the host's stack, so a fold's fade lands on the text.
-  assert.deepEqual(JSON.parse(JSON.stringify(input.content)), {
-    text: '看 @Docs',
+  assert.deepEqual(drawn.map(item => item.name), ['conversation.chat.user.content', 'conversation.chat.user.content'])
+  const [attachmentLayer, textLayer] = drawn.map(item => item.input)
+  assert.deepEqual(JSON.parse(JSON.stringify(attachmentLayer.content)), {
+    text: '',
     attachments: [{ type: 'image', image: { attachment: image } }, { type: 'file', file }],
+    extraBlocks: [],
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(textLayer.content)), {
+    text: '看 @Docs',
+    attachments: [],
     extraBlocks: [extra],
   })
-  assert.deepEqual(JSON.parse(JSON.stringify(input.facts)), { sessionLabels: ['Docs'], skillNames: ['pdf'], botMentionTime: props.node.data.time })
-  assert.equal(input.loadImage, props.loadImage)
-  assert.equal(input.interactive, true)
+  assert.deepEqual(JSON.parse(JSON.stringify(textLayer.facts)), { sessionLabels: ['Docs'], skillNames: ['pdf'], botMentionTime: props.node.data.time })
+  assert.equal(attachmentLayer.loadImage, props.loadImage)
+  assert.equal(textLayer.interactive, true)
+  // Keep DS Bot's reference line below the host content.
   assert.match(words(find(tree, node => node.props?.className === 'bt-urefs')[0]), /Docs/)
 })
 
