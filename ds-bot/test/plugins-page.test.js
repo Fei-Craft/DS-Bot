@@ -638,10 +638,11 @@ test('PluginsPage hides uninstalled engine bundles and internal DSH profile/suba
   const emptyTree = emptyMount.draw()
   const emptyText = textOf(emptyTree)
   assert.doesNotMatch(emptyText, /ACP Profile|Agent Team|Subagent Core|Developer Tools|Headless Profile|DS Bot Engine/)
-  assert.match(emptyText, /Extend Bots with more capabilities/)
-  // Category bar must not include an empty "Other" tab from hidden engine bundles.
-  const catLabels = findAll(emptyTree, n => n.props?.className === 'bt-plg-cats')[0]
-  assert.doesNotMatch(textOf(catLabels), /Other/)
+  assert.match(emptyText, /Add plugin/)
+  // With only the browser plugins left, a filter would show the same list either way; none of
+  // the hidden engine bundles brings an "Other" back.
+  assert.equal(findAll(emptyTree, n => n.props?.className === 'bt-plg-cats').length, 0)
+  assert.doesNotMatch(emptyText, /Other/)
 
   // Real catalog plugins from official/custom registries still appear in Discover.
   const catalogView = {
