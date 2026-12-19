@@ -129,7 +129,7 @@ const waiting = new Map()
 const activeTimers = new Map()
 let lastCall = 0
 let waitLimit = 0
-let rt = null
+let qjsRuntime = null
 let ctx = null
 let ended = false
 let disposed = false
@@ -167,17 +167,17 @@ function disposeRuntime() {
     if (entry.reject?.alive) entry.reject.dispose()
   }
   waiting.clear()
-  if (rt) {
-    try { rt.removeInterruptHandler() } catch {}
-    try { rt.setMemoryLimit(-1) } catch {}
+  if (qjsRuntime) {
+    try { qjsRuntime.removeInterruptHandler() } catch {}
+    try { qjsRuntime.setMemoryLimit(-1) } catch {}
   }
   if (ctx) {
     try { ctx.dispose() } catch {}
     ctx = null
   }
-  if (rt) {
-    try { rt.dispose() } catch {}
-    rt = null
+  if (qjsRuntime) {
+    try { qjsRuntime.dispose() } catch {}
+    qjsRuntime = null
   }
 }
 
@@ -203,9 +203,9 @@ function readStringOrNull(handle) {
 
 function readGuestError(errHandle) {
   if (oomTriggered) return 'out of memory'
-  if (!ctx || !rt || !errHandle) return 'Script failed.'
-  try { rt.removeInterruptHandler() } catch {}
-  try { rt.setMemoryLimit(-1) } catch {}
+  if (!ctx || !qjsRuntime || !errHandle) return 'Script failed.'
+  try { qjsRuntime.removeInterruptHandler() } catch {}
+  try { qjsRuntime.setMemoryLimit(-1) } catch {}
   try {
     if (ctx.typeof(errHandle) === 'object' && ctx.dump(errHandle) !== null) {
       const msgH = ctx.getProp(errHandle, 'message')
@@ -226,11 +226,11 @@ function readGuestError(errHandle) {
 }
 
 function pumpJobs() {
-  if (ended || !rt) {
+  if (ended || !qjsRuntime) {
     if (ended) disposeRuntime()
     return
   }
-  const jobRes = rt.executePendingJobs()
+  const jobRes = qjsRuntime.executePendingJobs()
   if (jobRes.error) {
     const errH = jobRes.error
     const msg = readGuestError(errH)
@@ -292,20 +292,20 @@ const start = async ({ body, names, wait }) => {
     return
   }
 
-  rt = quickjs.newRuntime()
-  rt.setMemoryLimit(HEAP_LIMIT_BYTES)
-  rt.setMaxStackSize(STACK_LIMIT_BYTES)
-  ctx = rt.newContext()
+  qjsRuntime = quickjs.newRuntime()
+  qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
+  qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
+  ctx = qjsRuntime.newContext()
 
   let nextMemCheckAt = Date.now() + MEM_CHECK_INTERVAL_MS
-  // QuickJS-ng WASM lacks malloc_usable_size, so rt.setMemoryLimit() only caps single
+  // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
   // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
-  rt.setInterruptHandler(() => {
+  qjsRuntime.setInterruptHandler(() => {
     if (ended) return true
     const now = Date.now()
     if (now >= nextMemCheckAt) {
       nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
-      if (readMemoryUsedBytes(rt) > HEAP_LIMIT_BYTES) {
+      if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
         oomTriggered = true
         return true
       }
