@@ -3105,6 +3105,9 @@ var init_zh = __esm({
       "{count} issues": "{count} 个问题",
       "Confirmed": "已确认",
       "Screenshot": "截图",
+      "Drag to select a region · Esc to cancel": "拖动框选区域 · Esc 取消",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "需要屏幕录制权限。请在系统设置 > 隐私与安全性 > 录屏与系统录音中启用 DS Bot。",
+      "Couldn’t capture screen": "无法截取屏幕",
       "{count} steps": "{count} 步",
       "Script": "脚本",
       "Steps": "步骤",
@@ -7581,6 +7584,9 @@ var init_ja = __esm({
       "{count} issues": "{count} 件の問題",
       "Confirmed": "確認済み",
       "Screenshot": "スクリーンショット",
+      "Drag to select a region · Esc to cancel": "ドラッグして範囲を選択 · Esc でキャンセル",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "画面収録の権限が必要です。システム設定 > プライバシーとセキュリティ > 画面収録で DS Bot を有効にしてください。",
+      "Couldn’t capture screen": "画面をキャプチャできませんでした",
       "{count} steps": "{count} ステップ",
       "Script": "スクリプト",
       "Steps": "ステップ",
@@ -12277,6 +12283,9 @@ var init_ko = __esm({
       "{count} issues": "문제 {count}개",
       "Confirmed": "확인됨",
       "Screenshot": "스크린샷",
+      "Drag to select a region · Esc to cancel": "드래그하여 영역 선택 · Esc로 취소",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "화면 기록 권한이 필요합니다. 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록에서 DS Bot을 활성화하세요.",
+      "Couldn’t capture screen": "화면을 캡처할 수 없습니다",
       "{count} steps": "{count}단계",
       "Script": "스크립트",
       "Steps": "단계",
@@ -16974,6 +16983,9 @@ var init_es = __esm({
       "{count} issues": "{count} problemas",
       "Confirmed": "Confirmado",
       "Screenshot": "Captura de pantalla",
+      "Drag to select a region · Esc to cancel": "Arrastra para seleccionar un área · Esc para cancelar",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "Se requiere permiso de grabación de pantalla. Activa DS Bot en Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla.",
+      "Couldn’t capture screen": "No se pudo capturar la pantalla",
       "{count} steps": "{count} pasos",
       "Script": "Script",
       "Steps": "Pasos",
@@ -21627,6 +21639,9 @@ var init_fr = __esm({
       "{count} issues": "{count} problèmes",
       "Confirmed": "Confirmé",
       "Screenshot": "Capture d’écran",
+      "Drag to select a region · Esc to cancel": "Glissez pour sélectionner une zone · Échap pour annuler",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "L’autorisation d’enregistrement d’écran est requise. Activez DS Bot dans Réglages Système > Confidentialité et sécurité > Enregistrement de l’écran.",
+      "Couldn’t capture screen": "Impossible de capturer l’écran",
       "{count} steps": "{count} étapes",
       "Script": "Script",
       "Steps": "Étapes",
@@ -26323,6 +26338,9 @@ var init_de = __esm({
       "{count} issues": "{count} Probleme",
       "Confirmed": "Bestätigt",
       "Screenshot": "Screenshot",
+      "Drag to select a region · Esc to cancel": "Bereich durch Ziehen auswählen · Esc zum Abbrechen",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "Die Berechtigung für Bildschirmaufnahmen ist erforderlich. Aktiviere DS Bot unter Systemeinstellungen > Datenschutz & Sicherheit > Bildschirmaufnahme.",
+      "Couldn’t capture screen": "Bildschirm konnte nicht aufgenommen werden",
       "{count} steps": "{count} Schritte",
       "Script": "Skript",
       "Steps": "Schritte",
@@ -46655,6 +46673,13 @@ var SwitchIcon = lineIcon(["M4 7h9.5M10.5 3.5L14 7l-3.5 3.5", "M16 13H6.5M9.5 9.
 var SignOutIcon = lineIcon(["M8.5 17H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5", "M10 10h6.5", "M13.5 7l3 3-3 3"]);
 var SignInIcon = lineIcon(["M11.5 3H14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2.5", "M3.5 10H10", "M7 7l3 3-3 3"]);
 var PaperclipIcon = lineIcon(["M15.5 9.5l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l6.1-6.1a2.25 2.25 0 0 1 3.2 3.2l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.5-5.5"]);
+var ScreenshotIcon = lineIcon([
+  "M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2",
+  "M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2",
+  "M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2",
+  "M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2",
+  "M10 7.75v4.5M7.75 10h4.5"
+]);
 var TextIcon = lineIcon(["M4 5h12", "M4 8.5h12", "M4 12h9", "M4 15.5h6"]);
 var ClockIcon = lineIcon(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 6.5V10l2.5 1.5"]);
 var GearIcon = lineIcon(["M10 7.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z", "M7.85 4.4l.29-1.87a7.7 7.7 0 0 1 3.72 0l.29 1.87a6 6 0 0 1 1.63.94l1.76-.69a7.7 7.7 0 0 1 1.86 3.23l-1.47 1.18a6 6 0 0 1 0 1.88l1.47 1.18a7.7 7.7 0 0 1-1.86 3.23l-1.76-.69a6 6 0 0 1-1.63.94l-.29 1.87a7.7 7.7 0 0 1-3.72 0l-.29-1.87a6 6 0 0 1-1.63-.94l-1.76.69a7.7 7.7 0 0 1-1.86-3.23l1.47-1.18a6 6 0 0 1 0-1.88L2.6 7.88a7.7 7.7 0 0 1 1.86-3.23l1.76.69a6 6 0 0 1 1.63-.94z"]);
@@ -113827,7 +113852,7 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -113909,16 +113934,39 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   }, [shown, open, tick]);
   if (sessionId === void 0 || target === void 0) return null;
   const fileInput = () => button.current?.closest("[data-bt-composer]")?.querySelector("input[type=file]");
+  const canCaptureScreen = () => typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function";
   const toggle = () => {
     if (open) {
       setOpen(null);
       return;
     }
-    setOpen({ files: Boolean(fileInput()) });
+    const hasFiles = Boolean(fileInput());
+    setOpen({ files: hasFiles, screenshot: (hasFiles || typeof onCaptureScreen === "function") && canCaptureScreen() });
   };
   const attach = () => {
     setOpen(null);
     fileInput()?.click();
+  };
+  const screenshot = () => {
+    setOpen(null);
+    if (typeof onCaptureScreen === "function") {
+      onCaptureScreen();
+      return;
+    }
+    const capture = typeof window !== "undefined" ? window.dsBotApp?.captureScreen : null;
+    if (typeof capture !== "function") return;
+    void Promise.resolve(capture()).then((result) => {
+      if (!result?.ok) return;
+      const input = fileInput();
+      if (!input || typeof File !== "function" || typeof DataTransfer !== "function") return;
+      const bytes = result.bytes instanceof Uint8Array ? result.bytes : result.bytes instanceof ArrayBuffer ? new Uint8Array(result.bytes) : null;
+      if (!bytes || bytes.length === 0) return;
+      const dt2 = new DataTransfer();
+      dt2.items.add(new File([bytes], result.name || "screenshot.png", { type: result.mime || "image/png" }));
+      input.files = dt2.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }).catch(() => {
+    });
   };
   const schedule = () => {
     setOpen(null);
@@ -113959,6 +114007,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
         "data-leaving": leaving || void 0
       },
       shown.files ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: attach }, (0, import_react119.createElement)(PaperclipIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Add files"))) : null,
+      shown.screenshot ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: screenshot }, (0, import_react119.createElement)(ScreenshotIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Screenshot"))) : null,
       canReference ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react119.createElement)(ChatsIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react119.createElement)(GoalIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react119.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react119.createElement)(ClockIcon), (0, import_react119.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))

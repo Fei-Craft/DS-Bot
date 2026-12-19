@@ -257,6 +257,8 @@ export class FakeWindow extends EventEmitter {
   setContentBounds(rect) { if (rect && typeof rect === 'object') this.bounds = { ...this.bounds, ...rect } }
   setBackgroundColor() {}
   setSkipTaskbar() {}
+  setAlwaysOnTop() {}
+  setVisibleOnAllWorkspaces() {}
   isFocused() { return false }
   showInactive() { this.visible = true; this.shown += 1; this.emit('show') }
   moveAbove() {}
@@ -455,12 +457,21 @@ export const Tray = class extends EventEmitter {
   destroy() { this.destroyed = true }
 }
 
+export const desktopCapturer = {
+  getSources: async (options) => {
+    if (typeof state.getSources === 'function') return await state.getSources(options)
+    return state.sources ?? []
+  },
+}
+
 export const nativeImage = {
   createFromPath: () => ({
     empty: false,
     isEmpty: () => false,
     getSize: () => ({ width: 32, height: 32 }),
     toPNG: () => Buffer.alloc(8),
+    toDataURL: () => 'data:image/png;base64,AA==',
+    crop() { return this },
     resize() { return this },
     addRepresentation() {},
     setTemplateImage() {},
@@ -470,6 +481,8 @@ export const nativeImage = {
     isEmpty: () => !buf || buf.length === 0,
     getSize: () => ({ width: 32, height: 32 }),
     toPNG: () => Buffer.isBuffer(buf) ? buf : Buffer.alloc(8),
+    toDataURL: () => 'data:image/png;base64,AA==',
+    crop() { return this },
     resize() { return this },
   }),
 }
@@ -490,6 +503,7 @@ export const systemPreferences = {
   getAnimationSettings: () => ({ prefersReducedMotion: true }),
   // macOS reports the notification permission here; the shell reads it before showing.
   getNotificationSettings: () => ({ authorizationStatus: 'authorized' }),
+  getMediaAccessStatus: (mediaType) => state.mediaAccessStatus?.[mediaType] ?? 'granted',
 }
 
 // Notifications the shell puts up: recorded, never shown (#1504).

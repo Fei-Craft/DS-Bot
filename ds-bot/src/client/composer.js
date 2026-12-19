@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, WaveIcon } from './icons.js'
+import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, ScreenshotIcon, WaveIcon } from './icons.js'
 import { canSetGoal } from './goal-model.js'
 import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
@@ -463,7 +463,7 @@ export function menuIcons(roster) {
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
   const isRoom = Boolean(roster.roomsById?.[sessionId])
@@ -536,14 +536,38 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
   }, [shown, open, tick])
   if (sessionId === undefined || target === undefined) return null
   const fileInput = () => button.current?.closest('[data-bt-composer]')?.querySelector('input[type=file]')
+  const canCaptureScreen = () => typeof window !== 'undefined' && typeof window.dsBotApp?.captureScreen === 'function'
   const toggle = () => {
     if (open) { setOpen(null); return }
     // Files go through the composer's own file input; a composer without one takes none.
-    setOpen({ files: Boolean(fileInput()) })
+    const hasFiles = Boolean(fileInput())
+    setOpen({ files: hasFiles, screenshot: (hasFiles || typeof onCaptureScreen === 'function') && canCaptureScreen() })
   }
   const attach = () => {
     setOpen(null)
     fileInput()?.click()
+  }
+  const screenshot = () => {
+    setOpen(null)
+    if (typeof onCaptureScreen === 'function') {
+      onCaptureScreen()
+      return
+    }
+    const capture = typeof window !== 'undefined' ? window.dsBotApp?.captureScreen : null
+    if (typeof capture !== 'function') return
+    void Promise.resolve(capture()).then((result) => {
+      if (!result?.ok) return
+      const input = fileInput()
+      if (!input || typeof File !== 'function' || typeof DataTransfer !== 'function') return
+      const bytes = result.bytes instanceof Uint8Array
+        ? result.bytes
+        : (result.bytes instanceof ArrayBuffer ? new Uint8Array(result.bytes) : null)
+      if (!bytes || bytes.length === 0) return
+      const dt = new DataTransfer()
+      dt.items.add(new File([bytes], result.name || 'screenshot.png', { type: result.mime || 'image/png' }))
+      input.files = dt.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }).catch(() => {})
   }
   const schedule = () => {
     setOpen(null)
@@ -571,6 +595,7 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
       style: place ?? {}, 'data-leaving': leaving || undefined,
     },
     shown.files ? h('button', { type: 'button', role: 'menuitem', onClick: attach }, h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, t('Add files'))) : null,
+    shown.screenshot ? h('button', { type: 'button', role: 'menuitem', onClick: screenshot }, h(ScreenshotIcon), h('span', { className: 'bt-menu-label' }, t('Screenshot'))) : null,
     canReference ? h('button', { type: 'button', role: 'menuitem', onMouseDown: keepComposerFocus, onClick: reference }, h(ChatsIcon), h('span', { className: 'bt-menu-label' }, t('Reference a chat'))) : null,
     canSetGoal(room, roster) ? h('button', { type: 'button', role: 'menuitem', onClick: goal }, h(GoalIcon), h('span', { className: 'bt-menu-label' }, t('Set a goal'))) : null,
     h('button', { type: 'button', role: 'menuitem', onClick: schedule }, h(ClockIcon), h('span', { className: 'bt-menu-label' }, t('Scheduled task')))), document.body) : null)
