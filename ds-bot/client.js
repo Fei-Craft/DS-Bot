@@ -2340,6 +2340,10 @@ var init_zh = __esm({
       "Some folders are not shown.": "还有一些文件夹没有显示。",
       "Waiting for sign-in…": "等待登录…",
       "This service needs an app client ID": "该服务需要应用 Client ID",
+      "Remote MCP unavailable": "暂不支持远程连接",
+      "{name} remote MCP only allows approved clients.": "{name} 远程 MCP 目前仅对官方白名单客户端开放。",
+      "Use the desktop local MCP server instead:": "可改用桌面端本地 MCP 服务：",
+      "Add local server": "添加本地服务",
       "Paste the address you land on": "粘贴跳转后的地址",
       "Finish sign-in": "完成登录",
       "Open {host}": "打开 {host}",
@@ -2556,9 +2560,7 @@ var init_zh = __esm({
       "Read-only Browser": "只读浏览器",
       "Browser plugin": "浏览器插件",
       "Switch browser plugin": "切换浏览器插件",
-      "Playwright Refs": "Playwright 编号模式",
-      "Playwright Script": "Playwright 脚本模式",
-      "Playwright Task": "Playwright 任务模式",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "批准并安装",
       "Build scripts require approval for: {packages}": "以下包的构建脚本需要你的批准：{packages}",
       "Catalog sync failed: {details}": "插件目录同步失败：{details}",
@@ -3049,7 +3051,7 @@ var init_zh = __esm({
       "Search fonts…": "搜索字体…",
       "No matching fonts": "没有匹配的字体",
       'Use "{font}"': "使用「{font}」",
-      "Built-in engine": "内置引擎",
+      "Model API": "模型 API",
       "No newline at end of file": "文件末尾无换行符",
       "Binary": "二进制",
       "Large": "大文件",
@@ -6481,6 +6483,10 @@ var init_ja = __esm({
       "Some folders are not shown.": "一部のフォルダは表示されていません。",
       "Waiting for sign-in…": "サインインを待っています…",
       "This service needs an app client ID": "このサービスにはアプリの Client ID が必要です",
+      "Remote MCP unavailable": "リモート MCP は利用できません",
+      "{name} remote MCP only allows approved clients.": "{name} のリモート MCP は承認済みクライアントのみ許可しています。",
+      "Use the desktop local MCP server instead:": "代わりにデスクトップ版のローカル MCP サーバーを使用してください:",
+      "Add local server": "ローカルサーバーを追加",
       "Paste the address you land on": "リダイレクト先の URL を貼り付け",
       "Finish sign-in": "サインインを完了",
       "Open {host}": "{host} を開く",
@@ -6983,9 +6989,7 @@ var init_ja = __esm({
       "Read-only Browser": "読み取り専用ブラウザー",
       "Browser plugin": "ブラウザー プラグイン",
       "Switch browser plugin": "ブラウザー プラグインを切り替え",
-      "Playwright Refs": "Playwright 参照",
-      "Playwright Script": "Playwright スクリプト",
-      "Playwright Task": "Playwright タスク",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "承認してインストール",
       "Build scripts require approval for: {packages}": "ビルドスクリプトの承認が必要です: {packages}",
       "Catalog sync failed: {details}": "カタログの同期に失敗しました: {details}",
@@ -7527,7 +7531,7 @@ var init_ja = __esm({
       "Search fonts…": "フォントを検索…",
       "No matching fonts": "一致するフォントがありません",
       'Use "{font}"': "「{font}」を使用",
-      "Built-in engine": "内蔵エンジン",
+      "Model API": "モデル API",
       "No newline at end of file": "ファイル末尾に改行がありません",
       "Binary": "バイナリ",
       "Large": "大容量",
@@ -11177,6 +11181,10 @@ var init_ko = __esm({
       "Some folders are not shown.": "일부 폴더가 표시되지 않았습니다.",
       "Waiting for sign-in…": "로그인 대기 중…",
       "This service needs an app client ID": "이 서비스는 앱 Client ID가 필요합니다",
+      "Remote MCP unavailable": "원격 MCP 사용 불가",
+      "{name} remote MCP only allows approved clients.": "{name} 원격 MCP는 승인된 클라이언트만 허용합니다.",
+      "Use the desktop local MCP server instead:": "대신 데스크톱 로컬 MCP 서버를 사용하세요:",
+      "Add local server": "로컬 서버 추가",
       "Paste the address you land on": "리디렉션된 주소 붙여넣기",
       "Finish sign-in": "로그인 완료",
       "Open {host}": "{host} 열기",
@@ -11681,9 +11689,7 @@ var init_ko = __esm({
       "Read-only Browser": "읽기 전용 브라우저",
       "Browser plugin": "브라우저 플러그인",
       "Switch browser plugin": "브라우저 플러그인 전환",
-      "Playwright Refs": "Playwright 참조",
-      "Playwright Script": "Playwright 스크립트",
-      "Playwright Task": "Playwright 작업",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "승인 후 설치",
       "Build scripts require approval for: {packages}": "빌드 스크립트 승인이 필요합니다: {packages}",
       "Catalog sync failed: {details}": "카탈로그 동기화 실패: {details}",
@@ -12225,7 +12231,7 @@ var init_ko = __esm({
       "Search fonts…": "글꼴 검색…",
       "No matching fonts": "일치하는 글꼴 없음",
       'Use "{font}"': '"{font}" 사용',
-      "Built-in engine": "내장 엔진",
+      "Model API": "모델 API",
       "No newline at end of file": "파일 끝에 줄바꿈이 없습니다",
       "Binary": "바이너리",
       "Large": "대용량",
@@ -15876,6 +15882,10 @@ var init_es = __esm({
       "Some folders are not shown.": "Algunas carpetas no se muestran.",
       "Waiting for sign-in…": "Esperando inicio de sesión…",
       "This service needs an app client ID": "Este servicio necesita un Client ID de aplicación",
+      "Remote MCP unavailable": "MCP remoto no disponible",
+      "{name} remote MCP only allows approved clients.": "El servidor MCP remoto de {name} solo permite clientes aprobados.",
+      "Use the desktop local MCP server instead:": "Usa en su lugar el servidor MCP local de escritorio:",
+      "Add local server": "Añadir servidor local",
       "Paste the address you land on": "Pega la dirección a la que llegues",
       "Finish sign-in": "Finalizar inicio de sesión",
       "Open {host}": "Abrir {host}",
@@ -16380,9 +16390,7 @@ var init_es = __esm({
       "Read-only Browser": "Navegador de solo lectura",
       "Browser plugin": "Plugin de navegador",
       "Switch browser plugin": "Cambiar plugin de navegador",
-      "Playwright Refs": "Playwright Refs",
-      "Playwright Script": "Playwright Script",
-      "Playwright Task": "Playwright Task",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "Aprobar e instalar",
       "Build scripts require approval for: {packages}": "Los scripts de compilación requieren aprobación para: {packages}",
       "Catalog sync failed: {details}": "Error al sincronizar el catálogo: {details}",
@@ -16924,7 +16932,7 @@ var init_es = __esm({
       "Search fonts…": "Buscar fuentes…",
       "No matching fonts": "No hay fuentes coincidentes",
       'Use "{font}"': "Usar «{font}»",
-      "Built-in engine": "Motor integrado",
+      "Model API": "API de modelo",
       "No newline at end of file": "Sin salto de línea al final del archivo",
       "Binary": "Binario",
       "Large": "Grande",
@@ -20533,6 +20541,10 @@ var init_fr = __esm({
       "Some folders are not shown.": "Certains dossiers ne sont pas affichés.",
       "Waiting for sign-in…": "En attente de connexion…",
       "This service needs an app client ID": "Ce service nécessite un Client ID d’application",
+      "Remote MCP unavailable": "MCP distant indisponible",
+      "{name} remote MCP only allows approved clients.": "Le MCP distant de {name} n’autorise que les clients approuvés.",
+      "Use the desktop local MCP server instead:": "Utilisez plutôt le serveur MCP local de l’application de bureau :",
+      "Add local server": "Ajouter le serveur local",
       "Paste the address you land on": "Collez l’adresse de redirection",
       "Finish sign-in": "Terminer la connexion",
       "Open {host}": "Ouvrir {host}",
@@ -21035,9 +21047,7 @@ var init_fr = __esm({
       "Read-only Browser": "Navigateur en lecture seule",
       "Browser plugin": "Extension de navigateur",
       "Switch browser plugin": "Changer d’extension de navigateur",
-      "Playwright Refs": "Playwright Refs",
-      "Playwright Script": "Playwright Script",
-      "Playwright Task": "Playwright Task",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "Approuver et installer",
       "Build scripts require approval for: {packages}": "Les scripts de build nécessitent une approbation pour : {packages}",
       "Catalog sync failed: {details}": "Échec de la synchronisation du catalogue : {details}",
@@ -21579,7 +21589,7 @@ var init_fr = __esm({
       "Search fonts…": "Rechercher des polices…",
       "No matching fonts": "Aucune police correspondante",
       'Use "{font}"': "Utiliser « {font} »",
-      "Built-in engine": "Moteur intégré",
+      "Model API": "API de modèle",
       "No newline at end of file": "Aucune nouvelle ligne en fin de fichier",
       "Binary": "Binaire",
       "Large": "Volumineux",
@@ -25229,6 +25239,10 @@ var init_de = __esm({
       "Some folders are not shown.": "Einige Ordner werden nicht angezeigt.",
       "Waiting for sign-in…": "Wartet auf Anmeldung…",
       "This service needs an app client ID": "Dieser Dienst benötigt eine App-Client-ID",
+      "Remote MCP unavailable": "Remote-MCP nicht verfügbar",
+      "{name} remote MCP only allows approved clients.": "Der Remote-MCP-Server von {name} lässt nur freigegebene Clients zu.",
+      "Use the desktop local MCP server instead:": "Verwende stattdessen den lokalen Desktop-MCP-Server:",
+      "Add local server": "Lokalen Server hinzufügen",
       "Paste the address you land on": "Zieladresse nach der Weiterleitung einfügen",
       "Finish sign-in": "Anmeldung abschließen",
       "Open {host}": "{host} öffnen",
@@ -25733,9 +25747,7 @@ var init_de = __esm({
       "Read-only Browser": "Schreibgeschützter Browser",
       "Browser plugin": "Browser-Plugin",
       "Switch browser plugin": "Browser-Plugin wechseln",
-      "Playwright Refs": "Playwright Refs",
-      "Playwright Script": "Playwright Script",
-      "Playwright Task": "Playwright Task",
+      "Bot Browser": "Bot Browser",
       "Approve & install": "Genehmigen & installieren",
       "Build scripts require approval for: {packages}": "Build-Skripte erfordern Genehmigung für: {packages}",
       "Catalog sync failed: {details}": "Katalogsynchronisierung fehlgeschlagen: {details}",
@@ -26277,7 +26289,7 @@ var init_de = __esm({
       "Search fonts…": "Schriften suchen…",
       "No matching fonts": "Keine passenden Schriften",
       'Use "{font}"': "„{font}“ verwenden",
-      "Built-in engine": "Integrierte Engine",
+      "Model API": "Modell-API",
       "No newline at end of file": "Kein Zeilenumbruch am Dateiende",
       "Binary": "Binär",
       "Large": "Groß",
@@ -44704,16 +44716,26 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:6px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
 .bt-create-gap{width:28px}
 .bt-create-title{font-size:14px;line-height:20px;font-weight:500}
-.bt-create-body{flex:1;overflow-y:auto;padding:28px 16px 32px;display:flex;justify-content:center}
-.bt-create-card{width:100%;max-width:400px;display:flex;flex-direction:column;gap:18px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} both,bt-veil-in .22s ease-out both}
+.bt-create-body{flex:1;overflow-y:auto;padding:24px 16px 36px;display:flex;justify-content:center;align-items:flex-start}
+.bt-create-card{width:100%;max-width:440px;display:flex;flex-direction:column;gap:16px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} both,bt-veil-in .22s ease-out both}
+.bt-create-section{display:flex;flex-direction:column;gap:14px;padding:16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
+.bt-create-section .bt-field{gap:6px}
+.bt-create-section .bt-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink)}
+.bt-create-section .bt-input{padding:0 12px;font-size:13px;background:var(--bt-main)}
+.bt-create-section .bt-input-area.bt-create-instructions{min-height:76px;padding:9px 12px;line-height:19px}
+.bt-create-section .bt-model-trigger[data-wide]{height:36px;min-height:36px;border:1px solid var(--bt-line);background:var(--bt-main)}
+.bt-create-section .bt-model-trigger[data-wide]:hover,.bt-create-section .bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover)}
+.bt-create-section .bt-seg{width:100%}
+.bt-create-section .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
+.bt-create-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+@media (max-width:440px){.bt-create-row{grid-template-columns:minmax(0,1fr)}}
 .bt-create-preview{display:flex;flex-direction:column;align-items:center;gap:10px}
 .bt-create-pop{display:inline-flex;animation:bt-create-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} both}
 @keyframes bt-create-pop{from{transform:scale(.72);opacity:.4}}
 .bt-create-name{font-size:17px;line-height:24px;font-weight:500;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-create-step{font-size:12px;line-height:16px;color:var(--bt-ink-2);margin-bottom:-10px}
-.bt-create-looks{display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
+.bt-create-looks{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
 .bt-create-lookbar{justify-content:center}
-.bt-create-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
+.bt-create-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:4px}
 .bt-create-go{height:36px;padding:0 20px}
 @media (prefers-reduced-motion:reduce){.bt-create-card,.bt-create-pop{animation:none}}
 .bt-send{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:40px;min-width:40px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font-size:14px;padding:0 14px;text-decoration:none;cursor:pointer;flex:none;white-space:nowrap}
@@ -44853,9 +44875,10 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-danger{color:var(--bt-danger)}
 
 /* Bot settings: fields, the avatar editor popover, and the details-pane sub-view. */
-.bt-field{display:flex;flex-direction:column;gap:6px}
+.bt-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bt-field-label{font-size:13px;line-height:18px;font-weight:500}
 .bt-input{width:100%;box-sizing:border-box;height:36px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;outline:none;transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease}
+.bt-input::placeholder{color:var(--bt-ink-3);opacity:1}
 .bt-input:hover:not(:disabled):not(:focus){border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-input:focus{border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-input-area{height:auto;min-height:96px;padding:8px 11px;line-height:18px;resize:vertical}
@@ -45317,7 +45340,9 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-stage-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
+.bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
 .bt-plg-stage-body{display:flex;align-items:center;gap:12px;padding:12px 14px}
+.bt-plg-stage-end{flex:none;display:inline-flex;align-items:center;gap:10px}
 .bt-plg-stage-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .bt-plg-stage-main:focus-visible,.bt-plg-stage-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:10px}
 .bt-plg-stage .bt-plg-icon{border-radius:10px}
@@ -45537,8 +45562,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-cloud-code-hint{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}
 .bt-cloud-code{font-family:var(--bt-mono);font-size:12px;font-weight:600;letter-spacing:.08em;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);user-select:all}
 .bt-cloud-manual-toggle{padding:10px 16px 12px}
-.bt-cloud-manual{display:flex;align-items:center;gap:8px;padding:12px 16px}
-.bt-cloud-manual-input{flex:1;min-width:0}
+.bt-cloud-manual{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px}
+.bt-cloud-manual-input{flex:1 1 160px;min-width:0}
 .bt-cloud-error{font-size:12px;line-height:16px;color:var(--bt-danger);padding:10px 16px 12px}
 .bt-api{display:flex;flex-direction:column;gap:16px}
 .bt-api-bind{gap:10px;align-items:flex-end}
@@ -45588,18 +45613,23 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-connector[data-state=ready] .bt-connector-status{color:var(--bt-ink-2)}
 .bt-connector[data-state=error] .bt-connector-status{color:var(--bt-danger);white-space:normal}
 .bt-connector-actions{flex:none;display:flex;gap:6px}
-.bt-connector-form{display:flex;flex-direction:column;gap:8px;padding-left:48px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
-.bt-connector-form-row{display:flex;align-items:center;gap:6px}
+.bt-connector-form{display:flex;flex-direction:column;gap:8px;padding-left:48px;box-sizing:border-box;min-width:0;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .2s ease-out}
+.bt-connector-form-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
 .bt-connector-form-row>:first-child{margin-right:auto}
-.bt-connector-link{flex:none;padding:0;border:0;background:none;font:inherit;font-size:12px;color:var(--bt-ink-2);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.bt-connector-form-row>.bt-input{flex:1 1 160px;min-width:0}
+.bt-connector-form-end{justify-content:flex-end}
+.bt-connector-form-end>:first-child{margin-right:0}
+.bt-connector-form-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+.bt-connector-link{flex:none;max-width:100%;padding:0;border:0;background:none;font:inherit;font-size:12px;text-align:left;color:var(--bt-ink-2);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .bt-connector-link:hover:not(:disabled){color:var(--bt-ink)}
-.bt-connector-wait{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-connector-wait{min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-connector-form-row>.bt-connector-wait{flex:1 1 180px}
+.bt-connector-form-row>.bt-connector-wait:empty{flex:1 1 0}
 .bt-connector-setup{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:10px;background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line);font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-connector-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}
 .bt-connector-steps li::marker{color:var(--bt-ink-3);font-weight:500}
 .bt-connector-setup-uri{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;min-width:0}
 .bt-connector-uri{flex:1;min-width:180px;padding:5px 8px;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px;line-height:16px;color:var(--bt-ink);word-break:break-all;user-select:all}
-.bt-connector-aside{align-self:flex-start}
 .bt-connector-error{padding-left:48px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-connector-banner{padding:0 0 8px}
 .bt-mail-form{gap:10px}
@@ -46006,9 +46036,9 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){backgrou
 body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 11%,var(--bt-card))}
 .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger) svg{width:12px;height:12px;opacity:.75;flex:none}
 .bt-tag-admin{display:inline-flex;align-items:center;gap:4px}
-.bt-create-inline{padding:20px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-create-inline{padding:0}
 .bt-create-inline .bt-create-card{max-width:none;animation:none}
-.bt-create-inline .bt-create-looks{max-width:340px;width:100%;align-self:center;background:var(--bt-main);border:.5px solid var(--bt-line-2)}
+.bt-create-inline .bt-create-looks{width:100%}
 .bt-panel-view>[data-move=in]{animation:bt-page-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
 .bt-panel-view>[data-move=out]{animation:bt-page-out ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
 .bt-panel-view>:is([data-move=in],[data-move=out]):nth-child(2){animation-delay:25ms}
@@ -47542,7 +47572,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-dot{margin-top:6px}
 .bt-fail-row .dsb-tool-name{flex:1 1 0;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .bt-fail-row .dsb-tool-meta{order:1;margin-top:1px}
-.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
+.bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
 @media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
@@ -69606,7 +69636,7 @@ function startModel(roster) {
   const usable = modelsFor(roster.models).filter((model) => model.needsKey !== true);
   return (usable.find((model) => model.ref === roster.prefs?.defaultBotModel) ?? usable.find((model) => model.ref === roster.defaultModel) ?? usable[0])?.ref ?? "";
 }
-function createPayload({ name, look, image, model, effort, brief, role, instructions, agentPreset, ownLook = false, sectionId }) {
+function createPayload({ name, look, image, model, effort, brief, role, instructions, workDir, extraDirs, agentPreset, ownLook = false, sectionId }) {
   const badge = !image && !ownLook && isLocalRoute(model) ? agentAvatar(String(model).split("/")[0]) : void 0;
   const payload = { name, color: look.color, avatar: image ? { shape: look.shape, image } : badge !== void 0 ? { shape: look.shape, image: badge.image } : { shape: look.shape } };
   if (model) payload.model = model;
@@ -69616,6 +69646,17 @@ function createPayload({ name, look, image, model, effort, brief, role, instruct
   if (cleanRole) payload.role = cleanRole;
   const cleanInstructions = String(instructions ?? "").trim();
   if (cleanInstructions) payload.instructions = cleanInstructions;
+  const cleanWorkDir = String(workDir ?? "").trim();
+  if (cleanWorkDir) payload.workDir = cleanWorkDir;
+  const seenExtras = new Set(cleanWorkDir ? [cleanWorkDir] : []);
+  const cleanExtraDirs = [];
+  for (const dir of extraDirs ?? []) {
+    const clean = String(dir ?? "").trim();
+    if (!clean || seenExtras.has(clean)) continue;
+    seenExtras.add(clean);
+    cleanExtraDirs.push(clean);
+  }
+  if (cleanExtraDirs.length > 0) payload.extraDirs = cleanExtraDirs;
   if (agentPreset !== void 0) payload.agentPreset = agentPreset;
   if (sectionId) payload.sectionId = sectionId;
   return payload;
@@ -69944,7 +69985,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
 var RunModeSwitch = ({ mode, setMode }) => (0, import_react43.createElement)(
   Segmented,
   { label: t("Engine"), value: mode },
-  (0, import_react43.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Built-in engine")),
+  (0, import_react43.createElement)("button", { type: "button", "aria-pressed": mode === "model", onClick: () => setMode("model") }, t("Model API")),
   (0, import_react43.createElement)("button", { type: "button", "aria-pressed": mode === "local", onClick: () => setMode("local") }, t("Local agent"))
 );
 var ReadingModels = () => (0, import_react43.createElement)(
@@ -71509,7 +71550,8 @@ function FolderMenu({
   onPick,
   onCommit,
   wide = false,
-  disabled = false
+  disabled = false,
+  portalRef
 }) {
   const committedSel = normalizeSelection(value, extraDirs);
   const allowMultiple = multiple && !team && typeof onCommit === "function";
@@ -71725,7 +71767,9 @@ function FolderMenu({
     const isMulti = multiRef.current;
     activeRef.current = false;
     close();
-    void run2(Promise.resolve(actions.folderPick()).then((path2) => {
+    const invoke = typeof run2 === "function" ? run2 : (task) => Promise.resolve(task).catch(() => {
+    });
+    void invoke(Promise.resolve(actions.folderPick()).then((path2) => {
       if (allowMultiple && isMulti) {
         const next = path2 ? applyFolderOp(base, { type: "addMany", paths: [path2], teamPath: tp }) : base;
         if (path2) rememberEntries([path2]);
@@ -72091,7 +72135,7 @@ function FolderMenu({
       { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react47.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
-    ), document.body) : null
+    ), portalRef?.current ?? document.body) : null
   );
 }
 function WorkingFolders({
@@ -72104,7 +72148,8 @@ function WorkingFolders({
   actions,
   run: run2,
   onChange,
-  disabled = false
+  disabled = false,
+  portalRef
 }) {
   const serverSel = normalizeSelection(workDir, extraDirs);
   const serverKey = selectionKey(serverSel);
@@ -72177,6 +72222,7 @@ function WorkingFolders({
     actions,
     run: run2,
     disabled,
+    portalRef,
     onCommit: commit
   } : {
     value: shown.workDir || void 0,
@@ -72186,6 +72232,7 @@ function WorkingFolders({
     actions,
     run: run2,
     disabled,
+    portalRef,
     onPick: (path2) => onChangeRef.current({ workDir: path2 })
   };
   if (compact2) return (0, import_react47.createElement)(FolderMenu, menuProps);
@@ -75277,7 +75324,7 @@ body[data-bt-effects=off] :is(.bt-swatch,.bt-look-theme){animation:none;transiti
 .bt-look-color input{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:6px;background:none;cursor:pointer}
 .bt-look-color input::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-color input::-webkit-color-swatch{border:0;border-radius:6px}
-.bt-look-warn{flex-basis:100%;padding-left:32px;color:var(--bt-warn);font-size:11px}
+.bt-look-warn{flex-basis:100%;box-sizing:border-box;padding-left:32px;color:var(--bt-warn);font-size:11px}
 .bt-look-pair{display:flex;gap:16px}
 .bt-look-cin{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-look-derive{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -75400,7 +75447,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
   const [confirming, setConfirming] = (0, import_react55.useState)(false);
   const confirmGenRef = (0, import_react55.useRef)(0);
   const currentEngine = botEngineOf(bot);
-  const engineName = currentEngine === void 0 ? t("Built-in engine") : (roster?.models ?? []).find((model) => model.provider === currentEngine)?.providerName ?? currentEngine;
+  const engineName = currentEngine === void 0 ? t("Model API") : (roster?.models ?? []).find((model) => model.provider === currentEngine)?.providerName ?? currentEngine;
   (0, import_react55.useEffect)(() => {
     confirmGenRef.current += 1;
     setStaged(null);
@@ -75895,7 +75942,7 @@ label.bt-bs-row{cursor:text}
 .bt-look-color input{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:6px;background:none;cursor:pointer}
 .bt-look-color input::-webkit-color-swatch-wrapper{padding:0}
 .bt-look-color input::-webkit-color-swatch{border:0;border-radius:6px}
-.bt-look-warn{flex-basis:100%;padding-left:32px;color:var(--bt-warn);font-size:11px}
+.bt-look-warn{flex-basis:100%;box-sizing:border-box;padding-left:32px;color:var(--bt-warn);font-size:11px}
 .bt-look-pair{display:flex;gap:16px}
 .bt-look-cin{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}
@@ -76141,6 +76188,7 @@ function statusText2(connector) {
     if (connector.pending) return t("Waiting for sign-in…");
     return cliSetupText(connector.cli?.setup) ?? t("Connecting…");
   }
+  if ((connector.state === "off" || connector.state === "needs-sign-in") && connector.auth?.allowlist && !connector.auth.client?.id) return t("Remote MCP unavailable");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
   if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
@@ -76153,22 +76201,30 @@ function statusText2(connector) {
 function BrowserPanel({ connector, actions, run: run2 }) {
   const [pasting, setPasting] = (0, import_react57.useState)(false);
   const [input, setInput] = (0, import_react57.useState)("");
+  const controls2 = (0, import_react57.createElement)(
+    "span",
+    { className: "bt-connector-form-actions" },
+    (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
+    (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+  );
   return (0, import_react57.createElement)(
     "div",
     { className: "bt-connector-form" },
-    (0, import_react57.createElement)(
+    (0, import_react57.createElement)("span", { className: "bt-connector-wait" }, t("Finish signing in in your browser.")),
+    pasting ? [
+      (0, import_react57.createElement)(
+        "div",
+        { key: "paste", className: "bt-connector-form-row" },
+        (0, import_react57.createElement)("input", { className: "bt-input", "aria-label": t("Paste the address you land on"), placeholder: t("Paste the address you land on"), value: input, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (e) => setInput(e.target.value) }),
+        (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: input.trim() === "", onClick: () => void run2(actions.connectorSignInCode(connector.id, input.trim())) }, t("Finish sign-in"))
+      ),
+      (0, import_react57.createElement)("div", { key: "actions", className: "bt-connector-form-row bt-connector-form-end" }, controls2)
+    ] : (0, import_react57.createElement)(
       "div",
       { className: "bt-connector-form-row" },
-      (0, import_react57.createElement)("span", { className: "bt-connector-wait" }, t("Finish signing in in your browser.")),
-      (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(connector.pending.url) }, t("Open again")),
-      (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
-    ),
-    pasting ? (0, import_react57.createElement)(
-      "div",
-      { className: "bt-connector-form-row" },
-      (0, import_react57.createElement)("input", { className: "bt-input", "aria-label": t("Paste the address you land on"), placeholder: t("Paste the address you land on"), value: input, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (e) => setInput(e.target.value) }),
-      (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: input.trim() === "", onClick: () => void run2(actions.connectorSignInCode(connector.id, input.trim())) }, t("Finish sign-in"))
-    ) : (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link bt-connector-aside", onClick: () => setPasting(true) }, t("Did not come back here?"))
+      (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => setPasting(true) }, t("Did not come back here?")),
+      controls2
+    )
   );
 }
 var MAX_CODE_COPIES = 50;
@@ -76265,6 +76321,43 @@ function ClientPanel({ connector, actions, run: run2 }) {
       (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel")),
       (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: clientId.trim() === "", onClick: () => void run2(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || void 0)) }, t("Continue"))
     )
+  );
+}
+function AllowlistPanel({ connector, onUseLocal, readOnly = false }) {
+  const allowlist = connector.auth?.allowlist;
+  const localUrl = allowlist?.localUrl;
+  const docsUrl = allowlist?.docsUrl;
+  const copies = (0, import_react57.useSyncExternalStore)(watchCopies, () => localUrl ? codeCopies.get(localUrl) ?? 0 : 0);
+  return (0, import_react57.createElement)(
+    "div",
+    { className: "bt-connector-form" },
+    (0, import_react57.createElement)(
+      "div",
+      { className: "bt-connector-setup" },
+      (0, import_react57.createElement)("span", null, t("{name} remote MCP only allows approved clients.", { name: connector.name })),
+      localUrl ? (0, import_react57.createElement)(
+        "div",
+        null,
+        (0, import_react57.createElement)("span", null, t("Use the desktop local MCP server instead:")),
+        (0, import_react57.createElement)(
+          "div",
+          { className: "bt-connector-setup-uri" },
+          (0, import_react57.createElement)("code", { className: "bt-connector-uri" }, localUrl),
+          (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(localUrl) }, t("Copy")),
+          copies > 0 ? (0, import_react57.createElement)(
+            "span",
+            { className: "bt-connector-copied", role: "status" },
+            (0, import_react57.createElement)("span", { key: copies, className: "bt-connector-copied-text" }, (0, import_react57.createElement)(CheckIcon), t("Copied to clipboard"))
+          ) : null
+        )
+      ) : null
+    ),
+    docsUrl || localUrl && onUseLocal && !readOnly ? (0, import_react57.createElement)(
+      "div",
+      { className: "bt-connector-form-row" },
+      docsUrl ? (0, import_react57.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(docsUrl) }, t("Official help")) : (0, import_react57.createElement)("span", { className: "bt-connector-wait" }),
+      localUrl && onUseLocal && !readOnly ? (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onUseLocal({ name: `${connector.name} Local`, url: localUrl }) }, t("Add local server")) : null
+    ) : null
   );
 }
 function TokenPanel({ connector, actions, run: run2, onDone }) {
@@ -76578,7 +76671,7 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
-function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
+function ConnectorRow({ connector, actions, readOnly = false, initialError = null, onUseLocal = null }) {
   const [form, setForm] = (0, import_react57.useState)(null);
   const [busy, setBusy] = (0, import_react57.useState)(false);
   const [error, setError] = (0, import_react57.useState)(initialError);
@@ -76605,6 +76698,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     }).finally(() => setBusy(false));
   };
   const on2 = connector.state !== "off" && connector.state !== "needs-client";
+  const allowlistBlocked = (connector.state === "off" || connector.state === "needs-sign-in") && Boolean(connector.auth?.allowlist && !connector.auth.client?.id);
   const pending = connector.pending;
   const installingCli = connector.state === "connecting" && Boolean(connector.cli?.setup) && !pending;
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
@@ -76617,7 +76711,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
   };
   const connect = () => {
-    if (readOnly) return void 0;
+    if (readOnly || allowlistBlocked) return void 0;
     if (connector.auth?.kind === "none") return void run2(actions.connectorConnect(connector.id, {}));
     if (connector.auth?.kind === "cli") return signIn();
     if (connector.auth?.kind === "key") return setForm("token");
@@ -76629,6 +76723,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   } }, label);
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
+  else if (allowlistBlocked) actionsNode = connector.state === "needs-sign-in" ? button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
@@ -76675,6 +76770,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
+    allowlistBlocked && !pending?.kind ? (0, import_react57.createElement)(AllowlistPanel, { connector, onUseLocal, readOnly }) : null,
     !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react57.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
     !readOnly && form === "token" ? (0, import_react57.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
@@ -76946,10 +77042,10 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
     !readOnly && open ? (0, import_react57.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
-function AddMenu({ actions, run: run2, initialKind = null, onCancel = null, readOnly = false }) {
+function AddMenu({ actions, run: run2, initialKind = null, initialName = "", initialUrl = "", onCancel = null, readOnly = false }) {
   const [kind, setKind] = (0, import_react57.useState)(initialKind);
-  const [name, setName] = (0, import_react57.useState)("");
-  const [url, setUrl] = (0, import_react57.useState)("");
+  const [name, setName] = (0, import_react57.useState)(initialName);
+  const [url, setUrl] = (0, import_react57.useState)(initialUrl);
   const [oauth, setOauth] = (0, import_react57.useState)(false);
   const [command, setCommand] = (0, import_react57.useState)("");
   const [found, setFound] = (0, import_react57.useState)(null);
@@ -90473,12 +90569,8 @@ function ImportCard({ flow, page = { url: "" }, busy, canApply = true, imports, 
 // src/client/browser-plugin-mode.js
 init_i18n();
 var KNOWN_BROWSER_LABELS = {
-  "builtin:readonly": () => t("Read-only Browser"),
-  "builtin:refs": () => t("Playwright Refs"),
-  "builtin:script": () => t("Playwright Script"),
-  "builtin:task": () => t("Playwright Task"),
-  "mcp:playwright-mcp": () => "Playwright MCP",
-  "mcp:chrome-devtools-mcp": () => "Chrome DevTools MCP"
+  "builtin:bot-browser": () => t("Bot Browser"),
+  "builtin:readonly": () => t("Read-only Browser")
 };
 function localizedNameFrom(locales) {
   if (!locales || typeof locales !== "object") return null;
@@ -90497,8 +90589,8 @@ function isExternalBrowserPlugin(plugin) {
   return !plugin.builtin && plugin.controlsPane !== true;
 }
 function browserPaneMode(browserSlot, hold = null) {
-  const active = browserSlot?.active ?? "builtin:readonly";
-  const controlsPane = typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(refs|script|task|injected)$/.test(active);
+  const active = browserSlot?.active ?? "builtin:bot-browser";
+  const controlsPane = typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active);
   const windowMode = browserSlot?.windowMode === "pane" || browserSlot?.windowMode === "readonly" || browserSlot?.windowMode === "external" ? browserSlot.windowMode : controlsPane ? "pane" : active === "builtin:readonly" ? "readonly" : "external";
   const customName = browserSlot?.customName === true && typeof browserSlot?.activeName === "string" && browserSlot.activeName.trim() !== "";
   const localized = customName ? null : localizedNameFrom(browserSlot?.activeLocales);
@@ -91189,7 +91281,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
 var import_react82 = require("react");
 init_i18n();
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
-var FEATURED = ["github", "mail", "notion", "linear", "figma", "slack"];
+var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
 var PREVIEW = 6;
 var matches = (query, ...texts2) => query === "" || texts2.join(" ").toLowerCase().includes(query.toLowerCase());
 function useJustConnected(state) {
@@ -91214,6 +91306,7 @@ function tileStatus(app) {
     if (app.pending) return t("Waiting for sign-in…");
     return cliSetupText(app.cli?.setup) ?? t("Connecting…");
   }
+  if ((app.state === "off" || app.state === "needs-sign-in") && app.auth?.allowlist && !app.auth.client?.id) return t("Remote MCP unavailable");
   if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
@@ -91235,7 +91328,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return void 0;
     const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
+    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.allowlist && !auth.client?.id || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "cli") {
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
@@ -91254,14 +91347,16 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   };
   const ready = app.state === "ready";
   const off = app.state === "off";
+  const allowlistBlocked = (off || app.state === "needs-sign-in") && Boolean(app.auth?.allowlist && !app.auth.client?.id);
   const installingCli = app.state === "connecting" && Boolean(app.cli?.setup) && !app.pending;
   const status = error ? hostText(error) : tileStatus(app);
   const canRetry = app.state === "error";
   const canCliSignIn = app.state === "needs-sign-in" && app.auth?.kind === "cli";
-  const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
-  const actionDisabled = busy || readOnly && (off || canRetry || canCliSignIn || installingCli);
+  const label = busy ? t("Connecting…") : ready ? t("Connected") : allowlistBlocked ? t("Open") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
+  const actionDisabled = busy || readOnly && (off && !allowlistBlocked || canRetry || canCliSignIn || installingCli);
   const press = () => {
     if (actionDisabled) return void 0;
+    if (allowlistBlocked) return onOpen();
     if (off || canCliSignIn) return connect();
     if (installingCli) return void run2(actions.connectorCancel(app.id));
     if (canRetry) {
@@ -91425,7 +91520,13 @@ function ConnectorsPage({ roster, actions }) {
     return (0, import_react82.createElement)(
       Subview,
       { title: shown.name, onBack: back, rootRef },
-      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react82.createElement)(ConnectorRow, { connector: shown, actions, readOnly, initialError: view.initialError ?? null })),
+      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react82.createElement)(ConnectorRow, {
+        connector: shown,
+        actions,
+        readOnly,
+        initialError: view.initialError ?? null,
+        onUseLocal: ({ name, url }) => enterView({ kind: "custom", name, url })
+      })),
       shown.about && shown.state !== "off" ? (0, import_react82.createElement)("p", { className: "bt-app-about" }, t(shown.about)) : null
     );
   }
@@ -91446,12 +91547,21 @@ function ConnectorsPage({ roster, actions }) {
       )
     );
   }
-  if (view === "custom") {
+  if (view === "custom" || view?.kind === "custom") {
     return (0, import_react82.createElement)(
       Subview,
       { title: t("Other MCP server"), onBack: back, rootRef },
       banner,
-      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react82.createElement)(AddMenu, { actions, run: run2, initialKind: "url", onCancel: back, readOnly }))
+      (0, import_react82.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react82.createElement)(AddMenu, {
+        key: `${view?.name ?? ""}:${view?.url ?? ""}`,
+        actions,
+        run: run2,
+        initialKind: "url",
+        initialName: view?.name ?? "",
+        initialUrl: view?.url ?? "",
+        onCancel: back,
+        readOnly
+      }))
     );
   }
   const inCategory = (id) => apps.filter((app) => app.category === id);
@@ -91548,8 +91658,10 @@ var CONNECTORS_PAGE_CSS = `
 @keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
-.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:60px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0}
+.bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
+.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
+.bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
+.bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:12px}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
@@ -91595,6 +91707,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [reading, readModels] = useAgentModels(actions);
   const [role, setRole] = (0, import_react83.useState)("");
   const [instructions, setInstructions] = (0, import_react83.useState)("");
+  const [workDir, setWorkDir] = (0, import_react83.useState)("");
+  const [extraDirs, setExtraDirs] = (0, import_react83.useState)([]);
   const local = mode === "local";
   const chosen = local ? agentModel : model;
   const chosenEffort = local ? agentEffort : effort;
@@ -91605,12 +91719,16 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
   const problem2 = nameProblem(finalName);
   const blocked = busy || clash || Boolean(problem2) || local && chosen === "";
+  const runFolder = (task) => Promise.resolve(task).catch((failure) => {
+    setError(failure?.message ?? String(failure));
+    return false;
+  });
   const create = async () => {
     if (blocked) return;
     setError("");
     setBusy(true);
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role: inline ? role : void 0, instructions: inline ? instructions : void 0, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -91644,7 +91762,6 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const card = (0, import_react83.createElement)(
     "div",
     { className: "bt-create-card" },
-    (0, import_react83.createElement)(RunModeSwitch, { mode, setMode }),
     (0, import_react83.createElement)(
       "div",
       { className: "bt-create-preview" },
@@ -91656,7 +91773,6 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       ),
       (0, import_react83.createElement)("span", { className: "bt-create-name" }, finalName)
     ),
-    (0, import_react83.createElement)("div", { className: "bt-create-step" }, t("Look")),
     (0, import_react83.createElement)(
       "div",
       { className: "bt-create-looks" },
@@ -91698,66 +91814,96 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       setLibrary(false);
     } }) : null,
     (0, import_react83.createElement)(
-      "label",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Name")),
-      (0, import_react83.createElement)("input", {
-        className: "bt-input",
-        autoFocus: !inline,
-        value: name,
-        placeholder: fallbackName,
-        maxLength: 40,
-        "aria-label": t("Name"),
-        onChange: (event) => setName(event.target.value),
-        onKeyDown: createOnEnter
-      }),
-      problem2 ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem2)) : clash ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
-    ),
-    // Only the Settings entry asks what the Bot does; New chat keeps its short form.
-    inline ? (0, import_react83.createElement)(
-      "label",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Label")),
-      (0, import_react83.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
-    ) : null,
-    inline ? (0, import_react83.createElement)(
-      "label",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-      (0, import_react83.createElement)("textarea", { className: "bt-input bt-input-area", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
-    ) : null,
-    local ? (0, import_react83.createElement)(
       "div",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
-      (0, import_react83.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
-    ) : null,
-    !local || chosen !== "" ? (0, import_react83.createElement)(
-      "div",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react83.createElement)(ReadingModels) : null),
-      (0, import_react83.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
-        if (local) {
-          if (ref !== agentModel) {
-            setAgentModel(ref);
-            setAgentEffort(void 0);
+      { className: "bt-create-section" },
+      (0, import_react83.createElement)(
+        "div",
+        { className: "bt-create-row" },
+        (0, import_react83.createElement)(
+          "label",
+          { className: "bt-field" },
+          (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Name")),
+          (0, import_react83.createElement)("input", {
+            className: "bt-input",
+            autoFocus: !inline,
+            value: name,
+            placeholder: fallbackName,
+            maxLength: 40,
+            "aria-label": t("Name"),
+            onChange: (event) => setName(event.target.value),
+            onKeyDown: createOnEnter
+          }),
+          problem2 ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem2)) : clash ? (0, import_react83.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
+        ),
+        (0, import_react83.createElement)(
+          "label",
+          { className: "bt-field" },
+          (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Label")),
+          (0, import_react83.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
+        )
+      ),
+      (0, import_react83.createElement)(
+        "label",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
+        (0, import_react83.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+      ),
+      (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Working folder")),
+        (0, import_react83.createElement)(FolderMenu, {
+          value: workDir || void 0,
+          extraDirs,
+          multiple: true,
+          wide: true,
+          portalRef,
+          actions,
+          run: runFolder,
+          onCommit: ({ workDir: nextDir = "", extraDirs: nextExtras = [] }) => {
+            setWorkDir(nextDir);
+            setExtraDirs(nextExtras);
           }
-          return;
-        }
-        if (ref !== model) {
-          setModel(ref);
-          setEffort(void 0);
-        }
-      }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
-      !chosen ? (0, import_react83.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
-    ) : null,
-    !local ? (0, import_react83.createElement)(
+        })
+      )
+    ),
+    (0, import_react83.createElement)(
       "div",
-      { className: "bt-field" },
-      (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
-      (0, import_react83.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-      createPresetNote ? (0, import_react83.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
-    ) : null,
+      { className: "bt-create-section" },
+      (0, import_react83.createElement)(RunModeSwitch, { mode, setMode }),
+      local ? (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
+        (0, import_react83.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
+      ) : null,
+      !local || chosen !== "" ? (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react83.createElement)(ReadingModels) : null),
+        (0, import_react83.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
+          if (local) {
+            if (ref !== agentModel) {
+              setAgentModel(ref);
+              setAgentEffort(void 0);
+            }
+            return;
+          }
+          if (ref !== model) {
+            setModel(ref);
+            setEffort(void 0);
+          }
+        }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
+        !chosen ? (0, import_react83.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
+      ) : null,
+      !local ? (0, import_react83.createElement)(
+        "div",
+        { className: "bt-field" },
+        (0, import_react83.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
+        (0, import_react83.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
+        createPresetNote ? (0, import_react83.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
+      ) : null
+    ),
     error ? (0, import_react83.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react83.createElement)(
       "div",
@@ -96330,23 +96476,18 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
 // src/client/plugin-marks.js
 var import_react91 = require("react");
 var svg2 = (...kids) => (0, import_react91.createElement)("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
-var PlaywrightOfficialMark = () => (0, import_react91.createElement)(
-  "svg",
-  { width: 22, height: 22, viewBox: "20 68 352 270", fill: "none", "aria-hidden": true },
-  (0, import_react91.createElement)("path", { d: "M136.444 221.556C123.558 225.213 115.104 231.625 109.535 238.032C114.869 233.364 122.014 229.08 131.652 226.348C141.51 223.554 149.92 223.574 156.869 224.915V219.481C150.941 218.939 144.145 219.371 136.444 221.556ZM108.946 175.876L61.0895 188.484C61.0895 188.484 61.9617 189.716 63.5767 191.36L104.153 180.668C104.153 180.668 103.578 188.077 98.5847 194.705C108.03 187.559 108.946 175.876 108.946 175.876ZM149.005 288.347C81.6582 306.486 46.0272 228.438 35.2396 187.928C30.2556 169.229 28.0799 155.067 27.5 145.928C27.4377 144.979 27.4665 144.179 27.5336 143.446C24.04 143.657 22.3674 145.473 22.7077 150.721C23.2876 159.855 25.4633 174.016 30.4473 192.721C41.2301 233.225 76.8659 311.273 144.213 293.134C158.872 289.185 169.885 281.992 178.152 272.81C170.532 279.692 160.995 285.112 149.005 288.347ZM161.661 128.11V132.903H188.077C187.535 131.206 186.989 129.677 186.447 128.11H161.661Z", fill: "#2D4552" }),
-  (0, import_react91.createElement)("path", { d: "M193.981 167.584C205.861 170.958 212.144 179.287 215.465 186.658L228.711 190.42C228.711 190.42 226.904 164.623 203.57 157.995C181.741 151.793 168.308 170.124 166.674 172.496C173.024 167.972 182.297 164.268 193.981 167.584ZM299.422 186.777C277.573 180.547 264.145 198.916 262.535 201.255C268.89 196.736 278.158 193.031 289.837 196.362C301.698 199.741 307.976 208.06 311.307 215.436L324.572 219.212C324.572 219.212 322.736 193.41 299.422 186.777ZM286.262 254.795L176.072 223.99C176.072 223.99 177.265 230.038 181.842 237.869L274.617 263.805C282.255 259.386 286.262 254.795 286.262 254.795ZM209.867 321.102C122.618 297.71 133.166 186.543 147.284 133.865C153.097 112.156 159.073 96.0203 164.029 85.204C161.072 84.5953 158.623 86.1529 156.203 91.0746C150.941 101.747 144.212 119.124 137.7 143.45C123.586 196.127 113.038 307.29 200.283 330.682C241.406 341.699 273.442 324.955 297.323 298.659C274.655 319.19 245.714 330.701 209.867 321.102Z", fill: "#2D4552" }),
-  (0, import_react91.createElement)("path", { d: "M161.661 262.296V239.863L99.3324 257.537C99.3324 257.537 103.938 230.777 136.444 221.556C146.302 218.762 154.713 218.781 161.661 220.123V128.11H192.869C189.471 117.61 186.184 109.526 183.423 103.909C178.856 94.612 174.174 100.775 163.545 109.665C156.059 115.919 137.139 129.261 108.668 136.933C80.1966 144.61 57.179 142.574 47.5752 140.911C33.9601 138.562 26.8387 135.572 27.5049 145.928C28.0847 155.062 30.2605 169.224 35.2445 187.928C46.0272 228.433 81.663 306.481 149.01 288.342C166.602 283.602 179.019 274.233 187.626 262.291H161.661V262.296ZM61.0848 188.484L108.946 175.876C108.946 175.876 107.551 194.288 89.6087 199.018C71.6614 203.743 61.0848 188.484 61.0848 188.484Z", fill: "#E2574C" }),
-  (0, import_react91.createElement)("path", { d: "M341.786 129.174C329.345 131.355 299.498 134.072 262.612 124.185C225.716 114.304 201.236 97.0224 191.537 88.8994C177.788 77.3834 171.74 69.3802 165.788 81.4857C160.526 92.163 153.797 109.54 147.284 133.866C133.171 186.543 122.623 297.706 209.867 321.098C297.093 344.47 343.53 242.92 357.644 190.238C364.157 165.917 367.013 147.5 367.799 135.625C368.695 122.173 359.455 126.078 341.786 129.174ZM166.497 172.756C166.497 172.756 180.246 151.372 203.565 158C226.899 164.628 228.706 190.425 228.706 190.425L166.497 172.756ZM223.42 268.713C182.403 256.698 176.077 223.99 176.077 223.99L286.262 254.796C286.262 254.791 264.021 280.578 223.42 268.713ZM262.377 201.495C262.377 201.495 276.107 180.126 299.422 186.773C322.736 193.411 324.572 219.208 324.572 219.208L262.377 201.495Z", fill: "#2EAD33" }),
-  (0, import_react91.createElement)("path", { d: "M139.88 246.04L99.3324 257.532C99.3324 257.532 103.737 232.44 133.607 222.496L110.647 136.33L108.663 136.933C80.1918 144.611 57.1742 142.574 47.5704 140.911C33.9554 138.563 26.834 135.572 27.5001 145.929C28.08 155.063 30.2557 169.224 35.2397 187.929C46.0225 228.433 81.6583 306.481 149.005 288.342L150.989 287.719L139.88 246.04ZM61.0848 188.485L108.946 175.876C108.946 175.876 107.551 194.288 89.6087 199.018C71.6615 203.743 61.0848 188.485 61.0848 188.485Z", fill: "#D65348" }),
-  (0, import_react91.createElement)("path", { d: "M225.27 269.163L223.415 268.712C182.398 256.698 176.072 223.99 176.072 223.99L232.89 239.872L262.971 124.281L262.607 124.185C225.711 114.304 201.232 97.0224 191.532 88.8994C177.783 77.3834 171.735 69.3802 165.783 81.4857C160.526 92.163 153.797 109.54 147.284 133.866C133.171 186.543 122.623 297.706 209.867 321.097L211.655 321.5L225.27 269.163ZM166.497 172.756C166.497 172.756 180.246 151.372 203.565 158C226.899 164.628 228.706 190.425 228.706 190.425L166.497 172.756Z", fill: "#1D8D22" }),
-  (0, import_react91.createElement)("path", { d: "M141.946 245.451L131.072 248.537C133.641 263.019 138.169 276.917 145.276 289.195C146.513 288.922 147.74 288.687 149 288.342C152.302 287.451 155.364 286.348 158.312 285.145C150.371 273.361 145.118 259.789 141.946 245.451ZM137.7 143.451C132.112 164.307 127.113 194.326 128.489 224.436C130.952 223.367 133.554 222.371 136.444 221.551L138.457 221.101C136.003 188.939 141.308 156.165 147.284 133.866C148.799 128.225 150.318 122.978 151.832 118.085C149.393 119.637 146.767 121.228 143.776 122.867C141.759 129.093 139.722 135.898 137.7 143.451Z", fill: "#C04B41" })
-);
-var ChromeDevtoolsMark = () => svg2(
-  (0, import_react91.createElement)("path", { d: "M3.51 7.1A9.8 9.8 0 0 1 20.49 7.1H12a4.9 4.9 0 0 0-4.24 7.35Z", fill: "#EA4335" }),
-  (0, import_react91.createElement)("path", { d: "M20.49 7.1A9.8 9.8 0 0 1 12 21.8l4.24-7.35A4.9 4.9 0 0 0 12 7.1Z", fill: "#FBBC04" }),
-  (0, import_react91.createElement)("path", { d: "M12 21.8A9.8 9.8 0 0 1 3.51 7.1l4.25 7.35a4.9 4.9 0 0 0 8.48 0Z", fill: "#34A853" }),
-  (0, import_react91.createElement)("circle", { cx: 12, cy: 12, r: 5.05, fill: "#FFFFFF" }),
-  (0, import_react91.createElement)("circle", { cx: 12, cy: 12, r: 3.85, fill: "#4285F4" })
+var BotBrowserMark = () => svg2(
+  (0, import_react91.createElement)("rect", { x: 2.5, y: 4, width: 19, height: 16, rx: 3.2, stroke: "#2563EB", strokeWidth: 1.6 }),
+  (0, import_react91.createElement)("path", { d: "M2.5 8.5h19", stroke: "#3B82F6", strokeWidth: 1.4 }),
+  (0, import_react91.createElement)("circle", { cx: 5.4, cy: 6.3, r: 0.85, fill: "#3B82F6" }),
+  (0, import_react91.createElement)("circle", { cx: 7.9, cy: 6.3, r: 0.85, fill: "#60A5FA" }),
+  (0, import_react91.createElement)("path", {
+    d: "M10.2 11.1 16.4 13.7l-2.6.8-.9 2.6-2.7-6Z",
+    fill: "#10B981",
+    stroke: "#059669",
+    strokeWidth: 1.15,
+    strokeLinejoin: "round"
+  })
 );
 var ReadonlyBrowserMark = () => svg2(
   (0, import_react91.createElement)("rect", { x: 2.5, y: 4, width: 19, height: 16, rx: 3.2, stroke: "#3B82F6", strokeWidth: 1.6 }),
@@ -96389,12 +96530,8 @@ var ModularPluginMark = () => svg2(
 );
 var ExtensionsClusterMark = ModularPluginMark;
 var PLUGIN_MARKS = {
-  "builtin:readonly": ReadonlyBrowserMark,
-  "builtin:refs": PlaywrightOfficialMark,
-  "builtin:script": PlaywrightOfficialMark,
-  "builtin:task": PlaywrightOfficialMark,
-  "mcp:playwright-mcp": PlaywrightOfficialMark,
-  "mcp:chrome-devtools-mcp": ChromeDevtoolsMark
+  "builtin:bot-browser": BotBrowserMark,
+  "builtin:readonly": ReadonlyBrowserMark
 };
 var DOMAIN_HINT_RULES = [
   [/(?:^|[-_:/\s])(acp|protocol|rpc|bridge)(?:$|[-_:/\s])/i, ProtocolMark],
@@ -96410,7 +96547,8 @@ function hashHue(id) {
 function PluginMark({ plugin }) {
   if (!plugin) return null;
   const Known = PLUGIN_MARKS[plugin.id];
-  if (Known) return (0, import_react91.createElement)(Known);
+  const trustedKnown = Known && (String(plugin.id ?? "").startsWith("builtin:") || !plugin.custom && (plugin.verified === true || plugin.sourceId === "official" || plugin.sourceId === "bundled"));
+  if (trustedKnown) return (0, import_react91.createElement)(Known);
   if (plugin.custom) {
     const letter = String(plugin.name || plugin.id || "?").trim().slice(0, 1).toUpperCase();
     return (0, import_react91.createElement)("span", { className: "bt-plg-mono", style: { "--bt-hue": hashHue(plugin.id) }, "aria-hidden": true }, letter);
@@ -96424,29 +96562,13 @@ function PluginMark({ plugin }) {
   return (0, import_react91.createElement)(ModularPluginMark);
 }
 var BROWSER_META = {
+  "builtin:bot-browser": {
+    url: "browser://bot-browser",
+    traits: ["Sidebar browser", "Click & forms", "Screenshots"]
+  },
   "builtin:readonly": {
     url: "browser://readonly",
     traits: ["Sidebar browser", "Read current page", "Zero writes"]
-  },
-  "builtin:refs": {
-    url: "browser://playwright/refs",
-    traits: ["Sidebar browser", "Click & forms", "Element refs"]
-  },
-  "builtin:script": {
-    url: "browser://playwright/script",
-    traits: ["Sidebar browser", "JS scripts", "Batch steps"]
-  },
-  "builtin:task": {
-    url: "browser://playwright/task",
-    traits: ["Sidebar browser", "Multi-step", "Autonomous"]
-  },
-  "mcp:playwright-mcp": {
-    url: "browser://playwright-mcp",
-    traits: ["External window", "Accessibility tree", "Standard MCP"]
-  },
-  "mcp:chrome-devtools-mcp": {
-    url: "browser://chrome-devtools",
-    traits: ["External window", "DOM & console", "CDP"]
   }
 };
 function browserMetaFor(plugin) {
@@ -96658,14 +96780,14 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react93.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, onOpen }) {
-  const fresh = useJustSwitched(plugin?.id ?? "");
+function BrowserStage({ plugin, slotStatus, isOff = false, onToggle = null, toggleDisabled = false, onOpen }) {
+  const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
-  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : "ready";
-  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : t("In use");
+  const statusTone = slotStatus === "error" || slotStatus === "unavailable" || plugin.error ? "error" : slotStatus === "restart-required" || plugin.status === "restart-required" ? "warn" : isOff ? "off" : "ready";
+  const statusLabel = statusTone === "error" ? t("Unavailable") : statusTone === "warn" ? t("Restart required") : statusTone === "off" ? t("Off") : t("In use");
   return (0, import_react93.createElement)(
     "div",
     {
@@ -96714,11 +96836,21 @@ function BrowserStage({ plugin, slotStatus, onOpen }) {
           ) : null
         )
       ),
-      (0, import_react93.createElement)("button", {
-        type: "button",
-        className: "bt-plg-stage-btn",
-        onClick: () => onOpen(plugin.id)
-      }, t("Details"), (0, import_react93.createElement)(ChevronRightIcon))
+      (0, import_react93.createElement)(
+        "div",
+        { className: "bt-plg-stage-end" },
+        onToggle ? (0, import_react93.createElement)(Switch, {
+          on: Boolean(plugin.desired ?? !isOff),
+          label: name,
+          disabled: toggleDisabled,
+          onChange: (next) => onToggle(plugin.id, next)
+        }) : null,
+        (0, import_react93.createElement)("button", {
+          type: "button",
+          className: "bt-plg-stage-btn",
+          onClick: () => onOpen(plugin.id)
+        }, t("Details"), (0, import_react93.createElement)(ChevronRightIcon))
+      )
     )
   );
 }
@@ -96745,7 +96877,7 @@ function Subview3({ title, onBack, end = null, children }) {
     children
   );
 }
-function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const isBusy = busyId === plugin.id;
   const disabled = readOnly || busyId !== null;
@@ -96758,6 +96890,14 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
       disabled,
       onClick: () => onConsent(plugin.id)
     }, isBusy ? t("Approving…") : t("Approve"));
+  }
+  if (singleBrowser && plugin.id === "builtin:bot-browser") {
+    return (0, import_react93.createElement)(Switch, {
+      on: Boolean(plugin.desired ?? plugin.active),
+      label: name,
+      disabled,
+      onChange: (next) => onToggle(plugin.id, next)
+    });
   }
   if (isSlot) {
     if (plugin.active && plugin.desired !== false) {
@@ -96819,14 +96959,14 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
   const externalBrowser = isExternalBrowserPlugin(plugin);
   const fresh = useJustActivated(isActive);
   const subtitle = plugin.error ? hostText(plugin.error) : plugin.status === "restart-required" ? t("Restart required") : desc;
-  const tone = plugin.status === "error" || plugin.killed || plugin.status === "unverifiable" || plugin.error && !plugin.consentRequired ? "error" : plugin.status === "restart-required" || plugin.consentRequired ? "warn" : void 0;
+  const tone = plugin.status === "error" || plugin.status === "unavailable" || plugin.killed || plugin.status === "unverifiable" || plugin.error && !plugin.consentRequired ? "error" : plugin.status === "restart-required" || plugin.consentRequired ? "warn" : void 0;
   return (0, import_react93.createElement)(
     "div",
     {
@@ -96860,10 +97000,10 @@ function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActi
         subtitle ? (0, import_react93.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
       )
     ),
-    (0, import_react93.createElement)(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+    (0, import_react93.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react93.useState)(false);
   const name = localizedField(plugin, "name") || plugin.name || plugin.id;
   const desc = localizedField(plugin, "description") || plugin.description || "";
@@ -96897,7 +97037,7 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
           (0, import_react93.createElement)("span", { className: "bt-plg-detail-name" }, name),
           metaParts ? (0, import_react93.createElement)("span", { className: "bt-plg-detail-meta" }, metaParts) : null
         ),
-        plugin.consentRequired ? null : (0, import_react93.createElement)(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+        plugin.consentRequired ? null : (0, import_react93.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
       plugin.error && !plugin.consentRequired ? (0, import_react93.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, hostText(plugin.error)) : null
     ),
@@ -97162,7 +97302,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             (0, import_react93.createElement)(
               Row4,
               { key: "args", label: t("Arguments") },
-              (0, import_react93.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Arguments"), disabled, value: args, placeholder: "-y @playwright/mcp@latest", onChange: (e) => setArgs(e.target.value) })
+              (0, import_react93.createElement)("input", { className: "bt-input bt-plg-field", type: "text", "aria-label": t("Arguments"), disabled, value: args, placeholder: "-y @org/mcp-server", onChange: (e) => setArgs(e.target.value) })
             ),
             (0, import_react93.createElement)(
               Row4,
@@ -97407,6 +97547,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
   const bots = roster?.bots ?? [];
   const browserSlot = view?.slots?.browser;
   const activeBrowserPlugin = plugins.find((p) => p.id === browserSlot?.active);
+  const desiredBrowserPlugin = browserSlot?.desired ? plugins.find((p) => p.id === browserSlot.desired) : null;
+  const botBrowserPlugin = plugins.find((p) => p.id === "builtin:bot-browser");
   const hasPendingRestart = Boolean(
     browserSlot?.status === "restart-required" || roster?.plugins?.pendingRestart || plugins.some((p) => p.status === "restart-required")
   );
@@ -97414,13 +97556,24 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
   const availableCategories = (0, import_react93.useMemo)(() => {
     const present = /* @__PURE__ */ new Set(["all", "browser"]);
     for (const p of plugins) {
+      if (p.id === "builtin:readonly") continue;
       if (p.slot) present.add(p.slot);
       if (p.category) present.add(p.category);
     }
     return CATEGORIES2.filter(([id]) => present.has(id));
   }, [plugins]);
+  const allVisibleBrowsers = (0, import_react93.useMemo)(
+    () => plugins.filter((p) => p.slot === "browser" && p.id !== "builtin:readonly"),
+    [plugins]
+  );
+  const singleBrowserMode = allVisibleBrowsers.length <= 1;
+  const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsOff = Boolean(
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+  );
+  const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react93.useMemo)(
-    () => plugins.filter((p) => p.installed || p.active),
+    () => plugins.filter((p) => p.id !== "builtin:readonly" && (p.installed || p.active)),
     [plugins]
   );
   const activeInstalledIcons = (0, import_react93.useMemo)(
@@ -97432,7 +97585,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
     [plugins, query, category]
   );
   const browserList = (0, import_react93.useMemo)(
-    () => filtered.filter((p) => p.slot === "browser"),
+    () => filtered.filter((p) => p.slot === "browser" && p.id !== "builtin:readonly"),
     [filtered]
   );
   const generalInstalled = (0, import_react93.useMemo)(
@@ -97488,6 +97641,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
         key: detailPlugin.id,
         plugin: detailPlugin,
         bots,
+        singleBrowser: singleBrowserMode,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -97543,7 +97697,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
             "div",
             { className: "bt-plg-sec-head" },
             (0, import_react93.createElement)("h3", null, t("Browser plugins")),
-            activeBrowserPlugin ? (0, import_react93.createElement)("span", { className: "bt-plg-sec-meta" }, `${t("In use")}: ${localizedField(activeBrowserPlugin, "name") || activeBrowserPlugin.name}`) : null
+            stagePlugin && !stageIsOff ? (0, import_react93.createElement)("span", { className: "bt-plg-sec-meta" }, `${t("In use")}: ${localizedField(stagePlugin, "name") || stagePlugin.name}`) : null
           ),
           (0, import_react93.createElement)(
             "div",
@@ -97551,6 +97705,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
             installedBrowser.map((plugin) => (0, import_react93.createElement)(PluginTile, {
               key: plugin.id,
               plugin,
+              singleBrowser: singleBrowserMode,
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
@@ -97663,17 +97818,21 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
           { className: "bt-plg-sec-head" },
           (0, import_react93.createElement)("h3", null, t("Browser control"))
         ),
-        !searching && activeBrowserPlugin ? (0, import_react93.createElement)(BrowserStage, {
-          plugin: activeBrowserPlugin,
-          slotStatus: browserSlot?.status,
+        !searching && stagePlugin ? (0, import_react93.createElement)(BrowserStage, {
+          plugin: stagePlugin,
+          slotStatus: stageSlotStatus,
+          isOff: stageIsOff,
+          onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
+          toggleDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
-        (0, import_react93.createElement)(
+        searching || browserList.length > 1 ? (0, import_react93.createElement)(
           "div",
           { className: "bt-plg-grid" },
           browserList.map((plugin) => (0, import_react93.createElement)(PluginTile, {
             key: plugin.id,
             plugin,
+            singleBrowser: singleBrowserMode,
             managerAvailable: view?.managerAvailable === true,
             busyId,
             readOnly,
@@ -97684,7 +97843,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
             onCopy: handleCopy,
             onConsent: handleConsent
           }))
-        )
+        ) : null
       ) : null,
       generalInstalled.length > 0 ? (0, import_react93.createElement)(
         "section",
@@ -103067,7 +103226,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-xai-plan-actions{flex-wrap:wrap;justify-content:flex-end}
 .bt-xai-plan-sub{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 16px;min-height:0}
 .bt-xai-plan-sub .bt-connector-form-row{flex:1;min-width:0}
-.bt-xai-plan-sub .bt-connector-form-row>:first-child{flex:1;min-width:0}
+.bt-xai-plan-sub .bt-connector-form-row>:first-child{flex:1 1 160px;min-width:0}
 .bt-xai-plan-sub .bt-set-hint{margin:0}
 .bt-xai-plan-sub [data-error]{color:var(--bt-danger)}
 .bt-pv-logo{flex:none;width:32px;height:32px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink);font-size:13px;font-weight:600;line-height:1;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
@@ -103146,7 +103305,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-danger{color:var(--bt-danger)}
 .bt-pv-danger:hover:not(:disabled){color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
 .bt-pv-danger-zone{display:flex;align-items:flex-start}
-.bt-pv-confirm{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;padding:10px 12px 10px 14px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .22s ease-out backwards}
+.bt-pv-confirm{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;width:100%;box-sizing:border-box;padding:10px 12px 10px 14px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-confirm-actions{display:flex;gap:8px}
 .bt-pv-savebar{position:sticky;bottom:12px;margin-top:28px;z-index:5;align-self:center;display:flex;align-items:center;gap:16px;min-height:44px;max-width:100%;box-sizing:border-box;padding:6px 6px 6px 16px;border-radius:999px;background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);animation:bt-pv-rise ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
 .bt-pv-savebar[data-leaving]{animation:bt-pv-sink .16s ease-in forwards;pointer-events:none}
@@ -104008,7 +104167,7 @@ var SEARCH_ENTRIES = [
   { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
   { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
   { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
-  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin ego playwright chrome extension 浏览器插件 浏览器引擎" },
+  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控" },
   { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
   { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
   { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
@@ -104024,7 +104183,7 @@ var SEARCH_ENTRIES = [
   { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
   { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
   // Plugins & Usage
-  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
   // About, Privacy, Feedback
   { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
@@ -107714,6 +107873,36 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
+  {
+    "version": "0.4.14",
+    "date": "2026-12-19",
+    "notes": {
+      "zh": {
+        "items": [
+          "内置浏览器成为默认 Bot 浏览器，支持侧栏多标签预览文件与网页",
+          "升级创建 Bot 表单，支持直接填写工作区、标签与说明并将引擎和模型放一起",
+          "手机端新增实时灵动岛、@ 提及与 / 指令选择，优化切换模型与群权限",
+          "大幅优化超长历史群聊加载、唤醒与发送速度，修复启动卡顿和内存暴涨",
+          "损坏会话支持页面引导一键恢复，修复电脑操控步骤与关闭思考开关问题",
+          "修复定时检查脚本报错、偶发发送卡死、切聊丢消息与长会话漏回复问题",
+          "修复插件退出死锁、内置连接器启用、网络连接稳定性与 Windows 自动更新"
+        ],
+        "intro": "内置浏览器、创建体验与手机灵动岛升级，多项卡顿与稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Made the built-in browser the default Bot Browser with tabbed sidebar file previews",
+          "Upgraded Create Bot with workspace, label, and instructions fields alongside the model picker",
+          "Added mobile Dynamic Island, @ mentions, / command pickers, and smoother model switching",
+          "Sped up long group chat loading, wakeup, and sending, fixing startup stalls and memory spikes",
+          "Added guided recovery for corrupt sessions, clearer Computer Use steps, and reasoning toggle fixes",
+          "Fixed scheduled check script failures, stuck sends, lost messages on chat switch, and missed replies",
+          "Fixed plugin unload deadlocks, connector sign-in layout, network stability, and Windows auto-updates"
+        ],
+        "intro": "Upgraded Bot Browser, Bot creation, and mobile Dynamic Island, plus major stability fixes."
+      }
+    }
+  },
   {
     "version": "0.4.13",
     "date": "2026-12-15",
