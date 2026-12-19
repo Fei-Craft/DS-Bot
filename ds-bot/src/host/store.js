@@ -628,9 +628,18 @@ export function install(rt) {
     // Migrate legacy `state.browser.active` if present and no slot value is saved yet.
     if (!state.plugins.slots.browser && typeof state.browser?.active === 'string' && state.browser.active.trim()) {
       const legacyActive = state.browser.active.trim()
-      state.plugins.slots.browser = ['readonly', 'refs', 'script', 'task'].includes(legacyActive)
-        ? `builtin:${legacyActive}`
-        : legacyActive
+      state.plugins.slots.browser = ['refs', 'script', 'task', 'bot-browser'].includes(legacyActive)
+        ? 'builtin:bot-browser'
+        : legacyActive === 'readonly'
+          ? 'builtin:readonly'
+          : legacyActive
+      migrated = true
+    }
+    // Normalize retired Playwright built-in slot IDs to unified `builtin:bot-browser`.
+    if (typeof state.plugins.slots.browser === 'string'
+      && ['builtin:refs', 'builtin:script', 'builtin:task'].includes(state.plugins.slots.browser.trim())) {
+      state.plugins.slots.browser = 'builtin:bot-browser'
+      migrated = true
     }
     if (state.capabilities === null || typeof state.capabilities !== 'object' || Array.isArray(state.capabilities)) {
       state.capabilities = { items: {} }

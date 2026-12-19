@@ -65,6 +65,49 @@ import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } f
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const IMAGE_MIME_BY_EXT = Object.freeze({
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+})
+const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
+
+function normalizeAttachmentMediaType(file) {
+  const raw = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : ''
+  if (raw !== '') return raw
+  const name = typeof file?.name === 'string' ? file.name.trim() : ''
+  const dot = name.lastIndexOf('.')
+  if (dot > 0 && dot < name.length - 1) {
+    const ext = name.slice(dot + 1).toLowerCase()
+    if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext)) return IMAGE_MIME_BY_EXT[ext]
+  }
+  return ''
+}
+
+function isTransientUploadFailure(error, signal) {
+  if (!error || signal?.aborted) return false
+  if (error.name === 'AbortError') return true
+  if (error.transport === true) return true
+  return error.code === 'bot/network' || error.code === 'bot/unavailable'
+}
+
+function waitAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(makeUploadAbortError())
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer?.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
 const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
 const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
@@ -263,7 +306,7 @@ function markPreSendFailure(error) {
   }
 }
 
-export async function stageSingleAttachment(item, actions, { sessionId = '', onProgress, signal } = {}) {
+export async function stageSingleAttachment(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}) {
   if (signal?.aborted) throw makeUploadAbortError()
   if (typeof actions?.uploadAttachment === 'function') {
     onProgress?.(5)
@@ -273,6 +316,7 @@ export async function stageSingleAttachment(item, actions, { sessionId = '', onP
         mediaType: item.mediaType,
         name: item.name,
         sessionId,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
         onProgress,
         signal,
       })
@@ -694,6 +738,8 @@ export const Composer = memo(function Composer({
   if (uploadControllersRef.current === undefined) uploadControllersRef.current = new Map()
   const uploadResultsRef = useRef(undefined)
   if (uploadResultsRef.current === undefined) uploadResultsRef.current = new Map()
+  const uploadTokensRef = useRef(undefined)
+  if (uploadTokensRef.current === undefined) uploadTokensRef.current = new Map()
   const abortAllUploads = useCallback(() => {
     for (const ctrl of uploadControllersRef.current.values()) {
       try { ctrl.abort() } catch {}
@@ -701,6 +747,7 @@ export const Composer = memo(function Composer({
     uploadControllersRef.current.clear()
     uploadPromisesRef.current.clear()
     uploadResultsRef.current.clear()
+    uploadTokensRef.current.clear()
   }, [])
   const abortUpload = useCallback((id) => {
     const ctrl = uploadControllersRef.current.get(id)
@@ -710,6 +757,7 @@ export const Composer = memo(function Composer({
     }
     uploadPromisesRef.current.delete(id)
     uploadResultsRef.current.delete(id)
+    uploadTokensRef.current.delete(id)
   }, [])
   const classicCommandsRef = useRef(EMPTY_LIST)
   const commandsLoadedForRef = useRef(null)
@@ -1005,6 +1053,7 @@ export const Composer = memo(function Composer({
     const controllers = uploadControllersRef.current
     const promises = uploadPromisesRef.current
     const results = uploadResultsRef.current
+    const tokens = uploadTokensRef.current
     return () => {
       for (const ctrl of controllers.values()) {
         try { ctrl.abort() } catch {}
@@ -1012,6 +1061,7 @@ export const Composer = memo(function Composer({
       controllers.clear()
       promises.clear()
       results.clear()
+      tokens.clear()
       for (const url of owned) {
         if (!heldFailedUrls.has(url) && !inFlightUrls.has(url)) revokeUrl(url)
       }
@@ -1035,7 +1085,7 @@ export const Composer = memo(function Composer({
 
   const startAttachmentUpload = useCallback((item) => {
     if (!item || !item.file) return undefined
-    const targetChatKey = chatKeyRef.current
+    const uploadView = draftViewRef.current
     const canStage = typeof actions?.uploadAttachment === 'function'
       || (item.isImage
         ? (typeof actions?.stageImage === 'function' || typeof fetch === 'function')
@@ -1043,41 +1093,64 @@ export const Composer = memo(function Composer({
     if (!canStage) return undefined
     abortUpload(item.id)
     const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const attemptToken = Symbol('upload')
     if (controller) uploadControllersRef.current.set(item.id, controller)
+    uploadTokensRef.current.set(item.id, attemptToken)
     uploadResultsRef.current.delete(item.id)
     patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
+    const isCurrentAttempt = () => (
+      !controller?.signal?.aborted
+      && uploadTokensRef.current.get(item.id) === attemptToken
+      && draftViewRef.current === uploadView
+    )
+    const idempotencyKey = newSendRequestId()
+    const runAttempt = async () => {
+      const stageOnce = () => stageSingleAttachment(item, actions, {
+        sessionId: sessionIdRef.current ?? '',
+        idempotencyKey,
+        signal: controller?.signal,
+        onProgress: (progress) => {
+          if (!isCurrentAttempt()) return
+          patchAttachment(item.id, { status: 'uploading', progress })
+        },
+      })
+      try {
+        return await stageOnce()
+      } catch (firstError) {
+        if (!isCurrentAttempt() || !isTransientUploadFailure(firstError, controller?.signal)) {
+          throw firstError
+        }
+        await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, controller?.signal)
+        if (!isCurrentAttempt()) throw makeUploadAbortError()
+        patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
+        return await stageOnce()
+      }
+    }
     let promise
-    promise = stageSingleAttachment(item, actions, {
-      sessionId: sessionIdRef.current ?? '',
-      signal: controller?.signal,
-      onProgress: (progress) => {
-        if (controller?.signal?.aborted) return
-        if (uploadPromisesRef.current.get(item.id) !== promise || chatKeyRef.current !== targetChatKey) return
-        patchAttachment(item.id, { status: 'uploading', progress })
-      },
-    })
+    promise = runAttempt()
       .then((stagedId) => {
-        if (controller?.signal?.aborted || uploadPromisesRef.current.get(item.id) !== promise) return stagedId
+        if (!isCurrentAttempt()) return stagedId
         const settled = { status: 'ready', progress: 100, stagedId, uploadError: null }
         uploadResultsRef.current.set(item.id, settled)
-        if (chatKeyRef.current === targetChatKey) {
-          patchAttachment(item.id, settled)
-        }
+        patchAttachment(item.id, settled)
         return stagedId
       })
       .catch((failure) => {
-        if (controller?.signal?.aborted || failure?.name === 'AbortError' || uploadPromisesRef.current.get(item.id) !== promise) {
+        if (!isCurrentAttempt()) {
           throw failure
         }
-        const msg = failure?.message || t('Upload failed')
+        const msg = failure?.name === 'AbortError'
+          ? t('Upload failed')
+          : (failure?.message || t('Upload failed'))
         const settled = { status: 'error', progress: 0, stagedId: null, uploadError: msg }
         uploadResultsRef.current.set(item.id, settled)
-        if (chatKeyRef.current === targetChatKey) {
-          patchAttachment(item.id, settled)
-        }
+        patchAttachment(item.id, settled)
         throw failure
       })
       .finally(() => {
+        if (uploadTokensRef.current.get(item.id) === attemptToken) {
+          uploadTokensRef.current.delete(item.id)
+        }
         if (uploadPromisesRef.current.get(item.id) === promise) {
           uploadPromisesRef.current.delete(item.id)
         }
@@ -1090,6 +1163,8 @@ export const Composer = memo(function Composer({
     promise.catch(() => {})
     return promise
   }, [actions, abortUpload, patchAttachment])
+  const startAttachmentUploadRef = useRef(startAttachmentUpload)
+  startAttachmentUploadRef.current = startAttachmentUpload
 
   const retryAttachment = useCallback((id) => {
     const target = (attachmentsRef.current ?? []).find(item => item.id === id)
@@ -1113,7 +1188,7 @@ export const Composer = memo(function Composer({
       const file = entry?.file ?? entry
       if (!file) continue
       const size = Number.isFinite(file.size) ? file.size : 0
-      const mediaType = typeof file.type === 'string' ? file.type : ''
+      const mediaType = normalizeAttachmentMediaType(file)
       const isImage = limits.imageTypes.has(mediaType)
       const itemMax = isImage ? limits.maxImageBytes : limits.maxFileBytes
       if (size > itemMax) {
@@ -1210,10 +1285,11 @@ export const Composer = memo(function Composer({
       setQuotes(savedQuotes)
     }
     const taken = takeDraft({ chatId: draftScopeId, part: sessionId, text: textRef.current ?? '', attached: (attachmentsRef.current ?? []).length })
-    if (taken.files.length > 0) {
+    if (taken.files.length > 0 && (attachmentsRef.current ?? []).length === 0) {
       const { next } = buildAttachmentEntries(taken.files)
       if (next.length > 0) {
         skipNextSaveRef.current = true
+        attachmentsRef.current = next
         setAttachments(current => (current.length === 0 ? next : current))
         for (const item of next) startAttachmentUpload(item)
       }
@@ -2080,7 +2156,11 @@ export const Composer = memo(function Composer({
     const value = composeQuotedMessage(stagedQuotes, rawValue)
     const items = (attachmentsRef.current ?? []).slice()
     if ((value === '' && items.length === 0) || disabled) return
-    if (items.some(item => item.status === 'uploading')) {
+    const uploadingItems = items.filter(item => item.status === 'uploading')
+    if (uploadingItems.length > 0) {
+      for (const item of uploadingItems) {
+        if (!uploadTokensRef.current.has(item.id)) startAttachmentUpload(item)
+      }
       setError(t('Still uploading…'))
       return
     }
@@ -2287,6 +2367,7 @@ export const Composer = memo(function Composer({
     const previous = draftSends.get(originChatKey)
     let request
     let mode
+    let isFreshRequest = false
     if (sameSendDraft(previous, originChatKey, value, files)) {
       request = previous.request
       mode = previous.mode
@@ -2310,10 +2391,12 @@ export const Composer = memo(function Composer({
       } else {
         request = { requestId: newSendRequestId() }
         mode = options?.mode
+        isFreshRequest = true
       }
     } else {
       request = { requestId: newSendRequestId() }
       mode = options?.mode
+      isFreshRequest = true
     }
     const requestId = request.requestId
     const preSubmitDraftRev = originDraftId ? readDraftRev(originDraftId) : null
@@ -2381,6 +2464,7 @@ export const Composer = memo(function Composer({
     try {
       const sendOptions = {
         request,
+        ...(isFreshRequest ? { fresh: true } : {}),
         ...(mode ? { mode } : {}),
         pendingUploads: uploadPromisesRef.current,
         limits: attachmentLimitsOf(rosterRef.current),
@@ -2595,7 +2679,14 @@ export const Composer = memo(function Composer({
       restoreFailed({ text: restoreText, quotes: restoreQuotes, items: restoreItems, draft: failedDraft, errMsg, pendingSend }) {
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
         // started before a remount (A -> B -> A) never collides with newly added files.
-        const rekeyedItems = restoreItems.map(item => ({ ...item, id: `att-${++seqRef.current}` }))
+        const rekeyedItems = restoreItems.map((item) => {
+          const alreadyStaged = item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== ''
+          return {
+            ...item,
+            id: `att-${++seqRef.current}`,
+            ...(alreadyStaged ? {} : { status: 'ready', progress: 0, stagedId: null, uploadError: null }),
+          }
+        })
         for (const item of rekeyedItems) {
           if (item.previewUrl) ownedUrlsRef.current.add(item.previewUrl)
         }
@@ -2606,6 +2697,11 @@ export const Composer = memo(function Composer({
         setCaret(restoreText.length)
         setQuotes(restoreQuotes)
         setAttachments(rekeyedItems)
+        for (const item of rekeyedItems) {
+          if (!(item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== '')) {
+            startAttachmentUploadRef.current?.(item)
+          }
+        }
         const scopeId = draftScopeIdRef.current
         const restoredFiles = draftFilesOf(rekeyedItems)
         let restoredRev = null

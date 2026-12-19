@@ -9,7 +9,7 @@ import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
-import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
+import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
@@ -55,6 +55,7 @@ const nameIfCut = (event) => {
 }
 
 const useFalse = () => false
+const useEmptyString = () => ''
 const useEmptyArrayJson = () => '[]'
 const useNullJson = () => 'null'
 
@@ -129,9 +130,17 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const asks = waitsOf(roster, { botId: id })
   const alert = asks.any
   const doing = useActivity(map => map[id])
+  const useReadPrep = useWork ?? useEmptyString
+  const dmPrepRaw = useReadPrep((work) => {
+    const entry = dmPreparingOf(work, id)
+    if (!entry) return ''
+    return typeof entry.note === 'string' && entry.note !== '' ? `note:${entry.note}` : '1'
+  })
+  const preparing = dmPrepRaw !== ''
+  const activeRun = running || preparing
   // Work in a group runs in a Session of its own, so the Bot's chat stays idle meanwhile.
   const groups = useGroupWork(useWork, rooms => Object.entries(rooms).flatMap(([roomId, entries]) => entries.filter(entry => entry.botId === id).map(entry => ({ roomId, ...doingOf(entry) }))))
-  const away = !running && groups.length > 0
+  const away = !activeRun && groups.length > 0
   // Group approvals live on the group's row and header island, not on the Bot's
   // own DM avatar (#1623). Blocking DM approvals/questions/handoffs override 'working' so
   // a running turn paused on a card still wears the alert mark; any remaining
@@ -140,7 +149,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const failed = lastTurnFailed(bot, useSessions(list => latestTurnOf(list, part)))
   const dmDoing = asks.blocking ? 'alert' : doing === 'alert' ? undefined : doing
   const markAlert = Boolean(asks.blocking) || (asks.deferred !== undefined && asks.deferred.kind !== 'blocked')
-  const state = botState(running || away, dmDoing, markAlert, {
+  const state = botState(activeRun || away, dmDoing, markAlert, {
     failed,
     background: false,
     replied: finished,
@@ -148,14 +157,17 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const waitLine = waitLineOf(asks.blocking)
   const deferredWaitLine = waitLineOf(asks.deferred)
   // A Bot running in its own chat previews what it is doing, like a group's row.
-  const runningLine = running && !asks.blocking ? doingLine(dmDoing ?? 'working') : null
+  const runningDoing = preparing
+    ? { tool: 'capabilities', ...(dmPrepRaw.startsWith('note:') ? { note: dmPrepRaw.slice(5) } : {}) }
+    : (dmDoing ?? 'working')
+  const runningLine = activeRun && !asks.blocking ? doingLine(runningDoing) : null
   const awayLine = away ? awayText(roster, groups[0], groups.length - 1) : ''
   const useReadWaits = useWork ?? useNullJson
   const waitsRaw = useReadWaits(work => JSON.stringify(work.waiting?.[id] ?? null))
   const waits = useMemo(() => JSON.parse(waitsRaw), [waitsRaw])
   // The hand-off waits show whenever the Bot is idle here and in its groups, whatever
   // its avatar says: an approval or a reply can mark it while it still waits.
-  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running }).filter(fact => fact.kind === 'wait')
+  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running: activeRun }).filter(fact => fact.kind === 'wait')
   const waitsFor = waitText(waitFacts.map(fact => fact.name))
   const waitsAt = Math.min(...waitFacts.map(fact => fact.at ?? Infinity))
   const now = useMinuteNow()
@@ -164,7 +176,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const waitsTime = minutesLabel(waitsAt, now)
   const statusLines = [
     waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : '',
-    runningLine ? `${workPhrase(dmDoing ?? 'working')}…` : '',
+    runningLine ? `${workPhrase(runningDoing)}…` : '',
     awayLine ? withTime(awayLine, awayTime) : '',
     waitsFor ? withTime(waitsFor, waitsTime) : '',
   ].filter(Boolean)
@@ -174,7 +186,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
   const pinned = bot.pinned === true && !tile
-  const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
@@ -202,7 +214,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
   wide ? h('span', { className: 'bt-row-body' },
-    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null),
+    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null, pinned ? h(PinMark) : null),
     waitLine ? previewLine('bt-row-preview bt-row-preview-wait', waitLine, askTime)
       : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
         : awayLine ? previewLine('bt-row-preview', h(Shimmer, null, awayLine), awayTime)
@@ -2077,12 +2089,12 @@ function useLandOnMainBot(roster, useSessions, actions) {
   }, [plan.key, canLand, canOpenSession])
 }
 
-// The Plugins icon beside the foot's account gear: it opens the shell's plugin
+// The Extensions icon beside the foot's account gear: it opens the shell's plugin
 // manager panel. Wherever that panel's navigation face is absent — such as a
 // profile the peer may not list bundles in — nothing renders.
 export function PluginsButton({ actions }) {
   if (!actions.hasPlugins?.()) return null
-  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Plugins'), title: t('Plugins'), onClick: () => actions.openPlugins() },
+  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Extensions'), title: t('Extensions'), onClick: () => actions.openPlugins() },
     h('span', { className: 'bt-you', 'aria-hidden': true }, h(PlugIcon)))
 }
 
