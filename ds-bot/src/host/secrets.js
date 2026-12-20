@@ -14,7 +14,7 @@ import { secretWaitTargetOf, TERMINAL_WORK_STATUSES } from './coordination-db.js
 import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
-import { validateSecretProviderConfig } from './secret-providers/contract.js'
+import { resolveSecretProviderConfig, validateSecretProviderConfig } from './secret-providers/contract.js'
 import { withDriverTimeout } from './secret-providers/driver-timeout.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver, secretResolutionKey } from './secret-providers/resolver.js'
@@ -395,7 +395,7 @@ export function install(rt) {
     // the saved configuration. Providers of disabled/uninstalled plugins are absent.
     providers: providerRegistry.list().map(metadata => ({
       ...metadata,
-      config: { ...providerConfigOf(metadata.kind) },
+      config: { ...savedProviderConfigOf(metadata.kind) },
     })),
   })
   const LOCKED = 'The secrets store is locked. Unlock it in Settings → Secrets, or start DS Bot with DS_BOT_SECRETS_PASSPHRASE_FILE set to a file that holds the passphrase.'
@@ -425,7 +425,11 @@ export function install(rt) {
   let hasRedactions = false
   let hasExternalSecrets = false
   const shellMode = () => (state.prefs?.secretShellMode === 'file' ? 'file' : 'env')
-  const providerConfigOf = (providerId) => own(state.prefs?.secretProviders, providerId) ?? {}
+  const savedProviderConfigOf = (providerId) => own(state.prefs?.secretProviders, providerId) ?? {}
+  const providerConfigOf = (providerId) => resolveSecretProviderConfig(
+    providerRegistry.metadataOf(providerId)?.configFields,
+    savedProviderConfigOf(providerId),
+  )
   const resolvedValueOf = (secret) => {
     if (secret === undefined) return undefined
     if (secret.kind === 'external') {

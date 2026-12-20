@@ -779,3 +779,37 @@ test('prefixed third-party providers allow spaces and long references while op:/
   await tick()
   assert.deepEqual(plain(cardCalls.set), { requestId: 'r-bw', reference: 'bw://My Vault/API Key/password', providerId: 'bitwarden', scope: 'all' })
 })
+
+test('providerBaseline leaves optional enum without default unselected while defaulting required enum and explicit default', async () => {
+  const { SecretsPage, render, findAll, textOf } = await loadSecretCard()
+  const calls = {}
+  const defvault = provider('defvault', {
+    label: 'DefaultVault',
+    configFields: [
+      { key: 'mode', label: 'Mode', type: 'enum', options: [{ value: 'auto', label: 'Auto' }, { value: 'local', label: 'Local' }], default: 'auto' },
+      { key: 'tier', label: 'Tier', type: 'enum', options: [{ value: 'cloud', label: 'Cloud' }, { value: 'selfhosted', label: 'Self-hosted' }], required: true },
+      { key: 'extra', label: 'Extra', type: 'enum', options: [{ value: 'alpha', label: 'Alpha' }, { value: 'beta', label: 'Beta' }] },
+    ],
+    config: {},
+  })
+  const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [defvault] } }
+  const props = { roster, actions: makeActions(calls), run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  const btn = label => findAll(tree, n => n.type === 'button' && textOf(n).trim() === label)[0]
+
+  assert.equal(btn('Auto').props['aria-pressed'], true)
+  assert.equal(btn('Cloud').props['aria-pressed'], true)
+  assert.equal(btn('Alpha').props['aria-pressed'], false, 'optional enum without default must stay unselected')
+  assert.equal(btn('Beta').props['aria-pressed'], false)
+  assert.equal(btn('Save').props.disabled, true)
+
+  btn('Beta').props.onClick()
+  tree = render(SecretsPage, props)
+  assert.equal(btn('Beta').props['aria-pressed'], true)
+  assert.equal(btn('Save').props.disabled, false)
+  btn('Save').props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.prefs), [{
+    secretProviders: { defvault: { mode: 'auto', tier: 'cloud', extra: 'beta' } },
+  }])
+})

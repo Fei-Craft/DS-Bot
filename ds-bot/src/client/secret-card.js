@@ -606,9 +606,9 @@ function providerBaseline(fields, saved) {
   const out = {}
   for (const field of fields) {
     const value = saved[field.key]
-    out[field.key] = value !== undefined ? value
-      : field.default !== undefined ? field.default
-        : field.type === 'enum' ? providerOptionValue(field.options?.[0]) : ''
+    out[field.key] = value !== undefined && value !== '' ? value
+      : field.default !== undefined && field.default !== '' ? field.default
+        : field.type === 'enum' && field.required === true ? providerOptionValue(field.options?.[0]) : ''
   }
   return out
 }

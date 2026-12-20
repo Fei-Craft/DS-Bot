@@ -857,15 +857,38 @@ export function install(rt) {
       Object.assign(state.prefs, before)
       throw error
     }
+    // Reset affected provider sessions and caches synchronously before yielding to
+    // await rt.save(), so concurrent resolutions cannot observe the new config while
+    // the driver still holds an in-memory session for the previous config.
+    if (secretChanges.secretProvidersChanged) {
+      rt.onSecretPrefsChanged?.({
+        shellModeChanged: false,
+        providersChanged: true,
+        changedProviderKinds: secretChanges.changedProviderKinds,
+      })
+    }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
-    await rt.save()
-    if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
+    try {
+      await rt.save()
+    } catch (error) {
+      if (secretChanges.secretProvidersChanged) {
+        for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+        Object.assign(state.prefs, before)
+        rt.onSecretPrefsChanged?.({
+          shellModeChanged: false,
+          providersChanged: true,
+          changedProviderKinds: secretChanges.changedProviderKinds,
+        })
+      }
+      throw error
+    }
+    if (secretChanges.secretShellModeChanged) {
       rt.onSecretPrefsChanged?.({
-        shellModeChanged: secretChanges.secretShellModeChanged,
-        providersChanged: secretChanges.secretProvidersChanged,
-        changedProviderKinds: secretChanges.changedProviderKinds,
+        shellModeChanged: true,
+        providersChanged: false,
+        changedProviderKinds: [],
       })
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()

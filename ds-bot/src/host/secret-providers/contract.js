@@ -200,6 +200,12 @@ export function validateSecretProviderConfig(kind, configFields, raw) {
       throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" cannot contain null bytes.`)
     }
     if (field.type === 'enum') {
+      if (rawValue === '') {
+        if (field.required === true) {
+          throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" is required.`)
+        }
+        continue
+      }
       const allowed = new Set((field.options ?? []).map(option => (typeof option === 'string' ? option : option.value)))
       if (!allowed.has(rawValue)) {
         throw new Error(`Invalid value for configuration field "${field.key}" on secret provider "${kind}".`)
@@ -234,4 +240,22 @@ export function validateSecretProviderConfig(kind, configFields, raw) {
     normalized[field.key] = trimmed
   }
   return normalized
+}
+
+export function resolveSecretProviderConfig(configFields, saved) {
+  const out = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved } : {}
+  const fields = Array.isArray(configFields) ? configFields : []
+  for (const field of fields) {
+    if (Object.prototype.hasOwnProperty.call(out, field.key) && out[field.key] !== undefined && out[field.key] !== '') {
+      continue
+    }
+    if (typeof field.default === 'string' && field.default !== '') {
+      out[field.key] = field.default
+    } else if (field.type === 'enum' && field.required === true && Array.isArray(field.options) && field.options.length > 0) {
+      const first = field.options[0]
+      const firstVal = typeof first === 'string' ? first : first?.value
+      if (typeof firstVal === 'string' && firstVal !== '') out[field.key] = firstVal
+    }
+  }
+  return out
 }

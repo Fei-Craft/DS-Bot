@@ -985,6 +985,7 @@ test('applySecretProvidersPrefs enforces declared configFields even when driver.
     configFields: [
       { key: 'endpoint', label: 'Endpoint', type: 'https-url', required: true },
       { key: 'mode', label: 'Mode', type: 'enum', options: ['auto', { value: 'local', label: 'Local' }] },
+      { key: 'tier', label: 'Tier', type: 'enum', options: ['cloud', 'selfhosted'], required: true },
       { key: 'note', label: 'Note', type: 'text' },
     ],
     isReference: value => typeof value === 'string' && value.startsWith('decl://'),
@@ -1002,20 +1003,21 @@ test('applySecretProvidersPrefs enforces declared configFields even when driver.
   t.after(() => { disposeDecl(); disposeMin() })
 
   const invalidCases = [
-    { declarative: { endpoint: 'http://insecure.local' } },
-    { declarative: { endpoint: 'not-a-url' } },
-    { declarative: { endpoint: 'https://vault.example.com/\nfoo' } },
-    { declarative: { endpoint: 'https://user:pass@vault.example.com' } },
-    { declarative: { endpoint: 'https://user@vault.example.com' } },
-    { declarative: { endpoint: 'https://vault.example.com', mode: 'invalid' } },
-    { declarative: { endpoint: 'https://vault.example.com', mode: '' } },
-    { declarative: { mode: 'auto' } },
-    { declarative: { endpoint: '   ' } },
-    { declarative: { endpoint: 'https://vault.example.com', extra: { nested: 1 } } },
-    { declarative: { endpoint: 123 } },
-    { declarative: { endpoint: 'https://vault.example.com', note: { nested: 1 } } },
-    { declarative: { endpoint: 'https://vault.example.com', note: null } },
-    { declarative: JSON.parse('{"endpoint":"https://vault.example.com","__proto__":{"polluted":1}}') },
+    { declarative: { endpoint: 'http://insecure.local', tier: 'cloud' } },
+    { declarative: { endpoint: 'not-a-url', tier: 'cloud' } },
+    { declarative: { endpoint: 'https://vault.example.com/\nfoo', tier: 'cloud' } },
+    { declarative: { endpoint: 'https://user:pass@vault.example.com', tier: 'cloud' } },
+    { declarative: { endpoint: 'https://user@vault.example.com', tier: 'cloud' } },
+    { declarative: { endpoint: 'https://vault.example.com', tier: 'cloud', mode: 'invalid' } },
+    { declarative: { endpoint: 'https://vault.example.com', tier: '' } },
+    { declarative: { endpoint: 'https://vault.example.com' } },
+    { declarative: { mode: 'auto', tier: 'cloud' } },
+    { declarative: { endpoint: '   ', tier: 'cloud' } },
+    { declarative: { endpoint: 'https://vault.example.com', tier: 'cloud', extra: { nested: 1 } } },
+    { declarative: { endpoint: 123, tier: 'cloud' } },
+    { declarative: { endpoint: 'https://vault.example.com', tier: 'cloud', note: { nested: 1 } } },
+    { declarative: { endpoint: 'https://vault.example.com', tier: 'cloud', note: null } },
+    { declarative: JSON.parse('{"endpoint":"https://vault.example.com","tier":"cloud","__proto__":{"polluted":1}}') },
     { minimal: { extra: 'unexpected' } },
   ]
   for (const secretProviders of invalidCases) {
@@ -1026,12 +1028,23 @@ test('applySecretProvidersPrefs enforces declared configFields even when driver.
     assert.equal(rt.state.prefs.secretProviders, undefined)
   }
 
+  // Optional enum field accepts '' and omits the key, matching text and https-url fields.
+  const savedOptionalEmpty = await call('set-prefs', {
+    secretProviders: { declarative: { endpoint: ' https://vault.example.com ', tier: 'cloud', mode: '', note: '' } },
+  })
+  assert.equal(savedOptionalEmpty.ok, true, JSON.stringify(savedOptionalEmpty.error))
+  assert.deepEqual(rt.state.prefs.secretProviders.declarative, {
+    endpoint: 'https://vault.example.com',
+    tier: 'cloud',
+  })
+
   const saved = await call('set-prefs', {
-    secretProviders: { declarative: { endpoint: ' https://vault.example.com ', mode: 'local', note: '' } },
+    secretProviders: { declarative: { endpoint: ' https://vault.example.com ', tier: 'selfhosted', mode: 'local', note: '' } },
   })
   assert.equal(saved.ok, true, JSON.stringify(saved.error))
   assert.deepEqual(rt.state.prefs.secretProviders.declarative, {
     endpoint: 'https://vault.example.com',
+    tier: 'selfhosted',
     mode: 'local',
   })
 
@@ -1486,4 +1499,194 @@ test('in-flight transient resolution does not overwrite an updated secret or rev
   assert.equal(deletedOutcome.failed, 1)
   assert.match(deletedOutcome.errors.DELETED_TOTP, /changed during resolution/)
   assert.equal(rt.secretValue('DELETED_TOTP'), undefined)
+})
+
+test('set-prefs clears the old provider session synchronously before await rt.save() exposes the new config', async (t) => {
+  const { rt, call } = makeRuntime(t, {
+    secrets: [
+      { name: 'FAKE_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  let activeSession = null
+  let clearCount = 0
+  let resetCount = 0
+  const seenReads = []
+  const driver = {
+    kind: 'fakevault',
+    label: 'Fake Vault',
+    referencePrefix: 'fv://',
+    configFields: [
+      { key: 'endpoint', label: 'Endpoint', type: 'https-url' },
+    ],
+    isReference: value => typeof value === 'string' && value.startsWith('fv://'),
+    unlock: async (config) => {
+      activeSession = `session:${config.endpoint}`
+      return { state: 'ready', canUnlock: false }
+    },
+    clearSession: () => {
+      clearCount += 1
+      activeSession = null
+    },
+    reset: () => {
+      resetCount += 1
+    },
+    readBatch: async (config, refs) => {
+      seenReads.push({ endpoint: config.endpoint, session: activeSession })
+      if (activeSession === null) throw new Error('Provider is locked.')
+      return new Map(refs.map(ref => [ref, `${activeSession}:${ref}`]))
+    },
+  }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  const setA = await call('set-prefs', { secretProviders: { fakevault: { endpoint: 'https://a.example.com' } } })
+  assert.equal(setA.ok, true)
+  await rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
+  assert.equal(activeSession, 'session:https://a.example.com')
+  const firstResolve = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(firstResolve, { resolved: 1, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'session:https://a.example.com:fv://item/token')
+
+  // Pause rt.save() while switching from endpoint A to endpoint B.
+  const origSave = rt.save
+  const saveStarted = Promise.withResolvers()
+  const saveGate = Promise.withResolvers()
+  let failSave = false
+  rt.save = async (...args) => {
+    saveStarted.resolve()
+    await saveGate.promise
+    if (failSave) throw new Error('disk full')
+    return origSave(...args)
+  }
+
+  const clearsBeforeSwitch = clearCount
+  const resetsBeforeSwitch = resetCount
+  const switching = call('set-prefs', { secretProviders: { fakevault: { endpoint: 'https://b.example.com' } } })
+  await saveStarted.promise
+
+  // While rt.save() is still pending, session A must ALREADY be cleared and cache invalidated.
+  assert.equal(activeSession, null, 'old session A must be cleared before await rt.save() yields')
+  assert.equal(clearCount, clearsBeforeSwitch + 1)
+  assert.equal(resetCount, resetsBeforeSwitch + 1)
+  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined)
+
+  // A concurrent resolution during rt.save() sees endpoint B with NO stale session A.
+  const midSaveResolve = await rt.resolveExternalForBot('m1')
+  assert.equal(midSaveResolve.resolved, 0)
+  assert.equal(midSaveResolve.failed, 1)
+  assert.deepEqual(seenReads.at(-1), { endpoint: 'https://b.example.com', session: null })
+
+  saveGate.resolve()
+  const switched = await switching
+  assert.equal(switched.ok, true, JSON.stringify(switched.error))
+  assert.equal(rt.state.prefs.secretProviders.fakevault.endpoint, 'https://b.example.com')
+
+  // If rt.save() fails during a config switch, prefs roll back and session/cache are reset fail-closed.
+  await rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
+  assert.equal(activeSession, 'session:https://b.example.com')
+  rt.save = async () => { throw new Error('disk full') }
+  const failedSwitch = await call('set-prefs', { secretProviders: { fakevault: { endpoint: 'https://c.example.com' } } })
+  assert.equal(failedSwitch.ok, false)
+  assert.equal(rt.state.prefs.secretProviders.fakevault.endpoint, 'https://b.example.com')
+  assert.equal(activeSession, null, 'failed save rollback must fail closed with session cleared')
+  rt.save = origSave
+})
+
+test('declared configField defaults and required enum initial values are delivered to readBatch, status, unlock and lock', async (t) => {
+  const { rt, call } = makeRuntime(t, {
+    secrets: [
+      { name: 'DEF_TOKEN', kind: 'external', providerId: 'defvault', reference: 'dv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  const seen = { read: [], status: [], unlock: [], lock: [] }
+  const driver = {
+    kind: 'defvault',
+    label: 'Default Vault',
+    referencePrefix: 'dv://',
+    configFields: [
+      { key: 'endpoint', label: 'Endpoint', type: 'https-url', default: 'https://default.example.com', required: true },
+      { key: 'mode', label: 'Mode', type: 'enum', options: ['auto', 'local'], default: 'auto' },
+      { key: 'tier', label: 'Tier', type: 'enum', options: ['cloud', 'selfhosted'], required: true },
+      { key: 'optEnum', label: 'Optional Enum', type: 'enum', options: ['a', 'b'] },
+      { key: 'note', label: 'Note', type: 'text', default: 'team-default' },
+    ],
+    isReference: value => typeof value === 'string' && value.startsWith('dv://'),
+    readBatch: async (config, refs) => {
+      seen.read.push(structuredClone(config))
+      return new Map(refs.map(ref => [ref, `dv:${config.endpoint}:${config.mode}:${config.tier}:${config.note}`]))
+    },
+    status: async (config) => {
+      seen.status.push(structuredClone(config))
+      return { state: 'locked', canUnlock: true }
+    },
+    unlock: async (config) => {
+      seen.unlock.push(structuredClone(config))
+      return { state: 'ready', canUnlock: false }
+    },
+    lock: async (config) => {
+      seen.lock.push(structuredClone(config))
+      return { state: 'locked', canUnlock: true }
+    },
+  }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  const expectedDefaults = {
+    endpoint: 'https://default.example.com',
+    mode: 'auto',
+    tier: 'cloud',
+    note: 'team-default',
+  }
+  assert.deepEqual(rt.secretStoreStatus().providers.find(entry => entry.kind === 'defvault').config, {})
+
+  await rt.resolveExternalForBot('m1')
+  await rt.secrets.secretProviderStatus({ providerId: 'defvault' }, { trusted: true })
+  await rt.secrets.secretProviderUnlock({ providerId: 'defvault', secret: 'good' }, { trusted: true })
+  await rt.secrets.secretProviderLock({ providerId: 'defvault' }, { trusted: true })
+
+  assert.deepEqual(seen.read[0], expectedDefaults)
+  assert.deepEqual(seen.status[0], expectedDefaults)
+  assert.deepEqual(seen.unlock[0], expectedDefaults)
+  assert.deepEqual(seen.lock[0], expectedDefaults)
+  assert.equal('optEnum' in seen.read[0], false, 'optional enum without default must not be fabricated')
+
+  // Saving an explicit override merges with untouched defaults.
+  const saved = await call('set-prefs', {
+    secretProviders: { defvault: { endpoint: 'https://default.example.com', mode: 'local', tier: 'selfhosted', optEnum: '' } },
+  })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  await rt.resolveExternalForBot('m1')
+  assert.deepEqual(seen.read.at(-1), {
+    endpoint: 'https://default.example.com',
+    mode: 'local',
+    tier: 'selfhosted',
+    note: 'team-default',
+  })
+})
+
+test('findForReference does not fall through to prefixless providers when a registered prefix matches a malformed reference', () => {
+  const registry = createDefaultProviderRegistry()
+  const catchall = {
+    kind: 'catchall',
+    label: 'CatchAll',
+    isReference: value => typeof value === 'string' && value.length > 0,
+    readBatch: async () => new Map(),
+  }
+  const bitwarden = {
+    kind: 'bitwarden',
+    label: 'Bitwarden',
+    referencePrefix: 'bw://',
+    isReference: value => typeof value === 'string' && /^bw:\/\/[^/]+\/[^/]+\/[^/]+$/.test(value),
+    readBatch: async () => new Map(),
+  }
+  registry.register(catchall)
+  registry.register(bitwarden)
+
+  assert.equal(registry.findForReference('op://malformed'), undefined, 'malformed op:// must not fall through to prefixless driver')
+  assert.equal(registry.findForReference('bw://malformed'), undefined, 'malformed bw:// must not fall through to prefixless driver')
+  assert.equal(registry.findForReference('op://Vault/Item/field')?.kind, 'onepassword')
+  assert.equal(registry.findForReference('bw://vault/item/field')?.kind, 'bitwarden')
+  assert.equal(registry.findForReference('plain/item/field')?.kind, 'catchall')
 })

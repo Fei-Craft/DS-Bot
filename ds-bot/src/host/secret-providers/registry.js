@@ -52,13 +52,16 @@ export function createProviderRegistry(drivers = [], options = {}) {
     list: () => [...byKind.values()].map(entry => structuredClone(entry.metadata)),
     findForReference(value) {
       if (typeof value !== 'string') return undefined
-      // A declared prefix is authoritative: a driver only claims references inside it.
+      // A declared prefix is authoritative: a driver only claims references inside it,
+      // and a malformed reference under a registered prefix must never fall through to
+      // prefix-less providers.
       for (const entry of byKind.values()) {
         const prefix = entry.metadata.referencePrefix
         if (prefix === '' || !value.startsWith(prefix)) continue
         try {
           if (entry.driver.isReference(value)) return entry.driver
         } catch { /* ignore a throwing predicate; fail closed for this driver */ }
+        return undefined
       }
       for (const entry of byKind.values()) {
         if (entry.metadata.referencePrefix !== '') continue
