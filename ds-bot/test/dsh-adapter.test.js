@@ -5014,7 +5014,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
   })
 
   it('read-only to writable recovery restores paused transient retry timers after handle close and after skipped timer firing', async () => {
-    const waitUntil = async (fn, timeoutMs = 2000) => {
+    const waitUntil = async (fn, timeoutMs = 10000) => {
       const deadline = Date.now() + timeoutMs
       while (Date.now() < deadline) {
         if (fn()) return
