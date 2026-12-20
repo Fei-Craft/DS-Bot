@@ -3431,6 +3431,12 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Items": "项目",
+  "Previous": "上一项",
+  "The interface could not be shown": "无法显示界面",
+  "Preparing card…": "正在准备卡片…",
+  "Loading card…": "正在加载卡片…",
+  "Search plugins": "搜索插件",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the
