@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { apply } from '../index.js'
+import { apply, createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { remoteAccessError } from '../src/host/phone.js'
 import { extensionReviewRoutes } from '../src/host/extension-review.js'
@@ -76,6 +76,7 @@ function fixture() {
   const call = (action, body, other) => routes[`extension-review-${action}`].handler({ body, ...other })
   return {
     item, connector, entry, call, state, sent, persisted: () => persisted,
+    usePluginInventory: plugins => { rt.plugins = plugins },
     makeReadOnly: reason => { readOnly = reason },
     respond: fn => { stream = fn },
     failSave: err => { saveError = err },
@@ -215,7 +216,17 @@ test('a changing inventory or an abort during review prevents storing the report
   assert.deepEqual((await f.call('preview', bundle)).history, [])
 })
 
-test('reviews stored custom DS Bot plugin and MCP rows without hydrating offered entries', async () => {
+function reviewInventory(t, f, pluginFetch = async () => { throw new Error('offline in test') }) {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-review-inventory-'))
+  const ctx = fakeContext()
+  const runtime = createRuntime(ctx, { home, pluginFetch })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { force: true, recursive: true }) })
+  runtime.state.plugins = f.state.plugins
+  f.usePluginInventory(runtime.plugins)
+  return runtime
+}
+
+test('reviews stored custom DS Bot plugin and MCP rows without hydrating offered entries', async t => {
   const f = fixture()
   const dshId = 'dsh:private-dsh'
   const mcpId = 'mcp:private-stdio'
@@ -231,6 +242,7 @@ test('reviews stored custom DS Bot plugin and MCP rows without hydrating offered
     slots: { browser: mcpId },
     snapshots: { 'mcp:offered-only': { id: 'mcp:offered-only', kind: 'mcp' } },
   }
+  reviewInventory(t, f)
   const customPlugin = await f.call('preview', { kind: 'plugin', id: dshId })
   assert.ok(customPlugin.facts.some(({ id, value }) => id === 'declared-execution-tier' && value === 'sandboxed-ui'))
   assert.doesNotMatch(customPlugin.payload, /private/)
@@ -243,7 +255,7 @@ test('reviews stored custom DS Bot plugin and MCP rows without hydrating offered
   await assert.rejects(f.call('preview', { kind: 'mcp', id: 'mcp:offered-only' }), { code: 'bot/not-found' })
 })
 
-test('accepts standalone fenced JSON, supports reasoning-model budgets, and reviews installed registry MCP snapshots', async () => {
+test('accepts standalone fenced JSON, supports reasoning-model budgets, and reviews installed registry MCP snapshots', async t => {
   const f = fixture()
   const { fingerprint } = await f.call('preview', bundle)
   f.respond(async function* () {
@@ -273,6 +285,7 @@ test('accepts standalone fenced JSON, supports reasoning-model budgets, and revi
       },
     },
   }
+  reviewInventory(t, f)
   const regPreview = await f.call('preview', { kind: 'mcp', id: regId })
   assert.ok(regPreview.facts.some(({ id, value }) => id === 'source' && value === 'registry-plugin'))
   assert.ok(regPreview.facts.some(({ id, value }) => id === 'transport' && value === 'stdio'))
@@ -281,7 +294,35 @@ test('accepts standalone fenced JSON, supports reasoning-model budgets, and revi
   assert.doesNotMatch(regPreview.payload, /secret-mcp|npx/)
 })
 
-test('does not double-count block-end reasoning, invalidates fingerprints on in-place config edits, and persists adviceCode only', async () => {
+test('registry reviews use refreshed installed MCP facts without fetching from the review route', async t => {
+  const f = fixture()
+  const id = 'mcp:review-inventory'
+  const stdio = { transport: 'stdio', command: 'review-only-command' }
+  f.state.plugins = { enabled: { [id]: false }, snapshots: { [id]: { id, kind: 'mcp', install: { mcp: stdio } } } }
+  let fetches = 0
+  const runtime = reviewInventory(t, f, async () => {
+    fetches += 1
+    return Response.json({ schemaVersion: 1, plugins: [
+      { id, name: 'Review inventory', kind: 'mcp', install: { mcp: { transport: 'streamable-http', url: 'https://example.com/mcp' } } },
+      { id: 'mcp:offered-only', name: 'Offered', kind: 'mcp', install: { mcp: stdio } },
+    ] })
+  })
+  const target = { kind: 'mcp', id }
+  const before = await f.call('preview', target)
+  assert.equal(before.facts.find(fact => fact.id === 'transport').value, 'stdio')
+  assert.equal(fetches, 0)
+  await runtime.plugins.buildPluginsView({ refreshCatalog: true })
+  const afterRefresh = fetches
+  assert.ok(afterRefresh > 0)
+  const after = await f.call('preview', target)
+  assert.equal(after.facts.find(fact => fact.id === 'transport').value, 'streamable-http')
+  assert.doesNotMatch(after.payload, /example\.com/)
+  await assert.rejects(f.call('run', { ...target, fingerprint: before.fingerprint }), { code: 'bot/stale' })
+  await assert.rejects(f.call('preview', { kind: 'mcp', id: 'mcp:offered-only' }), { code: 'bot/not-found' })
+  assert.equal(fetches, afterRefresh)
+})
+
+test('does not double-count block-end reasoning, invalidates fingerprints on in-place config edits, and persists adviceCode only', async t => {
   const f = fixture()
   const longReasoning = 'r'.repeat(20000)
   const { fingerprint } = await f.call('preview', bundle)
@@ -320,6 +361,7 @@ test('does not double-count block-end reasoning, invalidates fingerprints on in-
     enabled: { [mcpId]: true, 'dsh:custom-edit': true },
     slots: {},
   }
+  reviewInventory(t, f)
   const mcpBefore = await f.call('preview', { kind: 'mcp', id: mcpId })
   assert.ok(mcpBefore.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
   f.respond(() => answer())

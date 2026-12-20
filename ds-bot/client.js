@@ -42595,9 +42595,9 @@ var GENERIC = /* @__PURE__ */ new Set(["serif", "sans-serif", "monospace", "curs
 function fontStack(value) {
   return String(value ?? "").split(",").map((name) => name.trim().replace(/^["']+|["']+$/g, "").trim()).filter(Boolean).map((name) => GENERIC.has(name.toLowerCase()) ? name.toLowerCase() : `"${name.replace(/[\\"]/g, "\\$&")}"`).join(",");
 }
-var fontSizeField = (label, range) => (value) => {
+var fontSizeField = (label, range, keepInitial = false) => (value) => {
   if (!whole(value, range)) refuse(`${label} is a whole number from ${range.min} to ${range.max}`);
-  return value === range.initial ? void 0 : value;
+  return !keepInitial && value === range.initial ? void 0 : value;
 };
 var FIELDS = {
   radius: (value) => {
@@ -42622,7 +42622,7 @@ var FIELDS = {
   codeFont: (value) => fontText(value, "The code font") || void 0,
   terminalFont: (value) => fontText(value, "The terminal font") || void 0,
   codeFontSize: fontSizeField("Code font size", CODE_FONT_SIZE),
-  terminalFontSize: fontSizeField("Terminal font size", TERMINAL_FONT_SIZE),
+  terminalFontSize: fontSizeField("Terminal font size", TERMINAL_FONT_SIZE, true),
   fontSize: fontSizeField("Font size", FONT_SIZE),
   lineHeight: (value) => {
     if (!inRange(value, LINE_HEIGHT)) refuse(`Line height is from ${LINE_HEIGHT.min} to ${LINE_HEIGHT.max}`);
@@ -107773,6 +107773,9 @@ var PageBoundary = class extends import_react108.Component {
     return this.state.failed ? (0, import_react108.createElement)("div", { className: "bt-error", role: "alert" }, t("This page could not be shown.")) : this.props.children;
   }
 };
+function extensionSettingsRoute({ page, id, anchor }) {
+  return PAGES.has(page) ? { page, id: id ?? null, anchor } : { page: "dsh", id: id ?? anchor ? `${page}:${id ?? anchor}` : page, anchor };
+}
 function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const available = settingsPageAvailable({ actions, dsh });
   const has2 = (section2) => hasSection(dsh, section2);
@@ -107979,10 +107982,15 @@ function useLive2({ env, start }) {
   const pluginsView = (0, import_react109.useRef)(env.plugins ?? null);
   const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
-  const go = (0, import_react109.useCallback)((page, id = null) => setTrail((list) => {
+  const go = (0, import_react109.useCallback)((page, id = null, anchor) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }];
+    return back >= 0 ? [...list.slice(0, back), { page, id, anchor }] : [...list, { page, id, anchor }];
   }), []);
+  const openExtensionSettings = (destination) => {
+    if (!destination?.page) return;
+    const { page, id, anchor } = extensionSettingsRoute(destination);
+    go(page, id, anchor);
+  };
   const actions = (0, import_react109.useMemo)(() => new Proxy(env.actions, {
     get: (target, key) => key === "openSettings" ? go : DOORS[key] && target[key] ? (id) => go(DOORS[key], typeof id === "string" ? id : null) : target[key]
   }), [env.actions, go]);
@@ -108000,7 +108008,17 @@ function useLive2({ env, start }) {
       setError("");
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
+    env: {
+      ...env,
+      actions,
+      run: run2,
+      pluginsView,
+      connectorStateRef,
+      jump: trail.length,
+      openExtensionSettings,
+      detailComponents: { ExtensionDetail, ExtensionSettings },
+      openAdvanced: at3.page === "general" && at3.anchor ? trail.length : env.openAdvanced
+    },
     error: error ? (0, import_react109.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -108009,9 +108027,16 @@ function Trail({ live: live2, title }) {
 }
 function LivePage({ live: live2, only = null }) {
   const { roster, actions, dsh } = live2.env;
-  const { page, id = null } = live2.at;
+  const { page, id = null, anchor } = live2.at;
+  const box = (0, import_react109.useRef)(null);
+  (0, import_react109.useLayoutEffect)(() => {
+    if (!anchor || page === "dsh") return;
+    const selector = settingSelector(box.current, anchor);
+    if (selector) box.current.querySelector(selector).scrollIntoView?.({ block: "nearest" });
+  }, [page, id, anchor]);
   if (only !== null && !live2.moved) return settingsPage(page, id, { ...live2.env, only });
-  return settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live2.env);
+  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live2.env);
+  return anchor && page !== "dsh" ? (0, import_react109.createElement)("div", { ref: box }, view) : view;
 }
 var SAID = ":is([role=alert],[role=status]):not(:is(.bt-set-section,.bt-set-card,[data-setting],[data-item]) *)";
 var aloneStyle = (scope, found) => `[data-live="${scope}"]>.bt-live-page :not(:has(:is(${found}))):not(:is(${found},${SAID})):not(:is(${found},${SAID}) *){display:none}[data-live="${scope}"] :is(${found}):not(:is(${found})~*){border-top:0}`;
@@ -108061,7 +108086,7 @@ function LiveThing({ hit, env }) {
 var face = (hit, roster) => hit.kind === "bot" ? (0, import_react109.createElement)(BotAvatar, { bot: hit.bot, size: 22, badge: false, live: false }) : hit.kind === "room" ? (0, import_react109.createElement)(RoomAvatar, { room: hit.room, roster, size: 22 }) : null;
 var headText = (hit) => (0, import_react109.createElement)("span", { className: "bt-set-copy" }, (0, import_react109.createElement)("span", null, hit.title), hit.meta && hit.meta !== hit.title ? (0, import_react109.createElement)("span", { className: "bt-set-hint" }, hit.meta) : null);
 function LiveFold({ hit, env, open, onToggle }) {
-  const start = (0, import_react109.useMemo)(() => ({ page: hit.page, id: hit.target ?? hit.dshId ?? null }), [hit.page, hit.target, hit.dshId]);
+  const start = hit.destination ? extensionSettingsRoute(hit.destination) : { page: hit.page, id: hit.target ?? hit.dshId ?? null };
   const live2 = useLive2({ env, start });
   return (0, import_react109.createElement)(
     "div",
@@ -108836,17 +108861,14 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (!destination?.page) return;
     if (tourRef.current) dismissTour();
     clearSearchHighlight();
-    const requested = destination.page;
-    const isBuiltin = NAV_GROUPS.some((group) => group.pages.some(([key]) => key === requested));
-    if (isBuiltin && !pageAvailable(requested)) return;
-    const nextPage = isBuiltin ? requested : "dsh";
-    const anchor = destination.anchor;
+    const { page: nextPage, id: id2, anchor } = extensionSettingsRoute(destination);
+    if (nextPage !== "dsh" && !pageAvailable(nextPage)) return;
     pendingSettingRef.current = anchor ? { page: nextPage, settingId: anchor, highlighted: false } : null;
     if (anchor) {
       setSettingFocusToken((token) => token + 1);
-      if (requested === "general") setAdvancedToken((token) => token + 1);
+      if (nextPage === "general") setAdvancedToken((token) => token + 1);
     }
-    go(nextPage, nextPage === "dsh" ? [requested, destination.id].filter(Boolean).join(":") : destination.id);
+    go(nextPage, id2);
   };
   const groupButton = (group) => {
     const active = !section && activeGroup.id === group.id;

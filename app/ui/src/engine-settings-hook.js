@@ -29,16 +29,13 @@ const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'st
 
 function renderSlotComponent(entry, props, slotName, isLazy = true, registry = defaultSlots) {
   const Component = entry.component
-  const needsAdapter = Boolean(entry.inject || entry.locale || entry.store || entry.children)
   const isExternalSection = slotName.startsWith(`${SETTINGS_SECTION_SLOT}:`) && entry.pluginId !== 'ds-bot.engine-settings'
   const wrapChild = isExternalSection && entry.children ? (name, child, view) =>
     Object.hasOwn(entry.children, name) && typeof child.id === 'string'
       ? h('div', { key: child.order, tabIndex: -1, 'data-dsh-settings-anchor': settingsChildAnchor(entry, name, child) }, view)
       : null
     : undefined
-  const inner = needsAdapter
-    ? h(SlotComponent, { entry, owner: props, registry, wrapChild })
-    : h(Component, props)
+  const inner = h(SlotComponent, { entry, owner: props, registry, wrapChild })
   const child = isExternalSection
     ? h(PluginSettingsSurface, { anchor: props.subTarget, jump: props.jump }, inner)
     : inner

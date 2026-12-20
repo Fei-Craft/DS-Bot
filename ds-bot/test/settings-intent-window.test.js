@@ -62,7 +62,7 @@ const cleanups = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
 /** Settings over a team that keeps what is saved, as the host would send it back. */
-async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {} } = {}) {
+async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {}, dsh, followRoutes = false } = {}) {
   const asked = []
   const saved = []
   let closed = 0
@@ -70,8 +70,12 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
   window.document.body.append(host)
   const root = createRoot(host)
   let state = roster
+  let route = { page, id: null }
   const actions = {
-    openSettings() {}, closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
+    openSettings(page, id = null) {
+      if (followRoutes) { route = { page, id }; draw() }
+    },
+    closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
     planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
     setPrefs: async (patch) => {
       const reason = refuse(patch)
@@ -82,7 +86,7 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     },
     ...more,
   }
-  const draw = () => root.render(React.createElement(SettingsDialog, { page, id: null, roster: state, actions }))
+  const draw = () => root.render(React.createElement(SettingsDialog, { ...route, roster: state, actions, dsh }))
   await act(async () => draw())
   const $ = selector => window.document.querySelector(selector)
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
@@ -318,6 +322,57 @@ test('one place to go opens right there; every page is one click away', async ()
   assert.equal(direct.$('.bt-intent').dataset.entry, 'pages', 'a direct route opens on its page')
   assert.ok(direct.$('.bt-settings') && direct.$('.bt-intent-input'), 'under the same input')
   assert.deepEqual([['overview', null], [undefined, undefined], ['guide', null], ['models', null], ['overview', 'x']].map(args => isFrontPage(...args)), [true, true, true, false, false])
+})
+
+test('extension search opens the same child row inline and in full Settings', async () => {
+  const anchor = 'dsh-row-extension-fixture'
+  const dsh = {
+    sections: [{ id: 'extension-fixture', label: 'Fixture section' }],
+    settingsDirectory: [{ id: 'entry', pluginId: 'fixture', kind: 'section', label: 'Exceptional widget', destination: { page: 'extension-fixture', id: anchor, anchor } }],
+    renderSlot: (slot, props, { only }) => slot === 'settings.section' && only === 'extension-fixture'
+      ? React.createElement('div', { 'data-tested-anchor': props.subTarget }, 'Fixture page') : null,
+  }
+  const inline = await open({ dsh })
+  await inline.type('Exceptional widget')
+  await inline.wait(220)
+  assert.ok(inline.$(`.bt-live-page [data-tested-anchor="${anchor}"]`))
+  await inline.close()
+  const full = await open({ dsh, page: 'appearance', followRoutes: true })
+  await full.type('Exceptional widget')
+  await full.wait(220)
+  await full.enter()
+  await full.wait(50)
+  assert.ok(full.$(`.bt-settings-main [data-tested-anchor="${anchor}"]`))
+})
+
+test('inline Plugins can follow extension links from the engine plugin detail', async () => {
+  const anchor = 'dsh-row-linked-fixture'
+  const dsh = {
+    sections: [{ id: 'plugins' }, { id: 'extension-fixture', label: 'Fixture section' }],
+    renderSlot: (slot, props, { only }) => {
+      if (slot !== 'settings.section') return null
+      if (only === 'extension-fixture') return React.createElement('div', { 'data-tested-anchor': props.subTarget })
+      if (only !== 'plugins' || !props.detailComponents) return null
+      return React.createElement(props.detailComponents.ExtensionSettings, {
+        entries: [{ id: 'link', label: 'Linked extension setting', destination: { page: 'extension-fixture', id: anchor, anchor } }],
+        open: props.openExtensionSettings,
+      })
+    },
+  }
+  const ui = await open({ dsh, more: { pluginsList: async () => ({ items: [] }) } })
+  await ui.type('plugins')
+  await ui.wait(220)
+  const buttons = '.bt-live-page button'
+  const findButton = label => ui.text(buttons).findIndex(text => text.includes(label))
+  assert.ok(findButton('MCP services') >= 0)
+  const engineButton = findButton('Engine plugins')
+  assert.ok(engineButton >= 0)
+  await act(async () => document.querySelectorAll(buttons)[engineButton].click())
+  assert.match(ui.$('.bt-live-page')?.textContent ?? '', /Linked extension setting/)
+  const link = findButton('Open settings')
+  assert.ok(link >= 0)
+  await act(async () => document.querySelectorAll(buttons)[link].click())
+  assert.ok(ui.$(`.bt-live-page [data-tested-anchor="${anchor}"]`))
 })
 
 test('typing over a page covers it with what was found, and Escape gives the page back before it closes', async () => {

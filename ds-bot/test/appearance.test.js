@@ -75,6 +75,12 @@ test('an appearance change keeps only the fields that differ from the defaults',
   assert.deepEqual(patchAppearance({}, { uiFont: '"LXGW WenKai", sans-serif' }), { uiFont: '"LXGW WenKai", sans-serif' })
 })
 
+test('terminal size can explicitly override inheritance with 13px', () => {
+  const appearance = patchAppearance({ fontSize: 20 }, { terminalFontSize: 13 })
+  assert.deepEqual(readAppearance(appearance), { fontSize: 20, terminalFontSize: 13 })
+  assert.deepEqual(patchAppearance(appearance, { terminalFontSize: null }), { fontSize: 20 })
+})
+
 test('a background keeps only the fields of its kind', () => {
   assert.deepEqual(patchAppearance({}, { background: { kind: 'gradient', from: '#FF0000', to: '#0000ff', image: 'x', blur: 0, dim: 20 } }).background,
     { kind: 'gradient', from: '#ff0000', to: '#0000ff', angle: 180, dim: 20 })

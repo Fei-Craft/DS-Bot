@@ -15,7 +15,7 @@ import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
 import { FILLS } from './settings-look.js'
-import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { dshPages, extensionSettingsRoute, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
 export { dshPages, GeneralPage, ModelDefaultsPage, settingsPageAvailable } from './settings-part.js'
 
 // The settings pages: a nav rail beside the page, under the window's one input
@@ -757,17 +757,14 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     if (!destination?.page) return
     if (tourRef.current) dismissTour()
     clearSearchHighlight()
-    const requested = destination.page
-    const isBuiltin = NAV_GROUPS.some(group => group.pages.some(([key]) => key === requested))
-    if (isBuiltin && !pageAvailable(requested)) return
-    const nextPage = isBuiltin ? requested : 'dsh'
-    const anchor = destination.anchor
+    const { page: nextPage, id, anchor } = extensionSettingsRoute(destination)
+    if (nextPage !== 'dsh' && !pageAvailable(nextPage)) return
     pendingSettingRef.current = anchor ? { page: nextPage, settingId: anchor, highlighted: false } : null
     if (anchor) {
       setSettingFocusToken(token => token + 1)
-      if (requested === 'general') setAdvancedToken(token => token + 1)
+      if (nextPage === 'general') setAdvancedToken(token => token + 1)
     }
-    go(nextPage, nextPage === 'dsh' ? [requested, destination.id].filter(Boolean).join(':') : destination.id)
+    go(nextPage, id)
   }
 
   const groupButton = (group) => {

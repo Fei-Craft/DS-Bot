@@ -6,7 +6,8 @@ import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRe
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
-import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { extensionSettingsRoute, PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { ExtensionDetail, ExtensionSettings } from './extension-detail.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
 const STAND_INS = {
@@ -68,11 +69,16 @@ function useLive({ env, start }) {
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const at = trail.at(-1)
-  const go = useCallback((page, id = null) => setTrail((list) => {
+  const go = useCallback((page, id = null, anchor) => setTrail((list) => {
     // Back to a place already on the way there, rather than the same place twice.
     const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }]
+    return back >= 0 ? [...list.slice(0, back), { page, id, anchor }] : [...list, { page, id, anchor }]
   }), [])
+  const openExtensionSettings = destination => {
+    if (!destination?.page) return
+    const { page, id, anchor } = extensionSettingsRoute(destination)
+    go(page, id, anchor)
+  }
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
   }), [env.actions, go])
@@ -81,7 +87,9 @@ function useLive({ env, start }) {
     .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
-    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length,
+      openExtensionSettings, detailComponents: { ExtensionDetail, ExtensionSettings },
+      openAdvanced: at.page === 'general' && at.anchor ? trail.length : env.openAdvanced },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }
 }
@@ -92,9 +100,16 @@ function Trail({ live, title }) {
 
 function LivePage({ live, only = null }) {
   const { roster, actions, dsh } = live.env
-  const { page, id = null } = live.at
+  const { page, id = null, anchor } = live.at
+  const box = useRef(null)
+  useLayoutEffect(() => {
+    if (!anchor || page === 'dsh') return
+    const selector = settingSelector(box.current, anchor)
+    if (selector) box.current.querySelector(selector).scrollIntoView?.({ block: 'nearest' })
+  }, [page, id, anchor])
   if (only !== null && !live.moved) return settingsPage(page, id, { ...live.env, only })
-  return settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live.env)
+  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live.env)
+  return anchor && page !== 'dsh' ? h('div', { ref: box }, view) : view
 }
 
 // What a page says about what was just done there (an error, a new token shown once), as
@@ -145,7 +160,7 @@ const headText = hit => h('span', { className: 'bt-set-copy' }, h('span', null, 
 
 /** A whole page, a Bot or a group: one row that opens in place. */
 export function LiveFold({ hit, env, open, onToggle }) {
-  const start = useMemo(() => ({ page: hit.page, id: hit.target ?? hit.dshId ?? null }), [hit.page, hit.target, hit.dshId])
+  const start = hit.destination ? extensionSettingsRoute(hit.destination) : { page: hit.page, id: hit.target ?? hit.dshId ?? null }
   const live = useLive({ env, start })
   return h('div', { className: 'bt-live', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-intent-row bt-live-head', 'aria-expanded': open, onClick: onToggle },

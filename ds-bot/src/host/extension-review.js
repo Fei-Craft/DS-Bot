@@ -58,23 +58,14 @@ function canonical(value) {
 const revisionOf = value => createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')
 const unpinnedSpec = spec => typeof spec === 'string' && spec.trim() !== '' && analyzePackageSpecPin(spec).floating
 
-function savedPlugin(rt, kind, id, { includeSnapshots = false } = {}) {
+function savedDshPlugin(rt, id) {
   const store = rt.state.plugins
   const custom = own(store?.custom, id)
-  if (custom?.kind === kind && custom.id === id) {
+  if (custom?.kind === 'dsh' && custom.id === id) {
     return {
       row: custom,
-      source: 'custom-plugin',
       selected: custom.slot ? own(store.slots, custom.slot) === id : own(store.enabled, id) === true,
     }
-  }
-  if (!includeSnapshots) return undefined
-  const snapshot = own(store?.snapshots, id)
-  if (snapshot?.kind !== kind || snapshot.id !== id) return undefined
-  return {
-    row: snapshot,
-    source: 'registry-plugin',
-    selected: snapshot.slot ? own(store.slots, snapshot.slot) === id : own(store.enabled, id) === true,
   }
 }
 
@@ -87,7 +78,7 @@ function subject(body) {
 }
 
 async function pluginFacts(rt, kind, id) {
-  const custom = kind === 'plugin' && id.startsWith('dsh:') && savedPlugin(rt, 'dsh', id)
+  const custom = kind === 'plugin' && id.startsWith('dsh:') && savedDshPlugin(rt, id)
   if (custom) return {
     facts: [
       field('kind', 'plugin-entry'), field('source', 'custom'),
@@ -129,11 +120,9 @@ async function pluginFacts(rt, kind, id) {
 }
 
 function mcpFacts(rt, id) {
-  // DS Bot plugin slots can use separately configured MCP servers. Read only
-  // saved local custom or installed snapshot rows, never the plugin catalog/hydrator or its runtime.
-  const plugin = savedPlugin(rt, 'mcp', id, { includeSnapshots: true })
+  const plugin = rt.plugins?.installedMcpForReview?.(id)
   if (plugin) {
-    const mcp = plugin.row.install?.mcp
+    const mcp = plugin.row.install?.mcp ?? plugin.row.mcp
     const transport = allow(mcp?.transport, ['stdio', 'streamable-http'])
     if (transport === 'unknown') throw notFound()
     const floating = transport !== 'streamable-http' && unpinnedSpec(mcp?.packageSpec)

@@ -1615,6 +1615,19 @@ function oversizedConsentMessage(hashError) {
     return normalizeRetiredSlotEntry(entry)
   }
 
+  function installedMcpForReview(id) {
+    const store = state.plugins
+    if (!store) return null
+    const custom = own(store.custom, id)
+    const snapshot = own(store.snapshots, id)
+    const row = custom ?? findCatalogEntry(id, catalogManager.peek({ sources: store.sources ?? [] }).entries) ?? snapshot
+    if (row?.kind !== 'mcp') return null
+    const enabled = own(store.enabled, id)
+    const selected = row.slot ? own(store.slots, row.slot) === id : enabled === true
+    if (!custom && enabled === undefined && !selected && !snapshot) return null
+    return { row, selected, source: custom ? 'custom-plugin' : 'registry-plugin' }
+  }
+
   // Persist a clean launch snapshot for catalog-installed plugins so startup reconciliation
   // succeeds offline without depending on remote discovery or an external cache file.
   function savePluginSnapshot(store, entry) {
@@ -4982,6 +4995,7 @@ function oversizedConsentMessage(hashError) {
     desiredSlotTarget,
     summaryView,
     buildPluginsView,
+    installedMcpForReview,
     setSlot,
   }
   rt.pluginEndpoint = pluginEndpoint

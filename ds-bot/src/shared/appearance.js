@@ -134,9 +134,9 @@ export function fontStack(value) {
     .join(',')
 }
 
-const fontSizeField = (label, range) => value => {
+const fontSizeField = (label, range, keepInitial = false) => value => {
   if (!whole(value, range)) refuse(`${label} is a whole number from ${range.min} to ${range.max}`)
-  return value === range.initial ? undefined : value
+  return !keepInitial && value === range.initial ? undefined : value
 }
 
 // Each field of an appearance change and how it is kept. `null` removes a field, so it reads as
@@ -164,7 +164,7 @@ const FIELDS = {
   codeFont: value => fontText(value, 'The code font') || undefined,
   terminalFont: value => fontText(value, 'The terminal font') || undefined,
   codeFontSize: fontSizeField('Code font size', CODE_FONT_SIZE),
-  terminalFontSize: fontSizeField('Terminal font size', TERMINAL_FONT_SIZE),
+  terminalFontSize: fontSizeField('Terminal font size', TERMINAL_FONT_SIZE, true),
   fontSize: fontSizeField('Font size', FONT_SIZE),
   lineHeight: (value) => {
     if (!inRange(value, LINE_HEIGHT)) refuse(`Line height is from ${LINE_HEIGHT.min} to ${LINE_HEIGHT.max}`)

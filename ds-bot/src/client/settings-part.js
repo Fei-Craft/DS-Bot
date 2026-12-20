@@ -465,6 +465,11 @@ export class PageBoundary extends Component {
   render() { return this.state.failed ? h('div', { className: 'bt-error', role: 'alert' }, t('This page could not be shown.')) : this.props.children }
 }
 
+export function extensionSettingsRoute({ page, id, anchor }) {
+  return PAGES.has(page) ? { page, id: id ?? null, anchor }
+    : { page: 'dsh', id: (id ?? anchor) ? `${page}:${id ?? anchor}` : page, anchor }
+}
+
 /**
  * Where an `openSettings(page, id)` leads: the page, and what is open one level into it.
  * Old names and the engine's own section ids still find their place.
