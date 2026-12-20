@@ -335,4 +335,6 @@ export const MOBILE_ES: Record<string, string> = {
   '1 Bot also working': '1 Bot más trabajando',
   '{count} Bots also working': '{count} Bots más trabajando',
   'Stuck': 'Bloqueado',
+  'Start a new part in a group chat from the computer.': 'Inicia una nueva parte en un chat grupal desde el ordenador.',
+  'Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.': 'Usa wss:// para el servidor. En Android, ws:// solo está permitido para direcciones privadas, IPv4 de enlace local o de bucle invertido en redes de confianza.',
 }

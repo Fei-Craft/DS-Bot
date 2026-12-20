@@ -335,4 +335,6 @@ export const MOBILE_KO: Record<string, string> = {
   '1 Bot also working': 'Bot 1개도 작업 중',
   '{count} Bots also working': 'Bot {count}개도 작업 중',
   'Stuck': '멈춤',
+  'Start a new part in a group chat from the computer.': '그룹 채팅에서 새 파트를 시작하려면 컴퓨터에서 진행하세요.',
+  'Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.': '서버에는 wss://를 사용하세요. Android에서는 신뢰할 수 있는 네트워크의 사설 IP, IPv4 링크 로컬 또는 루프백 주소에서만 ws://를 사용할 수 있습니다.',
 }

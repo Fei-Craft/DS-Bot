@@ -335,4 +335,6 @@ export const MOBILE_ZH_TW: Record<string, string> = {
   "1 Bot also working": "還有 1 個 Bot 也在跑",
   "{count} Bots also working": "還有 {count} 個 Bot 也在跑",
   "Stuck": "卡住",
+  "Start a new part in a group chat from the computer.": "群聊換段請在電腦上操作。",
+  "Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.": "請使用 wss:// 連線伺服器。在 Android 上，ws:// 僅適用於可信網路中的私有 IP、IPv4 鏈路本地地址或迴環地址。",
 }
