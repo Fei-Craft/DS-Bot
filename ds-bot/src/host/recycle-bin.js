@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { expandHome, within } from './folders.js'
+import { processTerminalInput } from './privacy.js'
 import { unquote } from './text.js'
 
 // Older DSH releases lack @deepseek-ai/dsh-fs-patch; patch parsing then falls
@@ -44,6 +45,11 @@ const COMPOUND_STARTERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until
 const ARITH_INTRO = new Set(['time', 'coproc'])
 const LOOP_KEYWORDS = new Set(['for', 'while', 'until'])
 const TERMINATORS = new Set(['done', 'fi', 'esac'])
+const SHELL_WHITE = /[ \t\r\n]/
+const SUDO_VALUE_OPTIONS = new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-R', '-r', '-t', '-T', '-U',
+  '--user', '--group', '--close-from', '--chdir', '--host', '--prompt', '--chroot', '--role', '--type', '--command-timeout', '--other-user'])
+const SUDO_FLAGS = new Set(['-A', '-b', '-E', '-H', '-k', '-n', '-P', '-S',
+  '--askpass', '--background', '--preserve-env', '--set-home', '--reset-timestamp', '--non-interactive', '--preserve-groups', '--stdin'])
 
 const commandName = text => String(text ?? '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1|com)$/, '')
 const refuse = reason => ({ action: 'refuse', reason })
@@ -80,12 +86,14 @@ function parseUnix(verb, rest) {
         if (flag === '--recursive') recursive = true
         else if (flag === '--force') force = true
         else if (flag === '--dir') dirOnly = true
-        else if (flag === '--verbose' || flag === '--interactive' || flag === '--ignore-fail-on-non-empty') {
+        else if (flag === '--interactive') return refuse(`unsupported interactive option ${flag}`)
+        else if (flag === '--verbose' || flag === '--ignore-fail-on-non-empty') {
           if (flag === '--ignore-fail-on-non-empty') force = true
         } else return refuse(`unsupported option ${flag}`)
         continue
       }
-      if (!/^[rRfFidvI]+$/.test(value.slice(1))) return refuse(`unsupported option ${value}`)
+      if (/[iI]/.test(value.slice(1))) return refuse(`unsupported interactive option ${value}`)
+      if (!/^[rRfFdv]+$/.test(value.slice(1))) return refuse(`unsupported option ${value}`)
       if (/[rR]/.test(value)) recursive = true
       if (value.includes('f')) force = true
       if (value.includes('d')) dirOnly = true
@@ -163,7 +171,70 @@ function parsePowerShell(rest) {
 // name like "backup (2026)" is one path. `{` `}` split only at a word edge:
 // `file{1}.txt` is still one path, while `{ rm x; }` is a group.
 function wordEdge(char) {
-  return char === undefined || /[\s;|&(){}<>#"'\\\n\r]/.test(char)
+  return char === undefined || /[ \t\r\n;|&(){}<>#"'\\]/.test(char)
+}
+
+function readHeredocDelimiter(command, start) {
+  let end = start
+  while (command[end] === ' ' || command[end] === '\t') end += 1
+  const begin = end
+  let delimiter = ''
+  let quote
+  let quoted = false
+  for (; end < command.length; end += 1) {
+    const char = command[end]
+    if (quote === undefined && /[ \t\r\n;|&()<>]/.test(char)) break
+    if (end === begin && char === '#') return undefined
+    if (char === quote) { quote = undefined; continue }
+    if (quote === undefined && (char === "'" || char === '"')) {
+      quote = char
+      quoted = true
+      continue
+    }
+    if (quote === undefined && char === '$' && /['"]/.test(command[end + 1] ?? '')) {
+      quote = command[++end] === "'" ? "$'" : '"'
+      quoted = true
+      continue
+    }
+    if (quote === "$'" && char === "'") { quote = undefined; continue }
+    if (char === '\\' && quote === "$'") {
+      const decoded = readAnsiEscape(command, end)
+      if (decoded.unclosed || decoded.opaque) return undefined
+      end = decoded.index
+      delimiter += decoded.text
+      continue
+    }
+    if (char === '\\' && (quote === undefined || (quote === '"' && /[$\x60"\\\n]/.test(command[end + 1] ?? '')))) {
+      const next = command[++end]
+      if (next === undefined) return undefined
+      if (next !== '\n') { delimiter += next; quoted = true }
+      continue
+    }
+    delimiter += char
+  }
+  if (end === begin || quote !== undefined) return undefined
+  return { delimiter, quoted, end }
+}
+
+function readHeredocBody(command, start, { delimiter, quoted, stripTabs }) {
+  let text = ''
+  let line = ''
+  let end = start
+  while (end < command.length) {
+    const newline = command.indexOf('\n', end)
+    const lineEnd = newline === -1 ? command.length : newline
+    line += command.slice(end, lineEnd).replace(/\r$/, '')
+    end = newline === -1 ? command.length : newline + 1
+    if (!quoted && newline !== -1 && /(?<!\\)(?:\\\\)*\\$/.test(line)) {
+      line = line.slice(0, -1)
+      continue
+    }
+    if (stripTabs) line = line.replace(/^\t+/, '')
+    if (line === delimiter) return { text, end, open: false }
+    text += line + '\n'
+    line = ''
+  }
+  return { text, end, open: true }
 }
 
 // POSIX backtick substitution unescapes `\\`, `\``, `\$`, backslash-newline,
@@ -287,6 +358,7 @@ function scanCommand(command, tool = 'bash') {
   const powershell = tool === 'pwsh' || tool === 'powershell'
   const windows = powershell || tool === 'cmd'
   const segments = []
+  const pendingHeredocs = []
   let current = { tokens: [], redirections: [] }
   let token = ''
   let quote = null
@@ -362,6 +434,7 @@ function scanCommand(command, tool = 'bash') {
     if (token === '' && !tokenQuoted && !tokenOpen && !tokenOpaque) return
     const built = {
       text: token,
+      quoted: tokenQuoted,
       substitution: tokenOpen || tokenOpaque || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
       commands: tokenCommands,
       open: tokenOpen,
@@ -469,7 +542,19 @@ function scanCommand(command, tool = 'bash') {
       if (quote === '"') tokenSingleQuoted = false
       continue
     }
-    if (char === '\r' || char === '\n') { pushSegment(); continue }
+    if (char === '\r' || char === '\n') {
+      pushSegment()
+      if (pendingHeredocs.length > 0 && (char === '\n' || command[i + 1] !== '\n')) {
+        let start = i + 1
+        for (const heredoc of pendingHeredocs.splice(0)) {
+          const body = readHeredocBody(command, start, heredoc)
+          Object.assign(heredoc, body)
+          start = body.end
+        }
+        i = start - 1
+      }
+      continue
+    }
     if (powershell && char === '<' && command[i + 1] === '#') {
       pushToken()
       i += 2
@@ -525,10 +610,24 @@ function scanCommand(command, tool = 'bash') {
       i = takeParam(i, false)
       continue
     }
-    if (/[\s]/.test(char)) { pushToken(); continue }
+    if ((windows ? /\s/ : SHELL_WHITE).test(char)) { pushToken(); continue }
     if (char === '>' || char === '<') {
       if (!tokenQuoted && /^\d+$/.test(token)) resetToken()
       else pushToken()
+      if (!windows && command.startsWith('<<', i)) {
+        if (command[i + 2] === '<') {
+          i += 2
+        } else {
+          const stripTabs = command[i + 2] === '-'
+          const delimiter = readHeredocDelimiter(command, i + (stripTabs ? 3 : 2))
+          const heredoc = { ...delimiter, stripTabs, open: true }
+          current.redirections.push({ text: '', heredoc })
+          if (delimiter === undefined) break
+          pendingHeredocs.push(heredoc)
+          i = delimiter.end - 1
+          continue
+        }
+      }
       redirecting = true
       continue
     }
@@ -592,14 +691,38 @@ function peel(tokens) {
     if (CONTROL_PREFIXES.has(name)) { i += 1; continue }
     if (name === 'sudo') {
       i += 1
+      let chdir = false
       while (i < tokens.length && tokens[i].text.startsWith('-')) {
-        i += /^-(u|g|C|h|p|r|t|T|U)$/.test(tokens[i].text) ? 2 : 1
+        const option = tokens[i].text
+        if (option === '--') { i += 1; break }
+        const long = option.startsWith('--')
+        const flag = long ? option.split('=')[0] : option.slice(0, 2)
+        const attached = long ? option.includes('=') : option.length > 2
+        if (SUDO_VALUE_OPTIONS.has(flag)) {
+          if (!attached && tokens[i + 1] === undefined) return { problem: `missing value for sudo option ${flag}` }
+          chdir ||= flag === '-D' || flag === '--chdir' || flag === '-R' || flag === '--chroot'
+          i += attached ? 1 : 2
+        } else if (SUDO_FLAGS.has(option) || option.startsWith('--preserve-env=')
+          || (!long && /^-[AbEHknPS]+$/.test(option))) {
+          i += 1
+        } else {
+          return { problem: `unsupported sudo option ${flag}` }
+        }
       }
+      if (chdir) return { name: 'sudo', wrap: 'chdir', rest: tokens.slice(i), token: tokens[i] }
       continue
     }
     if (name === 'command' || name === 'builtin' || name === 'nohup' || name === 'exec') {
+      const start = i
       i += 1
-      while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') i += 1
+      while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
+        const option = tokens[i].text
+        if (option === '--') { i += 1; break }
+        if (name === 'command' && /^-[pvV]*[vV][pvV]*$/.test(option)) {
+          return { name, rest: tokens.slice(start + 1), token: tokens[start] }
+        }
+        i += name === 'exec' && /^-[cl]*a$/.test(option) ? 2 : 1
+      }
       continue
     }
     if (name === 'nice' || name === 'time') {
@@ -660,9 +783,10 @@ function peel(tokens) {
 
 function nestedScriptToken(name, rest) {
   if (name === 'cmd') {
-    const at = rest.findIndex(token => /^\/[cC]$/.test(token.text))
+    const at = rest.findIndex(token => /^\/[ck]/i.test(token.text))
     if (at === -1) return undefined
     const parts = rest.slice(at + 1)
+    if (rest[at].text.length > 2) parts.unshift({ ...rest[at], text: rest[at].text.slice(2) })
     if (parts.length === 0) return undefined
     return {
       text: parts.map(token => token.text).join(' '),
@@ -681,8 +805,15 @@ function nestedScriptToken(name, rest) {
   }
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i]
-    if (token.text === '-c' || token.text === '--command') return rest[i + 1]
-    if (token.text.startsWith('-') && !token.text.startsWith('--') && token.text.includes('c')) return rest[i + 1]
+    if (token.text === '--') return undefined
+    if (token.text === '--command') return rest[i + 1]
+    const command = /^-[a-zA-Z]*?c([\s\S]*)$/.exec(token.text)
+    if (command) {
+      if (command[1] === '' || (!token.quoted && /^[abefhkmnptuvxBCEHPT]+$/.test(command[1]))) return rest[i + 1]
+      return { ...token, text: command[1] }
+    }
+    if (!token.text.startsWith('-') || token.text === '-') return undefined
+    if (token.text === '-o' || token.text === '+o' || token.text === '-O' || token.text === '+O') i += 1
   }
   return undefined
 }
@@ -695,7 +826,7 @@ function literalCommandWords(script, tool) {
     if (tokens.length === 0 || isSyntaxMarker(tokens)) continue
     const command = peel(tokens).token
     if (command === undefined || command.arithmetic === true) continue
-    if (command.open === true || command.opaque === true || (command.commands?.length ?? 0) > 0) return false
+    if (command.substitution === true || command.open === true || command.opaque === true || (command.commands?.length ?? 0) > 0) return false
   }
   return true
 }
@@ -1000,7 +1131,7 @@ function balancedBrace(text, start) {
       continue
     }
     if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
-    if (/[\s]/.test(char)) {
+    if (SHELL_WHITE.test(char)) {
       if (finishWord() === -1) return -1
       if (char === '\n' || char === '\r') {
         const top = topCase()
@@ -1095,7 +1226,7 @@ function paramHead(text, start, ctx) {
   } else if (PARAM_SPECIAL.has(text[i])) {
     i += 1
   }
-  if (i === nameAt && (text[i] === '|' || /[\s]/.test(text[i] ?? ''))) {
+  if (i === nameAt && (text[i] === '|' || SHELL_WHITE.test(text[i] ?? ''))) {
     const close = balancedBrace(text, i)
     if (close === -1) return { at: -1, kind: 'none', ...into, open: true }
     let script = text.slice(i, close)
@@ -1222,6 +1353,7 @@ function substitutionEnd(text, start, { windows, powershell }) {
   let wordComplex = false
   let commandStart = true
   const cases = []
+  const pendingHeredocs = []
   const topCase = () => cases[cases.length - 1]
   const finishWord = () => {
     if (word === '' && !wordComplex) return 0
@@ -1270,7 +1402,7 @@ function substitutionEnd(text, start, { windows, powershell }) {
     return 0
   }
   const closed = (index) => {
-    if (cases.length > 0) return -1
+    if (cases.length > 0 || pendingHeredocs.length > 0) return -1
     return index
   }
   for (let i = start + 2; i < text.length && depth > 0; i += 1) {
@@ -1342,11 +1474,20 @@ function substitutionEnd(text, start, { windows, powershell }) {
       continue
     }
     if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
-    if (/[\s]/.test(char)) {
+    if ((windows ? /\s/ : SHELL_WHITE).test(char)) {
       if (finishWord() === -1) return -1
       if (char === '\n' || char === '\r') {
         const top = topCase()
         if (top === undefined || top.phase === 'body' || top.depth !== depth) commandStart = true
+        if (pendingHeredocs.length > 0 && (char === '\n' || text[i + 1] !== '\n')) {
+          let bodyStart = i + 1
+          for (const heredoc of pendingHeredocs.splice(0)) {
+            const body = readHeredocBody(text, bodyStart, heredoc)
+            if (body.open) return -1
+            bodyStart = body.end
+          }
+          i = bodyStart - 1
+        }
       }
       continue
     }
@@ -1380,6 +1521,16 @@ function substitutionEnd(text, start, { windows, powershell }) {
     }
     if (char === '<' || char === '>') {
       if (finishWord() === -1) return -1
+      if (!windows && text.startsWith('<<', i)) {
+        if (text[i + 2] === '<') i += 2
+        else {
+          const stripTabs = text[i + 2] === '-'
+          const delimiter = readHeredocDelimiter(text, i + (stripTabs ? 3 : 2))
+          if (delimiter === undefined) return -1
+          pendingHeredocs.push({ ...delimiter, stripTabs })
+          i = delimiter.end - 1
+        }
+      }
       continue
     }
     if (char === '(') {
@@ -1419,8 +1570,26 @@ function segmentParts(segment) {
   return [...(segment?.tokens ?? []), ...(segment?.redirections ?? [])]
 }
 
+function refuseHeredocExpansion(heredoc, tool, depth) {
+  if (heredoc.open) return refuse('a here-document was not closed, so it was not run')
+  if (heredoc.quoted) return undefined
+  const into = { commands: [], open: false, opaque: false, substitution: true }
+  for (let i = 0; i < heredoc.text.length; i += 1) {
+    if (heredoc.text[i] === '\\' && /[\\$`]/.test(heredoc.text[i + 1] ?? '')) { i += 1; continue }
+    const end = absorbInto(heredoc.text, i, { windows: false, inDoubleQuote: true }, into)
+    if (end === -1) break
+    if (end !== null) i = end
+  }
+  return refuseSubstitutions([into], tool, depth)
+}
+
 function refuseSubstitutions(tokens, tool, depth) {
   for (const token of tokens ?? []) {
+    if (token.heredoc) {
+      const hidden = refuseHeredocExpansion(token.heredoc, tool, depth)
+      if (hidden !== undefined) return hidden
+      continue
+    }
     if (token.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
     if (token.substitution !== true) continue
     if (token.open === true) return refuse('a command substitution was not closed, so it was not run')
@@ -1436,11 +1605,50 @@ function passthroughOrSubstitution(segment, tool, depth) {
   return refuseSubstitutions(segmentParts(segment), tool, depth) ?? passthrough()
 }
 
+const XARGS_VALUE_FLAGS = new Set(['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s',
+  '--arg-file', '--delimiter', '--max-lines', '--max-args', '--max-procs', '--max-chars', '--process-slot-var'])
+const XARGS_SWITCHES = new Set(['-0', '-o', '-p', '-r', '-t', '-x',
+  '--null', '--open-tty', '--interactive', '--no-run-if-empty', '--verbose', '--exit', '--show-limits', '--help', '--version'])
+
+function xargsCommandStart(rest) {
+  let i = 0
+  while (i < rest.length) {
+    const option = rest[i].text
+    if (option === '--') return i + 1
+    if (!option.startsWith('-') || option === '-') break
+    if (option.startsWith('--')) {
+      const [flag, ...value] = option.split('=')
+      if (XARGS_VALUE_FLAGS.has(flag)) i += value.length > 0 ? 1 : 2
+      else if (XARGS_SWITCHES.has(option) || /^--(?:eof|replace|max-lines)(?:=.*)?$/.test(option)) i += 1
+      else return -1
+      continue
+    }
+    for (let j = 1; j < option.length; j += 1) {
+      const flag = `-${option[j]}`
+      if (XARGS_SWITCHES.has(flag)) continue
+      if (XARGS_VALUE_FLAGS.has(flag)) { if (j === option.length - 1) i += 1; break }
+      if (/^-[eil]$/.test(flag)) break
+      return -1
+    }
+    i += 1
+  }
+  return i
+}
+
+function indirectCommandIsUnsafe(tokens, tool, depth) {
+  if (tokens.length === 0) return false
+  const peeled = peel(tokens)
+  const decision = classifySegment({ tokens }, tool, depth + 1)
+  return decision.action !== 'passthrough' || peeled.token !== tokens[0]
+    || NESTED_SHELLS.has(peeled.name) || INTERPRETERS.has(peeled.name)
+}
+
 function classifySegment(segment, tool, depth) {
   const tokens = segment.tokens ?? []
   if (tokens.length === 0) return passthroughOrSubstitution(segment, tool, depth)
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   const peeled = peel(tokens)
+  if (peeled.problem) return refuse(peeled.problem)
   if (peeled.wrap === 'split') {
     const inner = classifyCommand(peeled.splitText ?? '', { tool }, depth + 1)
     if (inner.action !== 'passthrough') return refuse('env -S around a delete was not run')
@@ -1448,7 +1656,7 @@ function classifySegment(segment, tool, depth) {
   }
   if (peeled.wrap === 'chdir') {
     const inner = classifySegment({ tokens: peeled.rest, redirections: segment.redirections }, tool, depth + 1)
-    if (inner.action !== 'passthrough') return refuse('env -C around a delete was not run')
+    if (inner.action !== 'passthrough') return refuse(`${peeled.name} changing directories around a delete was not run`)
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if ((segment.redirections ?? []).length > 0 && DELETE_VERBS.has(peeled.name)) {
@@ -1456,9 +1664,20 @@ function classifySegment(segment, tool, depth) {
   }
   const { name, rest } = peeled
   if (name === undefined) return passthroughOrSubstitution(segment, tool, depth)
-  if (name === 'timeout' || name === 'xargs') {
+  if (peeled.token?.substitution === true && peeled.token.arithmetic !== true) {
+    return refuseSubstitutions(segmentParts(segment), tool, depth)
+      ?? refuse('a command name is not literal, so it was not run')
+  }
+  if (name === 'timeout') {
     if (rest.some(token => DELETE_VERBS.has(commandName(token.text)) || commandName(token.text) === 'shred')) {
       return refuse('this delete was not a single explicit command, so it was not run')
+    }
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (name === 'xargs') {
+    const start = xargsCommandStart(rest)
+    if (start === -1 || indirectCommandIsUnsafe(rest.slice(start), tool, depth)) {
+      return refuse('an xargs command could not be verified as a non-delete, so it was not run')
     }
     return passthroughOrSubstitution(segment, tool, depth)
   }
@@ -1467,8 +1686,13 @@ function classifySegment(segment, tool, depth) {
     if (texts.includes('-delete')) return refuse('find -delete was not run')
     for (let i = 0; i < texts.length; i += 1) {
       if (texts[i] === '-exec' || texts[i] === '-execdir' || texts[i] === '-ok' || texts[i] === '-okdir') {
-        const next = commandName(texts[i + 1])
-        if (DELETE_VERBS.has(next) || next === 'shred' || next === 'git') return refuse('find -exec of a delete was not run')
+        let end = i + 1
+        while (end < rest.length && texts[end] !== ';' && !(texts[end] === '+' && texts[end - 1] === '{}')) end += 1
+        const command = rest.slice(i + 1, end)
+        if (commandName(command[0]?.text) === 'git' || indirectCommandIsUnsafe(command, tool, depth)) {
+          return refuse('a find -exec command could not be verified as a non-delete, so it was not run')
+        }
+        i = end
       }
     }
     return passthroughOrSubstitution(segment, tool, depth)
@@ -1484,19 +1708,33 @@ function classifySegment(segment, tool, depth) {
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
+  if (name === 'eval' || name === 'invoke-expression' || name === 'iex') {
+    const expression = /^-(?:command|c)$/i.test(rest[0]?.text ?? '') && name !== 'eval' ? rest.slice(1) : rest
+    if (expression.some(token => token.substitution || token.open || token.opaque)
+      || classifyCommand(expression.map(token => token.text).join(' '), { tool }, depth + 1).action !== 'passthrough') {
+      return refuse('an evaluated command is not a literal non-delete, so it was not run')
+    }
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  const heredocs = (segment.redirections ?? []).flatMap(token => token.heredoc === undefined ? [] : [token.heredoc])
   if (INTERPRETERS.has(name)) {
-    const blob = [name, ...rest.map(token => token.text)].join('\n')
+    const blob = [name, ...rest.map(token => token.text), ...heredocs.map(body => body.text)].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
     if (rest.some(token => token.opaque === true)) return refuse('a quoted string could not be read literally, so it was not run')
     if (rest.some(token => token.open === true)) return refuse('a command substitution was not closed, so it was not run')
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (NESTED_SHELLS.has(name)) {
+    const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
+    for (const body of heredocs) {
+      if (classifyCommand(body.text, { tool: nestedTool }, depth + 1).action !== 'passthrough') {
+        return refuse('a nested shell here-document contains a delete or is not literal, so it was not run')
+      }
+    }
     const scriptToken = nestedScriptToken(name, rest)
     if (scriptToken?.text === undefined) return passthroughOrSubstitution(segment, tool, depth)
     if (scriptToken.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
     if (scriptToken.open === true) return refuse('a command substitution was not closed, so it was not run')
-    const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
     const inner = classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1)
     if (inner.action !== 'passthrough') return inner
     if (nestedTool !== 'cmd' && !literalCommandWords(scriptToken.text, nestedTool)) {
@@ -1676,6 +1914,7 @@ function commandText(name, args) {
   if (fields === undefined || args === null || typeof args !== 'object') return undefined
   for (const field of fields) {
     const value = args[field]
+    if (name === 'terminal_send' && typeof value === 'string' && value !== '') return value
     if (typeof value === 'string' && value.trim() !== '') return value
   }
   return undefined
@@ -1761,7 +2000,8 @@ async function rootsFor(rt, exec) {
   const session = exec.agent?.session ?? { id: exec.agent?.id }
   const id = session.id ?? exec.agent?.id
   const ownerId = (await rootBotSessionId(rt, exec)) ?? id
-  const extras = typeof rt.extraDirsOfSession === 'function' ? rt.extraDirsOfSession(ownerId) : []
+  const liveOwner = rt.pastOwners?.has(ownerId) !== true && !Object.hasOwn(rt.state?.switching ?? {}, ownerId)
+  const extras = liveOwner ? rt.extraDirsOfSession?.(ownerId) : undefined
   const extraList = Array.isArray(extras) ? extras : []
   let workspaceRoot
   try {
@@ -1776,7 +2016,7 @@ async function rootsFor(rt, exec) {
     : typeof workspaceRoot === 'string' && workspaceRoot !== ''
       ? workspaceRoot
       : headerCwd ?? folder
-  const candidates = [primaryPath, folder, ...extraList]
+  const candidates = [primaryPath, ...extraList]
   const roots = []
   let primary
   for (const path of candidates) {
@@ -1831,10 +2071,7 @@ async function place(absPath, { trashRoot, now, tool, sessionId }) {
   return dest
 }
 
-// Validate one delete path without touching the file. A mixed apply_patch
-// moves only after every path is accepted, and puts the files back if the
-// rest of the patch fails.
-async function validatePath(token, op, { cwd, roots, trashRoot }) {
+async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
   const absPath = resolve(cwd, expandHome(token))
   let parentReal
   try {
@@ -1853,9 +2090,10 @@ async function validatePath(token, op, { cwd, roots, trashRoot }) {
     throw new Error(`${token} is already in the recycle bin`)
   }
   if (!insideRoot(entry, roots)) throw new Error(`${token} is outside the working folders, so it was not moved`)
+  if (await rt?.guarded?.(entry)) throw new Error(`${token} is in a protected location, so it was not moved`)
   let info
   try {
-    info = await lstat(absPath)
+    info = await lstat(entry)
   } catch (error) {
     if (error?.code === 'ENOENT') {
       if (op.force) return { missing: true, from: absPath, force: true }
@@ -1866,7 +2104,7 @@ async function validatePath(token, op, { cwd, roots, trashRoot }) {
   if (info.isDirectory() && !info.isSymbolicLink()) {
     if (!op.recursive && !op.dirOnly) throw new Error(`cannot remove ${token}: Is a directory`)
     if (op.dirOnly && !op.recursive) {
-      const names = await readdir(absPath)
+      const names = await readdir(entry)
       if (names.length > 0) {
         if (op.force) return { skipped: true, from: absPath, force: true }
         throw new Error(`cannot remove ${token}: Directory not empty`)
@@ -1893,7 +2131,7 @@ function movedAncestor(from, placed) {
   return placed.some(dir => path !== dir && within(path, dir))
 }
 
-async function commitTargets(targets, { trashRoot, tool, sessionId, now }) {
+async function commitTargets(targets, context) {
   const moved = []
   const placed = []
   for (const target of targets) {
@@ -1902,16 +2140,17 @@ async function commitTargets(targets, { trashRoot, tool, sessionId, now }) {
       continue
     }
     try {
-      const to = await place(target.from, { trashRoot, now, tool, sessionId })
+      const to = await place(target.entry, context)
       moved.push({ ...target, to })
-      placed.push(resolve(target.from))
+      placed.push(target.entry)
     } catch (error) {
       // Validation saw the path, then an earlier place in this batch removed it:
       // `rm -f dup dup`, or `rm -rf parent parent/child` after parent is gone.
-      if (error?.code === 'ENOENT' && (target.force === true || movedAncestor(target.from, placed))) {
+      if (error?.code === 'ENOENT' && (target.force === true || movedAncestor(target.entry, placed))) {
         moved.push({ ...target, missing: true })
         continue
       }
+      if (context.tool === 'apply_patch') await rollbackMoved(moved)
       throw error
     }
   }
@@ -1941,7 +2180,7 @@ async function rollbackMoved(moved) {
   const placed = moved.filter(item => typeof item.to === 'string')
   for (let i = placed.length - 1; i >= 0; i -= 1) {
     const item = placed[i]
-    await restoreFile(item.from, item.to)
+    await restoreFile(item.entry, item.to)
     await rm(dirname(dirname(item.to)), { recursive: true, force: true }).catch(() => {})
   }
 }
@@ -1983,10 +2222,6 @@ function outsidePrimary(targets, primaryRoot) {
   })
 }
 
-function needsExtraApproval(targets, primaryRoot) {
-  return outsidePrimary(targets, primaryRoot).length > 0
-}
-
 async function askApproval(rt, exec, targets, primaryRoot) {
   const approval = rt.ctx?.get?.('approval')
   const agent = exec.agent
@@ -2013,6 +2248,32 @@ async function askApproval(rt, exec, targets, primaryRoot) {
     : outcome === 'cancelled'
       ? 'The approval was cancelled, so nothing was moved.'
       : 'The delete needs approval, and no one could answer, so nothing was moved.')
+}
+
+async function commitDelete(rt, exec, ops, trashRoot) {
+  const getContext = async () => {
+    const cwd = cwdOf(rt, exec)
+    const { roots, primary } = await rootsFor(rt, exec)
+    if (typeof cwd !== 'string' || cwd === '' || roots.length === 0) throw new Error('This delete has no working folder.')
+    return { rt, cwd, roots, primary, trashRoot, tool: exec.name, sessionId: sessionIds(exec)[0], now: new Date() }
+  }
+  let context = await getContext()
+  let targets = await validateOps(ops, context)
+  const approved = new Set(outsidePrimary(targets, context.primary).map(target => target.entry))
+  if (approved.size > 0) {
+    await askApproval(rt, exec, targets, context.primary)
+    if (!writableNow(rt, exec)) throw new Error('The session is no longer writable, so nothing was moved.')
+    context = await getContext()
+    const latest = await validateOps(ops, context)
+    if (latest.some((target, i) => target.entry !== targets[i].entry || target.from !== targets[i].from
+      || target.missing !== targets[i].missing || target.skipped !== targets[i].skipped)
+      || outsidePrimary(latest, context.primary).some(target => !approved.has(target.entry))) {
+      throw new Error('The delete targets changed after approval, so nothing was moved.')
+    }
+    targets = latest
+  }
+  if (!writableNow(rt, exec)) throw new Error('The session is no longer writable, so nothing was moved.')
+  return resultOf(reportMoved(await commitTargets(targets, context)))
 }
 
 // Absolute, or a literal ~/ path: anything else in a terminal depends on the
@@ -2042,10 +2303,20 @@ function promptFor(rt, context) {
 export function install(rt, { platform = process.platform } = {}) {
   const { ctx } = rt
   const trashRoot = () => trashRootOf(rt.home)
+  const pendingTerminals = new Map()
 
   ctx.on('tools/execute', async function recycleBinExecute(exec, next) {
-    if (!recycleBinEnabled(rt.config) || !(await isBotExec(rt, exec))) return next()
     const name = exec?.name
+    if (!recycleBinEnabled(rt.config) || !(await isBotExec(rt, exec))) return next()
+    const terminalId = exec.arguments?.sessionId ?? exec.arguments?.session_id
+    const terminalKey = typeof terminalId === 'string' && terminalId !== ''
+      ? `${sessionIds(exec)[0] ?? ''}\0${terminalId}`
+      : undefined
+    if (name === 'terminal_close' || (name === 'terminal_signal' && exec.arguments?.signal === 'SIGINT')) {
+      const result = await next()
+      if (!result?.isError) pendingTerminals.delete(terminalKey)
+      return result
+    }
     try {
       if (name === 'apply_patch') {
         const input = exec.arguments?.input
@@ -2058,72 +2329,49 @@ export function install(rt, { platform = process.platform } = {}) {
           return resultOf('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.', { error: true })
         }
         if (split.deletes.length === 0) return next()
+        if (split.hasOtherOps) {
+          return resultOf('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.', { error: true })
+        }
         if (!writableNow(rt, exec)) return next()
-        const cwd = cwdOf(rt, exec)
-        if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-        const { roots } = await rootsFor(rt, exec)
-        if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-        const context = {
-          cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
-        }
-        const targets = await validateOps([{ paths: split.deletes, recursive: true, force: false, dirOnly: false }], context)
-        if (!split.hasOtherOps) {
-          const moved = await commitTargets(targets, context)
-          return resultOf(reportMoved(moved))
-        }
-        // Move first. A later Add or Move to the same path would otherwise
-        // overwrite the file, or fail because it is still there. Put the
-        // files back if apply_patch throws or reports an error.
-        const moved = await commitTargets(targets, context)
-        exec.arguments = { ...exec.arguments, input: split.input }
-        let result
-        try {
-          result = await next()
-        } catch (error) {
-          await rollbackMoved(moved)
-          throw error
-        }
-        if (result !== null && typeof result === 'object' && result.isError === true) {
-          await rollbackMoved(moved)
-          return result
-        }
-        const text = reportMoved(moved)
-        if (result !== null && typeof result === 'object' && Array.isArray(result.content)) {
-          return { ...result, content: [...result.content, { type: 'text', text }] }
-        }
-        return result
+        return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot())
       }
       if (!SHELL_TOOLS.has(name)) return next()
-      const command = commandText(name, exec.arguments)
-      if (command === undefined) return next()
+      const incoming = commandText(name, exec.arguments)
+      const pending = name === 'terminal_send' ? (pendingTerminals.get(terminalKey) ?? '') : ''
+      if (incoming === undefined && pending === '') return next()
+      const submit = exec.arguments?.submit !== false
+      const terminalInput = name === 'terminal_send' ? processTerminalInput(pending, incoming ?? '', submit) : undefined
+      if (terminalInput?.overflow) return resultOf('The terminal input is too long to verify, so it was not sent.', { error: true })
+      const command = terminalInput?.checkText ?? incoming
       // vault_shell and the terminal tools run PowerShell on Windows. An
       // explicit bash tool stays bash.
       const tool = name === 'pwsh' || (name !== 'bash' && platform === 'win32') ? 'pwsh' : 'bash'
       const decision = classifyCommand(command, { tool })
-      if (decision.action === 'passthrough') return next()
+      if (decision.action === 'passthrough') {
+        if (terminalInput?.nextPendingInput && terminalKey === undefined) {
+          return resultOf('A terminal session ID is required to verify partial input, so it was not sent.', { error: true })
+        }
+        const result = await next()
+        if (terminalInput !== undefined && !result?.isError) {
+          if (terminalInput.nextPendingInput === '') pendingTerminals.delete(terminalKey)
+          else pendingTerminals.set(terminalKey, terminalInput.nextPendingInput)
+        }
+        return result
+      }
       if (decision.action === 'refuse') {
         return resultOf(`The recycle bin is on, so this delete was not run. ${decision.reason}.`, { error: true })
       }
-      if (!writableNow(rt, exec)) return next()
       if (name === 'terminal_send') {
+        if (!submit || pending !== '' || terminalInput.nextPendingInput !== '') {
+          return resultOf('The recycle bin is on, so this delete was not run. Clear pending terminal input and send the delete as one submitted command.', { error: true })
+        }
         const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token)))
         if (relative) {
           return resultOf('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.', { error: true })
         }
       }
-      const cwd = cwdOf(rt, exec)
-      if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-      const { roots, primary } = await rootsFor(rt, exec)
-      if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-      const context = {
-        cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
-      }
-      const targets = await validateOps(decision.ops, context)
-      // A shell delete that lands outside the session workspace asks the user,
-      // as the real shell tool would for writing outside the workspace.
-      if (needsExtraApproval(targets, primary)) await askApproval(rt, exec, targets, primary)
-      const moved = await commitTargets(targets, context)
-      return resultOf(reportMoved(moved))
+      if (!writableNow(rt, exec)) return next()
+      return await commitDelete(rt, exec, decision.ops, trashRoot())
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, { error: true })

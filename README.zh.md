@@ -45,11 +45,11 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 web
 
 见 [`docker/README.md`](docker/README.md)。
 
-**回收站（默认关闭）**：在 `bot` 的 `config` 里写 `recycleBin: true` 并重启后，Bot 用 `rm`、`del`、`Remove-Item` 或补丁里的 `Delete File` 删除工作目录中的文件时，文件会移到数据目录的 `trash/`，而不是直接删除。不写这一项或设为 `false` 时，仍是原来的直接删除。详见 [ds-bot/README.md](ds-bot/README.md#configuration)。
-
 ## 配置
 
 最简单的方式是直接和你的 Main Bot 对话，让它帮你创建和配置其他 Bot 与群聊。
+
+**回收站（默认关闭）**：在 `bot` 的 `config` 里写 `recycleBin: true` 并重启后，Bot 用 `rm`、`del`、`Remove-Item` 或补丁里的 `Delete File` 删除工作目录中的文件时，文件会移到数据目录的 `trash/`，而不是直接删除。不写这一项或设为 `false` 时，仍是原来的直接删除。详见 [ds-bot/README.md](ds-bot/README.md#configuration)。
 
 **设置**默认打开**概览**总控台，汇总待处理事项、团队卡片、近 7 天用量与各功能区入口；按 `⌘K` / `Ctrl+K`（或点顶部搜索栏）可直接搜到任意设置项、Bot、群聊或模型。**通用**在「通用 / 快捷键」页签间切换，其余多分区大类在一页内滚动并附顶部锚点：
 
