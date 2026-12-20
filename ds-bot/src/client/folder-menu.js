@@ -519,7 +519,7 @@ export function FolderMenu({
     (info?.picker === 'browse' || (!isLocalElectron && typeof actions?.folderList === 'function') || (info?.picker !== 'native' && typeof actions?.folderList === 'function'))
       ? h('button', { type: 'button', role: 'menuitem', onClick: () => browse(menuSel.workDir || (teamPath || undefined)) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Browse folders…')))
       : null,
-    h('button', { type: 'button', role: 'menuitem', disabled: atLimit, onClick: () => { browseSeqRef.current += 1; setProblem(''); setTypedDraft(multi ? '' : (menuSel.workDir || '')); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, multi ? t('Enter paths…') : t('Enter a path…'))),
+    h('button', { type: 'button', role: 'menuitem', disabled: atLimit, onClick: () => { browseSeqRef.current += 1; setProblem(''); setCreatingBusy(false); setCreatingFolder(false); setNewFolderName(''); setTypedDraft(multi ? '' : (menuSel.workDir || '')); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, multi ? t('Enter paths…') : t('Enter a path…'))),
     atLimit ? h('div', { className: 'bt-folder-limit' }, t('Up to {count} extra folders.', { count: maxExtra })) : null)
 
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },

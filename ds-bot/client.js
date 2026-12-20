@@ -72183,6 +72183,9 @@ function FolderMenu({
     (0, import_react48.createElement)("button", { type: "button", role: "menuitem", disabled: atLimit, onClick: () => {
       browseSeqRef.current += 1;
       setProblem("");
+      setCreatingBusy(false);
+      setCreatingFolder(false);
+      setNewFolderName("");
       setTypedDraft(multi ? "" : menuSel.workDir || "");
       setView("type");
     } }, (0, import_react48.createElement)(PencilIcon), (0, import_react48.createElement)("span", { className: "bt-menu-label" }, multi ? t("Enter paths…") : t("Enter a path…"))),
