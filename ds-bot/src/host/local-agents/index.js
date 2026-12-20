@@ -9,7 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
-import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
+import { output, projectToolSchemaEntry, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { bridgeAllows, userMcpPrefixes } from './bridged-mcp.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
@@ -583,25 +583,26 @@ export function install(rt, {
       if (live !== undefined) return live.filter(allow)
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
-      // restrictions remain authoritative (#2553). Tools known only by an attached
-      // MCP prefix still come from the options list, the same Agent catalog.
-      if (liveAgent !== undefined) {
-        const probed = toolSchemasByName(ctx, liveAgent, names)
-        if (probed !== undefined && probed.length > 0) {
-          const extra = (options?.tools ?? []).filter(tool => allow(tool) && !names.has(tool?.name))
-          return extra.length > 0 ? probed.concat(extra) : probed
-        }
-      }
-      const fromOptions = (options?.tools ?? []).filter(allow)
-      if (fromOptions.length > 0) return fromOptions
-      // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
-      // the host cannot enumerate or look up bound tools by name: project the Bot's
-      // currently scoped team/local-agent tools directly.
+      // restrictions remain authoritative (#2553).
+      const mounted = prefixes.length === 0 ? undefined : rt.mountedMcpToolsOf?.(sessionId, liveAgent)?.filter(allow)
+      const probed = liveAgent === undefined ? undefined
+        : toolSchemasByName(ctx, liveAgent, new Set([...names, ...(mounted ?? []).map(tool => tool.name)]))
+      if (probed?.length > 0) return probed.filter(allow)
+
+      // Refresh mounted MCP schemas even when the host cannot probe; the options
+      // list belongs to the turn that opened the bridge, not the current tool set.
+      const fromOptions = (options?.tools ?? [])
+        .filter(probed === undefined && mounted === undefined ? allow : tool => names.has(tool?.name))
       const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
-      if (ptcOnly && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
-        return rt.scopedToolsOf(sessionId).filter(allow)
+      const fallback = fromOptions.length === 0 && ptcOnly && sessionId !== undefined
+        ? (rt.scopedToolsOf?.(sessionId) ?? []).filter(allow) : fromOptions
+      if (probed !== undefined || !mounted?.length) return fallback
+      const schemas = new Map(fallback.map(tool => [tool.name, tool]))
+      for (const tool of mounted) {
+        const schema = projectToolSchemaEntry(tool)
+        if (schema !== undefined) schemas.set(schema.name, schema)
       }
-      return []
+      return [...schemas.values()]
     },
   })
 

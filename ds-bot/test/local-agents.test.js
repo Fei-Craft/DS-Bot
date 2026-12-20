@@ -3870,14 +3870,16 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
 })
 
 test('the loopback bridge carries MCP capabilities attached to that Bot', async (t) => {
-  const ctx = fakeContext()
+  const agents = new Map()
+  const ctx = fakeContext({ services: { agents } })
   const library = {
     'layerfs-admin': { name: 'layerfs-admin', kind: 'mcp' },
     notes: { name: 'notes', kind: 'skill' },
     ops: { name: 'ops', kind: 'pack', items: ['layerfs-admin', 'notes'] },
+    broken: { name: 'broken', kind: 'pack', items: ['missing'] },
   }
   const bots = {
-    n: { id: 'n', capabilities: ['layerfs-admin', 'notes'] },
+    n: { id: 'n', capabilities: ['broken', 'layerfs-admin', 'notes'] },
     other: { id: 'other', capabilities: [] },
     pack: { id: 'pack', capabilities: [] },
   }
@@ -3909,7 +3911,7 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
       }
       return expanded
     },
-    loadedPacksOf: sessionId => sessionId === 's-pack' ? new Set(['ops']) : new Set(),
+    loadedPacksOf: sessionId => sessionId === 's-pack' ? new Set(['broken', 'ops']) : new Set(),
   }
   installLocalAgents(rt)
   t.after(() => ctx.dispose())
@@ -3927,6 +3929,51 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
   assert.ok(!namesOf('s-other').includes('mcp__layerfs-admin__store_list'), 'another Bot does not receive it')
   assert.ok(namesOf('s-pack').includes('mcp__layerfs-admin__store_list'), 'a pack loaded in this session crosses')
   assert.ok(!adapter.deps.toolsFor({ tools: given }).some(tool => tool.name === 'mcp__layerfs-admin__store_list'), 'a call with no session does not guess')
+
+  const [teamTool, , mcpTool, , foreignTool, scheduleTool] = given
+  const expected = [teamTool.name, scheduleTool.name, mcpTool.name]
+  const agent = ctx.scopeAgent('s-pack')
+  agents.set('s-pack', agent)
+  delete ctx.tools.schemas
+  const ptcOptions = { sessionId: 's-pack', tools: [{ name: 'run_code' }] }
+  const bridged = options => adapter.deps.toolsFor(options).map(tool => tool.name)
+  ctx.tools.getAll = scope => {
+    assert.equal(scope, agent)
+    return given
+  }
+  assert.deepEqual(bridged(ptcOptions), [teamTool.name, mcpTool.name, scheduleTool.name])
+
+  ctx.tools.getAll = () => ptcOptions.tools
+  const registrations = new Map([teamTool, scheduleTool, mcpTool, foreignTool].map(tool => [tool.name, tool]))
+  const probes = []
+  ctx.tools.registered = (name, scope) => {
+    assert.equal(scope, agent)
+    probes.push(name)
+    return registrations.get(name)
+  }
+  let mounted = [mcpTool, mcpTool, foreignTool]
+  rt.mountedMcpToolsOf = (id, scope) => {
+    assert.equal(id, 's-pack')
+    assert.equal(scope, agent)
+    return mounted
+  }
+  assert.deepEqual(bridged(ptcOptions), expected)
+  assert.equal(probes.filter(name => name === mcpTool.name).length, 1)
+  assert.ok(!probes.includes(foreignTool.name))
+
+  const secondTool = { ...mcpTool, name: 'mcp__layerfs-admin__store_get' }
+  mounted = [secondTool]
+  registrations.set(secondTool.name, secondTool)
+  const staleOptions = { ...ptcOptions, tools: [...ptcOptions.tools, mcpTool] }
+  assert.deepEqual(bridged(staleOptions), [teamTool.name, scheduleTool.name, secondTool.name])
+  registrations.delete(secondTool.name)
+  assert.deepEqual(bridged(staleOptions), [teamTool.name, scheduleTool.name], 'a missing live binding stays out')
+
+  delete ctx.tools.registered
+  rt.scopedToolsOf = () => [teamTool]
+  assert.deepEqual(bridged(staleOptions), [teamTool.name, secondTool.name], 'the no-probe fallback uses current mounted schemas')
+  mounted = []
+  assert.deepEqual(bridged(staleOptions), [teamTool.name], 'unregistered tools do not return from the turn snapshot')
 })
 
 test('clearing reasoningEffort restores ACP thought_level after session/load and Host restart', async (t) => {

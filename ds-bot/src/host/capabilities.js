@@ -73,6 +73,14 @@ export function expandCapabilityNames(capabilities, library) {
   return expanded
 }
 
+function tryExpandCapability(name, library) {
+  try {
+    return expandCapabilityNames([name], library)
+  } catch {
+    return undefined
+  }
+}
+
 // The edit-permission rules as pure functions so `editCheck` inside `install` and the
 // learning review share one source of truth and cannot drift: when a skill's update
 // proposal passes review but the write here refuses it, the approval card can never be
@@ -1225,6 +1233,7 @@ export function install(rt) {
           snapshotKey: entry.snapshotKey,
           active: true,
           registrations: new Set(),
+          toolDefinitions: new Map(),
           name,
           sessionId,
           attempt,
@@ -1235,14 +1244,18 @@ export function install(rt) {
         }
         agentMounts.set(name, mounted)
         try {
-          const register = create => {
+          const register = (create, definition) => {
             if (!mounted.active) return () => {}
             const unregister = create()
             const remove = () => {
               mounted.registrations.delete(remove)
+              mounted.toolDefinitions.delete(remove)
               return unregister()
             }
             mounted.registrations.add(remove)
+            if (typeof definition?.name === 'string' && definition.name.startsWith(`mcp__${name}__`)) {
+              mounted.toolDefinitions.set(remove, definition)
+            }
             return remove
           }
           const plugin = activeItem.kind === 'skill'
@@ -1267,7 +1280,7 @@ export function install(rt) {
           if (activeItem.kind === 'mcp') {
             const tools = agent.ctx.tools
             const scopedTools = Object.create(tools ?? null)
-            scopedTools.register = (...args) => register(() => tools.register(...args))
+            scopedTools.register = (...args) => register(() => tools.register(...args), args[0])
             mountContext = agent.ctx.extend({ tools: scopedTools })
           }
           const fiber = activeItem.kind === 'skill' ? mountContext.plugin(plugin) : mountContext.plugin(plugin, config)
@@ -1305,19 +1318,24 @@ export function install(rt) {
   }
   const desiredFor = (agent, bot) => {
     const sessionId = agent.session.id
-    const desired = bot ? expandCapabilityNames(bot.capabilities, library()) : new Set()
+    const lib = library()
+    const desired = new Set()
+    for (const root of bot?.capabilities ?? []) {
+      for (const name of tryExpandCapability(root, lib) ?? []) desired.add(name)
+    }
     for (const name of catalogOnlyIn(desired)) desired.delete(name)
     const entries = loaded.get(sessionId)
     if (agent.status !== 'running') {
       for (const root of entries?.keys() ?? []) {
-        if (!bot?.packs?.includes(root) || !own(library(), root)) entries.delete(root)
-        else entries.set(root, expandCapabilityNames([root], library()))
+        const leaves = bot?.packs?.includes(root) ? tryExpandCapability(root, lib) : undefined
+        if (leaves === undefined) entries.delete(root)
+        else entries.set(root, leaves)
       }
       if (entries?.size === 0) loaded.delete(sessionId)
     }
     for (const [root, leaves] of entries ?? []) {
-      if (bot?.packs?.includes(root) && own(library(), root)) {
-        for (const name of expandCapabilityNames([root], library())) leaves.add(name)
+      if (bot?.packs?.includes(root)) {
+        for (const name of tryExpandCapability(root, lib) ?? []) leaves.add(name)
       }
       for (const name of leaves) desired.add(name)
     }
@@ -1359,7 +1377,7 @@ export function install(rt) {
     try {
       pruneAgent(agent)
     } catch {
-      // Invalid or dangling capability references are logged once inside reconcileOne.
+      // Reconciliation logs failures without blocking other Agents.
     }
   }
   const reconcileAgent = async (agent, bot) => {
@@ -2427,9 +2445,12 @@ export function install(rt) {
     const entries = loaded.get(sessionId)
     if (!entries) return
     const bot = botOfSession(sessionId)
+    const lib = library()
     for (const name of entries.keys()) {
-      if (pendingDrops.get(sessionId)?.has(name) || !bot?.packs?.includes(name) || !own(library(), name)) entries.delete(name)
-      else entries.set(name, expandCapabilityNames([name], library()))
+      const leaves = !pendingDrops.get(sessionId)?.has(name) && bot?.packs?.includes(name)
+        ? tryExpandCapability(name, lib) : undefined
+      if (leaves === undefined) entries.delete(name)
+      else entries.set(name, leaves)
     }
     pendingDrops.delete(sessionId)
     if (!entries.size) {
@@ -2560,6 +2581,15 @@ export function install(rt) {
     }
     return result
   }
+  const mountedMcpToolsOf = (sessionId, agent) => {
+    const tracked = agents.get(sessionId)?.deref()
+    if (!tracked || (agent !== undefined && agent !== tracked)) return []
+    const definitions = []
+    for (const mount of mounts.get(tracked)?.values() ?? []) {
+      if (mount.active) definitions.push(...mount.toolDefinitions.values())
+    }
+    return definitions
+  }
   Object.assign(rt, {
     capabilitySave,
     capabilityDelete,
@@ -2581,5 +2611,6 @@ export function install(rt) {
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
     loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
     loadedPackStatusesOf,
+    mountedMcpToolsOf,
   })
 }

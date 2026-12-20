@@ -33,19 +33,20 @@ export function userMcpPrefixes(rt, sessionId) {
       for (const name of loaded) if (byName.has(name) && !attached.includes(name)) attached.push(name)
     }
   }
-  let leaves
-  try {
-    leaves = typeof rt.expandCapabilities === 'function' ? rt.expandCapabilities(attached) : attached
-  } catch {
-    return []
-  }
   const prefixes = []
   const seen = new Set()
-  for (const name of leaves) {
-    if (typeof name !== 'string' || seen.has(name) || name.length > 32 || !CAPABILITY_NAME.test(name)) continue
-    if (byName.get(name)?.kind !== 'mcp') continue
-    seen.add(name)
-    prefixes.push(`mcp__${name}__`)
+  for (const root of attached) {
+    let leaves
+    try {
+      leaves = typeof rt.expandCapabilities === 'function' ? rt.expandCapabilities([root]) : [root]
+    } catch {
+      continue
+    }
+    for (const name of leaves) {
+      if (seen.has(name) || byName.get(name)?.kind !== 'mcp') continue
+      seen.add(name)
+      prefixes.push(`mcp__${name}__`)
+    }
   }
   return prefixes
 }

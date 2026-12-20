@@ -374,6 +374,8 @@ test('queued turns exclude consecutive dropped packs while the first disposal is
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] }))
   await agent.whenIdle()
   await disposing.promise
+  assert.deepEqual(rt.mountedMcpToolsOf('chief', agent).map(tool => tool.name), ['mcp__anchor__ping'])
+  assert.deepEqual(rt.mountedMcpToolsOf('chief', { session: agent.session }), [])
   assert.equal(seen.length, 3)
   assert.deepEqual(seen[0].sort(), ['mcp__guide__ping', 'mcp__slow__ping'])
   assert.deepEqual(seen[1], ['mcp__guide__ping'])
@@ -965,6 +967,17 @@ test('unset capability statuses are omitted from the view and tool listing', asy
   const listed = await rt.teamTools.find(d => d.name === 'list_capabilities').execute({}, { agent: { id: 'chief' } })
   assert.match(listed, /echo \(mcp\).*; attached to you(?:\n|$)/)
   assert.doesNotMatch(listed, /attached to you \(connecting\)/)
+})
+
+test('a malformed attached pack does not prevent healthy capabilities from mounting', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { mounts, rt, skills } = env
+  await rt.capabilitySave({ ...mcp('healthy'), transport: 'streamable-http', url: 'https://example.test/mcp' }, { ui: true })
+  rt.state.capabilities.items.broken = { name: 'broken', kind: 'pack', items: ['missing'] }
+  rt.state.bots.chief.capabilities = ['broken', 'healthy']
+  await created(env)({ agent: testAgent('chief', mounts, skills) })
+  assert.deepEqual(mounts.filter(record => record.config?.serverName).map(record => record.config.serverName), ['healthy'])
 })
 
 test('mounts agent-only MCP and skills, remounts changed config, resolves scoped secrets and reports missing secrets', async t => {
