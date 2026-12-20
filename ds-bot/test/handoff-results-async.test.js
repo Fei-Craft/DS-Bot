@@ -731,3 +731,95 @@ test('finalizeDone throw never double-releases an overlapping pendingAttachWorks
   await recoverPromise
   assert.equal(rt.isPendingAttachWork(workId), false)
 })
+
+test('discardStagedResultFile fails closed on readOnly, dispose, closed coordDb, and throwing getWork', async (t) => {
+  const home = makeTempHome('discard-fail-closed')
+  const db = openCoordinationDb({ home })
+  const ctx = fakeContext()
+  let readOnlyReason
+  const rt = {
+    ctx,
+    home,
+    coordDb: db,
+    state: { bots: {}, rooms: {}, exchanges: [] },
+    botOf: () => undefined,
+    readOnly: () => readOnlyReason,
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+  }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    await ctx.dispose?.()
+    try { db.close() } catch {}
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const makeWork = (workId) => {
+    db.createWork({
+      workId,
+      workRef: `W-${workId}`,
+      botId: 'worker',
+      kind: 'task',
+      logicalAddress: `task:${workId}`,
+      sessionId: `sess-${workId}`,
+    })
+  }
+
+  // 1. Write-lease lost at entry (!writes()): must return false and NOT unlink the file.
+  const wReadOnly = 'w-discard-ro'
+  makeWork(wReadOnly)
+  const refRO = await rt.keepResultAsync(wReadOnly, LONG_BODY, { stage: true })
+  assert.equal(refRO, `${wReadOnly}.txt`)
+  const pathRO = join(home, 'handoff-results', refRO)
+  assert.equal(existsSync(pathRO), true)
+  readOnlyReason = 'another host holds state.lock'
+  assert.equal(await rt.discardStagedResultFile(wReadOnly, refRO), false, 'readOnly discard must return false')
+  assert.equal(existsSync(pathRO), true, 'readOnly discard must never unlink result file')
+  readOnlyReason = undefined
+
+  // 2. Write-lease lost while queued behind another op on the same name: must return false and NOT unlink.
+  const wQueued = 'w-discard-queued-ro'
+  makeWork(wQueued)
+  const refQueued = await rt.keepResultAsync(wQueued, LONG_BODY, { stage: true })
+  const pathQueued = join(home, 'handoff-results', refQueued)
+  const queuedDiscard = rt.discardStagedResultFile(wQueued, refQueued)
+  readOnlyReason = 'lost lease while queued'
+  assert.equal(await queuedDiscard, false, 'queued discard after lease loss must return false')
+  assert.equal(existsSync(pathQueued), true, 'queued discard after lease loss must never unlink result file')
+  readOnlyReason = undefined
+
+  // 3. coordDb.getWork(id) throws (e.g. SQLITE_BUSY): must fail closed and NOT unlink.
+  const wThrow = 'w-discard-throw'
+  makeWork(wThrow)
+  const refThrow = await rt.keepResultAsync(wThrow, LONG_BODY, { stage: true })
+  const pathThrow = join(home, 'handoff-results', refThrow)
+  const origGetWork = db.getWork.bind(db)
+  db.getWork = () => { throw new Error('SQLITE_BUSY: database is locked') }
+  assert.equal(await rt.discardStagedResultFile(wThrow, refThrow), false, 'throwing getWork must fail closed')
+  assert.equal(existsSync(pathThrow), true, 'throwing getWork must never unlink result file')
+  db.getWork = origGetWork
+
+  // 4. Positive control: open writable coordDb + uncommitted workId still unlinks cleanly.
+  const wOrphan = 'w-discard-orphan'
+  makeWork(wOrphan)
+  const refOrphan = await rt.keepResultAsync(wOrphan, LONG_BODY, { stage: true })
+  const pathOrphan = join(home, 'handoff-results', refOrphan)
+  assert.equal(await rt.discardStagedResultFile(wOrphan, refOrphan), true, 'uncommitted orphan must unlink when writable and DB is healthy')
+  assert.equal(existsSync(pathOrphan), false)
+
+  // 5. coordDb closed (!hasCoordDb()): must fail closed and NOT unlink.
+  const wClosed = 'w-discard-closed'
+  makeWork(wClosed)
+  const refClosed = await rt.keepResultAsync(wClosed, LONG_BODY, { stage: true })
+  const pathClosed = join(home, 'handoff-results', refClosed)
+  db.close()
+  assert.equal(await rt.discardStagedResultFile(wClosed, refClosed), false, 'closed coordDb must fail closed')
+  assert.equal(existsSync(pathClosed), true, 'closed coordDb must never unlink result file')
+
+  // 6. Disposed plugin: must return false and NOT unlink.
+  await ctx.dispose()
+  assert.equal(await rt.discardStagedResultFile(wThrow, refThrow), false, 'disposed discard must return false')
+  assert.equal(existsSync(pathThrow), true, 'disposed discard must never unlink result file')
+})

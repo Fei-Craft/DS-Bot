@@ -922,9 +922,12 @@ export function install(rt) {
     return isDropInFlight(book) ? undefined : live
   }
 
+  const emptyEntry = () => ({ records: [], bySeq: new Map(), size: -1, bytes: 0, ino: 0, dev: 0, readOnly: !writes(), torn: false })
+
   // The first use of a book reads it. A book that does not exist yet starts from what
   // an importer finds of its conversation from before the ledger (writing hosts only).
   function open(book) {
+    if (disposed) return emptyEntry()
     const known = books.get(book)
     const canWrite = writes()
     // A copy read while another host wrote is stale once this host writes.
@@ -1122,7 +1125,6 @@ export function install(rt) {
     return entry
   }
 
-  const emptyEntry = () => ({ records: [], bySeq: new Map(), size: -1, bytes: 0, ino: 0, dev: 0, readOnly: !writes(), torn: false })
   const markReadOnlyFresh = (entry) => {
     if (entry !== undefined && entry.readOnly && !entry.torn && !writes()) {
       entry.freshUntil = performance.now() + READ_ONLY_FRESH_MS
@@ -1500,6 +1502,10 @@ export function install(rt) {
   // dir-sync failed), pass the exact same `record` object reference to retry without
   // duplicating the line (`pendingRecords` deduplicates by object identity).
   function append(book, record) {
+    if (disposed) {
+      if (record !== null && typeof record === 'object') unpersisted.add(record)
+      return record
+    }
     const entry = open(book)
     const canWrite = writes()
     if (entry.pendingImport !== undefined && books.get(book) !== entry && canWrite) {
@@ -1825,6 +1831,7 @@ export function install(rt) {
 
   // Prepends earlier records before what the book already holds, once, oldest first.
   function prepend(book, records) {
+    if (disposed) return 0
     const entry = open(book)
     const canWrite = writes()
     if (entry.pendingImport !== undefined && books.get(book) !== entry && canWrite) {
@@ -2008,7 +2015,7 @@ export function install(rt) {
   // is confirmed on disk (either already present on an existing book file or atomically
   // written); returns false on write failure, read-only transition, or concurrent drop(book).
   async function mergeRecords(book, incoming, transform) {
-    if (!writes()) return false
+    if (disposed || !writes()) return false
     const useLease = leaseAware()
     const lease = useLease ? rt.teamWriteLease() : undefined
     const leaseOk = () => {
@@ -2277,6 +2284,7 @@ export function install(rt) {
   }
 
   function drop(book) {
+    if (disposed) return
     const nextGen = (dropGen.get(book) ?? 0) + 1
     dropGen.set(book, nextGen)
     persistedGen.delete(book)

@@ -39,6 +39,12 @@ test('sharp native modules and versioned libvips libraries are unpacked together
     'ds-bot/src/host/skills/ds-bot-plugin-dev/references/capabilities-and-mcp.md',
     'ds-bot/src/host/skills/ds-bot-manual/SKILL.md',
     'ds-bot/src/host/skills/ds-bot-manual/references/settings.md',
+    'ds-bot/src/host/sandbox-permission.js',
+    'ds-bot/src/host/browser/script-child.js',
+    'ds-bot/src/host/code-mode/sandbox-host.js',
+    'quickjs-emscripten-core/dist/index.mjs',
+    '@jitl/quickjs-ng-wasmfile-release-sync/dist/index.mjs',
+    '@jitl/quickjs-ffi-types/dist/index.mjs',
   ]) assert.equal(filter(join(root, 'node_modules', file), stat), true, file)
   assert.equal(filter(join(root, 'node_modules/yaml/dist/index.js'), stat), false)
 })

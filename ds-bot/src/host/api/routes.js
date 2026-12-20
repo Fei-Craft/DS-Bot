@@ -1322,6 +1322,17 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       }
 
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+      if (disposed) throw httpError(503, 'api/shutting-down', 'API server is shutting down')
+      if (!writes()) throw httpError(503, 'bot/read-only', 'Host is read-only')
+      if (privateBotId !== undefined && rt.botOf?.(privateBotId) === undefined) {
+        throw httpError(404, 'bot/not-found', 'Bot not found')
+      }
+      if (target?.kind === 'bot' && rt.botOf?.(target.id) === undefined) {
+        throw httpError(404, 'bot/not-found', 'Bot not found')
+      }
+      if (target?.kind === 'group' && (rt.roomOf?.(target.id) === undefined || rt.deletingRooms?.has(target.id))) {
+        throw httpError(404, 'group/not-found', 'Group not found')
+      }
 
       if (dedupeKey !== '') {
         const prior = rt.ledger.records(book).find(r => r?.recordKind === 'event' && r.dedupeKey === dedupeKey)

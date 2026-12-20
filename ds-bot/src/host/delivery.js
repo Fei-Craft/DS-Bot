@@ -291,6 +291,7 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    if (disposed || rt.readOnly?.() !== undefined) return false
     if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
       if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
         await rt.ledger.openAsync(pairBook(fromId, toId))
@@ -304,8 +305,10 @@ export function install(rt) {
         }
       }
     }
+    if (disposed || rt.readOnly?.() !== undefined) return false
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
+    if (rt.botOf(record.from) === undefined || rt.botOf(record.to) === undefined) return false
     const book = pairBook(record.from, record.to)
     rt.ledger.append(book, {
       event: 'delivered',
@@ -571,12 +574,21 @@ export function install(rt) {
       flushMs: undefined,
     }
     const timedOutStages = []
+    const canWritePairBook = () => (
+      !disposed
+      && rt.readOnly?.() === undefined
+      && rt.botOf?.(toId) !== undefined
+      && (from === undefined || rt.botOf?.(fromId) !== undefined)
+      && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+    )
     let dispatchStartedAt
     try {
       if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
         await rt.ledger.openAsync(book)
       }
-      if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
+      if (disposed) return undefined
+      if (rt.botOf?.(toId) === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
+      if (book !== undefined && canWritePairBook() && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
           id: exchangeId,
           from: fromId ?? 'user',

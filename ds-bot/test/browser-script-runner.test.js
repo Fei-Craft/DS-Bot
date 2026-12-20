@@ -206,3 +206,72 @@ test('cumulative multi-chunk allocation triggers interrupt-handler OOM cleanly',
     /out of memory/i,
   )
 })
+
+test('workerReadAllowArgs resolves transitive QuickJS deps (@jitl/quickjs-ffi-types) across isolated pnpm symlink layouts', async (t) => {
+  const { spawnSync } = await import('node:child_process')
+  const { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { pathToFileURL } = await import('node:url')
+  const { probePermissionFlag, workerReadAllowArgs } = await import('../src/host/sandbox-permission.js')
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-pnpm-quickjs-perm-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  // Mirror pnpm's isolated `.pnpm/` store layout: `ds-bot` depends directly on
+  // `quickjs-emscripten-core`, while `@jitl/quickjs-ffi-types` lives ONLY inside
+  // `quickjs-emscripten-core`'s own peer store entry (NOT hoisted into ds-bot/node_modules).
+  const fakeDsBot = join(root, 'workspace', 'ds-bot')
+  const coreStorePkg = join(root, '.pnpm', 'quickjs-emscripten-core@0.32.0', 'node_modules', 'quickjs-emscripten-core')
+  const coreStoreJitl = join(root, '.pnpm', 'quickjs-emscripten-core@0.32.0', 'node_modules', '@jitl')
+  const ffiStoreNodeModules = join(root, '.pnpm', '@jitl+quickjs-ffi-types@0.32.0', 'node_modules')
+  const ffiStorePkg = join(ffiStoreNodeModules, '@jitl', 'quickjs-ffi-types')
+
+  mkdirSync(join(fakeDsBot, 'node_modules'), { recursive: true })
+  mkdirSync(join(coreStorePkg, 'dist'), { recursive: true })
+  mkdirSync(coreStoreJitl, { recursive: true })
+  mkdirSync(join(ffiStorePkg, 'dist'), { recursive: true })
+
+  writeFileSync(join(fakeDsBot, 'package.json'), JSON.stringify({
+    name: 'ds-bot-fixture',
+    type: 'module',
+    dependencies: { 'quickjs-emscripten-core': '0.32.0' },
+  }))
+  writeFileSync(join(coreStorePkg, 'package.json'), JSON.stringify({
+    name: 'quickjs-emscripten-core',
+    type: 'module',
+    exports: { '.': { import: './dist/index.mjs', default: './dist/index.mjs' } },
+    dependencies: { '@jitl/quickjs-ffi-types': '0.32.0' },
+  }))
+  writeFileSync(join(coreStorePkg, 'dist', 'index.mjs'), "import { FFI_MARKER } from '@jitl/quickjs-ffi-types'\nexport const loaded = FFI_MARKER\n")
+  writeFileSync(join(ffiStorePkg, 'package.json'), JSON.stringify({
+    name: '@jitl/quickjs-ffi-types',
+    type: 'module',
+    exports: { '.': { import: './dist/index.mjs' } },
+  }))
+  writeFileSync(join(ffiStorePkg, 'dist', 'index.mjs'), "export const FFI_MARKER = 'ffi-types-ok'\n")
+
+  symlinkSync(coreStorePkg, join(fakeDsBot, 'node_modules', 'quickjs-emscripten-core'), 'junction')
+  symlinkSync(ffiStorePkg, join(coreStoreJitl, 'quickjs-ffi-types'), 'junction')
+
+  const allowArgs = workerReadAllowArgs({
+    rootDir: fakeDsBot,
+    packages: ['quickjs-emscripten-core'],
+  })
+  const realFfiNodeModules = realpathSync(ffiStoreNodeModules)
+  assert.ok(
+    allowArgs.includes(`--allow-fs-read=${realFfiNodeModules}`),
+    `expected --allow-fs-read=${realFfiNodeModules} in ${JSON.stringify(allowArgs)}`,
+  )
+
+  if (probePermissionFlag()) {
+    const entryUrl = pathToFileURL(join(fakeDsBot, 'node_modules', 'quickjs-emscripten-core', 'dist', 'index.mjs')).href
+    const res = spawnSync(
+      process.execPath,
+      ['--permission', ...allowArgs, '--input-type=module', '-e', `import { loaded } from ${JSON.stringify(entryUrl)}; process.stdout.write(loaded)`],
+      { encoding: 'utf8', timeout: 10_000, windowsHide: true },
+    )
+    assert.equal(res.status, 0, `expected Node --permission child to load transitive @jitl/quickjs-ffi-types, stderr=${res.stderr}`)
+    assert.equal(res.stdout, 'ffi-types-ok')
+  }
+})

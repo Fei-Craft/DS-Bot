@@ -658,66 +658,75 @@ export function createRoomReports(rt, deps) {
     } else {
       const book = bookOf(room.id)
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
-      ensureRoomLog(room)
-      const from = report.fromSeq ?? (room.seq + 1)
-      // Read the room book directly instead of groupRows: late member replies are logged
-      // with `session: true` (so the group chat does not draw them twice), and must still
-      // be included in the report to the poster, while user lines and other opening posts stay out.
-      const allRows = rt.ledger.range(book, from, room.seq)
-        .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
-        .map(rowOf)
-        .filter(Boolean)
-      const rows = Array.isArray(report.ids) ? allRows.filter(row => report.ids.includes(row.botId)) : allRows
-      const presentedLine = file => `[Presented file ${file.path}${file.description ? `: ${file.description}` : ''}]`
-      const lines = rows.filter(row => row.kind === undefined)
-        .map(row => `${row.name}: ${[row.text, ...(row.presented ?? []).map(presentedLine)].filter(Boolean).join('\n')}`)
-      const repliedNames = new Set(rows.filter(row => row.kind === undefined).map(row => row.name))
-      const stoppedNames = [...new Set(rows.filter(row => row.kind === 'stopped').map(row => row.name).filter(Boolean))]
-      const passed = [...new Set(report.passed ?? [])].filter(name => !repliedNames.has(name) && !stoppedNames.includes(name))
-      const failedRows = rows.filter(row => row.kind === 'failed')
-      const failedNames = [...new Set([...(report.failed ?? []), ...failedRows.map(row => row.name).filter(Boolean)])]
-      const waitingCards = (Array.isArray(report.ids) ? report.ids : room.members)
-        .filter(id => waitingForUser(room, id))
-        .map(id => rt.botOf(id)?.name)
-        .filter(Boolean)
-      // If the user cleared a completed/stopped goal before the round settled, recover it from pastGoals.
-      const goal = !Array.isArray(report.ids)
-        ? (room.goal ?? (room.pastGoals ?? []).findLast(past => (past?.endedAt ?? 0) >= report.at))
-        : undefined
-      const goalLine = goal === undefined ? ''
-        : goal.status === 'complete' && (goal.endedAt ?? 0) >= report.at
-          ? `Goal "${goal.title}" completed.\nSummary: ${goal.summary}\nEvidence: ${goal.evidence}`
-          : goal.status === 'stopped' && (goal.endedAt ?? 0) >= report.at
-            ? `Goal "${goal.title}" was stopped${goal.reason ? `: ${goal.reason}` : ''}.`
-            : goal.status === 'paused'
-              ? `Goal "${goal.title}" is paused; waiting for the user in "${room.name}".`
-              : goal.status === 'drafting' || (goal.status === 'active' && goal.idle === true)
-                ? `Goal "${goal.title}" is waiting for input from the user in "${room.name}".`
-                : ''
-      const pausedLine = report.paused === true || (!Array.isArray(report.ids) && hasPausedRoomWork(room.id))
-        ? `Paused in "${room.name}": members made no measurable progress on the same step; waiting for the user there.`
-        : ''
-      const goalStopped = goal?.status === 'stopped' && (goal.endedAt ?? 0) >= report.at
-      const stoppedLine = report.stopped === true && !goalStopped
-        ? `Work in "${room.name}" was stopped before finishing.`
-        : report.stopped !== true && stoppedNames.length > 0
-          ? `Stopped before finishing: ${stoppedNames.join(', ')}.`
+      if (rt.botOf(report.botId) === undefined) {
+        const liveHandle = writableDb()
+        if (liveHandle !== null) liveHandle.stopWork(report.workId, { reason: 'Report caller deleted' })
+        return
+      }
+      if (rt.deletingRooms?.has(room.id) || (typeof rt.roomOf === 'function' && rt.roomOf(room.id) !== room)) {
+        text = `Group "${room.name}" was deleted before it finished.`
+      } else {
+        ensureRoomLog(room)
+        const from = report.fromSeq ?? (room.seq + 1)
+        // Read the room book directly instead of groupRows: late member replies are logged
+        // with `session: true` (so the group chat does not draw them twice), and must still
+        // be included in the report to the poster, while user lines and other opening posts stay out.
+        const allRows = rt.ledger.range(book, from, room.seq)
+          .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
+          .map(rowOf)
+          .filter(Boolean)
+        const rows = Array.isArray(report.ids) ? allRows.filter(row => report.ids.includes(row.botId)) : allRows
+        const presentedLine = file => `[Presented file ${file.path}${file.description ? `: ${file.description}` : ''}]`
+        const lines = rows.filter(row => row.kind === undefined)
+          .map(row => `${row.name}: ${[row.text, ...(row.presented ?? []).map(presentedLine)].filter(Boolean).join('\n')}`)
+        const repliedNames = new Set(rows.filter(row => row.kind === undefined).map(row => row.name))
+        const stoppedNames = [...new Set(rows.filter(row => row.kind === 'stopped').map(row => row.name).filter(Boolean))]
+        const passed = [...new Set(report.passed ?? [])].filter(name => !repliedNames.has(name) && !stoppedNames.includes(name))
+        const failedRows = rows.filter(row => row.kind === 'failed')
+        const failedNames = [...new Set([...(report.failed ?? []), ...failedRows.map(row => row.name).filter(Boolean)])]
+        const waitingCards = (Array.isArray(report.ids) ? report.ids : room.members)
+          .filter(id => waitingForUser(room, id))
+          .map(id => rt.botOf(id)?.name)
+          .filter(Boolean)
+        // If the user cleared a completed/stopped goal before the round settled, recover it from pastGoals.
+        const goal = !Array.isArray(report.ids)
+          ? (room.goal ?? (room.pastGoals ?? []).findLast(past => (past?.endedAt ?? 0) >= report.at))
+          : undefined
+        const goalLine = goal === undefined ? ''
+          : goal.status === 'complete' && (goal.endedAt ?? 0) >= report.at
+            ? `Goal "${goal.title}" completed.\nSummary: ${goal.summary}\nEvidence: ${goal.evidence}`
+            : goal.status === 'stopped' && (goal.endedAt ?? 0) >= report.at
+              ? `Goal "${goal.title}" was stopped${goal.reason ? `: ${goal.reason}` : ''}.`
+              : goal.status === 'paused'
+                ? `Goal "${goal.title}" is paused; waiting for the user in "${room.name}".`
+                : goal.status === 'drafting' || (goal.status === 'active' && goal.idle === true)
+                  ? `Goal "${goal.title}" is waiting for input from the user in "${room.name}".`
+                  : ''
+        const pausedLine = report.paused === true || (!Array.isArray(report.ids) && hasPausedRoomWork(room.id))
+          ? `Paused in "${room.name}": members made no measurable progress on the same step; waiting for the user there.`
           : ''
-      const failedLine = failedNames.length > 0
-        ? `Could not answer because their model call failed: ${failedNames.map((name) => {
-            const row = failedRows.findLast(item => item.name === name)
-            return row ? `${name} (${failureLine({ code: row.code, status: row.status, message: row.text })})` : name
-          }).join(', ')}.`
-        : ''
-      text = [
-        goalLine,
-        lines.length > 0 ? `Replies to your post (oldest first):\n${lines.join('\n')}` : (goalLine === '' && waitingCards.length === 0 && stoppedLine === '' && pausedLine === '' ? 'Nobody replied to your post.' : ''),
-        waitingCards.length > 0 ? `Waiting for the user's answer in "${room.name}": ${waitingCards.join(', ')}.` : '',
-        pausedLine,
-        stoppedLine,
-        passed.length > 0 ? `Stayed silent: ${passed.join(', ')}.` : '',
-        failedLine,
-      ].filter(Boolean).join('\n\n') || 'Nobody replied to your post.'
+        const goalStopped = goal?.status === 'stopped' && (goal.endedAt ?? 0) >= report.at
+        const stoppedLine = report.stopped === true && !goalStopped
+          ? `Work in "${room.name}" was stopped before finishing.`
+          : report.stopped !== true && stoppedNames.length > 0
+            ? `Stopped before finishing: ${stoppedNames.join(', ')}.`
+            : ''
+        const failedLine = failedNames.length > 0
+          ? `Could not answer because their model call failed: ${failedNames.map((name) => {
+              const row = failedRows.findLast(item => item.name === name)
+              return row ? `${name} (${failureLine({ code: row.code, status: row.status, message: row.text })})` : name
+            }).join(', ')}.`
+          : ''
+        text = [
+          goalLine,
+          lines.length > 0 ? `Replies to your post (oldest first):\n${lines.join('\n')}` : (goalLine === '' && waitingCards.length === 0 && stoppedLine === '' && pausedLine === '' ? 'Nobody replied to your post.' : ''),
+          waitingCards.length > 0 ? `Waiting for the user's answer in "${room.name}": ${waitingCards.join(', ')}.` : '',
+          pausedLine,
+          stoppedLine,
+          passed.length > 0 ? `Stayed silent: ${passed.join(', ')}.` : '',
+          failedLine,
+        ].filter(Boolean).join('\n\n') || 'Nobody replied to your post.'
+      }
     }
 
     // Legacy sub-work compatibility if caller tracked `report.sub` through handoffs.js.

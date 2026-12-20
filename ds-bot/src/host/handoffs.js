@@ -397,13 +397,15 @@ export function install(rt) {
     uncommittedStartupResults.clear()
   }
 
+  const RESULT_WRITE_ABORT = Symbol('keepResultAsync-abort')
+
   function commitStagedResultFile(id, refOrName, text) {
     const name = keptName(refOrName)
     if (name !== undefined) {
       releaseStagedResult(name)
       uncommittedStartupResults.delete(name)
-      if (id !== undefined && text !== undefined) setWhole(id, String(text))
-    } else if (id !== undefined && text !== undefined) {
+      if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
+    } else if (!disposed && id !== undefined && text !== undefined) {
       setUnbackedWhole(id, String(text))
     }
   }
@@ -414,16 +416,22 @@ export function install(rt) {
     const gen = resultFileGen.get(name) ?? 0
     const unreferenced = releaseStagedResult(name)
     uncommittedStartupResults.delete(name)
-    if (!unreferenced) return Promise.resolve(false)
+    if (!unreferenced || disposed || !writes()) return Promise.resolve(false)
     return enqueueResultFileOp(name, async () => {
-      // Re-check refcount, generation, and committed SQLite state right before unlink.
+      // Re-check lifecycle/write-lease, refcount, generation, and committed SQLite state
+      // right before unlink. Fail closed if coordDb is closed or throws: real crash orphans
+      // are safely cleaned on next startup by pruneOrphanResultFiles while holding the lock.
+      if (disposed || !writes()) return false
       if ((stagedResultFiles.get(name) ?? 0) > 0) return false
       if ((resultFileGen.get(name) ?? 0) !== gen) return false
-      if (id !== undefined && hasCoordDb()) {
+      if (id !== undefined) {
+        if (!hasCoordDb()) return false
         try {
           const work = rt.coordDb.getWork(id)
           if (keptName(work?.resultRef) === name) return false
-        } catch {}
+        } catch {
+          return false
+        }
       }
       return unlink(resultPath(name)).then(() => true, () => false)
     })
@@ -438,6 +446,7 @@ export function install(rt) {
     const name = resultName(id)
     const myGen = bumpResultFileGen(name)
     const run = enqueueResultFileOp(name, async () => {
+      if (disposed || !writes()) return undefined
       const path = resultPath(name)
       const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       let deepestExisting = resultsDir
@@ -513,11 +522,14 @@ export function install(rt) {
       retainStagedResult(name)
       try {
         await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
-        await replaceFile(temp, path)
+        await replaceFile(temp, path, () => {
+          if (disposed || !writes()) throw RESULT_WRITE_ABORT
+        })
       } catch (error) {
         releaseStagedResult(name)
-        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
         try { await rm(temp, { force: true }) } catch {}
+        if (error === RESULT_WRITE_ABORT) return undefined
+        rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
         if (!stage) setUnbackedWhole(id, body)
         return undefined
       }
@@ -528,6 +540,10 @@ export function install(rt) {
         }
       } catch (error) {
         rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
+      }
+      if (disposed || !writes()) {
+        releaseStagedResult(name)
+        return undefined
       }
       if (!startupSweepDone) uncommittedStartupResults.add(name)
       if (!stage) {
@@ -541,7 +557,7 @@ export function install(rt) {
 
   function keepResult(id, text) {
     const body = String(text ?? '')
-    if (body.length <= TEXT_KEPT || !writes()) return undefined
+    if (body.length <= TEXT_KEPT || disposed || !writes()) return undefined
     const name = resultName(id)
     const path = resultPath(name)
     // Unique random suffix: a leftover temp from a dead process can never be
@@ -2550,7 +2566,7 @@ export function install(rt) {
     sessionId,
     work,
   }) {
-    if (!writes() || typeof rt.ledger?.append !== 'function') return undefined
+    if (disposed || !writes() || typeof rt.ledger?.append !== 'function') return undefined
     if (typeof id !== 'string' || id === '') return undefined
     if (typeof from !== 'string' || typeof to !== 'string' || from === '' || to === '' || from === to) return undefined
     if (rt.botOf(from) === undefined || rt.botOf(to) === undefined) return undefined
@@ -2558,7 +2574,8 @@ export function install(rt) {
     const markKey = `${book}\u0000${id}`
     if (deliveredPairMarks.has(markKey)) return id
     const applyMark = () => {
-      if (!writes() || deliveredPairMarks.has(markKey)) return id
+      if (disposed || !writes() || rt.botOf(from) === undefined || rt.botOf(to) === undefined) return undefined
+      if (deliveredPairMarks.has(markKey)) return id
       // Durable dedup across process restarts / `onAdopted` clears: if `pair-*.jsonl` already
       // holds `{ event: 'delivered', id }`, warm the in-memory set and skip appending again (#2694).
       const existing = typeof rt.ledger.records === 'function' ? rt.ledger.records(book) : undefined

@@ -877,3 +877,254 @@ test('ledger invalidateReadOnlyFreshness forces immediate re-stat after external
   assert.equal(rt.ledger.isCached(book), false)
   assert.equal(rt.ledger.records(book).length, 2)
 })
+
+test('ledger mutators (append, prepend, mergeRecords, drop) short-circuit after dispose without disk writes', async (t) => {
+  const { existsSync } = await import('node:fs')
+  const home = makeTempHome(t, 'dsb-ledger-dispose-guard-')
+  const ctx = fakeContext()
+  const rt = {
+    ctx,
+    home,
+    readOnly: () => undefined,
+    warn: () => {},
+  }
+  installLedger(rt)
+
+  const seedBook = 'pair-seed'
+  rt.ledger.append(seedBook, { seq: 1, text: 'before-dispose' })
+  await rt.ledger.flush(seedBook)
+  const seedFile = join(home, 'ledger', bookFile(seedBook))
+  assert.equal(existsSync(seedFile), true)
+
+  await ctx.dispose()
+
+  const zombieBook = 'pair-zombie'
+  const zombieRec = { seq: 1, id: 'z1', text: 'after-dispose' }
+  const returned = rt.ledger.append(zombieBook, zombieRec)
+  assert.equal(returned, zombieRec)
+  assert.equal(rt.ledger.isPersisted(zombieBook, zombieRec), false)
+  assert.equal(rt.ledger.prepend(zombieBook, [{ seq: 0, text: 'prepend-after-dispose' }]), 0)
+  assert.equal(await rt.ledger.mergeRecords(zombieBook, [{ id: 'm1', text: 'merge-after-dispose' }]), false)
+  rt.ledger.drop(seedBook)
+
+  await rt.ledger.flush()
+  await delay(20)
+  assert.equal(existsSync(join(home, 'ledger', bookFile(zombieBook))), false, 'post-dispose mutators must never create book files')
+  assert.equal(existsSync(seedFile), true, 'post-dispose drop must never unlink existing book files')
+})
+
+test('post-openAsync write guards prevent dropped pair/group books from resurrecting on deleteBot, deleteRoom, readOnly, or dispose', async (t) => {
+  const { existsSync } = await import('node:fs')
+  const home = makeTempHome(t, 'dsb-post-openasync-guards-')
+
+  // 1. handoffs.markPairExchangeDelivered: bot deleted + pair book dropped during openAsync -> must NOT resurrect file.
+  {
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: {},
+      exchanges: [],
+    }
+    const rt = {
+      ctx,
+      home: join(home, 'handoff-pair'),
+      state,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => undefined,
+      warn: () => {},
+      load: async () => {},
+      save: async () => {},
+    }
+    installLedger(rt)
+    installHandoffs(rt)
+    const book = 'pair-a-b'
+    const file = writeBookFile(rt.home, book, [{ id: 'ex-1', from: 'a', to: 'b', role: 'request', text: 'hi' }])
+    const origOpenAsync = rt.ledger.openAsync
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    rt.ledger.openAsync = async (b) => {
+      entered.resolve()
+      await gate.promise
+      return origOpenAsync(b)
+    }
+
+    const markPromise = rt.markPairExchangeDelivered({ id: 'ex-1', from: 'a', to: 'b', sessionId: 'sess-b' })
+    await entered.promise
+    // Delete bot b and drop pair-a-b while openAsync is in flight.
+    delete state.bots.b
+    rt.ledger.drop(book)
+    await rt.ledger.flush(book)
+    assert.equal(existsSync(file), false)
+
+    gate.resolve()
+    await markPromise
+    await rt.ledger.flush(book)
+    assert.equal(existsSync(file), false, 'markPairExchangeDelivered must not resurrect dropped pair book after deleteBot')
+  }
+
+  // 2. delivery.deliver + delivery.markReplyDelivered: bot deleted / readOnly during openAsync -> must NOT append/resurrect.
+  {
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    const state = {
+      bots: {
+        a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
+        b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+      },
+      rooms: {},
+      exchanges: [],
+    }
+    let readOnlyReason
+    const agent = { session: { id: 'sess-b' }, followup: () => {}, steer: () => {}, appendNote: () => {} }
+    const rt = {
+      ctx,
+      home: join(home, 'delivery-pair'),
+      state,
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id],
+      chatOf: id => state.bots[id]?.sessionId,
+      readOnly: () => readOnlyReason,
+      resolveAgent: async () => agent,
+      ensureBot: async () => agent,
+      withSessionLease: async (_id, fn) => fn(),
+      warn: () => {},
+      teamTools: [],
+    }
+    installLedger(rt)
+    installDelivery(rt)
+    const book = 'pair-a-b'
+    const file = writeBookFile(rt.home, book, [{ id: 'rep-1', from: 'a', to: 'b', role: 'reply', replyTo: 'w-1', text: 'done' }])
+    const origOpenAsync = rt.ledger.openAsync
+
+    // 2a. deliver(): bot a deleted + pair book dropped during openAsync -> must NOT resurrect pair-a-b.jsonl.
+    const gateDeliver = Promise.withResolvers()
+    const enteredDeliver = Promise.withResolvers()
+    rt.ledger.openAsync = async (b) => {
+      enteredDeliver.resolve()
+      await gateDeliver.promise
+      return origOpenAsync(b)
+    }
+    const deliverPromise = rt.deliver({ fromId: 'a', toId: 'b', text: 'hello', role: 'request' })
+    await enteredDeliver.promise
+    delete state.bots.a
+    rt.dropBotLedgers('a')
+    await rt.ledger.flush(book)
+    assert.equal(existsSync(file), false)
+    gateDeliver.resolve()
+    await deliverPromise
+    await rt.ledger.flush(book)
+    assert.equal(existsSync(file), false, 'deliver() must not resurrect dropped pair book after sender bot deletion')
+
+    // 2b. markReplyDelivered(): readOnly flips during openAsync -> must return false and NOT append.
+    state.bots.a = { id: 'a', name: 'Alpha', sessionId: 'sess-a' }
+    writeBookFile(rt.home, book, [{ id: 'rep-2', from: 'a', to: 'b', role: 'reply', replyTo: 'w-2', text: 'done 2' }])
+    const gateReply = Promise.withResolvers()
+    const enteredReply = Promise.withResolvers()
+    rt.ledger.openAsync = async (b) => {
+      enteredReply.resolve()
+      await gateReply.promise
+      return origOpenAsync(b)
+    }
+    const replyPromise = rt.markReplyDelivered('a', 'b', 'w-2', { sessionId: 'sess-b' })
+    await enteredReply.promise
+    readOnlyReason = 'lost-lease'
+    gateReply.resolve()
+    const marked = await replyPromise
+    assert.equal(marked, false, 'markReplyDelivered must return false when readOnly flips during openAsync')
+    readOnlyReason = undefined
+  }
+
+  // 3. groups.supersedeRoomLedgerLine: room deleted + group book dropped during second openAsync -> must NOT resurrect group-r1.jsonl.
+  {
+    const ctx = fakeContext()
+    t.after(() => ctx.dispose?.())
+    const room = { id: 'r1', name: 'Ops', members: ['a'], mode: 'everyone', admin: 'a', notice: '', seq: 1, log: [], seen: {}, sessionId: 'room-sess-1' }
+    const state = {
+      bots: { a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' } },
+      rooms: { r1: room },
+      exchanges: [],
+    }
+    const deletingRooms = new Set()
+    const rt = {
+      ctx,
+      home: join(home, 'groups-supersede'),
+      state,
+      deletingRooms,
+      roomProgress: new Map(),
+      groupOwners: new Map([['room-sess-1', 'r1']]),
+      pastOwners: new Map(),
+      botOf: id => state.bots[id],
+      roomOf: id => state.rooms[id] ?? (id === 'room-sess-1' ? state.rooms.r1 : undefined),
+      sessionOfRoom: r => r.sessionId,
+      readOnly: () => undefined,
+      readSessionEvidence: async () => ({
+        status: 'ok',
+        persisted: true,
+        events: [{
+          type: 'user/message',
+          data: {
+            id: 'msg-1',
+            source: { kind: 'user', rpcId: 'rpc-1' },
+            content: [{ type: 'text', text: 'hello room' }],
+          },
+        }],
+      }),
+      warn: () => {},
+      save: async () => {},
+      touch: () => {},
+      teamTools: [],
+    }
+    installLedger(rt)
+    installGroups(rt)
+    const book = 'group-r1'
+    const file = writeBookFile(rt.home, book, [
+      { seq: 1, who: 'You', text: 'hello room', rpcId: 'rpc-1', messageId: 'msg-1', originTime: Date.now(), time: Date.now() },
+    ])
+    // Warm cache once so `findRawActiveLedgerUserRecords` sees seq 1, then intercept the 2nd openAsync inside supersedeRoomLedgerLine.
+    await rt.ledger.openAsync(book)
+    const origOpenAsync = rt.ledger.openAsync
+    let openCount = 0
+    const gateSecondOpen = Promise.withResolvers()
+    const enteredSecondOpen = Promise.withResolvers()
+    rt.ledger.openAsync = async (b) => {
+      if (b === book) {
+        openCount += 1
+        if (openCount === 2) {
+          enteredSecondOpen.resolve()
+          await gateSecondOpen.promise
+        }
+      }
+      return origOpenAsync(b)
+    }
+
+    for (const listener of ctx.listeners.get('session/event') ?? []) {
+      listener({ id: 'room-sess-1' }, {
+        type: 'user/message',
+        data: {
+          id: 'msg-1',
+          source: { kind: 'user', rpcId: 'rpc-1' },
+          content: [{ type: 'text', text: 'hello room' }],
+        },
+      })
+    }
+
+    await enteredSecondOpen.promise
+    // Simulate concurrent deleteRoom while the second openAsync in supersedeRoomLedgerLine is awaiting.
+    deletingRooms.add('r1')
+    delete state.rooms.r1
+    rt.ledger.drop(book)
+    await rt.ledger.flush(book)
+    assert.equal(existsSync(file), false)
+
+    gateSecondOpen.resolve()
+    await delay(30)
+    await rt.ledger.flush(book)
+    assert.equal(existsSync(file), false, 'supersedeRoomLedgerLine must not resurrect dropped group book after deleteRoom')
+  }
+})
