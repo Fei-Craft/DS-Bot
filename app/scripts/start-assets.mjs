@@ -10,8 +10,8 @@
 // Usage: node scripts/start-assets.mjs [--check]   (--check exits 1 when a block is stale and
 // writes nothing)
 import { readFileSync, writeFileSync } from 'node:fs'
-import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/client/characters.js'
-import { INKS, inkFill } from '../../ds-bot/src/client/inks.js'
+import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/shared/characters.js'
+import { INKS, inkFill } from '../../ds-bot/src/shared/inks.js'
 import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
 
 const client = new URL('../../ds-bot/src/client/', import.meta.url)
@@ -118,11 +118,11 @@ async function motion() {
   const imports = source.match(/^import .*$/gmu) ?? []
   const react = imports.map(line => line.match(/^import \{([^}]*)\} from 'react'\r?$/u)).filter(Boolean)
   const others = imports.filter(line => !/from 'react'\r?$/u.test(line))
-  if (react.length !== 1 || !others.every(line => / from '\.\/[\w-]+\.js'\r?$/u.test(line))) {
-    throw new Error('motion.js: expected one import from react and the rest from ./ modules')
+  if (react.length !== 1 || !others.every(line => / from '(?:\.\/|\.\.\/shared\/)[\w-]+\.js'\r?$/u.test(line))) {
+    throw new Error('motion.js: expected one import from react and the rest from ./ or ../shared/ modules')
   }
   let code = source.replace(react[0][0], `const {${react[0][1].replaceAll(' as ', ': ')}} = {}`)
-  for (const line of others) code = code.replace(line, line.replace(/'\.\/([\w-]+\.js)'/u, (_, file) => `'${new URL(file, client).href}'`))
+  for (const line of others) code = code.replace(line, line.replace(/'((?:\.\/|\.\.\/shared\/)[\w-]+\.js)'/u, (_, file) => `'${new URL(file, client).href}'`))
   return import(`data:text/javascript,${encodeURIComponent(code)}`)
 }
 

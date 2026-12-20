@@ -1,16 +1,12 @@
 // Thin opt-in OpenAI-compatible adapter (/compat/openai/v1/*) backed by the exact same
 // Run coordinator, auth, scopes, and privacy filters as /v1/*.
-import { createRequestAbortSignal, createSsePacer, httpError, MULTIMODAL_JSON_BODY_LIMIT, readJsonBody, sendJson } from './routes.js'
-
-// Shared no-op 'error' absorber: keeps late EPIPE/ECONNRESET events on torn-down
-// SSE responses from surfacing as unhandled 'error' events that crash the host.
-function noopErrorListener() {}
+import { createRequestAbortSignal, httpError, MULTIMODAL_JSON_BODY_LIMIT, readJsonBody, sendJson } from './routes.js'
+import { createSseLeaseManager } from './sse-leases.js'
+import { createSseStreamLifecycle } from './sse-stream.js'
 
 const BOT_PREFIX = 'dsbot/bot/'
 const GROUP_PREFIX = 'dsbot/group/'
 const DEFAULT_SYNC_WAIT_SEC = 180
-// Same teardown grace as the /v1 SSE streams: a torn-down end() must actually disconnect.
-const SSE_DESTROY_GRACE_MS = 1_500
 
 function extractLastUserInput(messages) {
   if (!Array.isArray(messages)) return { text: '', attachments: [] }
@@ -61,7 +57,8 @@ function waitingNotice(run) {
   return `[DS Bot paused (waiting_human · ${action.kind}): ${action.summary}. Run ID: ${run.runId}]`
 }
 
-export function createOpenAiHandler({ auth, service, runs, sseClients, onStateChange }) {
+export function createOpenAiHandler({ auth, service, runs, sseClients, sseLeases, onStateChange } = {}) {
+  sseLeases ??= createSseLeaseManager()
   async function handleOpenAi(req, res, url, principal, audit) {
     if (!url.pathname.startsWith('/compat/openai/v1/')) return false
     if (auth.getConfig().openaiCompat !== true) {
@@ -111,11 +108,30 @@ export function createOpenAiHandler({ auth, service, runs, sseClients, onStateCh
       const created = Math.floor(Date.now() / 1000)
       const wait = wantsStream ? 0 : DEFAULT_SYNC_WAIT_SEC
       const abort = createRequestAbortSignal(req, res)
+      // A streaming completion occupies the shared SSE connection slot from
+      // before the run starts. The lease is acquired inside the service —
+      // after target existence, authorization, and attachment validation have
+      // all passed, so a 400/403/404 always wins over a 429 — and it is bound
+      // to the connection lifecycle at once, so a disconnect during dispatch
+      // frees the slot immediately instead of when the dispatch returns.
+      let streamLease = null
+      const acquireStreamLease = wantsStream
+        ? () => {
+          const acquired = sseLeases.acquire()
+          if (!acquired.ok) throw httpError(acquired.status, acquired.code, acquired.message, acquired.details)
+          streamLease = acquired.lease
+          streamLease.bind(res, req, abort.signal)
+        }
+        : undefined
       let run
       try {
         ({ run } = target.kind === 'bot'
-          ? await service.sendToBot(principal, target.id, { text, attachments, mode: 'chat', wait }, { idempotencyKey, signal: abort.signal, imagesOnly: true })
-          : await service.sendToGroup(principal, target.id, { text, attachments, wait }, { idempotencyKey, signal: abort.signal, imagesOnly: true }))
+          ? await service.sendToBot(principal, target.id, { text, attachments, mode: 'chat', wait }, { idempotencyKey, signal: abort.signal, imagesOnly: true, acquireStreamLease })
+          : await service.sendToGroup(principal, target.id, { text, attachments, wait }, { idempotencyKey, signal: abort.signal, imagesOnly: true, acquireStreamLease }))
+      } catch (error) {
+        // The stream never opened, so no socket lifecycle can free the slot.
+        streamLease?.release()
+        throw error
       } finally {
         abort.cleanup()
       }
@@ -129,80 +145,63 @@ export function createOpenAiHandler({ auth, service, runs, sseClients, onStateCh
       const chatId = `chatcmpl-${run.runId}`
 
       if (wantsStream) {
+        // The lease may already be gone: a disconnect during dispatch released
+        // it together with the response, or a server drain force-freed it.
+        // Either way this response must never become a stream — exit cleanly
+        // without SSE headers or a subscription.
+        if (streamLease == null || streamLease.released() || res.writableEnded || res.destroyed === true) {
+          streamLease?.release()
+          return true
+        }
         let unsub
-        let offTokenChange
-        let offSaved
-        let expiryTimer
-        let cleaned = false
-        let pacer
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-store',
-          connection: 'keep-alive',
-          'x-dsbot-run-id': run.runId,
-          'x-dsbot-status': run.status,
-        })
-        const dead = () => cleaned || res.writableEnded || res.destroyed === true
+        // The lease taken before the run launched is already bound to the
+        // connection lifecycle (first bind wins, so this is a no-op); a
+        // writeHead failure releases it manually because such a response may
+        // never emit finish/close.
+        streamLease.bind(res, req)
+        try {
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            connection: 'keep-alive',
+            'x-dsbot-run-id': run.runId,
+            'x-dsbot-status': run.status,
+          })
+        } catch (error) {
+          streamLease.release()
+          throw error
+        }
+        // Same handshake discipline as the /v1 streams: headers flush at once
+        // instead of waiting for the first completion chunk.
+        res.flushHeaders?.()
         const canAccessTarget = () => {
           if (run.target?.kind === 'bot') return principal.canAccessBot?.(run.target.id) !== false
           if (run.target?.kind === 'group') return principal.canAccessRoom?.(run.target.id) !== false
           return true
         }
         const authorized = () => principal.isCurrent?.() !== false && canAccessTarget()
+        const { pacer, ender, client, cleanup, dead, isCleaned } = createSseStreamLifecycle({
+          res,
+          req,
+          lease: streamLease,
+          sseLeases,
+          sseClients,
+          auth,
+          principal,
+          authorized,
+          shutdownFrame: 'data: [DONE]\n\n',
+          onStateChange,
+          onCleanup: () => {
+            unsub?.()
+            unsub = undefined
+          },
+        })
         const sendDoneAndEnd = () => {
           if (!res.writableEnded) {
             pacer.writeRaw('data: [DONE]\n\n')
-            try { res.end() } catch { /* half-closed socket */ }
           }
+          ender.end()
         }
-        const cleanup = () => {
-          if (cleaned) return
-          cleaned = true
-          pacer?.reset()
-          if (expiryTimer !== undefined) {
-            clearTimeout(expiryTimer)
-            expiryTimer = undefined
-          }
-          offTokenChange?.()
-          offTokenChange = undefined
-          offSaved?.()
-          offSaved = undefined
-          unsub?.()
-          unsub = undefined
-          sseClients.delete(client)
-          req.removeListener?.('close', cleanup)
-          res.removeListener?.('close', cleanup)
-          res.removeListener?.('error', cleanup)
-          // A half-closed socket can still emit 'error' (EPIPE/ECONNRESET) after
-          // the stream is torn down; absorb it so the host never crashes.
-          res.on?.('error', noopErrorListener)
-        }
-        const client = {
-          res,
-          close: () => {
-            pacer.reset()
-            const hadEnded = res.writableEnded
-            sendDoneAndEnd()
-            if (!hadEnded) {
-              // A slow or stalled socket can swallow end() without ever flushing
-              // or closing; guarantee a revoked/expired stream actually disconnects.
-              const fallback = setTimeout(() => {
-                try { res.destroy?.() } catch { /* already gone */ }
-              }, SSE_DESTROY_GRACE_MS)
-              fallback.unref?.()
-              const cancel = () => clearTimeout(fallback)
-              res.once?.('finish', cancel)
-              res.once?.('close', cancel)
-            }
-            cleanup()
-          },
-        }
-        pacer = createSsePacer(res, {
-          isDead: dead,
-          onCleanup: cleanup,
-          isCurrent: authorized,
-          onUnauthorized: () => client.close(),
-        })
         const sendChunk = (delta, finishReason = null, opts) => {
           if (!authorized()) { client.close(); return }
           if (dead()) { cleanup(); return }
@@ -214,74 +213,59 @@ export function createOpenAiHandler({ auth, service, runs, sseClients, onStateCh
             choices: [{ index: 0, delta, finish_reason: finishReason }],
           })}\n\n`, opts)
         }
-        sseClients.add(client)
-        offTokenChange = auth?.onTokenChange?.(() => {
-          if (!authorized()) client.close()
-        })
-        offSaved = onStateChange?.(() => {
-          if (!authorized()) client.close()
-        })
-        const scheduleExpiry = () => {
-          if (typeof principal?.expiresAt !== 'number' || !Number.isFinite(principal.expiresAt)) return
-          const remaining = principal.expiresAt - Date.now()
-          if (remaining <= 0) {
-            client.close()
-            return
-          }
-          const delayMs = Math.min(2_147_483_647, remaining)
-          expiryTimer = setTimeout(() => {
-            expiryTimer = undefined
-            if (!authorized()) client.close()
-            else scheduleExpiry()
-          }, delayMs)
-          expiryTimer.unref?.()
-        }
-        scheduleExpiry()
-        if (!cleaned && !authorized()) {
-          client.close()
-        } else if (!cleaned) {
-          req.on?.('close', cleanup)
-          res.on?.('close', cleanup)
-          res.on?.('error', cleanup)
-        }
         sendChunk({ role: 'assistant' })
-        if (cleaned || res.writableEnded) {
+        if (isCleaned() || res.writableEnded) {
           cleanup()
           return true
         }
         let sawDelta = false
         pacer.beginReplay()
-        unsub = runs.subscribeRun(run.runId, (entry) => {
-          if (!authorized()) { client.close(); return }
-          if (entry.event === 'delta' && typeof entry.data?.text === 'string') {
-            sawDelta = true
-            sendChunk({ content: entry.data.text })
-          } else if (entry.event === 'group.message' && entry.data?.message) {
-            sawDelta = true
-            sendChunk({ content: `${entry.data.message.name}: ${entry.data.message.text}\n\n` })
-          } else if (entry.event === 'human.required') {
-            const latest = runs.getRunForPrincipal(run.runId, principal)
-            if (!latest.ok) { client.close(); return }
-            sendChunk({ content: `\n${waitingNotice(latest.run)}` }, 'stop', {
-              afterWrite: () => {
-                sendDoneAndEnd()
-                cleanup()
-              },
-            })
-          } else if (entry.event === 'run.completed' || entry.event === 'run.failed' || entry.event === 'run.stopped') {
-            if (!sawDelta && entry.data?.output?.text) {
-              sendChunk({ content: entry.data.output.text })
+        // A subscription that fails — null because the run record vanished,
+        // or a thrown coordinator error — must end the stream through the
+        // same unified teardown as every other closing path: never a 200
+        // response left open holding its lease on keepalives forever.
+        try {
+          unsub = runs.subscribeRun(run.runId, (entry) => {
+            if (!authorized()) { client.close(); return }
+            if (entry.event === 'delta' && typeof entry.data?.text === 'string') {
+              sawDelta = true
+              sendChunk({ content: entry.data.text })
+            } else if (entry.event === 'group.message' && entry.data?.message) {
+              sawDelta = true
+              sendChunk({ content: `${entry.data.message.name}: ${entry.data.message.text}\n\n` })
+            } else if (entry.event === 'human.required') {
+              const latest = runs.getRunForPrincipal(run.runId, principal)
+              if (!latest.ok) { client.close(); return }
+              sendChunk({ content: `\n${waitingNotice(latest.run)}` }, 'stop', {
+                afterWrite: () => {
+                  sendDoneAndEnd()
+                  cleanup()
+                },
+              })
+            } else if (entry.event === 'run.completed' || entry.event === 'run.failed' || entry.event === 'run.stopped') {
+              if (!sawDelta && entry.data?.output?.text) {
+                sendChunk({ content: entry.data.output.text })
+              }
+              sendChunk({}, 'stop', {
+                afterWrite: () => {
+                  sendDoneAndEnd()
+                  cleanup()
+                },
+              })
             }
-            sendChunk({}, 'stop', {
-              afterWrite: () => {
-                sendDoneAndEnd()
-                cleanup()
-              },
-            })
-          }
-        })
+          })
+        } catch (error) {
+          sendDoneAndEnd()
+          cleanup()
+          throw error
+        }
+        if (unsub === null) {
+          sendDoneAndEnd()
+          cleanup()
+          return true
+        }
         pacer.endReplay()
-        if (cleaned || res.writableEnded) {
+        if (isCleaned() || res.writableEnded) {
           unsub?.()
           unsub = undefined
           cleanup()

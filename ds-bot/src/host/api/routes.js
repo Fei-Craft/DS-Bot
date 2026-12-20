@@ -8,6 +8,10 @@ import { openTasksOf } from '../tasks.js'
 import { API_ACTOR } from '../roster.js'
 import { AvatarValidationError, mimeOf } from '../avatar.js'
 import { cleanText } from '../diagnostics.js'
+import { createSseLeaseManager } from './sse-leases.js'
+import { createSsePacer, createSseStreamLifecycle } from './sse-stream.js'
+
+export { createSsePacer }
 
 const PKG = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
 
@@ -20,23 +24,19 @@ export const MULTIMODAL_JSON_BODY_LIMIT = Math.ceil((UPLOAD_BODY_LIMIT * 4) / 3)
 // so many parallel multimodal requests cannot amplify heap usage unboundedly.
 export const INFLIGHT_BODY_BYTES_LIMIT = 128 * 1024 * 1024 // 128 MiB
 let inFlightBodyBytes = 0
+// Introspection for budget accounting verification: the aggregate bytes of
+// request bodies and inline attachments currently in flight. It must return
+// to its baseline after every request settles — success or failure alike.
+export const inFlightBodyBytesNow = () => inFlightBodyBytes
 const UPLOAD_TTL_MS = 30 * 60_000
 const UPLOADS_PER_TOKEN = 20
 const UPLOAD_BYTES_PER_TOKEN = 128 * 1024 * 1024
 const GLOBAL_STREAM_BUFFER = 500
 const SSE_KEEPALIVE_MS = 20_000
-// A stalled slow consumer must never grow the kernel/app write buffer without
-// bound: past 2 MiB of unsent bytes the SSE stream is torn down instead.
-const SSE_BACKPRESSURE_LIMIT = 2 * 1024 * 1024
-// During Last-Event-ID replay, pause for 'drain' once the response requests
-// backpressure or buffers this many bytes so healthy >2 MiB replays make
-// progress instead of tripping SSE_BACKPRESSURE_LIMIT in one synchronous tick.
-const SSE_REPLAY_PAUSE_BYTES = 256 * 1024
-const SSE_REPLAY_DRAIN_TIMEOUT_MS = 15_000
-// After a teardown end(), a stalled/half-open socket gets this long to flush and
-// close before the response is destroyed — guaranteeing revoked streams actually
-// disconnect instead of lingering half-open forever.
-const SSE_DESTROY_GRACE_MS = 1_500
+// After a teardown end(), a stalled/half-open socket gets SSE_DESTROY_GRACE_MS
+// (sse-leases.js) to flush and close before the response is destroyed —
+// guaranteeing revoked streams actually disconnect instead of lingering
+// half-open forever.
 const BOT_FIELDS = new Set(['name', 'role', 'instructions', 'color', 'avatar', 'model', 'effort'])
 const GROUP_FIELDS = new Set(['name', 'notice', 'mode', 'members', 'add', 'remove', 'avatar'])
 
@@ -219,10 +219,6 @@ function safeMimeType(mime) {
   return mime
 }
 
-// Shared no-op 'error' absorber: keeps late EPIPE/ECONNRESET events on torn-down
-// SSE responses from surfacing as unhandled 'error' events that crash the host.
-function noopErrorListener() {}
-
 async function avatarMutation(change) {
   try {
     return await change()
@@ -246,7 +242,9 @@ export function createRequestAbortSignal(req, res) {
   const abort = () => {
     if (!controller.signal.aborted) controller.abort()
   }
-  if (res?.destroyed || req?.aborted === true || (req?.destroyed === true && req?.readableEnded !== true && req?.complete !== true)) {
+  const socket = res?.socket ?? res?.connection ?? req?.socket ?? req?.connection ?? null
+  if (res?.destroyed || socket?.destroyed === true || req?.aborted === true
+    || (req?.destroyed === true && req?.readableEnded !== true && req?.complete !== true)) {
     abort()
     return { signal: controller.signal, cleanup: () => {} }
   }
@@ -255,148 +253,18 @@ export function createRequestAbortSignal(req, res) {
   }
   res?.on?.('close', onResClose)
   req?.on?.('aborted', abort)
+  // The shared connection socket is the one disconnect signal that exists for
+  // every response shape — including pipelined responses that never emit their
+  // own close on some Node versions — so dispatch aborts on real disconnects
+  // regardless of when (or whether) the response itself reports one.
+  socket?.on?.('close', abort)
   return {
     signal: controller.signal,
     cleanup: () => {
       res?.removeListener?.('close', onResClose)
       req?.removeListener?.('aborted', abort)
+      socket?.removeListener?.('close', abort)
     },
-  }
-}
-
-export function createSsePacer(res, { isDead, onCleanup, isCurrent, onUnauthorized }) {
-  const queue = []
-  let replaying = false
-  let collectingReplay = false
-  let liveQueuedBytes = 0
-  let waitingDrain = false
-  let drainListener = null
-  let drainTimer = null
-
-  const clearDrainWait = () => {
-    if (drainTimer !== null) {
-      clearTimeout(drainTimer)
-      drainTimer = null
-    }
-    if (drainListener !== null) {
-      res.removeListener?.('drain', drainListener)
-      drainListener = null
-    }
-    waitingDrain = false
-  }
-
-  const reset = () => {
-    clearDrainWait()
-    queue.length = 0
-    liveQueuedBytes = 0
-    replaying = false
-    collectingReplay = false
-  }
-
-  const destroySlow = () => {
-    reset()
-    onCleanup()
-    try { res.destroy?.() } catch { /* already gone */ }
-  }
-
-  const writeRaw = (chunk) => {
-    if (isDead()) { onCleanup(); return false }
-    try {
-      res.write(chunk)
-    } catch {
-      onCleanup()
-      return false
-    }
-    if ((res.writableLength ?? 0) > SSE_BACKPRESSURE_LIMIT) {
-      destroySlow()
-      return false
-    }
-    return true
-  }
-
-  const pump = () => {
-    if (waitingDrain) return
-    while (queue.length > 0) {
-      if (isDead()) { reset(); onCleanup(); return }
-      if (isCurrent?.() === false) { reset(); onUnauthorized(); return }
-      const item = queue.shift()
-      if (item.live) liveQueuedBytes = Math.max(0, liveQueuedBytes - item.bytes)
-      if (item.canSend && !item.canSend()) continue
-      let ok = true
-      try {
-        ok = res.write(item.chunk) !== false
-      } catch {
-        reset()
-        onCleanup()
-        return
-      }
-      if (item.afterWrite) {
-        item.afterWrite()
-        if (isDead()) { reset(); return }
-      }
-      const needsDrain = !ok || (res.writableLength ?? 0) >= SSE_REPLAY_PAUSE_BYTES
-      if (needsDrain) {
-        if (typeof res.once === 'function') {
-          waitingDrain = true
-          const onDrain = () => {
-            clearDrainWait()
-            pump()
-          }
-          drainListener = onDrain
-          drainTimer = setTimeout(() => {
-            destroySlow()
-          }, SSE_REPLAY_DRAIN_TIMEOUT_MS)
-          drainTimer.unref?.()
-          res.once('drain', onDrain)
-          return
-        }
-        if ((res.writableLength ?? 0) > SSE_BACKPRESSURE_LIMIT) {
-          destroySlow()
-          return
-        }
-      }
-    }
-    replaying = false
-  }
-
-  const enqueue = (chunk, { afterWrite, canSend } = {}) => {
-    if (isDead()) { onCleanup(); return false }
-    if (isCurrent?.() === false) { onUnauthorized(); return false }
-    if (canSend && !canSend()) return false
-    if (replaying) {
-      const bytes = Buffer.byteLength(chunk)
-      const live = !collectingReplay
-      if (live) {
-        liveQueuedBytes += bytes
-        if (liveQueuedBytes > SSE_BACKPRESSURE_LIMIT) {
-          destroySlow()
-          return false
-        }
-      }
-      queue.push({ chunk, bytes, live, afterWrite, canSend })
-      if (!collectingReplay && !waitingDrain) pump()
-      return true
-    }
-    const ok = writeRaw(chunk)
-    if (ok && afterWrite) afterWrite()
-    return ok
-  }
-
-  return {
-    beginReplay: () => {
-      if (isDead()) return
-      replaying = true
-      collectingReplay = true
-    },
-    endReplay: () => {
-      collectingReplay = false
-      if (!replaying) return
-      pump()
-    },
-    enqueue,
-    writeRaw,
-    isReplaying: () => replaying,
-    reset,
   }
 }
 
@@ -508,7 +376,8 @@ function normalizeMemoryEntries(view, wantedScope) {
     }))
 }
 
-export function createApiRoutes(rt, { auth, runs, sseClients }) {
+export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) {
+  sseLeases ??= createSseLeaseManager()
   const { state } = rt
   const uploadsDir = join(rt.home, 'api-uploads')
   const uploads = new Map() // uploadId -> { id, path, name, mime, size, tokenId, createdAt }
@@ -933,7 +802,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       requireScope(principal, 'read')
       const bots = Object.values(state.bots)
         .filter(bot => principal.canAccessBot(bot.id))
-        .map(botSummary)
+        .map(bot => ({
+          ...botSummary(bot),
+          capabilities: Array.isArray(bot.capabilities) ? [...bot.capabilities] : [],
+          packs: Array.isArray(bot.packs) ? [...bot.packs] : [],
+        }))
       return { bots }
     },
 
@@ -941,10 +814,39 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       requireScope(principal, 'read')
       const bot = findAuthorizedBot(principal, botId)
       const sid = rt.chatOf(bot.id)
-      const approvals = (rt.approvalsView?.() ?? []).filter(entry => entry.botId === bot.id)
+      const approvalRoomId = (entry) => {
+        if (typeof entry?.roomId === 'string' && entry.roomId !== '') return entry.roomId
+        const raw = entry?.id === undefined ? undefined : rt.approvalById?.(entry.id)
+        if (typeof raw?.roomId === 'string' && raw.roomId !== '') return raw.roomId
+        const ownerSid = entry?.ownerSessionId ?? raw?.ownerSessionId ?? entry?.sessionId
+        for (const candidateSid of [ownerSid, entry?.sessionId]) {
+          if (typeof candidateSid !== 'string' || candidateSid === '') continue
+          const roomId = rt.groupOwners?.get?.(candidateSid)?.roomId
+            ?? rt.taskOwners?.get?.(candidateSid)?.roomId
+            ?? rt.pastOwners?.get?.(candidateSid)?.roomId
+            ?? rt.own?.(state.switching, candidateSid)?.roomId
+          if (typeof roomId === 'string' && roomId !== '') return roomId
+        }
+        return undefined
+      }
+      const approvals = (rt.approvalsView?.() ?? []).filter((entry) => {
+        if (entry.botId !== bot.id) return false
+        const roomId = approvalRoomId(entry)
+        if (roomId !== undefined) return principal.canAccessRoom?.(roomId) === true
+        return true
+      })
+      const approvalSummary = (entry) => {
+        const roomId = approvalRoomId(entry)
+        const sessionId = entry.ownerSessionId ?? entry.sessionId
+        const reason = typeof entry.reason !== 'string' || entry.reason === '' ? entry.reason
+          : typeof rt.redactGroupVaultScope === 'function'
+            ? rt.redactGroupVaultScope({ sessionId, botId: entry.botId, roomId }, entry.reason)
+            : (rt.redactGroupVault?.(sessionId, entry.reason) ?? entry.reason)
+        return `${entry.tool}: ${reason}`
+      }
       const pendingActions = []
       for (const a of approvals) {
-        pendingActions.push({ kind: 'approval', actionId: a.id, sessionId: a.sessionId, summary: `${a.tool}: ${a.reason}` })
+        pendingActions.push({ kind: 'approval', actionId: a.id, sessionId: a.sessionId, summary: approvalSummary(a) })
       }
       if (sid && rt.own(state.questions, sid)) {
         const q = state.questions[sid]
@@ -960,6 +862,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       }
       return {
         ...botSummary(bot),
+        capabilities: Array.isArray(bot.capabilities) ? [...bot.capabilities] : [],
+        packs: Array.isArray(bot.packs) ? [...bot.packs] : [],
         ...(principal.hasScope('team:manage') ? { instructions: bot.instructions ?? '' } : {}),
         tasks: rt.taskViewOf?.(bot) ?? [],
         pendingActions,
@@ -987,7 +891,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       }
     },
 
-    async sendToBot(principal, botId, body, { idempotencyKey, signal, imagesOnly = false } = {}) {
+    async sendToBot(principal, botId, body, { idempotencyKey, signal, imagesOnly = false, acquireStreamLease } = {}) {
       requireScope(principal, 'message')
       const bot = findAuthorizedBot(principal, botId)
       if (signal?.aborted) throw httpError(499, 'api/client-closed', 'Client closed request')
@@ -1010,6 +914,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           attachments,
           idempotencyKey,
           signal,
+          acquireStreamLease,
         }))
       } finally {
         releaseAttachments(attachments)
@@ -1025,7 +930,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       return { run, replayed }
     },
 
-    async sendToGroup(principal, groupId, body, { idempotencyKey, signal, imagesOnly = false } = {}) {
+    async sendToGroup(principal, groupId, body, { idempotencyKey, signal, imagesOnly = false, acquireStreamLease } = {}) {
       requireScope(principal, 'message')
       const room = findAuthorizedGroup(principal, groupId)
       if (signal?.aborted) throw httpError(499, 'api/client-closed', 'Client closed request')
@@ -1048,6 +953,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           attachments,
           idempotencyKey,
           signal,
+          acquireStreamLease,
         }))
       } catch (error) {
         if (!handedToRuns) releaseAttachments(attachments)
@@ -1415,6 +1321,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
         }
       }
 
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+
       if (dedupeKey !== '') {
         const prior = rt.ledger.records(book).find(r => r?.recordKind === 'event' && r.dedupeKey === dedupeKey)
         if (prior !== undefined) {
@@ -1563,78 +1471,65 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     return true
   }
 
-  function openSse(res, req, principal, { isAuthorized } = {}) {
+  function openSse(res, req, principal, { isAuthorized, lease: leaseOption } = {}) {
     const closers = new Set()
-    let offTokenChange
-    let offSaved
-    let expiryTimer
-    let cleaned = false
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-store',
-      connection: 'keep-alive',
-    })
-    const dead = () => cleaned || res.writableEnded || res.destroyed === true
+    // The connection lease is acquired BEFORE the SSE headers go out: an
+    // over-limit request must fail as an ordinary JSON error response, never
+    // as an SSE stream that is torn down one frame later.
+    let lease = leaseOption ?? null
+    if (lease === null || typeof lease.bind !== 'function') {
+      const acquired = sseLeases.acquire()
+      if (!acquired.ok) throw httpError(acquired.status, acquired.code, acquired.message, acquired.details)
+      lease = acquired.lease
+    }
+    // Bind response AND request: a pipelined response may never emit its own
+    // close on some Node versions, while the request (and the shared socket
+    // behind it) always reports the connection's real end.
+    lease.bind(res, req)
+    try {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+      })
+    } catch (error) {
+      // Headers never went out, so the socket lifecycle events that normally
+      // release the lease may never fire either.
+      lease.release()
+      throw error
+    }
+    // A quiet stream (a run without events yet) must still complete its SSE
+    // handshake immediately: without an explicit flush the headers would only
+    // ride out with the first event or the 20 s keepalive.
+    res.flushHeaders?.()
     const authorized = () => principal?.isCurrent?.() !== false && (isAuthorized ? isAuthorized() : true)
-    let pacer
+    let stream
     const keepalive = setInterval(() => {
-      if (!authorized()) { client.close(); return }
-      if (pacer.isReplaying()) return
-      pacer.writeRaw(': keepalive\n\n')
+      if (!authorized()) { stream.client.close(); return }
+      if (stream.pacer.isReplaying()) return
+      stream.pacer.writeRaw(': keepalive\n\n')
     }, SSE_KEEPALIVE_MS)
     keepalive.unref?.()
-    const cleanup = () => {
-      if (cleaned) return
-      cleaned = true
-      pacer?.reset()
-      clearInterval(keepalive)
-      if (expiryTimer !== undefined) {
-        clearTimeout(expiryTimer)
-        expiryTimer = undefined
-      }
-      offTokenChange?.()
-      offTokenChange = undefined
-      offSaved?.()
-      offSaved = undefined
-      sseClients.delete(client)
-      req.removeListener?.('close', cleanup)
-      res.removeListener?.('close', cleanup)
-      res.removeListener?.('error', cleanup)
-      // A half-closed socket can still emit 'error' (EPIPE/ECONNRESET) after the
-      // stream is torn down; without a listener that would crash the host with an
-      // unhandled 'error' event. Absorb it until the response object dies.
-      res.on?.('error', noopErrorListener)
-      for (const close of closers) {
-        try { close() } catch { /* one failing closer must not leak the rest */ }
-      }
-      closers.clear()
-    }
-    const client = {
+    stream = createSseStreamLifecycle({
       res,
-      close: () => {
-        pacer.reset()
-        if (!res.writableEnded) {
-          pacer.writeRaw('event: shutdown\ndata: {"reason":"server_shutdown"}\n\n')
-          try { res.end() } catch {}
-          // A slow or stalled socket can swallow end() without ever flushing
-          // or closing; guarantee a revoked/expired stream actually disconnects.
-          const fallback = setTimeout(() => {
-            try { res.destroy?.() } catch { /* already gone */ }
-          }, SSE_DESTROY_GRACE_MS)
-          fallback.unref?.()
-          const cancel = () => clearTimeout(fallback)
-          res.once?.('finish', cancel)
-          res.once?.('close', cancel)
+      req,
+      lease,
+      sseLeases,
+      sseClients,
+      auth,
+      principal,
+      authorized,
+      shutdownFrame: 'event: shutdown\ndata: {"reason":"server_shutdown"}\n\n',
+      onStateChange: isAuthorized ? rt.onSaved : undefined,
+      onCleanup: () => {
+        clearInterval(keepalive)
+        for (const close of closers) {
+          try { close() } catch { /* one failing closer must not leak the rest */ }
         }
-        cleanup()
+        closers.clear()
       },
-    }
-    pacer = createSsePacer(res, {
-      isDead: dead,
-      onCleanup: cleanup,
-      isCurrent: authorized,
-      onUnauthorized: () => client.close(),
     })
+    const { pacer, ender, client, cleanup, dead, isCleaned } = stream
     const writeEvent = (event, data, id, opts) => {
       if (!authorized()) { client.close(); return }
       if (dead()) { cleanup(); return }
@@ -1645,45 +1540,26 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       lines.push(`data: ${JSON.stringify(data)}`)
       pacer.enqueue(`${lines.join('\n')}\n\n`, opts)
     }
-    sseClients.add(client)
-    offTokenChange = auth?.onTokenChange?.(() => {
-      if (!authorized()) client.close()
-    })
-    if (isAuthorized) {
-      offSaved = rt.onSaved?.(() => {
-        if (!authorized()) client.close()
-      })
-    }
-    const scheduleExpiry = () => {
-      if (typeof principal?.expiresAt !== 'number' || !Number.isFinite(principal.expiresAt)) return
-      const remaining = principal.expiresAt - Date.now()
-      if (remaining <= 0) {
-        client.close()
-        return
-      }
-      const delayMs = Math.min(2_147_483_647, remaining)
-      expiryTimer = setTimeout(() => {
-        expiryTimer = undefined
-        if (!authorized()) client.close()
-        else scheduleExpiry()
-      }, delayMs)
-      expiryTimer.unref?.()
-    }
-    scheduleExpiry()
-    if (!cleaned && !authorized()) {
-      client.close()
-    } else if (!cleaned) {
-      req.on?.('close', cleanup)
-      res.on?.('close', cleanup)
-      res.on?.('error', cleanup)
-    }
     return {
       writeEvent,
       beginReplay: pacer.beginReplay,
       endReplay: pacer.endReplay,
       cleanup,
+      ender,
+      // Ends the stream only after every already queued frame has flushed:
+      // enqueuing the end through the pacer keeps it behind replay frames
+      // still waiting on drain instead of truncating them.
+      endWhenFlushed: () => {
+        if (dead()) { cleanup(); return }
+        pacer.enqueue('', {
+          afterWrite: () => {
+            ender.end()
+            cleanup()
+          },
+        })
+      },
       onClose: (fn) => {
-        if (cleaned) { fn(); return }
+        if (isCleaned()) { fn(); return }
         closers.add(fn)
       },
     }
@@ -1815,26 +1691,37 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     res.end(bytes)
   }
 
-  function streamRunSse(req, res, runId, principal, target) {
+  function streamRunSse(req, res, runId, principal, target, { lease } = {}) {
     const lastEventId = req.headers['last-event-id'] ? String(req.headers['last-event-id']) : undefined
     const isAuthorized = () => canAccessTarget(principal, target)
-    const { writeEvent, beginReplay, endReplay, cleanup, onClose } = openSse(res, req, principal, { isAuthorized })
+    const { writeEvent, beginReplay, endReplay, cleanup, endWhenFlushed, ender, onClose } = openSse(res, req, principal, { isAuthorized, lease })
     if (res.writableEnded) return
-    const endSafely = () => {
-      if (!res.writableEnded) {
-        try { res.end() } catch { /* half-closed socket */ }
-      }
-    }
+    // Normal completion, replay exhaustion, and subscription failure all end
+    // through the same ender: the grace-timer eviction after end() is what
+    // guarantees a non-reading client's zombie socket cannot hold the lease.
+    const endSafely = () => ender.end()
+    let terminalEnqueued = false
     beginReplay()
-    const unsub = runs.subscribeRun(runId, (entry) => {
-      const terminal = entry.event === 'run.completed' || entry.event === 'run.failed' || entry.event === 'run.stopped'
-      writeEvent(entry.event, entry.data, entry.id, terminal ? {
-        afterWrite: () => {
-          endSafely()
-          cleanup()
-        },
-      } : undefined)
-    }, { lastEventId })
+    let unsub
+    try {
+      unsub = runs.subscribeRun(runId, (entry) => {
+        const terminal = entry.event === 'run.completed' || entry.event === 'run.failed' || entry.event === 'run.stopped'
+        if (terminal) terminalEnqueued = true
+        writeEvent(entry.event, entry.data, entry.id, terminal ? {
+          afterWrite: () => {
+            endSafely()
+            cleanup()
+          },
+        } : undefined)
+      }, { lastEventId })
+    } catch (error) {
+      // A subscription failure after the headers went out must end the stream
+      // cleanly so the connection lease follows the closing socket instead of
+      // leaking behind an open but never-producing response.
+      endSafely()
+      cleanup()
+      throw error
+    }
     if (unsub === null) {
       endSafely()
       cleanup()
@@ -1842,6 +1729,19 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     }
     onClose(unsub)
     endReplay()
+    // A run that is already terminal will never produce another event. When
+    // its terminal frame was replayed the stream ends right behind it; when
+    // the client's cursor already sits at or past that frame the replay above
+    // sends nothing at all, so the stream must end gracefully here instead of
+    // hanging the connection (and its lease) open on keepalives forever. The
+    // end travels through the pacer so drain-paused replay frames flush first.
+    if (!terminalEnqueued && !res.writableEnded) {
+      const latest = runs.getRunForPrincipal?.(runId, principal)
+      const status = latest?.ok === true ? latest.run?.status : undefined
+      if (status === 'completed' || status === 'failed' || status === 'stopped') {
+        endWhenFlushed()
+      }
+    }
   }
 
   function streamGlobalEvents(req, res, principal, url) {
@@ -1851,6 +1751,19 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     const typesParam = url.searchParams.get('types')
     const filterTypes = typesParam ? new Set(typesParam.split(',').map(s => s.trim()).filter(Boolean)) : null
     const lastEventId = req.headers['last-event-id'] ? String(req.headers['last-event-id']) : null
+
+    // Side-effect-free validation happens BEFORE the SSE connection lease is
+    // acquired: an explicit filter target that does not exist or is outside
+    // the token's authorization must fail as a plain JSON 404/403 — never as
+    // a 429 at full capacity, and never as a stream that opens and closes.
+    if (filterBot) {
+      const access = principal.assertBotAccess?.(filterBot) ?? { ok: true }
+      if (!access.ok) throw httpError(access.status, access.code, access.message)
+    }
+    if (filterGroup) {
+      const access = principal.assertRoomAccess?.(filterGroup) ?? { ok: true }
+      if (!access.ok) throw httpError(access.status, access.code, access.message)
+    }
 
     const visible = (record) => {
       if (filterTypes && !filterTypes.has(record.event)) return false
@@ -1966,9 +1879,31 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : undefined
           const wantsStream = body.stream === true || String(req.headers.accept ?? '').includes('text/event-stream')
           const abort = createRequestAbortSignal(req, res)
+          // A streaming answer occupies its SSE connection slot from before
+          // the run starts. The lease is acquired inside the service — after
+          // every side-effect-free validation (scope, target existence,
+          // target authorization, input shape) has already passed, so a
+          // 400/403/404 always wins over a 429 and a doomed request never
+          // consumes a slot — and it is bound to the connection lifecycle at
+          // once, so a client disconnecting during dispatch frees the slot
+          // immediately instead of when the dispatch returns.
+          let streamLease = null
+          const acquireStreamLease = wantsStream
+            ? () => {
+              const acquired = sseLeases.acquire()
+              if (!acquired.ok) throw httpError(acquired.status, acquired.code, acquired.message, acquired.details)
+              streamLease = acquired.lease
+              streamLease.bind(res, req, abort.signal)
+            }
+            : undefined
           let run
           try {
-            ({ run } = await service.sendToBot(principal, id, wantsStream ? { ...body, wait: 0 } : body, { idempotencyKey, signal: abort.signal }))
+            ({ run } = await service.sendToBot(principal, id, wantsStream ? { ...body, wait: 0 } : body, { idempotencyKey, signal: abort.signal, acquireStreamLease }))
+          } catch (error) {
+            // The stream never opened, so its socket lifecycle cannot free
+            // the slot; release is idempotent and ownership-aware.
+            streamLease?.release()
+            throw error
           } finally {
             abort.cleanup()
           }
@@ -1977,7 +1912,15 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           audit.targetName = run.target.name
           audit.runId = run.runId
           if (wantsStream) {
-            streamRunSse(req, res, run.runId, principal, run.target)
+            // The lease may already be gone: a disconnect during dispatch
+            // released it together with the response, or a server drain
+            // force-freed it. Either way this response must never become a
+            // stream — exit cleanly without SSE headers or a subscription.
+            if (streamLease == null || streamLease.released() || res.writableEnded || res.destroyed === true) {
+              streamLease?.release()
+              return true
+            }
+            streamRunSse(req, res, run.runId, principal, run.target, { lease: streamLease })
             return true
           }
           const done = run.status === 'completed' || run.status === 'failed' || run.status === 'stopped'
@@ -2066,9 +2009,25 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : undefined
           const wantsStream = body.stream === true || String(req.headers.accept ?? '').includes('text/event-stream')
           const abort = createRequestAbortSignal(req, res)
+          // Same lease discipline as the Bot endpoint: the slot is acquired
+          // inside the service after every side-effect-free validation, bound
+          // to the connection lifecycle at once, and released the instant the
+          // connection dies — even mid-dispatch.
+          let streamLease = null
+          const acquireStreamLease = wantsStream
+            ? () => {
+              const acquired = sseLeases.acquire()
+              if (!acquired.ok) throw httpError(acquired.status, acquired.code, acquired.message, acquired.details)
+              streamLease = acquired.lease
+              streamLease.bind(res, req, abort.signal)
+            }
+            : undefined
           let run
           try {
-            ({ run } = await service.sendToGroup(principal, id, wantsStream ? { ...body, wait: 0 } : body, { idempotencyKey, signal: abort.signal }))
+            ({ run } = await service.sendToGroup(principal, id, wantsStream ? { ...body, wait: 0 } : body, { idempotencyKey, signal: abort.signal, acquireStreamLease }))
+          } catch (error) {
+            streamLease?.release()
+            throw error
           } finally {
             abort.cleanup()
           }
@@ -2077,7 +2036,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           audit.targetName = run.target.name
           audit.runId = run.runId
           if (wantsStream) {
-            streamRunSse(req, res, run.runId, principal, run.target)
+            if (streamLease == null || streamLease.released() || res.writableEnded || res.destroyed === true) {
+              streamLease?.release()
+              return true
+            }
+            streamRunSse(req, res, run.runId, principal, run.target, { lease: streamLease })
             return true
           }
           const done = run.status === 'completed' || run.status === 'failed' || run.status === 'stopped'
@@ -2231,5 +2194,14 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     await Promise.all(paths.map(path => rm(path, { force: true }).catch(() => {})))
   }
 
-  return { service, handleV1, dispose }
+  // Introspection for attachment lifecycle verification: staged uploads with
+  // their in-flight reference counts. A staged upload's inFlight must return
+  // to zero once every message that referenced it has settled — a rejection
+  // (including the SSE capacity 429) releases its references exactly like a
+  // success does.
+  function uploadsSnapshot() {
+    return [...uploads.values()].map(entry => ({ id: entry.id, inFlight: entry.inFlight ?? 0 }))
+  }
+
+  return { service, handleV1, dispose, uploadsSnapshot }
 }

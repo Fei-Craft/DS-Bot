@@ -7,6 +7,7 @@ import { FishLogo } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PeopleIcon, PlusIcon, SidebarIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { useAutoHideScrollbar } from '../../../ds-bot/src/client/motion.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
@@ -171,6 +172,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     void Promise.resolve(promise).catch(error => actions.reportError?.(error, 'agent-session'))
   }
 
+  const onListScroll = useAutoHideScrollbar()
+
   if (!wide) {
     return h('div', { className: 'dsb-classic-rail', 'data-classic-sidebar': 'rail' },
       h('button', {
@@ -204,7 +207,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     },
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
-    h('div', { className: 'dsb-classic-list', role: 'list', 'aria-label': t('Classic Agent mode') },
+    h('div', { className: 'dsb-classic-list', role: 'list', 'aria-label': t('Classic Agent mode'), onScroll: onListScroll },
       pluginRows,
       sessions.length === 0
         ? h('div', { className: 'dsb-classic-empty' },
@@ -314,46 +317,67 @@ function ClassicSubagentMenu({ sessionId, catalog, useSessionStatus, onOpenSubag
         }))) : null)
 }
 
-function ClassicJobsMenu({ sessionId, feed, readOnly }) {
+export function ClassicJobsMenu({ sessionId, feed, readOnly }) {
   const [open, setOpen] = useState(false)
   const [jobs, setJobs] = useState(EMPTY_LIST)
   const [previewId, setPreviewId] = useState(null)
   const rootRef = useRef(null)
   const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+  const activeSessionRef = useRef(sessionId)
+  activeSessionRef.current = sessionId
+  const refreshRef = useRef(null)
   const close = useCallback(() => setOpen(false), [])
   usePopoverDismiss(open, rootRef, close)
 
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
   }, [])
 
   const refresh = useCallback(async () => {
+    const seq = ++requestSeqRef.current
     if (!sessionId) { setJobs(EMPTY_LIST); return }
+    const isCurrent = () => (
+      mountedRef.current
+      && seq === requestSeqRef.current
+      && activeSessionRef.current === sessionId
+    )
     try {
       const res = await call('job-list', { sessionId })
-      if (!mountedRef.current) return
+      if (!isCurrent()) return
       setJobs(Array.isArray(res?.jobs) ? res.jobs : EMPTY_LIST)
     } catch {
-      if (mountedRef.current) setJobs(EMPTY_LIST)
+      if (!isCurrent()) return
+      setJobs(EMPTY_LIST)
     }
+  }, [sessionId])
+  refreshRef.current = refresh
+
+  useEffect(() => {
+    requestSeqRef.current += 1
+    setPreviewId(null)
+    setJobs(EMPTY_LIST)
+    if (!sessionId) return undefined
+    void refreshRef.current?.()
+    return undefined
   }, [sessionId])
 
   useEffect(() => {
-    setPreviewId(null)
-    if (!sessionId) { setJobs(EMPTY_LIST); return undefined }
-    void refresh()
-    if (!feed || typeof feed.on !== 'function') return undefined
+    if (!sessionId || !feed || typeof feed.on !== 'function') return undefined
     return feed.on((event, data) => {
       if (event !== 'jobs') return
       if (data?.sessionId && data.sessionId !== sessionId) return
-      void refresh()
+      void refreshRef.current?.()
     })
-  }, [sessionId, feed, refresh])
+  }, [sessionId, feed])
 
   useEffect(() => {
-    if (open) void refresh()
-  }, [open, refresh])
+    if (open) void refreshRef.current?.()
+  }, [open])
 
   if (jobs.length === 0) return null
   const runningCount = jobs.filter(item => item?.status === 'running' || item?.status === 'stopping').length

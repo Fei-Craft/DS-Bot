@@ -19,8 +19,8 @@ import { LoopbackMcp, flattenSchema } from '../src/host/local-agents/mcp.js'
 import { cleanEnv, refreshSearchDirs } from '../src/host/local-agents/discover.js'
 import { ENGINES, validateCustom, isLocalAgentRoute, cliMode, acpMode, sortEfforts, isMetaToolCall, localTeamCall } from '../src/host/local-agents/engines.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/client/agent-routes.js'
-import { INKS } from '../src/client/inks.js'
+import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/shared/agent-routes.js'
+import { INKS } from '../src/shared/inks.js'
 import { install as partsInstall } from '../src/host/parts.js'
 import { install as modelsInstall } from '../src/host/models.js'
 import { install as rosterInstall } from '../src/host/roster.js'
@@ -291,6 +291,110 @@ test('the MCP bridge suspends the turn and the next stream answers it', async (t
   const second = await collect(adapter.stream(options('s1', [user('m1', 'please call-tool now'), toolResult('m2', first.calls[0].id, 'Kai says hi back')])))
   assert.equal(second.finish.kind, 'stop')
   assert.match(second.text, /tool said: Kai says hi back/)
+})
+
+// #1170: the real Claude CLI never reads stdin while it waits for a tool result,
+// so input the adapter steers or prompts into that window vanishes (observed on
+// ask_user answers: the conclusion tool result and the user's answer ride the
+// same step, so stdin is written microseconds before the CLI even receives the
+// HTTP response that unblocks it). Input that arrives in that window must queue
+// and go out once the turn closes. The fixture runs in drop mode — a faithful
+// model of the observed CLI — so the answer only survives if the adapter never
+// writes it during the wait.
+test('claude: input arriving while the CLI waits on a bridged tool result is queued, not dropped (#1170)', async (t) => {
+  const adapter = makeAdapter({ claudeArgs: ['--drop-mid-tool-input'] })
+  t.after(() => adapter.dispose())
+  const claudeOptions = (messages) => options('s1170', messages, { provider: 'local-claude-code' })
+  const first = await collect(adapter.stream(claudeOptions([user('m1', 'please call-tool now')])))
+  assert.equal(first.finish.kind, 'tool-calls')
+  assert.equal(first.calls[0]?.name, 'message_bot')
+  // The conclusion tool result and the user's answer land in one step — the
+  // exact shape ask_user produces once the card is answered.
+  const second = await collect(adapter.stream(claudeOptions([
+    user('m1', 'please call-tool now'),
+    toolResult('m2', first.calls[0].id, 'The card is on screen. The turn ended; the answer arrives as a new message'),
+    user('m3', 'blue'),
+  ])))
+  assert.equal(second.finish.kind, 'stop')
+  assert.match(second.text, /tool said: The card is on screen/)
+  assert.match(second.text, /ok: blue/, 'the answer that arrived during the wait must survive: queued and delivered after the turn closes')
+})
+
+// #1170 companion: with a CLI that consumes mid-turn input the queue path must
+// behave identically — the answer lands as the next prompt in the same step,
+// per the steering design ("when it supports it, else as the next prompt").
+test('claude: queued input is delivered as the next prompt inside the same step (#1170)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const claudeOptions = (messages) => options('s1170b', messages, { provider: 'local-claude-code' })
+  const first = await collect(adapter.stream(claudeOptions([user('m1', 'please call-tool now')])))
+  assert.equal(first.finish.kind, 'tool-calls')
+  const second = await collect(adapter.stream(claudeOptions([
+    user('m1', 'please call-tool now'),
+    toolResult('m2', first.calls[0].id, 'done hanging'),
+    user('m3', 'blue'),
+  ])))
+  assert.equal(second.finish.kind, 'stop')
+  assert.match(second.text, /tool said: done hanging/)
+  assert.match(second.text, /ok: blue/)
+})
+
+// #1170 settled/queue interleaving: when the answer rides the open bridged
+// call (no conclusion tool result in the step) and further input arrives in
+// the same step, the answer must reach the CLI exactly once — as that call's
+// tool result — and the input exactly once, after it, as the next prompt. The
+// settled continuation must not fire a second copy: the CLI produces output
+// for the answered call, so the drain's continuation path (index === 0) never
+// triggers and is discarded instead.
+test('claude: a settled answer and simultaneous input during the wait each arrive exactly once, in order (#1170)', async (t) => {
+  const adapter = makeAdapter({ claudeArgs: ['--drop-mid-tool-input'] })
+  t.after(() => adapter.dispose())
+  const claudeOptions = (messages) => options('s1170d', messages, { provider: 'local-claude-code' })
+  const first = await collect(adapter.stream(claudeOptions([user('m1', 'please call-tool now')])))
+  assert.equal(first.finish.kind, 'tool-calls')
+  assert.equal(first.calls[0]?.name, 'message_bot')
+  // No tool result in this step: the user's answer is consumed as the open
+  // bridged call's answer (settled), and the extra input must queue.
+  const second = await collect(adapter.stream(claudeOptions([
+    user('m1', 'please call-tool now'),
+    user('m2', 'blue'),
+    user('m3', 'and then green'),
+  ])))
+  assert.equal(second.finish.kind, 'stop')
+  // The answer reaches the CLI once, as the tool result it was waiting on.
+  assert.equal(second.text.split('tool said: blue').length - 1, 1, `answer must arrive exactly once: ${second.text}`)
+  // The extra input reaches it once, as the next prompt after the turn closes.
+  assert.equal(second.text.split('ok: and then green').length - 1, 1, `input must arrive exactly once: ${second.text}`)
+  // In order: the tool result continuation first, the queued input after.
+  assert.ok(
+    second.text.indexOf('tool said: blue') < second.text.indexOf('ok: and then green'),
+    `order must be answer-then-input: ${second.text}`,
+  )
+  // The settled continuation text never reaches the CLI as a duplicate copy.
+  assert.ok(!second.text.includes('The calls that were waiting on the user are settled'), `continuation must not duplicate the answer: ${second.text}`)
+})
+
+// #1170 normal path must not regress: input after the turn settled goes out
+// straight away, no queue involved.
+test('claude: input after the bridged turn ended starts its own turn (#1170)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const claudeOptions = (messages) => options('s1170c', messages, { provider: 'local-claude-code' })
+  const first = await collect(adapter.stream(claudeOptions([user('m1', 'please call-tool now')])))
+  assert.equal(first.finish.kind, 'tool-calls')
+  const second = await collect(adapter.stream(claudeOptions([
+    user('m1', 'please call-tool now'),
+    toolResult('m2', first.calls[0].id, 'done'),
+  ])))
+  assert.equal(second.finish.kind, 'stop')
+  assert.match(second.text, /tool said: done/)
+  const third = await collect(adapter.stream(claudeOptions([
+    user('m1', 'please call-tool now'),
+    toolResult('m2', first.calls[0].id, 'done'),
+    user('m3', 'plain follow-up'),
+  ])))
+  assert.equal(third.finish.kind, 'stop')
+  assert.match(third.text, /ok: plain follow-up/)
 })
 
 test('Devin idle resume reconnects team tools without interrupting a session in the same workspace', async t => {
@@ -695,7 +799,7 @@ test('acp: Stop during a long tool call restores the idle timeout', async (t) =>
     t.mock.timers.tick(60_000)
     await delay(10)
   }
-  assert.ok(minutes <= 12, `closed ${minutes} minutes after Stop`)
+  assert.ok(minutes >= 45 && minutes <= 47, `closed ${minutes} minutes after Stop (expected 45m idle-session deadline)`)
   t.mock.timers.reset()
 })
 
@@ -3096,6 +3200,27 @@ test('every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar
   }
 })
 
+test('agentAvatar encodes ASCII and non-ASCII SVG text into byte-identical UTF-8 base64 data URIs', () => {
+  const prefix = 'data:image/svg+xml;base64,'
+  const custom = agentAvatar('local-acp-custom')
+  assert.ok(custom?.image?.startsWith(prefix))
+  const customSvg = Buffer.from(custom.image.slice(prefix.length), 'base64').toString('utf8')
+  assert.ok(customSvg.includes('>AC</text>'))
+  assert.equal(custom.image, `${prefix}${Buffer.from(customSvg, 'utf8').toString('base64')}`)
+
+  const utf8Key = '__utf8-avatar-test__'
+  AGENT_BADGES[utf8Key] = ['中é🚀', 'blue']
+  try {
+    const utf8Avatar = agentAvatar(`local-${utf8Key}`)
+    assert.ok(utf8Avatar?.image?.startsWith(prefix))
+    const decodedSvg = Buffer.from(utf8Avatar.image.slice(prefix.length), 'base64').toString('utf8')
+    assert.ok(decodedSvg.includes('>中é🚀</text>'))
+    assert.equal(utf8Avatar.image, `${prefix}${Buffer.from(decodedSvg, 'utf8').toString('base64')}`)
+  } finally {
+    delete AGENT_BADGES[utf8Key]
+  }
+})
+
 test('AcpEngine.ensure deduplicates concurrent startups and cleans up after failed initialize', async (t) => {
   let findCalls = 0
   const engine = new AcpEngine('local-test', {
@@ -3801,6 +3926,113 @@ test('legacy ACP agents switch models via session/set_model and fail on unknown 
   )
 })
 
+function catalogRetryEngine(t, { reply = { configOptions: [], models: { availableModels: [] } }, switchError, retryDelay } = {}) {
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', sessionPerProcess: true }, { catalogRetryDelayMs: retryDelay ?? 0 })
+  const workers = []
+  const spawnWorker = engine.spawnWorker.bind(engine)
+  t.mock.method(engine, 'spawnWorker', (...args) => {
+    const worker = spawnWorker(...args)
+    const requests = []
+    const peer = new JsonRpcPeer(request => {
+      requests.push(request)
+      const { id, method, params } = request
+      let response
+      if (method === 'session/new') response = { result: { ...reply, sessionId: 'fresh' } }
+      else if (method === 'session/load') response = { result: { ...reply, sessionId: params.sessionId } }
+      else if (method === 'session/set_config_option' || method === 'session/set_model') {
+        response = switchError === undefined ? { result: {} } : { error: switchError }
+      } else throw new Error(`Unexpected ACP request: ${method}`)
+      peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id, ...response }))
+    })
+    worker.caps.mcpMode = 'http'
+    worker.peer = peer
+    worker.ensure = async () => peer
+    workers.push({ requests, peer })
+    return worker
+  })
+  t.after(() => engine.close())
+  return { engine, workers }
+}
+
+const unknownCatalogModel = { code: -32602, message: 'Unknown model ID: alpha' }
+
+test('ACP empty catalog recovery respects peer and retained-entry pins', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, { switchError: unknownCatalogModel })
+  await engine.open('session', { cwd: tmpdir() })
+
+  for (const pin of [{ expectedPeer: workers[0].peer }, { expectedRetainedEntry: {} }]) {
+    await assert.rejects(engine.open('session', { cwd: tmpdir(), model: 'alpha', ...pin }), { code: 'LOCAL_AGENT_PEER_MISMATCH' })
+  }
+  assert.equal(workers.length, 1)
+  assert.equal(workers[0].peer.closeError, undefined)
+})
+
+for (const action of ['abort', 'forget', 'close']) {
+  test(`ACP empty catalog backoff is cancelled by ${action}`, { timeout: 5_000 }, async (t) => {
+    const { engine, workers } = catalogRetryEngine(t, { switchError: unknownCatalogModel, retryDelay: 30_000 })
+    const controller = new AbortController()
+    const cancelled = new Error('Opening cancelled')
+    const { promise: detached, resolve: markDetached } = Promise.withResolvers()
+    const opening = engine.open('session', {
+      cwd: tmpdir(), model: 'alpha', signal: controller.signal,
+      mcp: { url: 'http://127.0.0.1:1/mcp', token: 'fixture' },
+      onAttach: meta => { if (meta === undefined) markDetached() },
+    })
+    const rejected = assert.rejects(opening, action === 'abort' ? cancelled : { code: 'LOCAL_AGENT_EXIT' })
+    await Promise.race([detached, opening])
+    assert.ok(workers[0].peer.closeError, 'the rejected worker is closed before backoff')
+    if (action === 'abort') controller.abort(cancelled)
+    if (action === 'forget') engine.forget('session')
+    if (action === 'close') await engine.close()
+    await rejected
+    assert.equal(workers.length, 1)
+  })
+}
+
+test('ACP empty catalog preserves model-switch authentication errors without a legacy fallback', async (t) => {
+  for (const switchError of [
+    { code: -32602, message: 'Login required' },
+    { code: -32602, message: 'Request refused', data: { error: { code: 'auth_failed' } } },
+  ]) {
+    const { engine, workers } = catalogRetryEngine(t, { switchError })
+    await assert.rejects(engine.open('session', { cwd: tmpdir(), model: 'alpha' }), switchError)
+    assert.equal(workers.length, 1)
+    assert.deepEqual(workers[0].requests.map(request => request.method), ['session/new', 'session/set_config_option'])
+  }
+})
+
+test('ACP session/load can omit its catalog and still accept a model switch', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, { reply: {} })
+  const resumed = await engine.open('session', { cwd: tmpdir(), model: 'alpha', resumeId: 'previous', resumeOnly: true })
+  assert.equal(resumed.resumed, true)
+  assert.equal(resumed.acpSessionId, 'previous')
+  assert.equal(workers.length, 1)
+  assert.deepEqual(workers[0].requests.map(({ method, params }) => [method, params.sessionId, params.value]), [
+    ['session/load', 'previous', undefined],
+    ['session/set_config_option', 'previous', 'alpha'],
+  ])
+})
+
+test('ACP advertised model catalog keeps an unknown-model refusal without retry', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, {
+    reply: { models: { availableModels: [{ modelId: 'beta', name: 'Beta' }] } },
+    switchError: unknownCatalogModel,
+  })
+  await assert.rejects(engine.open('session', { cwd: tmpdir(), model: 'alpha' }), { code: 'LOCAL_AGENT_MODEL', message: /pick another model/i })
+  assert.equal(workers.length, 1)
+})
+
+test('ACP worker keeps the model config protocol after a rejected switch with no known variants', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, {
+    reply: { configOptions: [{ id: 'mode', category: 'mode', currentValue: 'ask' }] },
+    switchError: unknownCatalogModel,
+  })
+  engine.remember({ configOptions: [{ id: 'model', category: 'model', currentValue: 'beta' }] })
+  const session = await engine.open('session', { cwd: tmpdir() })
+  await assert.rejects(engine.workerOf(session).setOption(session, 'model', 'alpha'), unknownCatalogModel)
+  assert.deepEqual(workers[0].requests.map(request => request.method), ['session/new', 'session/set_config_option'])
+})
+
 test('switching ACP models resets effort tracking cleanly and ignores unapplied efforts', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-model-effort-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -3954,15 +4186,17 @@ test('codex retries an unsent image prompt after a secret change closes the brid
   await collect(adapter.stream(options('s1', messages, route)))
   const request = options('s1', [...messages, imageMsg('m2', 'describe this', ref)], route)
   const pending = collect(adapter.stream(request))
-  const rejected = assert.rejects(pending, { code: 'LOCAL_AGENT_EXIT' })
   await reading.promise
+  const oldLive = adapter.live.get('s1')
   secrets = {}
   await adapter.secretsChanged()
-  image.resolve({ ref, data: bytes })
-  await rejected
+  assert.equal(oldLive.dead, true)
+  assert.equal(oldLive.closeFailure?.error?.secretsStaleRetry, true)
   assert.equal(records.s1.handedId, 'm1')
+  image.resolve({ ref, data: bytes })
 
-  const retried = await collect(adapter.stream(request))
+  const retried = await pending
+  assert.notEqual(adapter.live.get('s1'), oldLive)
   assert.match(retried.text, new RegExp(`data:image/png;base64,${bytes.toString('base64')}`))
   assert.equal(records.s1.handedId, 'm2')
 })
@@ -4878,7 +5112,7 @@ test('failed CLI resume preserves a >2000-char request followed by a clock messa
   // doubled injection or a hash over the pre-refresh system both fail.
   assert.equal(freshPrompt.split('## Working inside DS Bot').length - 1, 1, 'bridge rules appear exactly once after the memory refresh')
   assert.equal(freshPrompt.split('schedule_create / schedule_list / schedule_view / schedule_edit').length - 1, 1, 'the schedule bridge line is not duplicated after the memory refresh')
-  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(refreshedInstructions).digest('hex'), 'promptHash covers the refreshed instructions exactly once')
 
   // On Codex fallback thread/start (after thread/resume fails), startup developerInstructions
@@ -4950,7 +5184,7 @@ test('bridge rules reach ACP prompts exactly once with a matching promptHash, an
   // The recorded hash describes exactly what the prompt carried: the team's words
   // plus one copy of the rules — recomputed here byte for byte, so a doubled
   // injection or a hash over different content both fail.
-  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(expectedInstructions).digest('hex'), 'promptHash covers the instructions exactly once')
 
   // Codex and Claude native channels stay verbatim after the same instructions.

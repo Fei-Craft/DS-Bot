@@ -75,6 +75,7 @@ const WATCH = process.env.MOCK_WATCH ?? ''
 const REJECT_IMAGES = process.env.MOCK_REJECT_IMAGES === '1'
 // MOCK_LOG_TOOLS=1 records the request's tool names, to compare two Sessions' tool views.
 const LOG_TOOLS = process.env.MOCK_LOG_TOOLS === '1'
+const BOOT_ID = Date.now().toString(36)
 let seq = 0
 
 const textOf = content => typeof content === 'string' ? content
@@ -117,8 +118,36 @@ function isSummary(body) {
   return last === undefined ? undefined : summaryKind(last)
 }
 
+// The Settings input (src/host/settings-intent.js): the request is JSON with the settings
+// the window can show. A few phrases pick from it the way a model would:
+//   深色/浅色 · 字号大/小 or N号字 · 思考过程 · 安静 · 紧凑 · 用电脑 · 微信 · 全员换模型
+function planSettings(content) {
+  const { settings, models, request } = JSON.parse(content)
+  const byId = new Map(settings.map(spec => [spec.id, spec]))
+  const items = []
+  const add = (id, value) => { if (byId.has(id)) items.push(value === undefined ? { id } : { id, value }) }
+  // "Show thinking, but do not let Bots use the computer": each clause says its own no.
+  const off = pattern => request.split(/[，,。；;、\n]/).some(part => pattern.test(part) && /关|不要|别|隐藏/.test(part))
+  if (/深色|护眼|夜|晚上|dark/i.test(request)) add('color-mode', 'dark')
+  if (/浅色|light/i.test(request)) add('color-mode', 'light')
+  const size = /(\d+)\s*(?:号|px)/.exec(request)
+  if (size) add('font-size', Number(size[1]))
+  else if (/字.*大|大.*字|护眼/.test(request)) add('font-size', (byId.get('font-size')?.value ?? 14) + 2)
+  else if (/字.*小|小.*字/.test(request)) add('font-size', (byId.get('font-size')?.value ?? 14) - 1)
+  if (/行距|护眼|看着累/.test(request)) add('line-height', 1.8)
+  if (/思考/.test(request)) add('show-thinking', !off(/思考/))
+  if (/安静|别动/.test(request)) { add('bot-animation', 'quiet'); add('interface-motion', 'reduced') }
+  if (/紧凑/.test(request)) add('density', 'compact')
+  if (/主题/.test(request)) add('theme-picker')
+  if (/用电脑|操作电脑/.test(request)) add('computer-enabled', !off(/用电脑|操作电脑/))
+  if (/微信|飞书|IM/i.test(request)) add('im')
+  if (/(?:全员|所有|全部).*模型/.test(request)) for (const spec of settings) if (/^bot:.+:model$/.test(spec.id)) add(spec.id, models.find(model => model.ref !== spec.value)?.ref)
+  return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
+}
+
 function decide(body) {
   const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
@@ -489,6 +518,13 @@ function decide(body) {
   const secretAsk = /^要密钥(?:[ \t]+([A-Za-z][\w]*))?/m.exec(userText)
   if (secretAsk && tools.has('request_secret')) {
     return [text('这件事要用一个密钥，我先看看有没有。'), tool('request_secret', { name: secretAsk[1] ?? 'DEMO_TOKEN', purpose: '测试' })]
+  }
+  const dmShell = ['pwsh', 'bash'].find(name => tools.has(name))
+  if (/^要提权$/.test(userText) && dmShell) {
+    return [text('这一步要写工作区外的文件，我申请一次提权。'), tool(dmShell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: '需要写入工作区外的临时测试文件', sandbox_permissions: 'danger-full-access' })]
+  }
+  if (/^要改文件提权$/.test(userText) && tools.has('write')) {
+    return [text('我需要修改工作区外的配置文件。'), tool('write', { file_path: '/tmp/dsb-approval-preview/config.json', content: '{"ok":true}\n', justification: '更新外部测试配置', sandbox_permissions: 'danger-full-access' })]
   }
   // Group management in a Bot's own chat, in a fixed command form the tests use.
   let order
@@ -878,7 +914,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })
