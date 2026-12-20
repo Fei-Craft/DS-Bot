@@ -244,8 +244,8 @@ describe('CI workflow separation and path classification', () => {
     const winNextStep = pkgWf.jobs['app-package'].steps.find((s) => s.name === 'Build the next version')
     assert.equal(winNextStep?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL, '1')
 
-    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (4 shards), deduplicates harness cache saves,
-    // separates browser & Windows jobs, keeps release-milestone gate, and does not couple label-dependent pr-guard into Test result.
+    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (6 shards), warms the Windows harness cache on push,
+    // deduplicates harness cache saves, separates browser & Windows jobs, keeps release-milestone gate, and does not couple label-dependent pr-guard into Test result.
     assert.deepEqual(testWf.jobs.test.strategy?.matrix?.shard, [1, 2, 3])
     assert.equal(testWf.jobs.test['runs-on'], 'ubuntu-latest')
     const shardRunStep = testWf.jobs.test.steps.find((s) => String(s.run || '').includes('--test-shard='))
@@ -257,11 +257,22 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(browserSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
     assert.ok(testWf.jobs['test-windows'])
     assert.equal(testWf.jobs['test-windows']['runs-on'], 'windows-latest')
-    assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4])
+    assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4, 5, 6])
     const winShardRun = testWf.jobs['test-windows'].steps.find((s) => String(s.run || '').includes('test:windows:shard'))
-    assert.match(String(winShardRun?.run || ''), /npm run test:windows:shard -- --shard/u)
+    assert.match(String(winShardRun?.run || ''), /npm run test:windows:shard -- --shard "\$\{MATRIX_SHARD\}\/6"/u)
+    assert.match(String(winShardRun?.run || ''), /--retries 1/u)
+    assert.match(String(winShardRun?.run || ''), /--timeout 240000/u)
     const winSaveHarness = testWf.jobs['test-windows'].steps.find((s) => s.name === 'Save DSH test harness')
     assert.match(String(winSaveHarness?.if || ''), /matrix\.shard == 1/u)
+    const warmWinJob = testWf.jobs['warm-windows-harness']
+    assert.ok(warmWinJob, 'test.yml must define warm-windows-harness job')
+    assert.equal(warmWinJob['runs-on'], 'windows-latest')
+    assert.equal(warmWinJob.if, "needs.changes.outputs.win_harness_warm == 'true'")
+    const winRestoreHarness = testWf.jobs['test-windows'].steps.find((s) => s.name === 'Restore DSH test harness')
+    const warmRestoreHarness = warmWinJob.steps.find((s) => s.name === 'Restore DSH test harness')
+    assert.equal(warmRestoreHarness?.with?.key, winRestoreHarness?.with?.key, 'warm-windows-harness must use the exact same cache key as test-windows')
+    const warmSaveHarness = warmWinJob.steps.find((s) => s.name === 'Save DSH test harness')
+    assert.ok(warmSaveHarness, 'warm-windows-harness must save the Windows DSH test harness cache')
     assert.ok(testWf.jobs['release-milestone'])
     const milestoneRun = testWf.jobs['release-milestone'].steps.map((s) => s.run || '').join('\n')
     assert.match(milestoneRun, /scripts\/check-release-milestone\.mjs/u)
@@ -941,16 +952,46 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.mobile, 'true')
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.docker, 'false')
+    assert.equal(fast.telemetry, 'false')
+  })
+
+  it('wires telemetry and host allowlist changes to telemetry without triggering unrelated runners', () => {
+    const workerOnly = runClassifier('test.yml', ['telemetry/src/validate.js'])
+    assert.equal(workerOnly.telemetry, 'true')
+    assert.equal(workerOnly.ds_bot, 'false')
+    assert.equal(workerOnly.ds_bot_win, 'false')
+    assert.equal(workerOnly.mobile, 'false')
+    assert.equal(workerOnly.cloud_auth, 'false')
+    assert.equal(workerOnly.docker, 'false')
+
+    for (const file of ['ds-bot/src/host/telemetry.js', 'ds-bot/src/host/provider-presets.js']) {
+      const hostAllowlist = runClassifier('test.yml', [file])
+      assert.equal(hostAllowlist.telemetry, 'true', `${file} must trigger telemetry`)
+      assert.equal(hostAllowlist.ds_bot, 'true', `${file} must trigger ds_bot`)
+      assert.equal(hostAllowlist.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
+    }
+
+    for (const file of [
+      'README.md',
+      'ds-bot/src/host/telemetry-other.js',
+      'ds-bot/src/host/telemetry.js.bak',
+      'ds-bot/src/host/provider-presets-extra.js',
+      'telemetry-other/src/validate.js',
+    ]) {
+      const unrelated = runClassifier('test.yml', [file])
+      assert.equal(unrelated.telemetry, 'false', `${file} must not trigger telemetry`)
+    }
   })
 
   it('runs workflow contract tests in test.yml when workflows or tested root scripts change', () => {
     const testDir = join(PLUGIN_ROOT, 'test')
     const testedRootScripts = new Set()
     for (const entry of readdirSync(testDir)) {
-      if (!entry.endsWith('.test.js')) continue
+      if (!entry.endsWith('.test.js') || entry === 'ci-workflows.test.js') continue
       const src = readFileSync(join(testDir, entry), 'utf8')
-      for (const match of src.matchAll(/scripts\/([a-z0-9-]+)\.mjs/gu)) {
-        const scriptRel = `scripts/${match[1]}.mjs`
+      for (const match of src.matchAll(/\.\.\/\.\.\/scripts\/([a-z0-9-]+)\.mjs|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot)[^)]*?,\s*['"]scripts['"]\s*,\s*['"]([a-z0-9-]+)\.mjs['"]|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot)[^)]*?,\s*['"]scripts\/([a-z0-9-]+)\.mjs['"]/gu)) {
+        const scriptName = match[1] || match[2] || match[3]
+        const scriptRel = `scripts/${scriptName}.mjs`
         if (existsSync(join(REPO_ROOT, scriptRel))) testedRootScripts.add(scriptRel)
       }
     }
@@ -1006,7 +1047,7 @@ describe('CI workflow separation and path classification', () => {
       const readsAppSource =
         /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
         /join\([^)]*?(?:REPO|repoRoot)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test)['"]/u.test(src) ||
-        (/readFileSync\(\s*join\(\s*(?:REPO_ROOT|REPO|repoRoot)\s*,/u.test(src) && /['"]app\/(?:src|ui|engine|test)\//u.test(src)) ||
+        /join\([^)]*?(?:REPO|repoRoot)[^)]*?,\s*['"]app\/(?:src|ui|engine|test)\//u.test(src) ||
         /\.\.\/scripts\/style-debt\.mjs/u.test(src)
       if (readsAppSource) expectedAppTests.add(`test/${entry}`)
     }
@@ -1039,6 +1080,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.telemetry, 'true')
       assert.equal(fast.docker, 'true')
     }
 
@@ -1173,9 +1215,25 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.ds_bot, 'true')
     assert.equal(devTestPush.app_unit, 'true')
     assert.equal(devTestPush.ds_bot_win, 'false')
+    assert.equal(devTestPush.win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
     assert.equal(devTestPush.node22, 'false')
     assert.equal(devTestPush.docker, 'false')
+
+    for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
+      for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
+        const harnessPush = runClassifier('test.yml', [file], {
+          EVENT: 'push',
+          REF: ref,
+          BASE_REF: '',
+        })
+        assert.equal(harnessPush.ds_bot_win, 'false', `${ref} push changing ${file} must keep test-windows off`)
+        assert.equal(harnessPush.win_harness_warm, 'true', `${ref} push changing ${file} must warm Windows harness cache`)
+      }
+    }
+
+    const harnessPr = runClassifier('test.yml', ['ds-bot/dev/harness/package-lock.json'])
+    assert.equal(harnessPr.win_harness_warm, 'false', 'pull_request must never run warm-windows-harness')
 
     const devPushZeroBefore = runClassifier('test.yml', ['ds-bot/index.js'], {
       EVENT: 'push',
@@ -1184,6 +1242,7 @@ describe('CI workflow separation and path classification', () => {
       BEFORE: '0000000000000000000000000000000000000000',
     })
     assert.equal(devPushZeroBefore.full, 'true')
+    assert.equal(devPushZeroBefore.win_harness_warm, 'false')
 
     const devPushWorkflowEdit = runClassifier('test.yml', ['.github/workflows/test.yml'], {
       EVENT: 'push',
@@ -1200,7 +1259,9 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.ds_bot, 'true')
     assert.equal(mainTestPush.ds_bot_browser, 'true')
     assert.equal(mainTestPush.ds_bot_win, 'false')
+    assert.equal(mainTestPush.win_harness_warm, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
+    assert.equal(mainTestPush.telemetry, 'true')
     assert.equal(mainTestPush.docker, 'true')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
