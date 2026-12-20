@@ -23,7 +23,7 @@ export const COMPOSER_SLOT_ALLOWLIST_FILE = 'ds-bot/test/composer-slot-allowlist
 export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
 export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
 export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
-  // Guard scripts, shared AST parser/facts, guard tests, and merge-guard
+  // Guard scripts, shared AST parser/facts, UI/repo/docs guard tests, and merge-guard
   // workflow. Debt/allowlist JSONs already have dedicated increase-only
   // checks (`composer-slot-allowlist-expansion` / `ui-debt-increase`), so
   // shrinking debt or allowlists stays frictionless while weakening any
@@ -34,9 +34,14 @@ export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
   'ds-bot/scripts/lib/acorn.mjs',
   'ds-bot/scripts/lib/ast-facts.mjs',
   'ds-bot/test/ui-architecture-guard.test.js',
+  'ds-bot/test/ui-standard-guards.test.js',
   'ds-bot/test/composer-slot-guard.test.js',
   'ds-bot/test/style-debt.test.js',
+  'ds-bot/test/repo-invariants.test.js',
+  'ds-bot/test/docs-hygiene.test.js',
   'app/test/composer-slot-guard.test.mjs',
+  'scripts/check-docs.mjs',
+  'scripts/check-pr-hygiene.mjs',
   'scripts/check-release-milestone.mjs',
   '.github/workflows/pr-merge-guard.yml',
 ])
