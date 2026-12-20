@@ -58,6 +58,7 @@ function screen(
     '../ui/avatar/LiveMark.tsx': { MarksShown: { Provider: 'marks-provider' } },
     '../team/mark-state.ts': { botMarkState: () => undefined, isTopBlockInView: () => true },
     '../ui/i18n.ts': { t: (value: string) => value },
+    '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint: () => true },
     '../ui/phrases.ts': { roomTitle },
     '../ui/async-action.ts': {
       useAsyncAction: () => {
