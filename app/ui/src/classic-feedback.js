@@ -78,14 +78,6 @@ export function ClassicFeedbackDialog({ draft, current, pending = false, error =
     setNote(cur?.rating === draft.rating && typeof cur?.note === 'string' ? cur.note : '')
   }, [draft?.messageId, draft?.rating])
 
-  useEffect(() => {
-    if (!draft) return undefined
-    const id = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(() => noteRef.current?.focus())
-      : 0
-    return () => { if (id && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id) }
-  }, [draft])
-
   if (!shown) return null
 
   const bytes = utf8Bytes(note)
@@ -109,7 +101,7 @@ export function ClassicFeedbackDialog({ draft, current, pending = false, error =
     as: 'form',
     size: 'sm',
     portal: true,
-    autoFocus: false,
+    initialFocusRef: noteRef,
     label: title,
     variant: 'modal', scrim: 'blur',
     className: 'dsb-fb-dialog',
@@ -182,13 +174,9 @@ export function ClassicSessionFeedbackDialog({ open, pending = false, error = ''
   const noteRef = useRef(null)
 
   useEffect(() => {
-    if (!open) return undefined
+    if (!open) return
     setCategory('')
     setNote('')
-    const id = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(() => noteRef.current?.focus())
-      : 0
-    return () => { if (id && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id) }
   }, [open])
 
   if (!shown) return null
@@ -213,7 +201,7 @@ export function ClassicSessionFeedbackDialog({ open, pending = false, error = ''
     as: 'form',
     size: 'sm',
     portal: true,
-    autoFocus: false,
+    initialFocusRef: noteRef,
     label: title,
     variant: 'modal', scrim: 'blur',
     className: 'dsb-fb-dialog',

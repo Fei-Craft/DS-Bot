@@ -82,10 +82,21 @@ function activeModalsIn(doc) {
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc)
   if (modals.length === 0) return false
-  let selfIdx = -1
+  let selfIdx = modals.indexOf(container)
+  if (selfIdx >= 0) {
+    for (let i = selfIdx + 1; i < modals.length; i += 1) {
+      const modal = modals[i]
+      if (modal === container) continue
+      // Ignore non-modal inline alertdialogs inside this modal, but yield to
+      // nested aria-modal="true" dialogs (e.g. SettingsPalette inside Settings).
+      if (typeof container.contains === 'function' && container.contains(modal) && modal.getAttribute?.('aria-modal') !== 'true') continue
+      return true
+    }
+    return false
+  }
   for (let i = 0; i < modals.length; i += 1) {
     const modal = modals[i]
-    if (modal === container || (typeof container.contains === 'function' && container.contains(modal))) {
+    if (typeof container.contains === 'function' && container.contains(modal)) {
       selfIdx = i
     }
   }
@@ -100,7 +111,7 @@ function hasHigherModalThan(container, doc) {
 
 // Traps Tab / Shift+Tab and isolates background siblings with ref-counted `inert`
 // while a foreground modal (such as ShortcutsDialog or PresetConfigModal) is open.
-export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = useRef(false)
   useSafeLayoutEffect(() => {
     if (!active) return undefined
@@ -191,6 +202,10 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
         preferred.focus?.({ preventScroll: true })
         return
       }
+      if (!autoFocus) {
+        container.focus?.({ preventScroll: true })
+        return
+      }
       const controls = collectFocusableControls(allowedRoots, doc)
       ;(controls[0] ?? container).focus?.({ preventScroll: true })
     }
@@ -219,9 +234,15 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const onKeyDown = (event) => {
-      if (event.key !== 'Tab') return
+      if (event.key !== 'Tab' || event.isComposing || event.keyCode === 229) return
       if (hasHigherModalThan(container, doc)) return
       sync()
+      // Yield Tab to an open popup menu (portaled via registerPopupOwner or inline)
+      // so the menu's own Tab handler can move focus inside or dismiss before trapping.
+      const activeEl = doc.activeElement
+      const inOwnedPopup = Boolean(activeEl && allowedRoots.slice(1).some(root => typeof root.contains === 'function' && root.contains(activeEl)))
+      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === 'function' && activeEl.closest('[role="menu"],[role="listbox"]'))
+      if (inOwnedPopup || inPopupMenu) return
       const controls = collectFocusableControls(allowedRoots, doc)
       event.preventDefault()
       event.stopPropagation()
@@ -229,7 +250,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
         container.focus?.({ preventScroll: true })
         return
       }
-      const current = controls.indexOf(doc.activeElement)
+      const current = controls.indexOf(activeEl)
       const nextIndex = current < 0
         ? (event.shiftKey ? controls.length - 1 : 0)
         : (current + (event.shiftKey ? -1 : 1) + controls.length) % controls.length
@@ -260,7 +281,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       releaseAll()
       restoreAfterCommit()
     }
-  }, [active, containerRef, initialFocusRef, isolateRootRef])
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus])
 }
 
 // -------------------------------------------------------------------------

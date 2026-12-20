@@ -47837,10 +47837,19 @@ function activeModalsIn(doc) {
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
   if (modals.length === 0) return false;
-  let selfIdx = -1;
+  let selfIdx = modals.indexOf(container);
+  if (selfIdx >= 0) {
+    for (let i = selfIdx + 1; i < modals.length; i += 1) {
+      const modal = modals[i];
+      if (modal === container) continue;
+      if (typeof container.contains === "function" && container.contains(modal) && modal.getAttribute?.("aria-modal") !== "true") continue;
+      return true;
+    }
+    return false;
+  }
   for (let i = 0; i < modals.length; i += 1) {
     const modal = modals[i];
-    if (modal === container || typeof container.contains === "function" && container.contains(modal)) {
+    if (typeof container.contains === "function" && container.contains(modal)) {
       selfIdx = i;
     }
   }
@@ -47852,7 +47861,7 @@ function hasHigherModalThan(container, doc) {
   }
   return false;
 }
-function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = (0, import_react6.useRef)(false);
   useSafeLayoutEffect(() => {
     if (!active) return void 0;
@@ -47932,6 +47941,10 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
         preferred.focus?.({ preventScroll: true });
         return;
       }
+      if (!autoFocus) {
+        container.focus?.({ preventScroll: true });
+        return;
+      }
       const controls2 = collectFocusableControls(allowedRoots, doc);
       (controls2[0] ?? container).focus?.({ preventScroll: true });
     };
@@ -47956,9 +47969,13 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       });
     };
     const onKeyDown = (event) => {
-      if (event.key !== "Tab") return;
+      if (event.key !== "Tab" || event.isComposing || event.keyCode === 229) return;
       if (hasHigherModalThan(container, doc)) return;
       sync2();
+      const activeEl = doc.activeElement;
+      const inOwnedPopup = Boolean(activeEl && allowedRoots.slice(1).some((root) => typeof root.contains === "function" && root.contains(activeEl)));
+      const inPopupMenu = Boolean(activeEl && typeof activeEl.closest === "function" && activeEl.closest('[role="menu"],[role="listbox"]'));
+      if (inOwnedPopup || inPopupMenu) return;
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
       event.stopPropagation();
@@ -47966,7 +47983,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
         container.focus?.({ preventScroll: true });
         return;
       }
-      const current2 = controls2.indexOf(doc.activeElement);
+      const current2 = controls2.indexOf(activeEl);
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
@@ -47993,7 +48010,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       releaseAll();
       restoreAfterCommit();
     };
-  }, [active, containerRef, initialFocusRef, isolateRootRef]);
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus]);
 }
 var ESCAPE_PRIORITY = {
   PANEL: -1,
@@ -49507,7 +49524,7 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 var import_react11 = require("react");
 var import_react_dom3 = require("react-dom");
 init_i18n();
-var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mask: true, trap: false, ariaModal: true, autoFocus: true, escapePriority, dismiss: "escape+backdrop" });
+var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mask: true, trap: true, ariaModal: true, autoFocus: true, escapePriority, dismiss: "escape+backdrop" });
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
@@ -49627,7 +49644,7 @@ function Dialog({
   useCloseLayer(() => {
     onCloseRef.current?.();
   }, open && !leaving && (hasMask || variant === "sheet") && escapeEnabled, { priority: escapePriorityEffective });
-  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef });
+  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef, autoFocus: autoFocusEffective });
   (0, import_react11.useEffect)(() => {
     if (!open || leaving || !autoFocusEffective || trapEffective) return;
     const active = typeof document !== "undefined" ? document.activeElement : null;
@@ -81453,7 +81470,6 @@ function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, 
       dialogRef: dialog,
       label: alt,
       onClose,
-      focusTrap: popupRoot !== popupRoot.ownerDocument.body,
       initialFocusRef: closeButton,
       className: "bt-lightbox"
     },
