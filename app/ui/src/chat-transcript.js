@@ -872,9 +872,11 @@ export const Transcript = memo(function Transcript({
   const earlierCtrlRef = useRef(null)
   const activeSessionIdRef = useRef(activeSessionId)
   activeSessionIdRef.current = activeSessionId
+  const dmDisplaySessionIdRef = useRef(viewedSessionId)
   const touchStartYRef = useRef(null)
   const smoothScrollRef = useRef(null)
   const [following, setFollowing] = useState(true)
+  const [, setRestoreCleared] = useState(0)
   const keep = useRef(null)
   const pendingRestoreRef = useRef(null)
   const restoreInitSessionRef = useRef(null)
@@ -921,11 +923,18 @@ export const Transcript = memo(function Transcript({
   const notifyBreakFollow = () => {
     if (typeof beforeBreakFollowRef.current === 'function') beforeBreakFollowRef.current()
   }
+  const clearPendingRestore = () => {
+    const prev = pendingRestoreRef.current
+    if (!prev) return
+    pendingRestoreRef.current = null
+    const s = prev.anchor?.kind === 'msg' ? prev.anchor.session : prev.anchor?.msgSession
+    if (s && s !== dmDisplaySessionIdRef.current) setRestoreCleared(n => n + 1)
+  }
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (target && isInsideNestedScrollable(target, node))) return
     // A wheel gesture can precede the first snapshot, while the scroller is still empty.
-    if (pendingRestoreRef.current) pendingRestoreRef.current = null
+    if (pendingRestoreRef.current) clearPendingRestore()
     else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     wasHiddenRef.current = false
     smoothScrollRef.current = null
@@ -1019,7 +1028,7 @@ export const Transcript = memo(function Transcript({
         rememberScrollPosition(activeSessionId, keepSnap)
         return
       }
-      if (activeSessionIdRef.current !== activeSessionId && snap) {
+      if (activeSessionIdRef.current !== activeSessionId && (atBottom ? snap : keepSnap)) {
         rememberScrollPosition(activeSessionId, atBottom ? { atBottom: true, scrollTop: 0 } : keepSnap)
         return
       }
@@ -1040,7 +1049,7 @@ export const Transcript = memo(function Transcript({
     transcriptRef.current = {
       followBottom() {
         stopJumpCentering.current?.()
-        pendingRestoreRef.current = null
+        clearPendingRestore()
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
         suppressColumnPinRef.current = false
@@ -1054,7 +1063,7 @@ export const Transcript = memo(function Transcript({
       },
       resetFollow({ preserveCache = false } = {}) {
         stopJumpCentering.current?.()
-        pendingRestoreRef.current = null
+        clearPendingRestore()
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
         suppressColumnPinRef.current = false
@@ -1092,6 +1101,7 @@ export const Transcript = memo(function Transcript({
   }, [classicData, viewingSubagent, dmChat.log.cursor])
 
   const dmDisplaySessionId = dmChat.displaySessionId ?? viewedSessionId
+  dmDisplaySessionIdRef.current = dmDisplaySessionId
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
     && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
@@ -1171,7 +1181,7 @@ export const Transcript = memo(function Transcript({
     if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return true
     const end = scrollEnd(node)
     const finishPending = (fallbackAnchor = null) => {
-      pendingRestoreRef.current = null
+      clearPendingRestore()
       if (!follow.current) saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node) ?? fallbackAnchor)
     }
     if (target.anchor) {
@@ -1237,7 +1247,7 @@ export const Transcript = memo(function Transcript({
       || prev.viewedSessionId !== viewedSessionId
       || (prev.pending !== pending && (pending?.length ?? 0) > 0)
     )
-    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) pendingRestoreRef.current = null
+    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) clearPendingRestore()
     const disclosureActive = Date.now() < localDisclosureUntilRef.current
     const tailActivityChanged = sessionOrSendChanged || (prev !== null && !disclosureActive && (
       prev.contentRevision !== contentRevision
@@ -1323,7 +1333,7 @@ export const Transcript = memo(function Transcript({
         }
         if (end === 0) maybeAutoFillRef.current?.()
       } else {
-        if (pendingRestoreRef.current === null && typeof reconcileAnchorRef.current === 'function' && reconcileAnchorRef.current()) {
+        if (!revealed && pendingRestoreRef.current === null && typeof reconcileAnchorRef.current === 'function' && reconcileAnchorRef.current()) {
           top = node.scrollTop ?? 0
           dist = end - top
         }
@@ -1420,7 +1430,7 @@ export const Transcript = memo(function Transcript({
     if (delta < -0.5 && end >= prevEnd - 1 && dist > 1) {
       smoothScrollRef.current = null
       userBrokeFollowRef.current = true
-      if (visible && pendingRestoreRef.current?.sessionId === activeSessionId) pendingRestoreRef.current = null
+      if (visible && pendingRestoreRef.current?.sessionId === activeSessionId) clearPendingRestore()
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
@@ -1432,7 +1442,7 @@ export const Transcript = memo(function Transcript({
     // so they never cancel an active cross-part anchor restore before the row mounts.
     const isPrependShift = grew && Math.abs(delta - (end - prevEnd)) <= 2
     if (visible && pendingForActive && delta > 0.5 && end > 0 && !isPrependShift) {
-      pendingRestoreRef.current = null
+      clearPendingRestore()
     }
     if (atBottom) {
       smoothScrollRef.current = null
@@ -1485,7 +1495,7 @@ export const Transcript = memo(function Transcript({
       && pendingRestoreRef.current?.sessionId === activeSessionId
       && !isInsideNestedScrollable(event.target, scrollerRef.current)
     ) {
-      pendingRestoreRef.current = null
+      clearPendingRestore()
     }
   }
 
@@ -1504,7 +1514,7 @@ export const Transcript = memo(function Transcript({
       && pendingRestoreRef.current?.sessionId === activeSessionId
       && !isInsideNestedScrollable(event.target, scrollerRef.current)
     ) {
-      pendingRestoreRef.current = null
+      clearPendingRestore()
     }
   }
 
@@ -1524,13 +1534,13 @@ export const Transcript = memo(function Transcript({
       && pendingRestoreRef.current?.sessionId === activeSessionId
       && !isInsideNestedScrollable(event.target, scrollerRef.current)
     ) {
-      pendingRestoreRef.current = null
+      clearPendingRestore()
     }
   }
 
   const scrollToBottom = () => {
     stopJumpCentering.current?.()
-    pendingRestoreRef.current = null
+    clearPendingRestore()
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
     suppressColumnPinRef.current = false

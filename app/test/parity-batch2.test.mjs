@@ -1424,3 +1424,61 @@ test('Transcript unmount cleanup preserves snapshot when hidden seat reveals at 
   assert.equal(saved?.scrollTop, 480, 'unmount cleanup before ResizeObserver must not overwrite scrollTop=480 with 0')
   clearScrollPositionCache()
 })
+
+test('In-place activeSessionId transition after follow breaks without non-bottom snapshot never stores null', async () => {
+  clearScrollPositionCache()
+  const scrollerRef = { current: null }
+  const roster = {
+    bots: [],
+    byId: {},
+    rooms: [{ id: 'n1', name: 'Room 1', members: [] }, { id: 'n2', name: 'Room 2', members: [] }],
+    roomsById: { n1: { id: 'n1', name: 'Room 1', members: [] }, n2: { id: 'n2', name: 'Room 2', members: [] } },
+    prefs: {},
+  }
+  const hooks = {
+    useRoster: sel => sel(roster),
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useSessionStatus: sel => sel(new Map()),
+    useUi: sel => sel({}),
+  }
+  mockFetch = makeBotApiFetch((endpoint) => {
+    if (endpoint === 'room-chat') return { items: [], cursor: null, tip: null }
+    return {}
+  })
+  const makeProps = id => ({
+    sessionId: id,
+    activeSessionId: id,
+    viewedSessionId: id,
+    room: roster.roomsById[id],
+    isRoom: true,
+    isAgent: false,
+    isClassic: false,
+    name: id,
+    readOnly: false,
+    pending: [],
+    transcriptPending: [],
+    scrollerRef,
+    actions: { finishMessageJump() {} },
+    hooks,
+  })
+  const view = mountDom(h(Transcript, makeProps('n1')))
+  try {
+    await flush(20)
+    const node = scrollerRef.current
+    Object.defineProperty(node, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true })
+    // Break follow via wheel-up without firing onScroll (leaves lastVisibleSnapshotRef at { atBottom: true }).
+    node.scrollTop = 900
+    React.act(() => { node.dispatchEvent(makeEvent('wheel', { bubbles: true, deltaY: -120 })) })
+    view.rerender(h(Transcript, makeProps('n2')))
+    await flush(20)
+    const saved = getCachedScrollPosition('n1')
+    assert.ok(saved !== null && typeof saved === 'object', `cache entry must never be null, got ${JSON.stringify(saved)}`)
+    assert.equal(saved.atBottom, false)
+    assert.equal(saved.scrollTop, 900)
+  } finally {
+    view.unmount()
+    clearScrollPositionCache()
+  }
+})

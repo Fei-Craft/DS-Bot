@@ -2200,7 +2200,7 @@ export function SessionTranscript({
     if (isHidden()) hiddenWhileMountedRef.current = true
     const anchorAlive = (a) => Boolean(a && (a.el?.isConnected || a.rowEl?.isConnected))
     const reconcileAnchorDrift = () => {
-      if (isHidden()) return false
+      if (isHidden() || hiddenWhileMountedRef.current) return false
       const atEnd = Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
       if (!isFollowingTail(scroller) && anchorAlive(anchorRef.current)) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
@@ -2229,7 +2229,7 @@ export function SessionTranscript({
       }
       const wasHidden = hiddenWhileMountedRef.current
       hiddenWhileMountedRef.current = false
-      const reconciled = reconcileAnchorDrift()
+      const reconciled = wasHidden ? false : reconcileAnchorDrift()
       const savedTop = lastVisibleTopRef.current.sessionId === sessionId ? lastVisibleTopRef.current.top : 0
       if (wasHidden && !reconciled && !isFollowingTail(scroller) && (scroller.scrollTop || 0) === 0 && savedTop > 0) {
         const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0))

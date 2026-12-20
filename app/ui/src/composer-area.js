@@ -325,6 +325,7 @@ export async function stageSingleAttachment(item, actions, opts = {}) {
 }
 
 export async function stageAttachmentItems(items, actions, opts = {}) {
+  if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
   const mod = await loadComposerUpload()
   return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
 }

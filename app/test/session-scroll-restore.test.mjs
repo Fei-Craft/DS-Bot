@@ -1321,6 +1321,62 @@ test('PR #3859 R11: virtualized DM with inline part-start captures inner Earlier
   })
   assert.ok(!after.following && after.y !== null && Math.abs(after.y - before.y) <= 4,
     `inline part-start cross-part restore must mount EarlierParts and match inner msg offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+
+  // Scrolling far down into the current part after cross-part restore finishes must NOT leave a
+  // blank viewport from stale forceEarlierParts clamping virtualLayout to partStartIdx.
+  await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) * 0.7)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+  })
+  await page.waitForTimeout(200)
+  const midCurrent = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const box = node.getBoundingClientRect()
+    const visibleRows = [...node.querySelectorAll('[data-bt-vrow]')].filter((el) => {
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.bottom > box.top && r.top < box.bottom
+    })
+    return { top: node.scrollTop, visibleCount: visibleRows.length }
+  })
+  assert.ok(midCurrent.visibleCount > 0, `scrolling down after cross-part restore must render visible rows, got ${JSON.stringify(midCurrent)}`)
+})
+
+test('PR #3859 R12: revealing a hidden virtualized DM after upward layout growth restores position instead of jumping to drift', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const tall = historyOf(70, 'tall-code')
+  await openChat(page, 'A')
+  await deliver(page, tall)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) * 0.5)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+  })
+  await page.waitForTimeout(250)
+  const before = await position(page)
+  assert.ok(!before.following && before.top > 1000, JSON.stringify(before))
+
+  // Hide seat, insert extra height above the viewport while hidden, reset scrollTop to 0, then reveal.
+  await page.evaluate(() => window.setHidden(true))
+  await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight === 0)
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const flow = node.querySelector('[data-bt-flow]')
+    const bump = document.createElement('div')
+    bump.style.height = '120px'
+    flow.parentNode.insertBefore(bump, flow)
+    node.scrollTop = 0
+    window.setHidden(false)
+  })
+  await page.waitForFunction(() => document.querySelector('.dsb-scroll').clientHeight > 0)
+  await page.waitForTimeout(250)
+  const after = await position(page)
+  assert.ok(!after.following && after.top > 500,
+    `reveal after upward layout shift must not jump near scrollTop=drift: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })
 
 test('PR #3859 R8: Classic, Room, and non-virtualized DM preserve scroll position across same-session hide/reveal', async t => {
