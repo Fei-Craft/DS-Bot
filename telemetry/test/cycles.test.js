@@ -1,4 +1,10 @@
 // Self-contained zero-dependency static ESM cycle guard for `telemetry/src/`.
+// Intentionally regex-based (and kept standalone alongside `cloud-auth/test/cycles.test.js`)
+// because `telemetry` is a zero-dependency package without `acorn` or `typescript`.
+// Known limitations: `stripComments` / `extractRelativeImports` do not build a full JS AST,
+// so comment-like sequences inside regex literals or template strings, or non-literal dynamic
+// imports, are outside its precision boundary. If `telemetry` grows to need full AST scanning,
+// consolidate it into a shared `acorn`-backed CI guard.
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
