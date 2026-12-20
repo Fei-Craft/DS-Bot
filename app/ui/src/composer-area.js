@@ -1,6 +1,6 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { memo } from './memo.js'
-import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
@@ -37,7 +37,7 @@ import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
-import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
+import { ComposerMenu, activeComposerTrigger, applyTriggerText, composerOptionId, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
 import { AgentComposerPlus, ComposerAttachments, ComposerQuotes } from './composer-rails.js'
 import { ImageLightbox } from './image-lightbox.js'
 import {
@@ -953,7 +953,12 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
         : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
       : placeholder
 
-  const menuNode = menuItems.length > 0 ? h(ComposerMenu, {
+  const menuId = useId()
+  const menuOpen = menuItems.length > 0
+  const activeOptionId = menuOpen ? composerOptionId(menuId, clampedMenuIndex) : undefined
+
+  const menuNode = menuOpen ? h(ComposerMenu, {
+    id: menuId,
     items: menuItems,
     activeIndex: clampedMenuIndex,
     label: menuLabel,
@@ -971,6 +976,12 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
         value: text,
         disabled,
         placeholder: effectivePlaceholder,
+        role: 'combobox',
+        'aria-autocomplete': 'list',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': menuOpen,
+        'aria-controls': menuOpen ? menuId : undefined,
+        'aria-activedescendant': activeOptionId,
         'aria-label': effectivePlaceholder,
         'data-bt-composer-input': '',
         onChange: (event) => {
