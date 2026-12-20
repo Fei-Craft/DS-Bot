@@ -33,6 +33,8 @@ import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
+import { createSessionControlsStore, SESSION_CONTROLS_THROTTLE_MS } from './session-controls-store.js'
+export { createSessionControlsStore }
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
@@ -310,96 +312,12 @@ function ClassicTitleToggle({ hidden, onToggle }) {
 const noConn = () => null
 const NO_SUBSCRIBE = () => () => {}
 
-function sessionControlsEqual(a, b) {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i += 1) {
-      if (!sessionControlsEqual(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
-  if (a instanceof Date) return a.getTime() === b.getTime()
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (let i = 0; i < keysA.length; i += 1) {
-    const key = keysA[i]
-    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
-    if (!sessionControlsEqual(a[key], b[key])) return false
-  }
-  return true
-}
-
-// Reuse unchanged top-level field references (e.g. `todos`, `goal`) so slice subscribers
-// stay referentially stable when unrelated control fields update during streaming.
-function stabilizeSessionControls(prev, next) {
-  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object' || Array.isArray(prev) || Array.isArray(next)) {
-    return next
-  }
-  let reused = false
-  const out = {}
-  for (const key of Object.keys(next)) {
-    const nextVal = next[key]
-    if (Object.prototype.hasOwnProperty.call(prev, key) && sessionControlsEqual(prev[key], nextVal)) {
-      out[key] = prev[key]
-      if (prev[key] !== nextVal) reused = true
-    } else {
-      out[key] = nextVal
-    }
-  }
-  return reused ? out : next
-}
-
-export function createSessionControlsStore() {
-  let snapshot = { sessionId: null, value: null }
-  const listeners = new Set()
-
-  const emit = () => {
-    for (const listener of listeners) listener()
-  }
-
-  return {
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-    getSnapshot() {
-      return snapshot
-    },
-    reset(sessionId, { notify = true } = {}) {
-      const nextSessionId = sessionId ?? null
-      if (snapshot.sessionId === nextSessionId && snapshot.value === null) return false
-      snapshot = { sessionId: nextSessionId, value: null }
-      if (notify) emit()
-      return true
-    },
-    update(sessionId, next) {
-      if (!sessionId) return false
-      const prevValue = snapshot.sessionId === sessionId ? snapshot.value : null
-      const resolved = typeof next === 'function' ? next(prevValue) : next
-      const nextValue = resolved ?? null
-      if (snapshot.sessionId === sessionId && sessionControlsEqual(prevValue, nextValue)) {
-        return false
-      }
-      const stabilized = snapshot.sessionId === sessionId
-        ? stabilizeSessionControls(prevValue, nextValue)
-        : nextValue
-      snapshot = { sessionId, value: stabilized }
-      emit()
-      return true
-    },
-  }
-}
-
 function AppHeaderPill({ sessionControlsStore, controlSessionId, viewingSubagent, ...props }) {
   const subscribeControls = sessionControlsStore?.subscribe ?? NO_SUBSCRIBE
   const getTodos = useCallback(() => {
-    if (!sessionControlsStore || viewingSubagent) return null
+    if (!sessionControlsStore || viewingSubagent || !controlSessionId) return null
     const snap = sessionControlsStore.getSnapshot()
-    if (controlSessionId && snap.sessionId !== controlSessionId) return null
+    if (snap.sessionId !== controlSessionId) return null
     return snap.value?.todos ?? null
   }, [sessionControlsStore, controlSessionId, viewingSubagent])
   const todos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
@@ -423,15 +341,15 @@ export function StandaloneIsland({
 }) {
   const subscribeControls = sessionControlsStore?.subscribe ?? NO_SUBSCRIBE
   const getTodos = useCallback(() => {
-    if (!sessionControlsStore || !showControls) return null
+    if (!sessionControlsStore || !showControls || !sessionId) return null
     const snap = sessionControlsStore.getSnapshot()
-    if (sessionId && snap.sessionId !== sessionId) return null
+    if (snap.sessionId !== sessionId) return null
     return snap.value?.todos ?? null
   }, [sessionControlsStore, showControls, sessionId])
   const getGoal = useCallback(() => {
-    if (!sessionControlsStore || !showControls) return null
+    if (!sessionControlsStore || !showControls || !sessionId) return null
     const snap = sessionControlsStore.getSnapshot()
-    if (sessionId && snap.sessionId !== sessionId) return null
+    if (snap.sessionId !== sessionId) return null
     return snap.value?.goal ?? null
   }, [sessionControlsStore, showControls, sessionId])
   const storeTodos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
@@ -1193,9 +1111,6 @@ export function App({ initialTeam } = {}) {
   const sessionControlsStore = useMemo(() => createSessionControlsStore(), [])
   const activeControlSessionRef = useRef(activeControlSessionId)
   activeControlSessionRef.current = activeControlSessionId
-  if (sessionControlsStore.getSnapshot().sessionId !== activeControlSessionId) {
-    sessionControlsStore.reset(activeControlSessionId, { notify: false })
-  }
   const updateSessionControls = useCallback((next) => {
     const targetId = activeControlSessionId
     if (!targetId || activeControlSessionRef.current !== targetId) return
@@ -1204,10 +1119,11 @@ export function App({ initialTeam } = {}) {
   const fetchSessionControls = useCallback(() => {
     if (!activeControlSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeControlSessionId
+    const token = sessionControlsStore.beginFetch(targetId)
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
         if (activeControlSessionRef.current === targetId && value) {
-          sessionControlsStore.update(targetId, value)
+          sessionControlsStore.commitFetch(token, value)
         }
       })
       .catch(() => {})
@@ -1218,25 +1134,26 @@ export function App({ initialTeam } = {}) {
     sessionControlsStore.reset(activeControlSessionId)
     if (!activeControlSessionId) return undefined
     fetchSessionControlsRef.current()
-    let debounceTimer = 0
+    // Host `live` (`{}`) and `revision` (`{ revision }`) are global signals without `sessionId`;
+    // throttle polls at 250ms and rely on store structural equality to skip unchanged re-renders.
+    let throttleTimer = 0
     const scheduleRefresh = () => {
-      if (debounceTimer) return
-      debounceTimer = setTimeout(() => {
-        debounceTimer = 0
+      if (throttleTimer) return
+      throttleTimer = setTimeout(() => {
+        throttleTimer = 0
         fetchSessionControlsRef.current()
-      }, 250)
+      }, SESSION_CONTROLS_THROTTLE_MS)
     }
     const offFeed = team.chat?.on?.((event, data) => {
       if (event === 'hello' && data?.resumed !== true) {
-        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
         fetchSessionControlsRef.current()
       } else if (event === 'live' || event === 'revision') {
-        if (data?.sessionId && data.sessionId !== activeControlSessionId) return
         scheduleRefresh()
       }
     })
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer)
+      if (throttleTimer) clearTimeout(throttleTimer)
       offFeed?.()
     }
   }, [activeControlSessionId, team.chat, sessionControlsStore])

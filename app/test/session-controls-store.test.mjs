@@ -1,5 +1,6 @@
-// Tests for the isolated sessionControls external store, active-session feed filtering,
-// slice subscriptions (StandaloneIsland, HeaderPill, ComposerArea), and fallback debouncing.
+// Tests for the isolated sessionControls external store, 250ms throttling of real host
+// live/revision events, monotonic fetch sequencing, slice subscriptions (StandaloneIsland,
+// HeaderPill, ComposerArea), and fallback ComposerArea behavior.
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -438,10 +439,33 @@ test('createSessionControlsStore bails out on structural equality and stabilizes
   assert.equal(store.reset('s2'), false)
   assert.equal(notifications, 3)
 
+  // Monotonic fetch sequencing: out-of-order earlier fetch must not overwrite newer fetch.
+  const token1 = store.beginFetch('s2')
+  const token2 = store.beginFetch('s2')
+  assert.equal(store.commitFetch(token2, { contextPressure: 0.8 }), true)
+  assert.equal(notifications, 4)
+  assert.equal(store.getSnapshot().value.contextPressure, 0.8)
+  assert.equal(store.commitFetch(token1, { contextPressure: 0.1 }), false, 'stale out-of-order fetch must be rejected')
+  assert.equal(notifications, 4)
+  assert.equal(store.getSnapshot().value.contextPressure, 0.8)
+
+  // Manual update supersedes any older in-flight fetch.
+  const token3 = store.beginFetch('s2')
+  assert.equal(store.update('s2', { contextPressure: 0.9 }), true)
+  assert.equal(notifications, 5)
+  assert.equal(store.commitFetch(token3, { contextPressure: 0.2 }), false, 'in-flight fetch must not overwrite newer manual update')
+  assert.equal(store.getSnapshot().value.contextPressure, 0.9)
+
+  // Reset invalidates any in-flight fetch even if the sessionId matches.
+  const token4 = store.beginFetch('s2')
+  assert.equal(store.reset('s2'), true)
+  assert.equal(store.commitFetch(token4, { contextPressure: 0.3 }), false, 'fetch started before reset must be rejected')
+  assert.deepEqual(store.getSnapshot(), { sessionId: 's2', value: null })
+
   unsub()
 })
 
-test('App external store: zero App/shell re-renders during streaming, filters background sessions, syncs slices, and resets synchronously on session switch', async () => {
+test('App external store: zero App/shell re-renders during streaming, throttles real host events, rejects out-of-order polls, syncs slices, and avoids stale flash on session switch', async () => {
   recorded.headerPillTodos = []
   recorded.composerControls = []
 
@@ -469,38 +493,19 @@ test('App external store: zero App/shell re-renders during streaming, filters ba
     assert.deepEqual(recorded.headerPillTodos.at(-1), [{ content: 'Initial todo', status: 'in_progress' }])
     assert.equal(recorded.composerControls.at(-1)?.value?.contextPressure, 0.2)
 
-    // 1. Background session events must schedule zero polls and zero renders.
-    resetProfiles()
-    recorded.chatRenders = 0
-    env.controlCalls.length = 0
-    await act(async () => {
-      for (let i = 0; i < 6; i += 1) {
-        env.team.chat.emit('live', { sessionId: 'b2' })
-        env.team.chat.emit('revision', { sessionId: 'other-session' })
-      }
-      await wait(300)
-    })
-    assert.equal(env.controlCalls.length, 0, 'background session events must schedule zero sessionControls polls')
-    assert.equal(commitCount('App'), 0)
-    assert.equal(commitCount('TeamSidebar'), 0)
-    assert.equal(commitCount('Overlays'), 0)
-    assert.equal(recorded.chatRenders, 0)
-    assert.equal(commitCount('ComposerArea'), 0)
-    assert.equal(commitCount('HeaderPill'), 0)
-
-    // 2. Continuous active-session live/revision events with unchanged controls:
-    // polls are debounced at 250ms, and structural equality causes ZERO re-renders everywhere.
+    // 1. Continuous real host live (`{}`) and revision (`{ revision }`) events with unchanged controls:
+    // polls are throttled at 250ms, and structural equality causes ZERO re-renders everywhere.
     resetProfiles()
     recorded.chatRenders = 0
     env.controlCalls.length = 0
     await act(async () => {
       for (let i = 0; i < 10; i += 1) {
-        env.team.chat.emit('live', { sessionId: 'b1' })
-        env.team.chat.emit('revision', { sessionId: 'b1' })
+        env.team.chat.emit('live', {})
+        env.team.chat.emit('revision', { revision: 2 + i })
       }
       await wait(300)
     })
-    assert.equal(env.controlCalls.length, 1, 'rapid active-session events must debounce into 1 poll per 250ms window')
+    assert.equal(env.controlCalls.length, 1, 'rapid live/revision events must throttle into 1 poll per 250ms window')
     assert.equal(commitCount('App'), 0, 'App must commit 0 re-renders when controls are unchanged')
     assert.equal(commitCount('TeamSidebar'), 0)
     assert.equal(commitCount('Overlays'), 0)
@@ -508,7 +513,7 @@ test('App external store: zero App/shell re-renders during streaming, filters ba
     assert.equal(commitCount('ComposerArea'), 0, 'ComposerArea must commit 0 re-renders when controls are unchanged')
     assert.equal(commitCount('HeaderPill'), 0, 'HeaderPill must commit 0 re-renders when controls are unchanged')
 
-    // 3. Mid-stream todos change: HeaderPill and ComposerArea update, unmemoized root App children commit 0 re-renders.
+    // 2. Mid-stream todos change: HeaderPill and ComposerArea update, unmemoized root App children commit 0 re-renders.
     resetProfiles()
     recorded.chatRenders = 0
     env.setControls('b1', {
@@ -516,7 +521,7 @@ test('App external store: zero App/shell re-renders during streaming, filters ba
       contextPressure: 0.2,
     })
     await act(async () => {
-      env.team.chat.emit('live', { sessionId: 'b1' })
+      env.team.chat.emit('live', {})
       await wait(300)
     })
     assert.equal(commitCount('TeamSidebar'), 0, 'unmemoized TeamSidebar must commit 0 re-renders (root App did not re-render)')
@@ -525,6 +530,36 @@ test('App external store: zero App/shell re-renders during streaming, filters ba
     assert.ok(commitCount('HeaderPill') >= 1, 'HeaderPill must re-render when todos change')
     assert.ok(commitCount('ComposerArea') >= 1, 'ComposerArea must re-render when controls change')
     assert.deepEqual(recorded.headerPillTodos.at(-1), [{ content: 'Updated mid-stream', status: 'in_progress' }])
+
+    // 3. Out-of-order RPC responses: an earlier slow poll resolving after a newer poll must not overwrite newer controls.
+    const deferred = []
+    const origSessionControls = env.team.actions.sessionControls
+    env.team.actions.sessionControls = (sessionId) => {
+      env.controlCalls.push(sessionId)
+      return new Promise((resolve) => { deferred.push(resolve) })
+    }
+    try {
+      await act(async () => {
+        env.team.chat.emit('hello', { resumed: false })
+        env.team.chat.emit('hello', { resumed: false })
+      })
+      assert.equal(deferred.length, 2, 'two concurrent sessionControls RPCs started')
+      // Resolve newer poll (#2) first, then older poll (#1).
+      await act(async () => {
+        deferred[1]({ todos: [{ content: 'Newer poll', status: 'in_progress' }], contextPressure: 0.7 })
+        await wait(10)
+      })
+      assert.deepEqual(recorded.headerPillTodos.at(-1), [{ content: 'Newer poll', status: 'in_progress' }])
+      assert.equal(recorded.composerControls.at(-1)?.value?.contextPressure, 0.7)
+      await act(async () => {
+        deferred[0]({ todos: [{ content: 'Stale older poll', status: 'pending' }], contextPressure: 0.1 })
+        await wait(10)
+      })
+      assert.deepEqual(recorded.headerPillTodos.at(-1), [{ content: 'Newer poll', status: 'in_progress' }], 'stale older poll must not overwrite HeaderPill')
+      assert.equal(recorded.composerControls.at(-1)?.value?.contextPressure, 0.7, 'stale older poll must not overwrite ComposerArea')
+    } finally {
+      env.team.actions.sessionControls = origSessionControls
+    }
 
     // 4. hello reconnect (resumed !== true) refreshes immediately without waiting 250ms.
     resetProfiles()
@@ -549,18 +584,23 @@ test('App external store: zero App/shell re-renders during streaming, filters ba
     assert.equal(recorded.chatRenders, 0)
     assert.deepEqual(recorded.headerPillTodos.at(-1), [{ content: 'After reconnect', status: 'in_progress' }])
 
-    // 5. Session switch resets controls synchronously (no stale b1 controls rendered for b2).
+    // 5. Session switch avoids flashing stale b1 controls via selector guard (no render-phase store mutation).
     recorded.composerControls = []
     recorded.headerPillTodos = []
     await act(async () => {
       env.shownStore.set('b2')
     })
-    // First render for b2 must see null controls, never b1's todos.
     const firstB2Composer = recorded.composerControls.find(entry => entry.sessionId === 'b2')
-    assert.equal(firstB2Composer?.value, null, 'switching to b2 must synchronously clear controls before b2 loads')
+    assert.equal(firstB2Composer?.value, null, 'switching to b2 must immediately read null controls before b2 loads')
     assert.equal(recorded.headerPillTodos[0], null, 'HeaderPill must not flash stale todos from b1 on session switch')
     await act(async () => { await wait(20) })
     assert.deepEqual(recorded.headerPillTodos.at(-1), [{ content: 'Second session todo', status: 'pending' }])
+
+    // 6. Switching to null (no active control session) clears controls cleanly.
+    await act(async () => {
+      env.shownStore.set(null)
+      await wait(20)
+    })
   } finally {
     await act(async () => { root.unmount() })
     container.remove()
@@ -607,7 +647,7 @@ test('Classic mode StandaloneIsland updates todos/goal and manual onControlsUpda
       goal: { objective: 'Updated goal', phase: 'active' },
     })
     await act(async () => {
-      env.team.chat.emit('live', { sessionId: 'agent-1' })
+      env.team.chat.emit('live', {})
       await wait(300)
     })
     assert.equal(commitCount('ClassicSidebar'), 0)
@@ -634,7 +674,7 @@ test('Classic mode StandaloneIsland updates todos/goal and manual onControlsUpda
   }
 })
 
-test('ComposerArea fallback listener debounces at 250ms, filters background sessions, and bails out on identical payloads', async () => {
+test('ComposerArea fallback listener throttles at 250ms, rejects out-of-order polls, and bails out on identical payloads', async () => {
   const listeners = new Set()
   const feed = {
     on(fn) {
@@ -648,9 +688,11 @@ test('ComposerArea fallback listener debounces at 250ms, filters background sess
 
   let fetchCount = 0
   let currentPayload = { model: 'deepseek-chat', contextPressure: 0.1 }
+  let customFetch = null
   const actions = {
     sessionControls: async () => {
       fetchCount += 1
+      if (customFetch) return customFetch()
       return JSON.parse(JSON.stringify(currentPayload))
     },
   }
@@ -700,28 +742,17 @@ test('ComposerArea fallback listener debounces at 250ms, filters background sess
     await composerMod.act(async () => { await wait(20) })
     assert.equal(fetchCount, 1, 'initial fallback fetch ran once')
 
-    // Background session events schedule 0 fetches.
-    resetProfiles()
-    fetchCount = 0
-    await composerMod.act(async () => {
-      feed.emit('live', { sessionId: 'other-session' })
-      feed.emit('revision', { sessionId: 'other-session' })
-      await wait(300)
-    })
-    assert.equal(fetchCount, 0, 'background session events must not schedule fallback fetches')
-    assert.equal(commitCount('FallbackComposerArea'), 0)
-
-    // Rapid active-session events debounce into 1 fetch and bail out on identical payload.
+    // Rapid real host live/revision events throttle into 1 fetch and bail out on identical payload.
     resetProfiles()
     fetchCount = 0
     await composerMod.act(async () => {
       for (let i = 0; i < 8; i += 1) {
-        feed.emit('live', { sessionId: 's1' })
-        feed.emit('revision', { sessionId: 's1' })
+        feed.emit('live', {})
+        feed.emit('revision', { revision: 2 + i })
       }
       await wait(300)
     })
-    assert.equal(fetchCount, 1, 'rapid fallback events must debounce at 250ms')
+    assert.equal(fetchCount, 1, 'rapid fallback events must throttle at 250ms')
     assert.equal(commitCount('FallbackComposerArea'), 0, 'identical fallback payload must bail out with 0 re-renders')
 
     // Changed payload updates ComposerArea.
@@ -729,11 +760,33 @@ test('ComposerArea fallback listener debounces at 250ms, filters background sess
     fetchCount = 0
     currentPayload = { model: 'deepseek-reasoner', contextPressure: 0.45 }
     await composerMod.act(async () => {
-      feed.emit('live', { sessionId: 's1' })
+      feed.emit('live', {})
       await wait(300)
     })
     assert.equal(fetchCount, 1)
     assert.ok(commitCount('FallbackComposerArea') >= 1, 'changed fallback payload must re-render ComposerArea')
+
+    // Out-of-order fallback RPCs: stale earlier response resolving after newer response must not re-render with stale state.
+    resetProfiles()
+    const deferred = []
+    customFetch = () => new Promise((resolve) => { deferred.push(resolve) })
+    await composerMod.act(async () => {
+      feed.emit('hello', { resumed: false })
+      feed.emit('hello', { resumed: false })
+    })
+    assert.equal(deferred.length, 2)
+    await composerMod.act(async () => {
+      deferred[1]({ model: 'deepseek-reasoner', contextPressure: 0.85 })
+      await wait(10)
+    })
+    const commitsAfterNewer = commitCount('FallbackComposerArea')
+    assert.ok(commitsAfterNewer >= 1, 'newer fallback response must commit')
+    await composerMod.act(async () => {
+      deferred[0]({ model: 'deepseek-chat', contextPressure: 0.05 })
+      await wait(10)
+    })
+    assert.equal(commitCount('FallbackComposerArea'), commitsAfterNewer, 'stale out-of-order fallback response must be ignored')
+    customFetch = null
   } finally {
     await composerMod.act(async () => { root.unmount() })
     container.remove()

@@ -37,6 +37,7 @@ import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
 import { AgentComposerPlus, ComposerAttachments, ComposerQuotes } from './composer-rails.js'
 import { ImageLightbox } from './image-lightbox.js'
+import { sessionControlsEqual, SESSION_CONTROLS_THROTTLE_MS } from './session-controls-store.js'
 import {
   FailedSendBar,
   beginFailedSendRetry,
@@ -694,11 +695,13 @@ export const Composer = memo(function Composer({
   const [localControls, setLocalControls] = useState(null)
   const localControlsRef = useRef(localControls)
   localControlsRef.current = localControls
+  const classicControlsFetchSeqRef = useRef(0)
   const hasExternalControls = typeof onExternalControlsChange === 'function'
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
   const setClassicControls = useCallback((value) => {
     if (hasExternalControls) onExternalControlsChange(value)
     else {
+      classicControlsFetchSeqRef.current += 1
       const prev = localControlsRef.current
       const resolved = typeof value === 'function' ? value(prev) : value
       if (sessionControlsEqual(prev, resolved)) return
@@ -944,9 +947,13 @@ export const Composer = memo(function Composer({
   const needsControls = !hasExternalControls && (isAgentChat || isBotDm)
   const refreshClassicControls = useCallback(() => {
     if (!needsControls || !sessionId || typeof actions?.sessionControls !== 'function') return
-    void Promise.resolve(actions.sessionControls(sessionId))
+    const seq = ++classicControlsFetchSeqRef.current
+    const targetSession = sessionId
+    void Promise.resolve(actions.sessionControls(targetSession))
       .then((value) => {
-        if (mountedRef.current && chatKeyRef.current === chatKey && value) setClassicControls(value)
+        if (mountedRef.current && classicControlsFetchSeqRef.current === seq && chatKeyRef.current === chatKey && sessionIdRef.current === targetSession && value) {
+          setClassicControls(value)
+        }
       })
       .catch(() => {})
   }, [needsControls, sessionId, chatKey, actions, setClassicControls])
@@ -1018,25 +1025,25 @@ export const Composer = memo(function Composer({
       return undefined
     }
     refreshClassicControlsRef.current()
-    let debounceTimer = 0
+    let throttleTimer = 0
     const scheduleRefresh = () => {
-      if (debounceTimer) return
-      debounceTimer = setTimeout(() => {
-        debounceTimer = 0
+      if (throttleTimer) return
+      throttleTimer = setTimeout(() => {
+        throttleTimer = 0
         refreshClassicControlsRef.current()
-      }, 250)
+      }, SESSION_CONTROLS_THROTTLE_MS)
     }
     const offFeed = feed?.on?.((event, data) => {
       if (event === 'hello' && data?.resumed !== true) {
-        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
         refreshClassicControlsRef.current()
       } else if (event === 'live' || event === 'revision') {
-        if (data?.sessionId && data.sessionId !== sessionId) return
         scheduleRefresh()
       }
     })
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer)
+      classicControlsFetchSeqRef.current += 1
+      if (throttleTimer) clearTimeout(throttleTimer)
       offFeed?.()
     }
   }, [needsControls, hasExternalControls, sessionId, feed, setClassicControls])
@@ -3255,29 +3262,6 @@ export const Composer = memo(function Composer({
 
 const NO_CONTROLS_SUBSCRIBE = () => () => {}
 
-function sessionControlsEqual(a, b) {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i += 1) {
-      if (!sessionControlsEqual(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
-  if (a instanceof Date) return a.getTime() === b.getTime()
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (let i = 0; i < keysA.length; i += 1) {
-    const key = keysA[i]
-    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
-    if (!sessionControlsEqual(a[key], b[key])) return false
-  }
-  return true
-}
-
 // Bottom area (Member status line, Queue Dock, and Composer). All business cards live
 // in the conversation transcript tail (`ChatTail`); isolated from streaming frames.
 export const ComposerArea = memo(function ComposerArea({
@@ -3326,9 +3310,10 @@ export const ComposerArea = memo(function ComposerArea({
   const [localSessionControls, setLocalSessionControls] = useState(null)
   const localSessionControlsRef = useRef(localSessionControls)
   localSessionControlsRef.current = localSessionControls
+  const fallbackFetchSeqRef = useRef(0)
   const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
   const getStoreSessionControls = useCallback(() => {
-    if (!sessionControlsStore) return null
+    if (!sessionControlsStore || !activeSessionId) return null
     const snap = sessionControlsStore.getSnapshot()
     return snap.sessionId === activeSessionId ? (snap.value ?? null) : null
   }, [sessionControlsStore, activeSessionId])
@@ -3339,6 +3324,7 @@ export const ComposerArea = memo(function ComposerArea({
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
   const setLocalSessionControlsIfChanged = useCallback((next) => {
+    fallbackFetchSeqRef.current += 1
     const prev = localSessionControlsRef.current
     const resolved = typeof next === 'function' ? next(prev) : next
     if (sessionControlsEqual(prev, resolved)) return
@@ -3357,9 +3343,10 @@ export const ComposerArea = memo(function ComposerArea({
   const fetchSessionControls = useCallback(() => {
     if (hasSharedSessionControls || isRoom || !activeSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeSessionId
+    const seq = ++fallbackFetchSeqRef.current
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
-        if (activeSessionRef.current === targetId && value && !sessionControlsEqual(localSessionControlsRef.current, value)) {
+        if (fallbackFetchSeqRef.current === seq && activeSessionRef.current === targetId && value && !sessionControlsEqual(localSessionControlsRef.current, value)) {
           localSessionControlsRef.current = value
           setLocalSessionControls(value)
         }
@@ -3370,29 +3357,30 @@ export const ComposerArea = memo(function ComposerArea({
   fetchSessionControlsRef.current = fetchSessionControls
   useEffect(() => {
     if (hasSharedSessionControls) return undefined
+    fallbackFetchSeqRef.current += 1
     localSessionControlsRef.current = null
     setLocalSessionControls(null)
     if (isRoom || !activeSessionId) return undefined
     fetchSessionControlsRef.current()
-    let debounceTimer = 0
+    let throttleTimer = 0
     const scheduleRefresh = () => {
-      if (debounceTimer) return
-      debounceTimer = setTimeout(() => {
-        debounceTimer = 0
+      if (throttleTimer) return
+      throttleTimer = setTimeout(() => {
+        throttleTimer = 0
         fetchSessionControlsRef.current()
-      }, 250)
+      }, SESSION_CONTROLS_THROTTLE_MS)
     }
     const offFeed = feed?.on?.((event, data) => {
       if (event === 'hello' && data?.resumed !== true) {
-        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
         fetchSessionControlsRef.current()
       } else if (event === 'live' || event === 'revision') {
-        if (data?.sessionId && data.sessionId !== activeSessionId) return
         scheduleRefresh()
       }
     })
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer)
+      fallbackFetchSeqRef.current += 1
+      if (throttleTimer) clearTimeout(throttleTimer)
       offFeed?.()
     }
   }, [hasSharedSessionControls, isRoom, activeSessionId, feed])
