@@ -175,7 +175,7 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
     return Promise.resolve(imageCache.get(key))
   }
   const existing = preview && !fresh ? imageInflight.get(key) : null
-  if (existing) return existing
+  if (existing && imageCache.getInvalidatedGen(key) <= existing.reqGen) return existing.promise
   const params = {
     sessionId,
     attachmentId,
@@ -184,6 +184,7 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
     ...(mode ? { mode } : {}),
     ...(Array.isArray(ancestors) && ancestors.length > 0 ? { ancestors } : {}),
   }
+  const reqGen = preview ? imageCache.getGen(key) : 0
   const promise = Promise.resolve(call('image', params))
     .then((res) => {
       if (!res?.mime || !res?.data) return null
@@ -191,12 +192,13 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
       // `ImageLightbox` on close/unmount; compact previews stay in the byte-budgeted LRU cache.
       const built = buildImageUrl(res.mime, res.data, { blob: !preview })
       if (!preview) return built.url
-      if (imageInflight.get(key) !== promise) return imageCache.peek(key) ?? built.url
+      if (imageCache.getInvalidatedGen(key) > reqGen) return null
+      if (imageInflight.get(key)?.promise !== promise) return imageCache.peek(key) ?? built.url
       return imageCache.set(key, built)
     })
     .catch(() => null)
-    .finally(() => { if (preview && imageInflight.get(key) === promise) imageInflight.delete(key) })
-  if (preview) imageInflight.set(key, promise)
+    .finally(() => { if (preview && imageInflight.get(key)?.promise === promise) imageInflight.delete(key) })
+  if (preview) imageInflight.set(key, { promise, reqGen })
   return promise
 }
 
