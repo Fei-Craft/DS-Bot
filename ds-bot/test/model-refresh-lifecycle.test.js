@@ -496,6 +496,35 @@ test('header edits drop the in-flight listing and start a fresh baseline without
   assert.deepEqual(host.models(), profile.models)
 })
 
+test('unchanged gateway headers preserve model discovery and exclusions across restart', async t => {
+  const profile = { ...customRoute.providers.magpie, headers: { 'x-tenant': 'test-tenant', 'x-api-version': 'test-version' } }
+  const first = makeHost({
+    user: { providers: { magpie: profile } },
+    discover: async () => [{ id: 'a', contextWindow: 100 }, { id: 'b' }],
+  })
+  t.after(first.dispose)
+  await first.rt.modelRefreshRound()
+  first.rt.modelSyncRecordManual('magpie', ['a'], ['a', 'b'])
+  const persisted = structuredClone(first.state.providerSync)
+  first.dispose()
+
+  let served = [{ id: 'a', contextWindow: 200 }, { id: 'c' }]
+  const second = makeHost({
+    user: { providers: { magpie: { ...profile, headers: { 'x-api-version': 'test-version', 'x-tenant': 'test-tenant' } } } },
+    providerSync: persisted,
+    discover: async () => served,
+  })
+  t.after(second.dispose)
+  await second.rt.modelRefreshRound()
+  assert.deepEqual(second.models(), [{ id: 'a', contextWindow: 200 }, { id: 'c' }])
+  assert.equal(second.state.providerSync.magpie.identity, persisted.magpie.identity)
+  assert.deepEqual(second.state.providerSync.magpie.excluded, ['b'])
+
+  served = [...served, { id: 'b' }]
+  await second.rt.modelRefreshRound()
+  assert.deepEqual(second.models().map(model => model.id), ['a', 'c'])
+})
+
 test('legacy string model ids survive a refresh that appends a new model', async t => {
   const profile = { ...customRoute.providers.magpie, models: ['legacy', { id: 'a' }] }
   const host = makeHost({

@@ -10,7 +10,7 @@
 // gateway only while it still matches the last synced baseline — a value the user
 // (or the original add flow) set differently is a customization and stays.
 
-import { randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { catalogProtocol, isPlanRoute, MODALITIES, normalizeReasoningEfforts, resolveStoredKey } from './providers.js'
 import { maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 
@@ -51,15 +51,22 @@ export function effectiveRouteLayer(profile, user) {
   return { ...(profile ?? {}), ...(user ?? {}) }
 }
 
-export function routeIdentity(entry, profile, headerVersion) {
+export function routeIdentity(entry, profile, headerFingerprint) {
   return JSON.stringify({
     provider: entry.provider,
     baseURL: typeof profile?.baseURL === 'string' ? profile.baseURL : '',
     api: effectiveApi(entry, profile),
     declared: entry.declared === true,
     apiKeyEnv: profile?.apiKeyEnv,
-    headerVersion,
+    headerFingerprint,
   })
+}
+
+function discoveryHeaderVersion(entry, profile) {
+  // Only named-route discovery uses profile headers. Keep the exact snapshot in memory.
+  if (entry.declared !== true) return undefined
+  const headers = Object.entries(profile?.headers ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  return headers.length === 0 ? undefined : JSON.stringify(headers)
 }
 
 // A route joins automatic refresh when DSH's pi-ai discovery can list its endpoint
@@ -289,23 +296,6 @@ export function install(rt) {
 
   const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
-  const headerVersions = new Map()
-  function identityOf(entry, profile, user) {
-    const effective = effectiveRouteLayer(profile, user)
-    // Only the named-route discovery uses profile headers. Keep their values in
-    // memory; after a restart a header-bound route must establish a fresh baseline.
-    const headers = entry.declared === true ? Object.entries(profile?.headers ?? {}).sort(([a], [b]) => a.localeCompare(b)) : []
-    if (headers.length === 0) {
-      headerVersions.delete(entry.provider)
-      return routeIdentity(entry, effective)
-    }
-    let current = headerVersions.get(entry.provider)
-    if (!sameValue(current?.headers, headers)) {
-      current = { headers, version: randomUUID() }
-      headerVersions.set(entry.provider, current)
-    }
-    return routeIdentity(entry, effective, current.version)
-  }
 
   // One round over every refreshable route, serially: shared discovery namespaces
   // must not overlap, and one slow gateway never delays the others beyond its timeout.
@@ -350,7 +340,9 @@ export function install(rt) {
       const beforeUser = profileOf(entry, before, 'user')
       if (!refreshableRoute(entry, beforeProfile, beforeUser) || !materializedList(beforeUser)) return
       const beforeEffective = effectiveRouteLayer(beforeProfile, beforeUser)
-      const identity = identityOf(entry, beforeProfile, beforeUser)
+      const headerVersion = discoveryHeaderVersion(entry, beforeProfile)
+      const headerFingerprint = headerVersion === undefined ? undefined : createHash('sha256').update(headerVersion).digest('hex')
+      const identity = routeIdentity(entry, beforeEffective, headerFingerprint)
       const defaultContextWindow = beforeProfile.defaultContextWindow
       const stored = beforeUser.models.map(model => typeof model === 'string' ? { id: model.trim() } : model)
       if (stored.length === 0 || stored.some(model => typeof model?.id !== 'string' || model.id === '')) return
@@ -403,7 +395,8 @@ export function install(rt) {
         const profile = profileOf(entry, map)
         const user = profileOf(entry, map, 'user')
         if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
-        if (identityOf(entry, profile, user) !== identity || profile.defaultContextWindow !== defaultContextWindow) return
+        if (discoveryHeaderVersion(entry, profile) !== headerVersion) return
+        if (routeIdentity(entry, effectiveRouteLayer(profile, user), headerFingerprint) !== identity || profile.defaultContextWindow !== defaultContextWindow) return
         if (!sameValue(user.models, beforeUser.models)) return
         rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
         return map.get('llm-pi-ai')
