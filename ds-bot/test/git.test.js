@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { after, test } from 'node:test'
-import { READ_ONLY_SUBCOMMANDS, gitRoutes } from '../src/host/git.js'
+import { READ_ONLY_SUBCOMMANDS, gitEnv, gitRoutes } from '../src/host/git.js'
 
 const ANN = { name: 'Ann Author', email: 'ann@example.com' }
 const BOB = { name: 'Bob Builder', email: 'bob@example.com' }
@@ -390,4 +390,443 @@ test('a GIT_* variable and a repository fsmonitor cannot redirect or run', async
     if (previous === undefined) delete process.env.GIT_DIR
     else process.env.GIT_DIR = previous
   }
+})
+
+// Builds a shell command that creates a marker file cross-platform without relying on `touch`.
+const markerCommand = (marker) => {
+  const nodeBin = process.execPath.replace(/\\/g, '/')
+  const target = marker.replace(/\\/g, '/')
+  return `"${nodeBin}" -e "require('node:fs').writeFileSync(process.argv[1],'ran')" "${target}"`
+}
+
+const touchStatDirty = (filePath, offsetMs = 15_000) => {
+  const when = new Date(Date.now() + offsetMs)
+  utimesSync(filePath, when, when)
+}
+
+test('untrusted filter.clean, filter.process, = subsection names and included filters never execute', async (t) => {
+  const dir = tempRepo(t, 'evil-filters')
+  const tracked = join(dir, 'tracked.txt')
+  writeFileSync(tracked, 'hello\n')
+  git(dir, 'add', 'tracked.txt')
+  commit(dir, 'base')
+
+  const marker = join(dir, 'filter-ran.marker')
+  const payload = `${markerCommand(marker)} && cat`
+  const routes = gitRoutes(rtFor(dir))
+
+  // 1. Standard filter.*.clean + required=true (first prove raw `git status` DOES execute it).
+  writeFileSync(join(dir, '.gitattributes'), '* filter=evil\n')
+  git(dir, 'config', 'filter.evil.clean', payload)
+  git(dir, 'config', 'filter.evil.required', 'true')
+  touchStatDirty(tracked, 15_000)
+  git(dir, '--no-optional-locks', 'status', '--porcelain=v1')
+  assert.equal(existsSync(marker), true, 'test setup must actually trigger the clean filter without neutralization')
+  rmSync(marker, { force: true })
+
+  // Now run through git-repo: must succeed and NEVER invoke the filter.
+  touchStatDirty(tracked, 25_000)
+  const repo1 = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo1.root, dir)
+  assert.equal(existsSync(marker), false, 'filter.evil.clean executed during git-repo')
+
+  // 2. filter.*.process
+  writeFileSync(join(dir, '.gitattributes'), '* filter=proc\n')
+  git(dir, 'config', 'filter.proc.process', markerCommand(marker))
+  touchStatDirty(tracked, 35_000)
+  const repo2 = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo2.root, dir)
+  assert.equal(existsSync(marker), false, 'filter.proc.process executed during git-repo')
+
+  // 3. Filter subsection name containing `=` (would bypass naive `-c key=val` splitting).
+  writeFileSync(join(dir, '.gitattributes'), '* filter=Evil=1\n')
+  git(dir, 'config', 'filter.Evil=1.clean', payload)
+  touchStatDirty(tracked, 45_000)
+  const repo3 = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo3.root, dir)
+  assert.equal(existsSync(marker), false, 'filter.Evil=1.clean executed during git-repo')
+
+  // 4. Filter defined inside an [include] config file.
+  const included = join(dir, 'extra.gitconfig')
+  writeFileSync(included, `[filter "frominc"]\n\tclean = ${payload.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}\n\trequired = true\n`)
+  git(dir, 'config', 'include.path', included)
+  writeFileSync(join(dir, '.gitattributes'), '* filter=frominc\n')
+  touchStatDirty(tracked, 55_000)
+  const repo4 = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo4.root, dir)
+  assert.equal(existsSync(marker), false, 'included filter.frominc.clean executed during git-repo')
+
+  // 5. Filter defined in worktree-specific config (`extensions.worktreeConfig=true`).
+  const wtWorkspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-wt-')))
+  t.after(() => rmSync(wtWorkspace, { recursive: true, force: true, maxRetries: 5 }))
+  const mainDir = join(wtWorkspace, 'main')
+  const wtDir = join(wtWorkspace, 'wt')
+  mkdirSync(mainDir)
+  git(mainDir, 'init', '-q', '-b', 'main')
+  writeFileSync(join(mainDir, 'f.txt'), 'hello\n')
+  git(mainDir, 'add', 'f.txt')
+  commit(mainDir, 'main init')
+  git(mainDir, 'worktree', 'add', '-q', '-b', 'wt-branch', wtDir)
+  git(mainDir, 'config', 'extensions.worktreeConfig', 'true')
+  git(wtDir, 'config', '--worktree', 'filter.wtEvil.clean', payload)
+  git(wtDir, 'config', '--worktree', 'filter.wtEvil.required', 'true')
+  writeFileSync(join(wtDir, '.gitattributes'), '* filter=wtEvil\n')
+  touchStatDirty(join(wtDir, 'f.txt'), 65_000)
+  const wtRepo = await call(gitRoutes(rtFor(wtWorkspace)), 'git-repo', { sessionId: 's1', path: 'wt' })
+  assert.equal(wtRepo.root, wtDir)
+  assert.equal(existsSync(marker), false, 'worktreeConfig filter.wtEvil.clean executed during git-repo')
+})
+
+test('untrusted diff.textconv, diff.external and log.showSignature/gpg.program never execute', async (t) => {
+  const dir = tempRepo(t, 'evil-diff-gpg')
+  writeFileSync(join(dir, 'note.txt'), 'v1\n')
+  git(dir, 'add', 'note.txt')
+  commit(dir, 'first')
+  writeFileSync(join(dir, 'note.txt'), 'v2\n')
+  git(dir, 'add', 'note.txt')
+  commit(dir, 'second')
+
+  const marker = join(dir, 'diff-gpg-ran.marker')
+  writeFileSync(join(dir, '.gitattributes'), '* diff=evil\n')
+  git(dir, 'config', 'diff.evil.textconv', markerCommand(marker))
+  git(dir, 'config', 'diff.evil.command', markerCommand(marker))
+  git(dir, 'config', 'diff.external', markerCommand(marker))
+
+  // Craft a commit carrying a gpgsig header and enable log.showSignature with a custom gpg.program.
+  const rawCommit = git(dir, 'cat-file', 'commit', 'HEAD')
+  const split = rawCommit.indexOf('\n\n')
+  const signedCommit = `${rawCommit.slice(0, split)}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----${rawCommit.slice(split)}`
+  const signedSha = execFileSync('git', ['-C', dir, 'hash-object', '-t', 'commit', '-w', '--stdin'], {
+    input: signedCommit,
+    encoding: 'utf8',
+    windowsHide: true,
+  }).trim()
+  git(dir, 'update-ref', 'refs/heads/main', signedSha)
+  git(dir, 'config', 'log.showSignature', 'true')
+  if (process.platform !== 'win32') {
+    const gpgScript = join(dir, 'fake-gpg.sh')
+    writeFileSync(gpgScript, `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 0\n`)
+    chmodSync(gpgScript, 0o755)
+    git(dir, 'config', 'gpg.program', gpgScript)
+    git(dir, 'config', 'gpg.openpgp.program', gpgScript)
+  }
+
+  const routes = gitRoutes(rtFor(dir))
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.equal(log.commits[0].sha, signedSha)
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha: signedSha })
+  assert.equal(detail.sha, signedSha)
+  assert.equal(existsSync(marker), false, 'diff textconv/external or gpg.program executed')
+})
+
+test('git-repo ignores submodules during status so nested repo config cannot run', async (t) => {
+  const dir = tempRepo(t, 'parent-sub')
+  const sub = join(dir, 'sub')
+  mkdirSync(sub)
+  git(sub, 'init', '-q', '-b', 'main')
+  writeFileSync(join(sub, 's.txt'), 'hello\n')
+  git(sub, 'add', 's.txt')
+  commit(sub, 'sub commit')
+  const subSha = git(sub, 'rev-parse', 'HEAD').trim()
+
+  // Register a gitlink entry in the parent index without needing file:// submodule clone.
+  git(dir, 'update-index', '--add', '--cacheinfo', `160000,${subSha},sub`)
+  commit(dir, 'add submodule gitlink')
+
+  const marker = join(dir, 'sub-filter.marker')
+  writeFileSync(join(sub, '.gitattributes'), '* filter=subevil\n')
+  git(sub, 'config', 'filter.subevil.clean', `${markerCommand(marker)} && cat`)
+  touchStatDirty(join(sub, 's.txt'), 20_000)
+
+  const repo = await call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' })
+  assert.equal(repo.root, dir)
+  assert.equal(existsSync(marker), false, 'submodule clean filter executed during parent git-repo')
+})
+
+test('gitEnv strips host secrets, harness variables and non-allowlisted GIT_* variables', () => {
+  const tracked = {
+    TEST_API_KEY: 'secret-key',
+    TEST_PASSWORD: 'secret-password',
+    TEST_SECRET_VALUE: 'secret-val',
+    TEST_ACCESS_TOKEN: 'secret-token',
+    DS_BOT_TEST_VAR: '1',
+    DSBOT_TEST_VAR: '1',
+    DSH_TEST_VAR: '1',
+    ELECTRON_RUN_AS_NODE: '1',
+    ACP_BACKEND: 'test',
+    DEEPSEEK_TEST_VAR: '1',
+    ANTIGRAVITY_TEST_VAR: '1',
+    AGY_TEST_VAR: '1',
+    GIT_EXTERNAL_DIFF: '/bin/evil',
+    GIT_OBJECT_DIRECTORY: '/tmp/elsewhere',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.fsmonitor',
+    GIT_CONFIG_VALUE_0: 'evil',
+    GIT_CONFIG_GLOBAL: '/tmp/global-config',
+    GIT_CONFIG_SYSTEM: '/tmp/system-config',
+  }
+  const previous = {}
+  for (const [key, value] of Object.entries(tracked)) {
+    previous[key] = process.env[key]
+    process.env[key] = value
+  }
+  try {
+    const env = gitEnv()
+    for (const stripped of [
+      'TEST_API_KEY', 'TEST_PASSWORD', 'TEST_SECRET_VALUE', 'TEST_ACCESS_TOKEN',
+      'DS_BOT_TEST_VAR', 'DSBOT_TEST_VAR', 'DSH_TEST_VAR', 'ELECTRON_RUN_AS_NODE',
+      'ACP_BACKEND', 'DEEPSEEK_TEST_VAR', 'ANTIGRAVITY_TEST_VAR', 'AGY_TEST_VAR',
+      'GIT_EXTERNAL_DIFF', 'GIT_OBJECT_DIRECTORY',
+      'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0',
+    ]) {
+      assert.equal(env[stripped], undefined, `${stripped} must be stripped from gitEnv()`)
+    }
+    assert.equal(env.GIT_CONFIG_GLOBAL, '/tmp/global-config')
+    assert.equal(env.GIT_CONFIG_SYSTEM, '/tmp/system-config')
+    assert.equal(env.GIT_TERMINAL_PROMPT, '0')
+    assert.equal(env.GIT_NO_LAZY_FETCH, '1')
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
+test('symlinked .git internals outside allowed roots are refused', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'symlink-outside')
+  writeFileSync(join(outside, 'secret.txt'), 'classified\n')
+  git(outside, 'add', 'secret.txt')
+  commit(outside, 'secret outside commit')
+  git(outside, 'pack-refs', '--all')
+  git(outside, 'repack', '-adq')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-symws-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const makeProxy = (name) => {
+    const proxy = join(workspace, name)
+    mkdirSync(proxy, { recursive: true })
+    git(proxy, 'init', '-q', '-b', 'main')
+    return proxy
+  }
+
+  // 1. Symlinked .git/objects
+  const pObjects = makeProxy('sym-objects')
+  rmSync(join(pObjects, '.git', 'objects'), { recursive: true, force: true })
+  symlinkSync(join(outside, '.git', 'objects'), join(pObjects, '.git', 'objects'))
+  const eObjects = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-objects' }))
+  assert.equal(eObjects?.code, 'bot/refused')
+  assert.match(eObjects.message, /objects outside the working folder/)
+
+  // 2. Symlinked .git/objects/pack (real .git/objects dir, symlink inside it)
+  const pPack = makeProxy('sym-pack')
+  rmSync(join(pPack, '.git', 'objects', 'pack'), { recursive: true, force: true })
+  symlinkSync(join(outside, '.git', 'objects', 'pack'), join(pPack, '.git', 'objects', 'pack'))
+  const ePack = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-pack' }))
+  assert.equal(ePack?.code, 'bot/refused')
+
+  // 3. Symlinked .git/refs
+  const pRefs = makeProxy('sym-refs')
+  rmSync(join(pRefs, '.git', 'refs'), { recursive: true, force: true })
+  symlinkSync(join(outside, '.git', 'refs'), join(pRefs, '.git', 'refs'))
+  const eRefs = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-refs' }))
+  assert.equal(eRefs?.code, 'bot/refused')
+
+  // 4. Symlinked .git/packed-refs
+  const pPacked = makeProxy('sym-packed-refs')
+  symlinkSync(join(outside, '.git', 'packed-refs'), join(pPacked, '.git', 'packed-refs'))
+  const ePacked = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-packed-refs' }))
+  assert.equal(ePacked?.code, 'bot/refused')
+
+  // 5. Symlinked .git/HEAD using a `refs/..` prefix that git's own validate_headref accepts.
+  const pHead = makeProxy('sym-head')
+  rmSync(join(pHead, '.git', 'HEAD'), { force: true })
+  const headEscape = `refs/${relative(join(pHead, '.git', 'refs'), join(outside, '.git', 'HEAD'))}`
+  symlinkSync(headEscape, join(pHead, '.git', 'HEAD'))
+  const eHead = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-head' }))
+  assert.equal(eHead?.code, 'bot/refused')
+
+  // 6. Symlinked leaf ref inside real .git/refs/heads/
+  const pLeafRef = makeProxy('sym-leaf-ref')
+  symlinkSync(join(outside, '.git', 'packed-refs'), join(pLeafRef, '.git', 'refs', 'heads', 'stolen'))
+  const eLeafRef = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-leaf-ref' }))
+  assert.equal(eLeafRef?.code, 'bot/refused')
+
+  // 7. Symlinked .git/config
+  const pConfig = makeProxy('sym-config')
+  rmSync(join(pConfig, '.git', 'config'), { force: true })
+  symlinkSync(join(outside, '.git', 'config'), join(pConfig, '.git', 'config'))
+  const eConfig = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'sym-config' }))
+  assert.equal(eConfig?.code, 'bot/refused')
+})
+
+test('objects/info/alternates outside allowed roots, recursive hops, private bots and malformed quotes are refused', async (t) => {
+  const outside = tempRepo(t, 'alt-outside')
+  writeFileSync(join(outside, 'secret.txt'), 'classified\n')
+  git(outside, 'add', 'secret.txt')
+  commit(outside, 'outside secret commit')
+  const outsideSha = git(outside, 'rev-parse', 'HEAD').trim()
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-altws-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const makeProxy = (name, alternatesContent, refSha = outsideSha) => {
+    const proxy = join(workspace, name)
+    mkdirSync(proxy, { recursive: true })
+    git(proxy, 'init', '-q', '-b', 'main')
+    writeFileSync(join(proxy, '.git', 'objects', 'info', 'alternates'), alternatesContent)
+    if (refSha) writeFileSync(join(proxy, '.git', 'refs', 'heads', 'main'), `${refSha}\n`)
+    return proxy
+  }
+
+  // 1. Absolute path outside workspace (works without symlinks on every OS).
+  makeProxy('alt-abs', `${join(outside, '.git', 'objects')}\n`)
+  const eAbs = await failure(call(gitRoutes(rtFor(workspace)), 'git-log', { sessionId: 's1', path: 'alt-abs' }))
+  assert.equal(eAbs?.code, 'bot/refused')
+  assert.match(eAbs.message, /objects outside the working folder/)
+
+  // 2. Relative path escaping workspace.
+  const proxyRelDir = join(workspace, 'alt-rel')
+  const relOutside = relative(join(proxyRelDir, '.git', 'objects'), join(outside, '.git', 'objects'))
+  makeProxy('alt-rel', `${relOutside}\n`)
+  const eRel = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'alt-rel' }))
+  assert.equal(eRel?.code, 'bot/refused')
+
+  // 3. C-quoted path escaping workspace.
+  const quoted = `"${relOutside.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
+  makeProxy('alt-quoted', quoted)
+  const eQuoted = await failure(call(gitRoutes(rtFor(workspace)), 'git-commit', { sessionId: 's1', path: 'alt-quoted', sha: outsideSha }))
+  assert.equal(eQuoted?.code, 'bot/refused')
+
+  // 4. Recursive alternates of alternates: proxy -> inside-hop -> outside.
+  const insideHop = join(workspace, 'inside-hop')
+  mkdirSync(insideHop, { recursive: true })
+  git(insideHop, 'init', '-q', '-b', 'main')
+  writeFileSync(join(insideHop, '.git', 'objects', 'info', 'alternates'), `${join(outside, '.git', 'objects')}\n`)
+  makeProxy('alt-recursive', `${join(insideHop, '.git', 'objects')}\n`)
+  const eRec = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'alt-recursive' }))
+  assert.equal(eRec?.code, 'bot/refused')
+
+  // 5. Malformed quoted alternates line fails closed.
+  makeProxy('alt-malformed', '"unterminated-quote\n', '')
+  const eMalformed = await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'alt-malformed' }))
+  assert.equal(eMalformed?.code, 'bot/refused')
+
+  // 6. Alternate pointing to a private Bot repo inside the workspace stays closed.
+  const privateRepo = join(workspace, 'private-bot-repo')
+  mkdirSync(privateRepo, { recursive: true })
+  git(privateRepo, 'init', '-q', '-b', 'main')
+  writeFileSync(join(privateRepo, 'p.txt'), 'private\n')
+  git(privateRepo, 'add', 'p.txt')
+  commit(privateRepo, 'private commit')
+  const privateSha = git(privateRepo, 'rev-parse', 'HEAD').trim()
+  makeProxy('alt-private', `${join(privateRepo, '.git', 'objects')}\n`, privateSha)
+  const ePrivate = await failure(call(gitRoutes(rtFor(workspace, {
+    privateOwnerOf: async target => (target.startsWith(privateRepo) ? { id: 'bot-private' } : undefined),
+  })), 'git-log', { sessionId: 's1', path: 'alt-private' }))
+  assert.equal(ePrivate?.code, 'bot/refused')
+  assert.match(ePrivate.message, /private Bot/)
+
+  // 7. Legitimate alternate inside the allowed workspace (with comments and blank lines) succeeds.
+  const sharedRepo = join(workspace, 'shared-repo')
+  mkdirSync(sharedRepo, { recursive: true })
+  git(sharedRepo, 'init', '-q', '-b', 'main')
+  writeFileSync(join(sharedRepo, 'ok.txt'), 'ok\n')
+  git(sharedRepo, 'add', 'ok.txt')
+  commit(sharedRepo, 'shared commit')
+  const sharedSha = git(sharedRepo, 'rev-parse', 'HEAD').trim()
+  const validRel = relative(join(workspace, 'alt-valid', '.git', 'objects'), join(sharedRepo, '.git', 'objects'))
+  makeProxy('alt-valid', `# comment line\n\n"${validRel.replace(/\\/g, '\\\\')}"\n`, sharedSha)
+  const validLog = await call(gitRoutes(rtFor(workspace)), 'git-log', { sessionId: 's1', path: 'alt-valid' })
+  assert.equal(validLog.commits[0].sha, sharedSha)
+})
+
+test('rootsOf accepts Classic sessions and bot-scoped ids while rejecting unknown ids', async () => {
+  // Live unowned Classic session present in rt.ctx.sessions.
+  const seenSelf = []
+  const classicRt = rtFor(REPO, {
+    selfOf: () => undefined,
+    roomOf: () => undefined,
+    botOf: () => undefined,
+    ctx: { sessions: new Map([['classic-live', { id: 'classic-live' }]]) },
+    privateOwnerOf: async (_target, { self }) => { seenSelf.push(self); return undefined },
+  })
+  const classicRoutes = gitRoutes(classicRt)
+  const classicRepo = await call(classicRoutes, 'git-repo', { sessionId: 'classic-live' })
+  assert.equal(classicRepo.root, REPO)
+  const classicLog = await call(classicRoutes, 'git-log', { sessionId: 'classic-live' })
+  assert.equal(classicLog.commits.length, 3)
+  assert.ok(seenSelf.every(value => value === undefined), 'Classic sessions must not inherit a private Bot identity')
+
+  // Private Bot folders stay closed for Classic sessions.
+  const classicPrivate = await failure(call(gitRoutes(rtFor(REPO, {
+    selfOf: () => undefined,
+    ctx: { sessions: new Map([['classic-live', { id: 'classic-live' }]]) },
+    privateOwnerOf: async (_target, { self }) => (self === undefined ? { id: 'bot-private' } : undefined),
+  })), 'git-repo', { sessionId: 'classic-live' }))
+  assert.equal(classicPrivate?.code, 'bot/refused')
+  assert.match(classicPrivate.message, /private Bot/)
+
+  // Cold owned Classic Agent session present in rt.agentOf.
+  const coldClassic = await call(gitRoutes(rtFor(REPO, {
+    selfOf: () => undefined,
+    agentOf: id => (id === 'classic-cold' ? { id: 'agent-1' } : undefined),
+  })), 'git-repo', { sessionId: 'classic-cold' })
+  assert.equal(coldClassic.root, REPO)
+
+  // Bot-scoped id present in rt.botOf passes its bot id as self.
+  let botSelf
+  const botScoped = await call(gitRoutes(rtFor(REPO, {
+    selfOf: () => undefined,
+    botOf: id => (id === 'bot-a' ? { id: 'bot-a' } : undefined),
+    privateOwnerOf: async (_target, { self }) => { botSelf = self; return undefined },
+  })), 'git-repo', { sessionId: 'bot-a' })
+  assert.equal(botScoped.root, REPO)
+  assert.equal(botSelf, 'bot-a')
+
+  // Random unknown id is still rejected.
+  const unknown = await failure(call(classicRoutes, 'git-repo', { sessionId: 'random-unknown-id' }))
+  assert.equal(unknown?.code, 'bot/not-found')
+})
+
+test('resolveInRoot rejects Windows UNC and device namespace paths before realpath', async () => {
+  const probed = []
+  const winRt = (root) => rtFor(root, {
+    platform: 'win32',
+    resolveWorkspaceRoots: async () => [{ path: root, name: 'work', primary: true }],
+    realBeyond: async (target) => {
+      if (target !== root) probed.push(target)
+      return target
+    },
+    real: async (target) => {
+      if (target !== root) probed.push(target)
+      return target
+    },
+  })
+
+  const routes = gitRoutes(winRt('C:\\work'))
+  for (const bad of [
+    '\\\\evil-host\\share\\repo',
+    '//evil-host/share/repo',
+    '\\\\?\\C:\\work\\repo',
+    '\\\\.\\PhysicalDrive0',
+    '//?/C:/work/repo',
+    '\\??\\C:\\work\\repo',
+  ]) {
+    const error = await failure(call(routes, 'git-repo', { sessionId: 's1', path: bad }))
+    assert.equal(error?.code, 'bot/refused', bad)
+  }
+  assert.deepEqual(probed, [], 'UNC/device paths outside roots must never reach realpath')
+
+  // UNC path escaping an authorized UNC root is also rejected before realpath.
+  const uncRoutes = gitRoutes(winRt('\\\\fileserver\\team\\work'))
+  const escaped = await failure(call(uncRoutes, 'git-repo', { sessionId: 's1', path: '\\\\fileserver\\team\\work\\..\\other' }))
+  assert.equal(escaped?.code, 'bot/refused')
+  assert.deepEqual(probed, [], 'UNC traversal leaving an authorized UNC root must not reach realpath')
+
+  // UNC path lexically inside an authorized UNC root is allowed to reach realpath.
+  const inside = await failure(call(uncRoutes, 'git-repo', { sessionId: 's1', path: '\\\\fileserver\\team\\work\\sub' }))
+  assert.equal(inside?.code, 'bot/invalid', 'reaches stat() check after passing lexical + realpath containment')
+  assert.deepEqual(probed, ['\\\\fileserver\\team\\work\\sub'])
 })
