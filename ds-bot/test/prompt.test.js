@@ -26,6 +26,23 @@ function start() {
   return { ctx, prompt }
 }
 
+test('Bots share one rule for interpreting requests within the requested scope', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const rules = id => ctx.sections.get('bot-team-rules').text({ agent: { id } })
+  const shared = rules('main')
+  const rule = shared.split('\n').find(line => line.includes('outcome the user wants'))
+  assert.ok(rule)
+  assert.match(rule, /context.*precise terms or a diagnosis/)
+  assert.match(rule, /evidence.*explain why.*explicit choices/)
+  assert.match(rule, /within the requested scope/)
+  for (const id of ['main', 'worker', 'group-worker']) {
+    assert.equal(rules(id), shared)
+    assert.equal(prompt(id).split(rule).length - 1, 1)
+  }
+  assert.equal(rules('unrelated'), '')
+})
+
 test('Bots get a scoped progress rule without changing the private/group prompt prefix', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())
