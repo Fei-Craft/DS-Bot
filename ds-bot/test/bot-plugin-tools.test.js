@@ -998,3 +998,77 @@ test('set_plugin blocks unmatched CUA component entries and install_bundle repor
     'bridge install_bundle must not enable an unsupported-platform bundle',
   )
 })
+
+test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint for custom registries or unsafe shell metacharacters', async (t) => {
+  const env = startEnv({
+    withoutPm: true,
+    catalog: [
+      {
+        id: 'dsh:ds-bot-plugin-pomodoro-timer',
+        name: 'Pomodoro Timer',
+        category: 'productivity',
+        kind: 'dsh',
+        featured: true,
+        install: {
+          spec: 'github:Fei-Craft/ds-bot-plugins#c4deb89268b8c04d33c09d6e4f2b82a596c4565a&path:plugins/pomodoro-timer',
+          packageName: 'ds-bot-plugin-pomodoro-timer',
+        },
+      },
+      {
+        id: 'dsh:dsbot-starboard',
+        name: 'DSBot Starboard',
+        category: 'tools',
+        kind: 'dsh',
+        install: {
+          spec: 'dsbot-starboard@0.2.4',
+          packageName: 'dsbot-starboard',
+        },
+      },
+    ],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // 1. Pinned GitHub &path: plugin from catalog gets double-quoted CLI command.
+  const pathRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'ds-bot-plugin-pomodoro-timer',
+  })
+  assert.equal(pathRes.parsed.application, 'failed')
+  assert.match(
+    pathRes.parsed.error.diagnostic,
+    /dsh plugin --profile <profile> add "github:Fei-Craft\/ds-bot-plugins#[0-9a-f]{40}&path:plugins\/pomodoro-timer"/,
+  )
+
+  // 2. Plain safe npm spec emits unquoted CLI command.
+  const bareRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'dsbot-starboard@0.2.4',
+  })
+  assert.equal(bareRes.parsed.application, 'failed')
+  assert.match(bareRes.parsed.error.diagnostic, /dsh plugin --profile <profile> add dsbot-starboard@0\.2\.4$/)
+
+  // 3. Explicit custom registry suppresses the manual CLI hint to prevent dependency confusion against public npm.
+  const regRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'private-pkg@1.0.0',
+    registry: 'https://npm.example.org/',
+  })
+  assert.equal(regRes.parsed.application, 'failed')
+  assert.doesNotMatch(regRes.parsed.error.diagnostic, /dsh plugin/)
+
+  // 4. Shell metacharacters, leading option flags, or path traversal in target suppress the manual CLI hint.
+  for (const unsafeTarget of [
+    'pkg;echo pwned',
+    'github:o/r#' + 'a'.repeat(40) + '&path:../escape',
+    'pkg&whoami',
+    '--registry=https://evil.example.org',
+  ]) {
+    const unsafeRes = await env.invokePluginManager({
+      action: 'install_bundle',
+      target: unsafeTarget,
+    })
+    assert.equal(unsafeRes.parsed.application, 'failed')
+    assert.doesNotMatch(unsafeRes.parsed.error.diagnostic, /dsh plugin/, `${unsafeTarget} must not emit a CLI command hint`)
+  }
+})

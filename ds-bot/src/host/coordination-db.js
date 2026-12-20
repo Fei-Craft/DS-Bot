@@ -434,6 +434,9 @@ CREATE INDEX IF NOT EXISTS idx_works_room_status ON works (room_id, status) WHER
 CREATE INDEX IF NOT EXISTS idx_works_session ON works (session_id) WHERE session_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_works_logical_address ON works (logical_address);
 CREATE INDEX IF NOT EXISTS idx_works_root ON works (root_work_id);
+CREATE INDEX IF NOT EXISTS idx_works_active_status
+  ON works (status, updated_at DESC, work_id ASC)
+  WHERE status NOT IN ('done', 'failed', 'stopped');
 
 CREATE TABLE IF NOT EXISTS calls (
   call_id TEXT PRIMARY KEY,
@@ -460,6 +463,9 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE INDEX IF NOT EXISTS idx_calls_parent_status ON calls (parent_work_id, status);
 CREATE INDEX IF NOT EXISTS idx_calls_child_status ON calls (child_work_id, status);
 CREATE INDEX IF NOT EXISTS idx_calls_delivery ON calls (delivery_status) WHERE delivery_status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_calls_open_status
+  ON calls (status, created_at ASC)
+  WHERE status = 'open';
 
 CREATE TRIGGER IF NOT EXISTS trg_calls_immutable_routing
 BEFORE UPDATE ON calls
@@ -556,6 +562,15 @@ CREATE INDEX IF NOT EXISTS idx_external_group_invites_room_status
   ON external_group_invites (room_id, status, finished_at DESC, started_at);
 `
 const HAS_EXTERNAL_GROUP_INVITES_SQL = "SELECT 1 FROM sqlite_schema WHERE name = 'external_group_invites' AND type = 'table'"
+const ACTIVE_STATUS_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_works_active_status
+  ON works (status, updated_at DESC, work_id ASC)
+  WHERE status NOT IN ('done', 'failed', 'stopped');
+CREATE INDEX IF NOT EXISTS idx_calls_open_status
+  ON calls (status, created_at ASC)
+  WHERE status = 'open';
+`
+const HAS_ACTIVE_STATUS_INDEXES_SQL = "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'index' AND name IN ('idx_works_active_status', 'idx_calls_open_status')"
 
 export function openCoordinationDb({
   path: explicitPath,
@@ -938,6 +953,11 @@ export function openCoordinationDb({
         }
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
+        }
+        // Additive partial indexes for already-initialized v4 databases so periodic
+        // reconciliation stays proportional to active rows without bumping SCHEMA_VERSION.
+        if ((conn.prepare(HAS_ACTIVE_STATUS_INDEXES_SQL).get()?.n ?? 0) < 2) {
+          schemaTransaction(() => conn.exec(ACTIVE_STATUS_INDEXES_SQL))
         }
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
@@ -2998,6 +3018,7 @@ export function openCoordinationDb({
     deliveryStatus,
     autoSettle = false,
     resultMeta,
+    resultRef,
     resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
@@ -3232,6 +3253,7 @@ export function openCoordinationDb({
             force: false,
             releaseOnConflict: true,
             summary: deliveryStatus.assistantText,
+            ...(resultRef !== undefined ? { resultRef } : {}),
             ...(typeof resolveResultRef === 'function' ? { resolveResultRef } : {}),
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
@@ -4561,7 +4583,7 @@ export function openCoordinationDb({
         SELECT 1 WHERE
           EXISTS (SELECT 1 FROM waits WHERE status = 'open')
           OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
-          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting'))
+          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting') AND status NOT IN ('done', 'failed', 'stopped'))
           OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
       `)
     }
@@ -4652,9 +4674,10 @@ export function openCoordinationDb({
       const strandedChildren = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'idle'
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND w.kind <> 'foreground'
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND (
@@ -4721,8 +4744,9 @@ export function openCoordinationDb({
       const missingReady = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'queued'
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM ready r WHERE r.work_id = w.work_id)
@@ -4738,8 +4762,9 @@ export function openCoordinationDb({
       const starved = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'waiting'
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
@@ -4759,8 +4784,9 @@ export function openCoordinationDb({
       const unblockedUnread = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status IN ('idle', 'waiting')
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND w.active_delivery_key IS NULL
@@ -5601,7 +5627,9 @@ export function openCoordinationDb({
       where.push(`status IN (${statuses.map(() => '?').join(', ')})`)
       args.push(...statuses)
     }
-    if (activeOnly) where.push("status NOT IN ('done', 'failed', 'stopped')")
+    const hasNonTerminalStatusFilter = (typeof status === 'string' && !TERMINAL_WORK_STATUSES.has(status))
+      || (Array.isArray(statuses) && statuses.length > 0 && statuses.every(s => typeof s === 'string' && !TERMINAL_WORK_STATUSES.has(s)))
+    if (activeOnly || hasNonTerminalStatusFilter) where.push("status NOT IN ('done', 'failed', 'stopped')")
     if (roomId !== undefined) { where.push('room_id = ?'); args.push(roomId) }
     if (rootWorkId !== undefined) { where.push('root_work_id = ?'); args.push(rootWorkId) }
     // `limit: null` asks for every matching row: callers classifying chains or repairing
