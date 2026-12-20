@@ -6,6 +6,7 @@ import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
+import { warnPersistenceError } from './errors.js'
 import { replaceFile, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
@@ -463,6 +464,18 @@ export function install(rt) {
     if (hooks === null || typeof hooks !== 'object') return () => {}
     scheduleHooks = hooks
     return () => { if (scheduleHooks === hooks) scheduleHooks = undefined }
+  }
+  const loadHooks = new Set()
+  const refreshHooks = new Set()
+  const onRefresh = (hook) => {
+    if (typeof hook !== 'function') return () => {}
+    refreshHooks.add(hook)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      refreshHooks.delete(hook)
+    }
   }
   // The stamp is the file IDENTITY, not just its content shape: dev:ino pin the
   // inode, so a same-length, same-mtime replacement written by an outside actor
@@ -1120,7 +1133,7 @@ export function install(rt) {
     return tracked
   }
 
-  const load = () => loaded ??= (async () => {
+  const baseLoad = () => loaded ??= (async () => {
     claimLock()
     if (holder !== undefined) warn('ds-bot: %s', readOnly())
     const { migrated, stale } = adopt(readFileState())
@@ -1161,6 +1174,56 @@ export function install(rt) {
       for (const room of stale) void roomHooks.retitleRoom(room)
     }
   })()
+
+  const runLoadHook = (entry) => {
+    if (entry.done) return Promise.resolve()
+    if (entry.inflight !== undefined) return entry.inflight
+    const job = Promise.resolve()
+      .then(() => entry.hook())
+      .then(() => {
+        entry.done = true
+      })
+      .finally(() => {
+        if (entry.inflight === job) entry.inflight = undefined
+      })
+    entry.inflight = job
+    return job
+  }
+
+  const onLoad = (hook) => {
+    if (typeof hook !== 'function') return () => {}
+    const entry = { hook, done: false, inflight: undefined }
+    loadHooks.add(entry)
+    // Early callers (e.g. memory.js during install) can start rt.load() before
+    // later modules register their hydration hooks; trigger them once baseLoad settles.
+    if (loaded !== null && !stopped) {
+      void baseLoad().then(() => {
+        if (!stopped && loadHooks.has(entry)) return runLoadHook(entry)
+      }).catch(() => {})
+    }
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      loadHooks.delete(entry)
+    }
+  }
+
+  const load = () => {
+    const base = baseLoad()
+    let hasPending = false
+    for (const entry of loadHooks) {
+      if (!entry.done) { hasPending = true; break }
+    }
+    if (!hasPending) return base
+    return (async () => {
+      await base
+      for (const entry of [...loadHooks]) {
+        if (!loadHooks.has(entry) || entry.done) continue
+        await runLoadHook(entry)
+      }
+    })()
+  }
 
   // An outside edit of state.json while this host held the lock, found at a
   // reclaim or by a queued write that saw the file change: this host's in-memory
@@ -1215,7 +1278,7 @@ export function install(rt) {
   }
 
   // A reading host follows the file and takes over once the other host has gone.
-  const refresh = async () => {
+  const refreshCore = async () => {
     await load()
     const hadHolder = holder !== undefined
     let synced = false
@@ -1274,6 +1337,17 @@ export function install(rt) {
       }
     }
     if (synced) notifyStoreSync()
+  }
+
+  const refresh = async () => {
+    const readOnlyState = () => (typeof rt.readOnly === 'function' ? rt.readOnly() : readOnly())
+    const wasWritable = readOnlyState() === undefined
+    await refreshCore()
+    const isWritable = readOnlyState() === undefined
+    const tookOver = !wasWritable && isWritable
+    for (const hook of [...refreshHooks]) {
+      await hook({ wasWritable, writable: isWritable, tookOver })
+    }
   }
 
   const warnReadOnly = () => {
@@ -1422,7 +1496,11 @@ export function install(rt) {
           // instead of being written over; a removed file is just written again.
           const currentStamp = owned ? stamp() : ''
           const changed = owned && currentStamp !== '' && currentStamp !== seen
-          if (changed) void adoptAfterReclaim().catch(() => {})
+          if (changed) {
+            void adoptAfterReclaim().catch((error) => {
+              warnPersistenceError(rt, 'adopting state after lock reclaim', error, { disposed: stopped })
+            })
+          }
           // A different epoch means an adopt replaced the state this snapshot was
           // taken from — another host's writes, or an outside edit it adopted.
           if (!owned || changed || lockEpoch !== epoch) {
@@ -1589,6 +1667,8 @@ export function install(rt) {
 
   ctx.effect(() => () => {
     stopped = true
+    loadHooks.clear()
+    refreshHooks.clear()
     clearTimeout(waitingForSchedules)
     const stopTasks = []
     for (const listener of Array.from(stopListeners)) {
@@ -1713,6 +1793,33 @@ export function install(rt) {
     })().finally(() => { restoring = undefined })
   }
   const waitForRestore = () => restoring ?? Promise.resolve()
+  let ownershipRev = 0
+  const ownershipRevision = () => ownershipRev
+  const bumpOwnershipRevision = () => {
+    ownershipRev += 1
+    return ownershipRev
+  }
+  let prevChatOwners = new Map()
+  let prevGroupOwners = new Map()
+  let prevRoomOwners = new Map()
+  let prevPastOwners = new Map()
+  let prevBotNames = new Map()
+  let prevRoomNames = new Map()
+  const sameScalarMap = (prev, next) => {
+    if (prev.size !== next.size) return false
+    for (const [key, value] of next) {
+      if (prev.get(key) !== value) return false
+    }
+    return true
+  }
+  const sameOwnerPairMap = (prev, next) => {
+    if (prev.size !== next.size) return false
+    for (const [key, value] of next) {
+      const before = prev.get(key)
+      if (before === undefined || before.botId !== value.botId || before.roomId !== value.roomId) return false
+    }
+    return true
+  }
   const indexSessions = () => {
     chatOwners.clear()
     taskOwners.clear()
@@ -1720,6 +1827,8 @@ export function install(rt) {
     groupOwners.clear()
     roomOwners.clear()
     pastOwners.clear()
+    const botNames = new Map()
+    const roomNames = new Map()
     const indexPast = (segments, owner) => {
       if (!Array.isArray(segments)) return
       for (const segment of segments) {
@@ -1730,6 +1839,7 @@ export function install(rt) {
     for (const [id, bot] of Object.entries(state.bots)) {
       const botId = sessionIdOf(bot?.id) ?? sessionIdOf(id)
       if (botId === undefined) continue
+      botNames.set(botId, typeof bot?.name === 'string' ? bot.name : '')
       indexPast(bot.segments, { botId })
       const currentSid = chatOf(botId)
       if (sessionIdOf(currentSid) !== undefined) {
@@ -1765,6 +1875,7 @@ export function install(rt) {
     for (const [id, room] of Object.entries(state.rooms)) {
       const roomId = sessionIdOf(room?.id) ?? sessionIdOf(id)
       if (roomId === undefined) continue
+      roomNames.set(roomId, typeof room?.name === 'string' ? room.name : '')
       const sessionId = sessionOfRoom(room)
       if (sessionId !== undefined) roomOwners.set(sessionId, roomId)
       indexPast(room.parts, { roomId })
@@ -1773,6 +1884,20 @@ export function install(rt) {
         const sid = sessionIdOf(sessionId)
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
+    }
+    if (!sameScalarMap(prevChatOwners, chatOwners)
+      || !sameOwnerPairMap(prevGroupOwners, groupOwners)
+      || !sameScalarMap(prevRoomOwners, roomOwners)
+      || !sameOwnerPairMap(prevPastOwners, pastOwners)
+      || !sameScalarMap(prevBotNames, botNames)
+      || !sameScalarMap(prevRoomNames, roomNames)) {
+      prevChatOwners = new Map(chatOwners)
+      prevGroupOwners = new Map(groupOwners)
+      prevRoomOwners = new Map(roomOwners)
+      prevPastOwners = new Map(pastOwners)
+      prevBotNames = botNames
+      prevRoomNames = roomNames
+      bumpOwnershipRevision()
     }
     // Subscribers (agents, tools) re-index DSH Agent ownership and re-sync scoped tools.
     emitListeners(sessionsIndexedListeners, 'sessions-indexed')
@@ -1834,6 +1959,7 @@ export function install(rt) {
       // that no longer has it.
       void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
     }
+    if (sessionId !== undefined || segIds.length > 0) bumpOwnershipRevision()
     emitListeners(groupSessionDroppedListeners, 'group-session-dropped', { phase: 'after', room, botId, sessionId, segIds, allSessionIds })
     return notesDeleted
   }
@@ -1849,6 +1975,7 @@ export function install(rt) {
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
+    bumpOwnershipRevision()
     // Subscribers (secret-request & approval cancellation) receive explicit
     // `room`, `botId`, `sessionId`, and `allSessionIds` after `groupOwners`
     // removal, so they do not depend on live `groupOwners` lookup (unlike
@@ -1896,11 +2023,12 @@ export function install(rt) {
 
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
-    onSaved, onAdopted, onStoreSync, onCardClosed, onSessionCleanup, onGroupSessionDropped, onGroupSessionRetired, onSessionsIndexed, onLockTakeover, onStop,
+    onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onCardClosed, onSessionCleanup, onGroupSessionDropped, onGroupSessionRetired, onSessionsIndexed, onLockTakeover, onStop,
     registerStorageMigration, registerGroupLineMigrator, registerRoomHooks, registerScheduleHooks, closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
+    ownershipRevision, bumpOwnershipRevision,
     chatOwners, taskOwners, groupOwners, roomOwners, pastOwners,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, hasGroupVaultHistory, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
