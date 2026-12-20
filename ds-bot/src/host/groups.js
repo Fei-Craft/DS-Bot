@@ -1203,6 +1203,7 @@ export function install(rt) {
       nonColdEventSeqs: new Map(),
     },
     coldReconstructedSeqs: new Set(),
+    nonColdLifecycleTargets: new Set(),
     hasLifecycleEvents: false,
     hasModernRecord: false,
     hasLegacyRound: false,
@@ -1220,6 +1221,51 @@ export function install(rt) {
     }
     list.push(value)
   }
+  const applyHistorySummaryRecord = (state, record) => {
+    if (record === null || typeof record !== 'object') return
+    const isColdOnlyLifecycle = (
+      (record.dispatch === 'pending' && Number.isFinite(record.originTime))
+      || (record.event === 'supersede' && state.coldReconstructedSeqs.has(record.targetSeq))
+      || (record.event === 'dispatched' && (record.skipped === 'legacy-round-completed' || state.coldReconstructedSeqs.has(record.targetSeq)))
+    )
+    if (
+      !isColdOnlyLifecycle
+      && (record.event === 'round'
+        || record.event === 'anchor'
+        || record.event === 'dispatched'
+        || record.event === 'supersede'
+        || record.dispatch === 'pending')
+    ) {
+      state.hasLifecycleEvents = true
+    }
+    if (
+      !isColdOnlyLifecycle
+      && (
+        (record.event === 'round' && (Array.isArray(record.userIdentities) || (typeof record.anchor === 'string' && record.anchor !== '')))
+        || record.event === 'dispatched'
+        || record.dispatch === 'pending'
+      )
+    ) {
+      state.hasModernRecord = true
+    }
+    if (!isLedgerLifecycleEvent(record) && !(Number.isInteger(record.seq) && state.coldReconstructedSeqs.has(record.seq))) {
+      if (
+        record.kind === undefined
+        && record.botId === undefined
+        && record.schedule !== true
+        && ((typeof record.rpcId === 'string' && record.rpcId.trim() !== '')
+          || (typeof record.messageId === 'string' && record.messageId.trim() !== ''))
+      ) {
+        state.hasModernRecord = true
+      }
+      if (Number.isInteger(record.seq)) {
+        if (state.minSeq === undefined || record.seq < state.minSeq) state.minSeq = record.seq
+        if (typeof record.botId === 'string' && record.botId !== '' && (state.maxBotReplySeq === undefined || record.seq > state.maxBotReplySeq)) {
+          state.maxBotReplySeq = record.seq
+        }
+      }
+    }
+  }
   const advanceRoomLedgerState = (state, records, fromIndex) => {
     const addCancelledId = (rpc, msg) => {
       if (typeof rpc === 'string' && rpc.trim() !== '') {
@@ -1232,9 +1278,11 @@ export function install(rt) {
       }
     }
     const idx = state.ledgerIndex
+    let needsColdSummaryRecompute = false
     for (let i = fromIndex; i < records.length; i += 1) {
       const record = records[i]
       if (record === null || typeof record !== 'object') continue
+      const hadNonLifecycleSeq = record.event === undefined && Number.isInteger(record.seq) && state.bySeq.has(record.seq)
       if (record.event === undefined && Number.isInteger(record.seq)) {
         state.bySeq.set(record.seq, record)
       }
@@ -1244,7 +1292,17 @@ export function install(rt) {
         && Number.isFinite(record.originTime)
       )
       if (isColdReconstructed && Number.isInteger(record.seq)) {
+        if (hadNonLifecycleSeq || state.nonColdLifecycleTargets.has(record.seq)) {
+          needsColdSummaryRecompute = true
+        }
         state.coldReconstructedSeqs.add(record.seq)
+      }
+      if (
+        (record.event === 'supersede' || (record.event === 'dispatched' && record.skipped !== 'legacy-round-completed'))
+        && Number.isInteger(record.targetSeq)
+        && !state.coldReconstructedSeqs.has(record.targetSeq)
+      ) {
+        state.nonColdLifecycleTargets.add(record.targetSeq)
       }
       if (record.event === 'dispatched') {
         if (Number.isInteger(record.targetSeq)) {
@@ -1308,48 +1366,7 @@ export function install(rt) {
       } else if (record.event === 'anchor' && typeof record.id === 'string' && record.id !== '' && Number.isInteger(record.from)) {
         pushMapList(idx.anchorFromsById, record.id, record.from)
       }
-      const isColdOnlyLifecycle = (
-        (record.dispatch === 'pending' && Number.isFinite(record.originTime))
-        || (record.event === 'supersede' && state.coldReconstructedSeqs.has(record.targetSeq))
-        || (record.event === 'dispatched' && (record.skipped === 'legacy-round-completed' || state.coldReconstructedSeqs.has(record.targetSeq)))
-      )
-      if (
-        !isColdOnlyLifecycle
-        && (record.event === 'round'
-          || record.event === 'anchor'
-          || record.event === 'dispatched'
-          || record.event === 'supersede'
-          || record.dispatch === 'pending')
-      ) {
-        state.hasLifecycleEvents = true
-      }
-      if (
-        !isColdOnlyLifecycle
-        && (
-          (record.event === 'round' && (Array.isArray(record.userIdentities) || (typeof record.anchor === 'string' && record.anchor !== '')))
-          || record.event === 'dispatched'
-          || record.dispatch === 'pending'
-        )
-      ) {
-        state.hasModernRecord = true
-      }
-      if (!isLedgerLifecycleEvent(record) && !(Number.isInteger(record.seq) && state.coldReconstructedSeqs.has(record.seq))) {
-        if (
-          record.kind === undefined
-          && record.botId === undefined
-          && record.schedule !== true
-          && ((typeof record.rpcId === 'string' && record.rpcId.trim() !== '')
-            || (typeof record.messageId === 'string' && record.messageId.trim() !== ''))
-        ) {
-          state.hasModernRecord = true
-        }
-        if (Number.isInteger(record.seq)) {
-          if (state.minSeq === undefined || record.seq < state.minSeq) state.minSeq = record.seq
-          if (typeof record.botId === 'string' && record.botId !== '' && (state.maxBotReplySeq === undefined || record.seq > state.maxBotReplySeq)) {
-            state.maxBotReplySeq = record.seq
-          }
-        }
-      }
+      applyHistorySummaryRecord(state, record)
       if (isLegacyUserRowShape(record)) {
         state.legacyUserShapeRows.push(record)
       }
@@ -1399,6 +1416,15 @@ export function install(rt) {
           if (recRpc !== '') pushMapList(state.pendingDispatchByRpc, recRpc, { record, pos: i })
           if (recInbox !== '') pushMapList(state.pendingDispatchByInbox, recInbox, { record, pos: i })
         }
+      }
+    }
+    if (needsColdSummaryRecompute) {
+      state.hasLifecycleEvents = false
+      state.hasModernRecord = false
+      state.minSeq = undefined
+      state.maxBotReplySeq = undefined
+      for (let i = 0; i < records.length; i += 1) {
+        applyHistorySummaryRecord(state, records[i])
       }
     }
     if (state.legacyIntervalsDirty) {
