@@ -92048,14 +92048,19 @@ function GroupTodos({ room: room2, actions }) {
       (0, import_react86.createElement)(
         "label",
         { className: "bt-gt-main" },
-        (0, import_react86.createElement)("input", {
-          type: "checkbox",
-          checked: item.done === true,
-          onChange: () => {
-            void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
-            });
-          }
-        }),
+        (0, import_react86.createElement)(
+          "span",
+          { className: "bt-gt-check" },
+          (0, import_react86.createElement)("input", {
+            type: "checkbox",
+            checked: item.done === true,
+            onChange: () => {
+              void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
+              });
+            }
+          }),
+          (0, import_react86.createElement)("span", { className: "bt-gt-box", "aria-hidden": true }, item.done === true ? (0, import_react86.createElement)(CheckIcon) : null)
+        ),
         (0, import_react86.createElement)("span", { className: "bt-gt-text" }, item.text)
       ),
       (0, import_react86.createElement)("button", {
@@ -92333,7 +92338,13 @@ var GROUP_SETTINGS_CSS = `
 .bt-gt-head>.bt-mini{flex:none}
 .bt-gt-row{display:flex;align-items:flex-start;gap:4px;padding:3px 0;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-gt-main{flex:1;display:flex;align-items:flex-start;gap:8px;min-width:0;cursor:pointer}
-.bt-gt-row input{margin:2px 0 0;flex:none;accent-color:var(--bt-accent);cursor:pointer}
+.bt-gt-check{position:relative;flex:none;display:inline-flex}
+.bt-gt-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.bt-gt-box{display:inline-grid;place-items:center;width:18px;height:18px;box-sizing:border-box;border:.5px solid var(--bt-line-2);border-radius:6px;background:var(--bt-main);color:var(--bt-accent-ink);transition:background-color .12s ease,border-color .12s ease}
+.bt-gt-box svg{width:12px;height:12px}
+.bt-gt-main:hover input:not(:checked)+.bt-gt-box{border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
+.bt-gt-check input:checked+.bt-gt-box{background:var(--bt-accent);border-color:var(--bt-accent)}
+.bt-gt-check input:focus-visible+.bt-gt-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-gt-text{min-width:0;overflow-wrap:anywhere}
 .bt-gt-row.is-done .bt-gt-text{color:var(--bt-ink-3);text-decoration:line-through}
 .bt-gt-row .bt-x{flex:none;margin-top:-3px}
