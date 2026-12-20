@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -32,8 +32,12 @@ function resolveBashExecutable() {
 
 const BASH_EXE = resolveBashExecutable()
 
+const workflowCache = new Map()
 function loadWorkflow(filename) {
-  return parseYaml(readFileSync(join(WORKFLOWS_DIR, filename), 'utf8'))
+  if (!workflowCache.has(filename)) {
+    workflowCache.set(filename, parseYaml(readFileSync(join(WORKFLOWS_DIR, filename), 'utf8')))
+  }
+  return workflowCache.get(filename)
 }
 
 function walkFiles(dir, predicate) {
@@ -100,20 +104,55 @@ function discoverMobileDsBotImports() {
   return { runtimeDsBot: [...runtimeDsBot].sort(), testOnlyDsBot: [...testOnlyDsBot].sort() }
 }
 
+let defaultBaseRepo = null
+function getDefaultBaseRepo(gitEnv) {
+  if (defaultBaseRepo) return defaultBaseRepo
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-ci-filter-base-'))
+  const git = (args) => {
+    const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: gitEnv,
+    })
+    if (res.status !== 0) {
+      throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`)
+    }
+    return res.stdout.trim()
+  }
+  git(['init', '-b', 'dev'])
+  writeFileSync(join(dir, 'README.md'), 'init\n')
+  git(['add', '.'])
+  git(['commit', '-q', '-m', 'base'])
+  const baseSha = git(['rev-parse', 'HEAD'])
+  git(['update-ref', 'refs/remotes/origin/dev', baseSha])
+  git(['update-ref', 'refs/remotes/origin/main', baseSha])
+  defaultBaseRepo = { dir, baseSha }
+  process.on('exit', () => {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {}
+  })
+  return defaultBaseRepo
+}
+
 function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFiles = {}, headContents = {} } = {}) {
   const wf = loadWorkflow(workflowFile)
   const filterStep = wf.jobs.changes.steps.find((s) => s.id === 'filter')
   assert.ok(filterStep?.run, `${workflowFile}: missing filter step`)
 
   const dir = mkdtempSync(join(tmpdir(), 'dsb-ci-filter-'))
-  const outputFile = join(dir, 'github_output.txt')
-  writeFileSync(outputFile, '')
+  const outputFile = join(dir, '.git', 'github_output.txt')
+  const headShaFile = join(dir, '.git', 'head_sha.txt')
 
   const gitEnv = {
     ...process.env,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
   }
 
   const git = (args) => {
@@ -129,43 +168,58 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
   }
 
   try {
-    git(['init', '-b', 'dev'])
-    git(['config', 'user.email', 'test@example.com'])
-    git(['config', 'user.name', 'Test'])
-    writeFileSync(join(dir, 'README.md'), 'init\n')
-    for (const [rel, content] of Object.entries(baseFiles)) {
-      const full = join(dir, rel)
-      mkdirSync(dirname(full), { recursive: true })
-      writeFileSync(full, content)
+    let baseSha
+    if (Object.keys(baseFiles).length === 0) {
+      const tpl = getDefaultBaseRepo(gitEnv)
+      cpSync(tpl.dir, dir, { recursive: true })
+      baseSha = tpl.baseSha
+    } else {
+      git(['init', '-b', 'dev'])
+      writeFileSync(join(dir, 'README.md'), 'init\n')
+      for (const [rel, content] of Object.entries(baseFiles)) {
+        const full = join(dir, rel)
+        mkdirSync(dirname(full), { recursive: true })
+        writeFileSync(full, content)
+      }
+      git(['add', '.'])
+      git(['commit', '-q', '-m', 'base'])
+      baseSha = git(['rev-parse', 'HEAD'])
+      git(['update-ref', 'refs/remotes/origin/dev', baseSha])
+      git(['update-ref', 'refs/remotes/origin/main', baseSha])
     }
-    git(['add', '.'])
-    git(['commit', '-m', 'base'])
-    const baseSha = git(['rev-parse', 'HEAD'])
-    git(['update-ref', 'refs/remotes/origin/dev', baseSha])
-    git(['update-ref', 'refs/remotes/origin/main', baseSha])
 
     for (const rel of filesChanged) {
       const full = join(dir, rel)
       mkdirSync(dirname(full), { recursive: true })
       writeFileSync(full, headContents[rel] ?? `changed ${rel}\n`)
     }
-    git(['add', '.'])
-    git(['commit', '--allow-empty', '-m', 'pr change'])
-    const headSha = git(['rev-parse', 'HEAD'])
+    writeFileSync(outputFile, '')
 
-    const res = spawnSync(BASH_EXE, ['-c', filterStep.run], {
+    // Commit the PR change and run the workflow filter in a single bash invocation
+    // to minimize Windows process-spawn overhead across dozens of classifier cases.
+    const wrappedScript = [
+      'git -c commit.gpgsign=false add . || exit 1',
+      'git -c commit.gpgsign=false commit --allow-empty -q -m "pr change" || exit 1',
+      '__head_sha="$(git rev-parse HEAD)" || exit 1',
+      'printf \'%s\\n\' "$__head_sha" > "$__HEAD_SHA_FILE" || exit 1',
+      'if [ -z "${SHA:-}" ]; then export SHA="$__head_sha"; fi',
+      filterStep.run,
+    ].join('\n')
+
+    const res = spawnSync(BASH_EXE, ['-c', wrappedScript], {
       cwd: dir,
       encoding: 'utf8',
       env: {
         ...gitEnv,
         GITHUB_OUTPUT: outputFile,
+        __HEAD_SHA_FILE: headShaFile,
         EVENT: 'pull_request',
         REF: 'refs/pull/1/merge',
         BASE_REF: 'dev',
         HEAD_REF: 'fix/sample',
         IS_SAME_REPO: 'true',
         BEFORE: baseSha,
-        SHA: headSha,
+        SHA: '',
         PR_NUMBER: '',
         PR_FULL_PACKAGE: 'false',
         PR_HOTFIX: 'false',
@@ -176,6 +230,7 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
     })
     assert.equal(res.status, 0, `${workflowFile} classifier failed: ${res.stderr}`)
 
+    const headSha = readFileSync(headShaFile, 'utf8').trim()
     const out = { _headSha: headSha }
     for (const rawLine of readFileSync(outputFile, 'utf8').split(/\r?\n/)) {
       const line = rawLine.trim()
@@ -954,11 +1009,12 @@ describe('CI workflow separation and path classification', () => {
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.telemetry, 'true', `${file} must trigger telemetry`)
+      if (file === 'telemetry/src/validate.js') {
+        assert.equal(fast.ds_bot, 'true', 'telemetry/src/validate.js must also trigger ds_bot unit tests')
+      }
       assert.equal(fast.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
       assert.equal(fast.docker, 'false', `${file} must not trigger Docker on PR to dev`)
     }
-    const validateEdit = runClassifier('test.yml', ['telemetry/src/validate.js'])
-    assert.equal(validateEdit.ds_bot, 'true', 'telemetry/src/validate.js must also trigger ds_bot unit tests')
   })
 
   it('covers every import and fixture path referenced by ds-bot unit and browser tests in test.yml path filters', () => {
