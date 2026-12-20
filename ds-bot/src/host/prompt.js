@@ -77,6 +77,7 @@ export function install(rt) {
       '# Worker Session',
       'Execute only your assigned work. Do not delegate it. Use the tools available here and obey the user constraints.',
       'Finish with worker_report: one exact sentence, actual artifact references, checks performed and gaps. Never paste logs. If a decision is needed, use needs_input with one specific question, then end your turn.',
+      'For a decision the Router can make from the existing conversation, call worker_ask_router instead and end this turn. Do not repeat the call or wait.',
       'If worker_report is unavailable, give a concise final result and state what was not checked.',
     ].join('\n')
     return bot === undefined ? '' : TEAM_RULES

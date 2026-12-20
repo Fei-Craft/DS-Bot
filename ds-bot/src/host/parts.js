@@ -9463,6 +9463,41 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
+  // Resolve every target before switching any of them. Re-check the whole set
+  // synchronously after the last cold activation, not just the last session.
+  rt.switchWorkModeParts = async bot => {
+    const targets = [rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)]
+    const checkWorkers = () => {
+      if (rt.existingCoordDb?.()?.workers?.hasPending(bot.id)) throw new Error('Finish or stop active Workers before changing work mode')
+    }
+    checkWorkers()
+    const agents = await Promise.all(targets.map(id => rt.resolveAgent(id)))
+    if (readOnly() || rt.botOf(bot.id) !== bot) throw new Error('Bot changed during work mode switch')
+    checkWorkers()
+    const current = new Set([rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)])
+    if (current.size !== targets.length || targets.some(id => !current.has(id))) {
+      throw new Error('Conversations changed during work mode switch')
+    }
+    for (const [index, agent] of agents.entries()) {
+      const id = targets[index]
+      const place = placeOf(id)
+      const signals = activeWorkSignals(agent)
+      if (agent.id !== id || place?.botId !== bot.id || threadTargetOf(id, place) !== id || switches.has(id) || !isAgentIdle(agent)
+        || signals.hasLiveActivity || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length
+        || (place.roomId && rt.isRoomMemberActive?.(place.roomId, bot.id))) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
+      if (signals.hasDelegatedWorkWait) {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+    }
+    // Enter every startSwitch before yielding. Re-resolving agents between
+    // checks would let a new turn start in one part while another is moving.
+    const moves = await Promise.allSettled(agents.map(agent => switchNewPart(bot, agent, { manual: true, clean: true })))
+    const failed = moves.find(move => move.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false } = {}) {
     await rt.load()
     if (readOnly()) throw new Error('DS Bot is read-only in this window')
@@ -9475,6 +9510,13 @@ export function install(rt) {
     if (switches.has(targetId)) throw new Error('This conversation is already moving to a new part')
     const blockedRoomSeq = place.roomId !== undefined ? rt.roomOf(place.roomId)?.seq : undefined
     const agent = await rt.resolveAgent(targetId)
+    if (!isCurrent()) throw new Error('Unknown conversation part')
+    return switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, targetId })
+  }
+
+  async function switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, targetId = agent.id }) {
+    const place = placeOf(targetId)
+    const isCurrent = () => place?.botId === bot.id && threadTargetOf(targetId, place) === targetId
     if (!isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
     const end = lastTurnEnd(agent)
     const reason = end?.data?.reason

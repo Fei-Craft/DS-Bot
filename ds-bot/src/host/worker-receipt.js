@@ -10,7 +10,7 @@ export function workerHistory(events, redact) {
   for (const e of events) {
     if (e.type === 'user/message' && e.data?.source?.role === 'worker') {
       lines.push({ role: 'request', text: redact(textOf(e.data.content)) })
-    } else if (e.type === 'tool/call' && e.data?.name !== 'worker_report') {
+    } else if (e.type === 'tool/call' && !['worker_report', 'worker_ask_router'].includes(e.data?.name)) {
       lines.push({ role: 'tool', text: redact(String(e.data?.name ?? '')) })
     } else if (e.type === 'assistant/message') {
       const text = stripReasoning(textOf(e.data?.message?.content)).trim()
@@ -51,6 +51,16 @@ async function measureWrite(check, writes, workDir, isProtectedData) {
   }
 }
 
+// Never infer a task from numbers in prose. A standalone quantity with an
+// explicit unit can be contradicted by disk evidence; ambiguous units cannot.
+function conflictsWithWrite(summary, measured) {
+  const match = /^(\d+)\s+(bytes?|(?:distinct )?(?:non-empty )?(?:lines?|rows?))[.!]?$/i.exec(summary)
+  if (!match) return false
+  const unit = match[2].toLowerCase()
+  const actual = unit.startsWith('byte') ? measured.bytes : unit.startsWith('distinct') ? measured.distinct : measured.lines
+  return Number(match[1]) !== actual
+}
+
 export async function workerReceipt(turn, candidate, redact, { check, workDir, answerOnly } = {}, isProtectedData) {
   const end = turn.at(-1)?.data?.reason
   const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim().slice(0, 1200) : ''
@@ -75,34 +85,42 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
     const name = call?.name ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
     const exit = msg?.details?.exitCode ?? e.data?.exitCode
     const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false || (Number.isInteger(exit) && exit !== 0))
-    if (name === 'worker_report' && (ok || candidate)) continue
+    if ((name === 'worker_report' || name === 'worker_ask_router') && (ok || candidate)) continue
     if (ok && call?.name === 'write') writes.push(call)
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
   const trail = { tools: results.length, errors: failures.length, evidence: results }
-  // A single file produced by a write is directly observable without putting
-  // file formats, paths or counting instructions into the Router's schema.
+  // Verifying bytes proves the write, not an analysis contained in that file.
+  // Only a legacy explicit measurement or an unambiguous count-only answer
+  // can be replaced with the measurement; prose stays attributed to the Worker.
+  const explicit = Boolean(check)
   if (!check && workDir && writes.length === 1 && results.length === 1 && candidate?.status === 'completed') {
     const args = writes[0].arguments
     const file = (typeof args === 'string' ? JSON.parse(args) : args)?.file_path
     if (file) check = { file }
   }
-  if (check && candidate?.status !== 'needs_input' && candidate?.status !== 'failed') {
+  let observed
+  if (check && !['blocked', 'needs_input', 'failed'].includes(candidate?.status)) {
     const measured = await measureWrite(check, writes, workDir, isProtectedData).catch(() => undefined)
     if (!measured) return {
-      ...trail, status: 'needs_verification', summary: 'Could not verify the output against a successful write in this run.',
+      ...trail, status: 'needs_verification', summary: summary || 'No result was returned.', reported: true,
+      gap: [clean(candidate?.gap), 'Could not verify the output against a successful write in this run.'].filter(Boolean).join(' '),
     }
     const file = clean(measured.file)
-    return {
-      ...trail, status: failures.length || candidate?.status === 'partial' || clean(candidate?.gap) ? 'partial' : 'completed',
-      summary: `${file}: ${measured.bytes} bytes, ${measured.lines} non-empty lines, ${measured.distinct} distinct non-empty lines.`,
-      artifacts: file, measured: { ...measured, file }, reported: false,
-      ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
+    observed = { ...measured, file }
+    if (explicit || conflictsWithWrite(summary, measured)) {
+      return {
+        ...trail, status: failures.length || candidate?.status === 'partial' || clean(candidate?.gap) ? 'partial' : 'completed',
+        summary: `${file}: ${measured.bytes} bytes, ${measured.lines} non-empty lines, ${measured.distinct} distinct non-empty lines.`,
+        artifacts: file, measured: observed, reported: false,
+        ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
+      }
     }
   }
   const status = !summary ? 'needs_verification'
     : candidate?.status === 'needs_input' ? 'needs_input'
+    : candidate?.status === 'blocked' ? 'blocked'
     : candidate?.status === 'failed' ? 'failed'
     : candidate?.status === 'partial' || failures.length || clean(candidate?.gap) ? 'partial'
     : answerOnly ? 'completed' : 'reported'
@@ -114,8 +132,10 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
       ? `Not confirmed: ${failedNames || 'a tool'} failed or was denied.`
       : summary || 'No result was returned. Check the execution before continuing.',
     ...(gap ? { gap } : {}),
+    ...(observed ? { measured: observed } : {}),
+    ...(candidate?.askRouter && status === 'blocked' ? { askRouter: true } : {}),
     ...(clean(candidate?.verification) ? { verification: clean(candidate.verification) } : {}),
-    ...(clean(candidate?.artifacts) ? { artifacts: clean(candidate.artifacts) } : {}),
+    ...(clean(candidate?.artifacts) || observed ? { artifacts: clean(candidate?.artifacts) || observed.file } : {}),
     // A completed turn, even one with successful tools, is not proof of every claim.
     reported: true,
   }

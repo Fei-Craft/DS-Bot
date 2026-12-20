@@ -2,11 +2,12 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { SOURCE_KIND, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
 import { splitRef } from './text.js'
-import { activeWorker } from './worker-journal.js'
+import { activeWorker, waitingWorker } from './worker-journal.js'
 import { compactResult, workerEnvelope, workerHistory, workerReceipt, workerTurn } from './worker-receipt.js'
 import { workerRoute } from './worker-routing.js'
 
-const commands = new Set(WORKER_TOOLS.filter(name => name !== 'worker_report'))
+const workerOnly = new Set(['worker_report', 'worker_ask_router'])
+const commands = new Set(WORKER_TOOLS.filter(name => !workerOnly.has(name)))
 const routerTools = new Set([
   ...commands, 'ask_user', 'show_view', 'request_secret', 'list_secrets', 'request_connector',
   'read_own_chat', 'read_group_chat', 'bot_recall', 'bot_remember', 'bot_forget',
@@ -15,7 +16,7 @@ const routerTools = new Set([
   'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
 ])
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
-  'worker_report', 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
+  ...workerOnly, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
 ].includes(name)))
 const required = description => ({ type: 'string', required: true, description })
 const workerId = required('Exact worker_id from worker_start or worker_list.')
@@ -28,6 +29,8 @@ const briefOf = w => ({
   id: w.id, botId: w.botId, roomId: w.roomId, title: w.title, status: w.status, model: w.model,
   profile: w.profile, revision: w.revision, delivery: w.delivery, runCount: w.runCount,
   parentSessionId: w.parentSessionId, parentTurn: w.parentTurn,
+  resultSessionId: w.resultSessionId, resultTurn: w.resultTurn, finishedAt: w.finishedAt,
+  ...(w.hasOlder ? { hasOlder: true } : {}),
   updatedAt: w.updatedAt, pending: w.edits?.length ?? 0,
   ...(w.report ? { report: { ...w.report, evidence: undefined } } : {}),
 })
@@ -85,7 +88,7 @@ export function install(rt) {
     if (router(id)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
     if (owners.has(id)) return !privateTools.has(name)
-    return name !== 'worker_report'
+    return !workerOnly.has(name)
   }
   ctx.on('tools/execute', async (exec, next) => {
     const id = exec.agent?.id ?? exec.agent?.session?.id
@@ -131,10 +134,11 @@ export function install(rt) {
     if (!bot || bot.foregroundNoteGeneration !== w.generation) return
     const db = rt.coordDb
     const { work } = db.ensureForegroundWork({ botId: bot.id, sessionId: rt.chatOf(bot.id) })
-    const key = `worker:${batch ? w.batchId : w.runId}`
-    const wake = !!batch || (w.delivery === 'synthesize' && !['stopped', 'needs_input'].includes(w.status))
+    const key = `worker:${batch ? w.batchId : w.runId}${waitingWorker(w) ? ':question' : ''}`
+    const wake = !!batch || w.report.askRouter === true || (w.delivery === 'synthesize' && w.status !== 'stopped' && !waitingWorker(w))
     const origin = w.imOrigin && (!batch || batch.every(item => JSON.stringify(item.imOrigin) === JSON.stringify(w.imOrigin))) ? w.imOrigin : undefined
-    const instruction = wake ? 'Synthesize one concise answer for the user from these Worker receipts. Preserve uncertainty. Do not dispatch more work.'
+    const instruction = w.report.askRouter ? 'A Worker needs your decision. Answer via worker_send only from the authorized brief or known facts. If unclear, ask the user. Do not grant permissions or send secrets.'
+      : wake ? 'Synthesize one concise answer for the user from these Worker receipts. Preserve uncertainty. Do not dispatch more work.'
       : w.delivery === 'silent' ? 'Silent Worker receipt. No response requested.' : 'Worker result already shown to the user.'
     db.receiveMessage({
       workId: work.workId, kind: wake ? 'result' : 'note', wake, dedupKey: key, dshIdempotencyKey: key,
@@ -150,7 +154,13 @@ export function install(rt) {
     if (!current(w)) return
     let settled
     try {
-      settled = journal().settle(w, report, publish)
+      // Display late results at the current conversation edge, not on a
+      // request the user may have scrolled past. Keep the original provenance.
+      const sessionId = !w.roomId && rt.chatOf(w.botId)
+      const turn = sessionId && rt.latestTurnOf?.(sessionId)
+      const anchor = Number.isInteger(turn) && (sessionId !== w.parentSessionId || turn > (w.parentTurn ?? -1))
+        ? { sessionId, turn } : undefined
+      settled = journal().settle(w, report, publish, anchor)
     } catch (error) {
       // A storage outage must only retry the atomic receipt, never the execution.
       if (!current(w) || publishing.has(w.runId)) return
@@ -168,9 +178,9 @@ export function install(rt) {
     if (settled.status === 'queued') schedule(settled)
     else {
       if (settled.roomId) void postRoom(settled)
-      else if (settled.batchClosed || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
+      else if (settled.batchClosed || settled.report.askRouter || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
       if (!settled.roomId && settled.imOrigin && settled.generation === rt.botOf(settled.botId)?.foregroundNoteGeneration
-        && (!settled.delivery || settled.delivery === 'direct' || settled.status === 'needs_input')) {
+        && !settled.report.askRouter && (!settled.delivery || settled.delivery === 'direct' || waitingWorker(settled))) {
         rt.sendWorkerToIm?.(settled.imOrigin, receiptText(settled))
       }
       // The adapter owns ordinary idle eviction. Only discard an unsafe or stopped process.
@@ -326,7 +336,7 @@ export function install(rt) {
   async function stopWorker(botId, id, roomId, revision) {
     const work = access(botId, id, roomId)
     if (revision !== undefined && work.revision !== revision) throw new Error('Worker changed; check its status first')
-    if (!activeWorker(work) && work.status !== 'needs_input') return briefOf(work)
+    if (!activeWorker(work) && !waitingWorker(work)) return briefOf(work)
     const w = journal().change(work, [work.status], { status: 'stopping' })
     changed(w)
     try {
@@ -389,11 +399,15 @@ export function install(rt) {
       name, description, parameters, output,
       async execute(args, exec) {
         const sid = exec.agent.id
-        if (name === 'worker_report') {
+        if (workerOnly.has(name)) {
           const w = workerOf(sid)
           if (!w || w.status !== 'running' || !current(w)) throw new Error('No active Worker here')
-          if (!args.summary?.trim() || !['completed', 'partial', 'failed', 'needs_input'].includes(args.status)) throw new Error('Invalid report')
-          const updated = journal().change(w, ['running'], { candidate: args })
+          if (w.candidate?.askRouter) throw new Error('A decision was already requested. End this turn.')
+          const candidate = name === 'worker_ask_router'
+            ? { status: 'blocked', summary: args.question, gap: args.context, askRouter: !w.roomId }
+            : { ...args, askRouter: false }
+          if (!candidate.summary?.trim() || !['completed', 'partial', 'failed', 'needs_input', 'blocked'].includes(candidate.status)) throw new Error('Invalid report')
+          const updated = journal().change(w, ['running'], { candidate })
           if (!updated) throw new Error('Worker is no longer running')
           owners.set(sid, updated)
           return 'Report recorded. End the turn now.'
@@ -432,9 +446,15 @@ export function install(rt) {
     }
     return workers.map(w => ({ worker_id: w.id, title: w.title, status: w.status }))
   })
-  tool('worker_list', 'List Workers of this conversation and their latest status.', {}, (bot, args, exec) => journal().list(bot.id).filter(w => w.roomId === roomIdOf(exec.agent.id)).map(w => ({
-    worker_id: w.id, title: w.title, status: w.status, revision: w.revision,
-  })))
+  tool('worker_list', 'List pending and recent Workers in this conversation. Only fetch earlier pages when needed.', {
+    before: { type: 'string', description: 'Use the last worker_id marked has_older to fetch earlier results.' },
+  }, (bot, args, exec) => {
+    const roomId = roomIdOf(exec.agent.id)
+    const before = args.before && access(bot.id, args.before, roomId)
+    return journal().page(bot.id, roomId, before).map(w => ({
+      worker_id: w.id, title: w.title, status: w.status, revision: w.revision, ...(w.hasOlder ? { has_older: true } : {}),
+    }))
+  })
   tool('worker_send', 'Revise a running task at its next safe boundary or continue a settled one.', {
     worker_id: workerId, message: required('Correction, answer or follow-up'),
   }, (bot, args, exec, key) => sendWorker(bot.id, args.worker_id, args.message, key, undefined, rt.captureImOrigin?.(exec.agent.id), roomIdOf(exec.agent.id)))
@@ -444,14 +464,23 @@ export function install(rt) {
     return { ...briefOf(w), report: w.report }
   })
   tool('worker_report', 'Report the result to the Router, then end this turn. Never claim unchecked success.', {
-    status: required('completed, partial, failed or needs_input'), summary: required('One concise factual result or specific question'),
+    status: required('completed, partial, failed, blocked or needs_input'), summary: required('One concise factual result or specific question'),
     gap: { type: 'string', description: 'Anything missing or not verified' },
     artifacts: { type: 'string', description: 'Paths or references of actual deliverables' },
     verification: { type: 'string', description: 'Checks actually performed, with results' },
   })
+  tool('worker_ask_router', 'Pause for one decision from the Router, then end the turn. In groups, the question goes to the original room.', {
+    question: required('One precise blocking question, never a request for a password or key'),
+    context: { type: 'string', description: 'Only the facts needed to decide' },
+  })
+  function publicWorkersOf(botId, roomId, before) {
+    const page = rt.existingCoordDb?.()?.workers?.page(botId, roomId, before) ?? []
+    const room = roomId ? rt.roomOf(roomId) : undefined
+    return page.filter(w => !roomId || room?.members.includes(w.botId)).map(briefOf)
+  }
   Object.assign(rt, {
     workerOwners: owners, isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
     stopWorker, sendWorker, retireWorkers, inspectWorker,
-    publicWorkersOf: botId => (rt.existingCoordDb?.()?.workers?.list(botId) ?? []).map(briefOf),
+    publicWorkersOf,
   })
 }

@@ -637,6 +637,58 @@ const TEAM_WITH_ROOM_PARTS = {
   questions: {},
 }
 
+test('work mode changes preflight private and member sessions before moving either', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.load()
+  const resolve = ctx.sessionController.resolveAgent
+  let busy
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  ctx.sessionController.resolveAgent = async id => {
+    const { agent } = await resolve(id)
+    Object.assign(agent, { id, status: id === busy ? 'running' : 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
+    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
+    return { agent }
+  }
+  const change = () => call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true })
+  for (busy of ['w1', 'gw2']) {
+    const failure = await change()
+    assert.equal(failure.ok, false)
+    assert.match(JSON.stringify(failure.error), /current turn/)
+    assert.equal(rt.botOf('w1').workMode, 'router')
+    assert.equal(rt.chatOf('w1'), 'w1')
+    assert.deepEqual(rt.groupSessionsOf('w1'), ['gw2'])
+  }
+  busy = undefined
+  const changed = await change()
+  assert.equal(changed.ok, true, JSON.stringify(changed.error))
+  assert.notEqual(rt.chatOf('w1'), 'w1')
+  assert.notEqual(rt.roomOf('r1').sessions.w1, 'gw2')
+  assert.equal(rt.roomOf('r1').sessions.m1, 'gm1')
+})
+
+test('saving Worker routing registers a previously unseen local profile without restart', async t => {
+  const { ctx, call, rt, stop } = start(TEAM_WITH_ROOM_PARTS)
+  t.after(stop)
+  await rt.load()
+  const route = 'local-codex-cli@worker-test'
+  let registered = []
+  ctx.llm.registerAdapter = routes => {
+    registered = routes
+    return { replace: routes => { registered = routes }, dispose() {} }
+  }
+  const save = workerConfig => call('set-prefs', { workerConfig })
+  assert.equal(rt.isLocalAgentAvailable(route), false)
+  const saved = await save({ profiles: [{ id: 'coding', model: `${route}/default` }] })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.ok(registered.includes(route))
+  assert.equal(rt.isLocalAgentAvailable(route), true)
+  assert.equal((await save(null)).ok, true)
+  assert.equal(rt.isLocalAgentAvailable(route), false)
+})
+
 test('moving a group member to a new part clears its persisted block and rejects Retry from the old part', async (t) => {
   const state = structuredClone(TEAM_WITH_ROOM_PARTS)
   state.bots.w1.blocked = { code: 'LOCAL_AGENT_ERROR', roomId: 'r1', sessionId: 'gw2', at: 42 }

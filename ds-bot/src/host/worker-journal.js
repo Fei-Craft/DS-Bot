@@ -2,12 +2,19 @@
 // lease, and a return address, but no row in the legacy task scheduler.
 import { randomUUID } from 'node:crypto'
 
+const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_id)`
+const finished = `json_extract(body, '$.finishedAt')`
+const pending = `status IN ('queued', 'starting', 'running', 'stopping', 'needs_input', 'blocked')`
+const pageSize = 25
+
 export const WORKER_SCHEMA = `
   CREATE TABLE IF NOT EXISTS worker_sessions (
     id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, session_id TEXT UNIQUE,
     status TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS workers_by_bot ON worker_sessions(bot_id);
+  CREATE INDEX IF NOT EXISTS workers_pending ON worker_sessions(${scope}) WHERE ${pending};
+  CREATE INDEX IF NOT EXISTS workers_history ON worker_sessions(${scope}, ${finished} DESC, id DESC) WHERE NOT (${pending});
   CREATE TABLE IF NOT EXISTS worker_actions (
     request_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_sessions(id) ON DELETE CASCADE
   );
@@ -16,6 +23,7 @@ export const WORKER_SCHEMA = `
   );`
 
 export const activeWorker = w => ['queued', 'starting', 'running', 'stopping'].includes(w?.status)
+export const waitingWorker = w => w?.status === 'needs_input' || w?.status === 'blocked'
 
 export function workerJournal(db, transaction) {
   // A read-only window can precede the first writer that installs the additive tables.
@@ -27,6 +35,23 @@ export function workerJournal(db, transaction) {
     : db.prepare('SELECT body FROM worker_sessions WHERE bot_id=? ORDER BY rowid DESC').all(botId)).map(read)
   const byRequest = key => key && read(db.prepare(`SELECT body FROM worker_actions a
     JOIN worker_sessions w ON w.id=a.worker_id WHERE a.request_id=?`).get(key))
+  // The room drawer shows its whole team. A Router in that same room sees
+  // only its own jobs, so apply the owner condition before the page limit.
+  const addressFilter = `${scope}=? AND (? IS NULL OR bot_id=?)`
+  const pendingFor = available && db.prepare(`SELECT body FROM worker_sessions WHERE ${addressFilter} AND ${pending}`)
+  const history = available && db.prepare(`SELECT body FROM worker_sessions
+    WHERE ${addressFilter} AND NOT (${pending}) AND (${finished}, id) < (?, ?)
+    ORDER BY ${finished} DESC, id DESC LIMIT ?`)
+  function page(botId, roomId, before) {
+    if (!available) return []
+    const address = [roomId ? `room:${roomId}` : `dm:${botId}`, botId ?? null, botId ?? null]
+    if (before && (!Number.isSafeInteger(before.finishedAt) || typeof before.id !== 'string')) throw new Error('Invalid Worker history cursor')
+    const rows = history.all(...address, before?.finishedAt ?? Number.MAX_SAFE_INTEGER, before?.id ?? '', pageSize + 1)
+    const recent = rows.slice(0, pageSize).map(read)
+    if (rows.length > pageSize) recent.at(-1).hasOlder = true
+    return before ? recent : [...pendingFor.all(...address).map(read), ...recent]
+  }
+  const hasPending = botId => available && Boolean(db.prepare(`SELECT 1 FROM worker_sessions WHERE bot_id=? AND ${pending} LIMIT 1`).get(botId))
 
   function put(w) {
     w.updatedAt = Date.now()
@@ -61,7 +86,7 @@ export function workerJournal(db, transaction) {
     })
   }
   function advance(w) {
-    const { edits, report, finishedAt, ...current } = w
+    const { edits, report, candidate, finishedAt, resultTurn, resultSessionId, ...current } = w
     if (w.batchClosed) current.delivery = 'direct'
     let input = edits
     if (w.status === 'needs_verification' || w.status === 'stopped') {
@@ -101,20 +126,24 @@ export function workerJournal(db, transaction) {
       return put({ ...w, ...patch })
     })
   }
-  function settle(worker, report, publish) {
+  function settle(worker, report, publish, anchor) {
     return transaction(() => {
       const w = get(worker.id)
       if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
       if (w.status === 'stopping' && !['stopped', 'needs_verification'].includes(report.status)) return undefined
       // Never launch another execution on an uncertain previous side effect.
-      if (w.edits?.length && ['completed', 'reported', 'partial', 'needs_input'].includes(report.status)) return advance(w)
+      if (w.edits?.length && (waitingWorker(report) || ['completed', 'reported', 'partial'].includes(report.status))) return advance(w)
       w.status = report.status
+      if (anchor) {
+        w.resultTurn = anchor.turn
+        w.resultSessionId = anchor.sessionId
+      }
       w.report = {
         ...report,
-        execution: report.status === 'needs_input' ? 'waiting' : report.status === 'stopped' ? 'stopped'
+        execution: waitingWorker(report) ? 'waiting' : report.status === 'stopped' ? 'stopped'
           : report.status === 'needs_verification' ? 'unknown' : report.status === 'failed' ? 'failed' : 'completed',
         outcome: report.status === 'completed' ? 'success' : ['partial', 'failed'].includes(report.status) ? report.status : 'unknown',
-        confidence: report.measured ? 'verified' : report.errors ? 'contradicted'
+        confidence: report.errors ? 'contradicted' : report.measured && !report.reported ? 'verified'
           : report.reported ? 'self_reported' : 'unverified',
       }
       delete w.candidate
@@ -125,9 +154,9 @@ export function workerJournal(db, transaction) {
       put(w)
       // The last finisher publishes exactly once, in the same transaction as
       // all member seals. Requests for input do not close the batch.
-      if (w.batchId && !w.batchClosed && w.status !== 'needs_input') {
+      if (w.batchId && !w.batchClosed && !waitingWorker(w)) {
         const siblings = list(w.botId).filter(other => other.batchId === w.batchId)
-        if (siblings.every(other => !activeWorker(other) && other.status !== 'needs_input')) {
+        if (siblings.every(other => !activeWorker(other) && !waitingWorker(other))) {
           for (const sibling of siblings) put({ ...sibling, batchClosed: true })
           w.batchClosed = true
           publish(w, siblings.reverse())
@@ -148,5 +177,5 @@ export function workerJournal(db, transaction) {
   }
   const pendingRooms = () => db.prepare('SELECT body FROM worker_room_receipts ORDER BY rowid').all().map(read)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, accept, acceptBatch, amend, change, settle, forget, pendingRooms, ackRoom }
+  return { get, list, page, hasPending, accept, acceptBatch, amend, change, settle, forget, pendingRooms, ackRoom }
 }

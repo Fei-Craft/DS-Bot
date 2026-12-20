@@ -1644,6 +1644,7 @@ export function install(rt, {
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
+    syncLocalAgentRoutes: applyRoutes,
     isLocalAgentInstalled(route) {
       const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
       return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined

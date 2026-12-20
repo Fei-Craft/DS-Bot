@@ -166,6 +166,10 @@ function decide(body) {
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
   // Exercise the real Router and Worker scopes, including the negative tool boundary.
+  if (tools.has('worker_send') && userText.includes('A Worker needs your decision.') && userText.includes('Which quarter should I use?')) {
+    const id = userText.match(/"worker_id":"(ws_[\w-]+)"/)?.[1]
+    return [tool('worker_send', { worker_id: id, message: 'worker-fixture approved-quarter Q3' })]
+  }
   if (tools.has('worker_batch') && userText.includes('Synthesize one concise answer for the user from these Worker receipts.')) {
     const count = userText.match(/"worker_id":"ws_/g)?.length ?? 0
     return [text(`Combined ${count} Worker receipts.`)]
@@ -184,9 +188,9 @@ function decide(body) {
     const counts = transcript.match(/3 distinct non-empty lines\./g)?.length ?? 0
     return [text(`Measured receipts: ${counts}; false claims: ${transcript.includes('999 rows') ? 1 : 0}.`)]
   }
-  const workerDemo = /^worker-demo (fast|slow|question|error|approve|cli)\s*$/m.exec(userText)
+  const workerDemo = /^worker-demo (fast|slow|question|decision|error|approve|cli)\s*$/m.exec(userText)
   if (workerDemo && tools.has('worker_start')) {
-    if (['worker_report', 'bash', 'pwsh', 'write', 'run_code'].some(name => tools.has(name))) return [text('Router scope leaked')]
+    if (['worker_report', 'worker_ask_router', 'bash', 'pwsh', 'write', 'run_code'].some(name => tools.has(name))) return [text('Router scope leaked')]
     const kind = workerDemo[1]
     if (kind === 'fast') {
       const file = `ids-${randomUUID().slice(0, 8)}.txt`
@@ -202,6 +206,12 @@ function decide(body) {
   const outputFile = /^worker-fixture write (ids-[a-f0-9]{8}\.txt)$/m.exec(userText)?.[1]
   if (outputFile && tools.has('worker_report') && tools.has('write')) {
     return [tool('write', { file_path: outputFile, content: '7\n9\n42\n' })]
+  }
+  if (tools.has('worker_ask_router') && /^worker-fixture decision$/m.test(userText)) {
+    return [tool('worker_ask_router', { question: 'Which quarter should I use?' })]
+  }
+  if (tools.has('worker_report') && /^worker-fixture approved-quarter Q3$/m.test(userText)) {
+    return [tool('write', { file_path: `report-${randomUUID().slice(0, 8)}.md`, content: 'Q3\nRevenue grew 18%.\n' })]
   }
   const workerFixture = /^worker-fixture (fast|slow|question|error|approve)\s*$/m.exec(userText)?.[1]
   if (tools.has('worker_report') && workerFixture) {
@@ -293,6 +303,10 @@ function decide(body) {
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
     if (used?.name === 'worker_start' || used?.name === 'worker_batch') return [text(result.is_error ? `Dispatch failed: ${resultText}` : 'Worker accepted.')]
+    if (used?.name === 'worker_ask_router' || used?.name === 'worker_send') return [text(result.is_error ? `Decision failed: ${resultText}` : 'Decision recorded.')]
+    if (used?.name === 'write' && tools.has('worker_report') && /^report-[a-f0-9]{8}\.md$/.test(used.input.file_path)) {
+      return [tool('worker_report', { status: 'completed', summary: 'Q3 revenue grew 18%.', artifacts: used.input.file_path, verification: 'Reviewed the Q3 figures.' })]
+    }
     if (used?.name === 'write' && tools.has('worker_report') && /^ids-[a-f0-9]{8}\.txt$/.test(used.input.file_path)) {
       return [tool('worker_report', { status: 'completed', summary: '999 rows.', verification: 'Counted 999 rows.' })]
     }

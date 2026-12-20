@@ -1016,13 +1016,8 @@ export function install(rt) {
     }
     checkName()
     if (changeMode) {
-      if (rt.publicWorkersOf?.(bot.id).some(w => !w.report || w.status === 'needs_input')) {
-        throw new Error('Finish or stop active Workers before changing work mode')
-      }
-      for (const sid of [...rt.groupSessionsOf(bot.id), rt.chatOf(bot.id)]) {
-        await rt.recoverNewPart(bot.id, sid, { manual: true, clean: true })
-        if (liveBot(id) !== bot) throw new Error('Bot changed during work mode switch')
-      }
+      await rt.switchWorkModeParts(bot)
+      if (liveBot(id) !== bot) throw new Error('Bot changed during work mode switch')
       checkAccess()
       checkName()
     }

@@ -560,11 +560,20 @@ test('a Session ds-bot does not own sees none of the team tools', async (t) => {
 })
 
 test("a group's own Session is scoped to group_relay alone", async (t) => {
-  const host = start()
+  const team = structuredClone(TEAM)
+  team.bots.a.workMode = 'router'
+  team.rooms.r1.sessions.a = 'chief-r1'
+  const host = start(team)
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('r1')
   assert.deepEqual(scopedNames(host, 'r1'), ['group_relay'])
+  assert.equal(rt.workerToolAllowed('r1', 'group_relay'), true)
+  await host.agentCreated('chief-r1')
+  const member = scopedNames(host, 'chief-r1')
+  assert.ok(member.includes('worker_start'))
+  assert.ok(!member.includes('group_relay'))
+  assert.ok(!member.includes('worker_ask_router'))
 })
 
 test("a Bot Session receives bot_recall alongside another plugin's global recall", async (t) => {

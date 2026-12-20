@@ -1810,8 +1810,12 @@ export interface HostRuntime {
   suppressToolJobs: any
   /** @owner src/host/parts.js */
   switchJobs: any
+  /** @owner src/host/parts.js */
+  switchWorkModeParts: any
   /** @owner src/host/deepseek-services.js */
   syncDeepseekTools: any
+  /** @owner src/host/local-agents/index.js */
+  syncLocalAgentRoutes: any
   /** @owner src/host/models.js */
   syncModels: any
   /** @owner src/host/store.js */

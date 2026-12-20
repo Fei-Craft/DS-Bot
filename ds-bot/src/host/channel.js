@@ -562,18 +562,7 @@ export function install(rt) {
     const cleanParts = segments.filter(segment => segment.cleanPart === true).map(segment => segment.sessionId)
     return cleanParts.length > 0 ? { cleanParts } : {}
   }
-  const view = () => {
-    const byBot = new Map()
-    const byRoom = new Map()
-    for (const w of rt.publicWorkersOf?.() ?? []) {
-      const index = w.roomId ? byRoom : byBot
-      const owner = w.roomId ?? w.botId
-      if (!index.has(owner)) index.set(owner, [])
-      index.get(owner).push(w)
-    }
-    return rosterView(byBot, byRoom)
-  }
-  const rosterView = (byBot, byRoom) => ({
+  const view = () => ({
     revision: state.revision,
     workspaceId: state.workspaceId ?? null,
     // `mainBotId` is the first Main Bot, which the sidebar shows as its tile.
@@ -585,7 +574,7 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
-      const workers = byBot.get(bot.id)
+      const workers = rt.publicWorkersOf?.(bot.id)
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
@@ -602,7 +591,7 @@ export function install(rt) {
     // for usage.
     rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, ...room }) => {
       const archived = [...Object.values(segments ?? {}).flat(), ...(ownParts ?? [])]
-      const workers = (byRoom.get(room.id) ?? []).filter(w => room.members.includes(w.botId))
+      const workers = rt.publicWorkersOf?.(undefined, room.id) ?? []
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
       const memberSessions = Object.fromEntries(room.members.filter(id => typeof sessions?.[id] === 'string').map(id => [id, sessions[id]]))
       const raw = (log ?? []).filter(line => line.kind === undefined).at(-1)
@@ -807,6 +796,14 @@ export function install(rt) {
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
   registerChannelRoutes('worker-sessions', {
+    'worker-page': {
+      readOnly: true,
+      handler: async ({ body }) => {
+        await rt.load()
+        if (body.roomId ? !rt.roomOf(body.roomId) || body.botId : !rt.botOf(body.botId)) throw invalid('Unknown conversation')
+        return rt.publicWorkersOf(body.botId, body.roomId, body.before)
+      },
+    },
     'worker-inspect': {
       readOnly: true,
       handler: async ({ body }) => {
@@ -897,6 +894,7 @@ export function install(rt) {
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
+    if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,

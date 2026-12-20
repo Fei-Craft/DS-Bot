@@ -111,6 +111,86 @@ test('a group receipt can only be inspected and answered in the originating room
   }
 })
 
+test('history pages preserve active, waiting and blocked work without leaking between conversations', () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const { workers } = db
+    const running = begin(db, 'active', 'active-session')
+    for (const status of ['needs_input', 'blocked']) {
+      workers.settle(workers.accept(brief, status).worker, { status, summary: 'Which scope?' }, () => {})
+    }
+    const ids = new Set()
+    for (let i = 0; i < 60; i++) {
+      const w = workers.accept(brief, `past-${i}`).worker
+      workers.settle(w, done, () => {})
+      ids.add(w.id)
+    }
+    workers.settle(workers.accept({ ...brief, roomId: 'r' }, 'room').worker, done, assert.fail)
+    workers.accept({ ...brief, botId: 'other', roomId: 'r' }, 'other-room-member')
+    assert.equal(workers.page(undefined, 'r').length, 2)
+    assert.deepEqual(workers.page(bot.id, 'r').map(w => w.botId), [bot.id])
+    assert.equal(workers.page('other').length, 0)
+    assert.ok(workers.hasPending(bot.id))
+    const first = workers.page(bot.id)
+    assert.equal(first.length, 28)
+    assert.ok(first.some(w => w.id === running.id))
+    assert.ok(first.some(w => w.status === 'blocked'))
+    const cursor = first.at(-1)
+    assert.ok(cursor.hasOlder)
+    workers.settle(workers.accept(brief, 'new').worker, done, () => {})
+    const second = workers.page(bot.id, undefined, cursor)
+    const third = workers.page(bot.id, undefined, second.at(-1))
+    assert.equal(second.length, 25)
+    assert.equal(third.length, 10)
+    assert.equal(third.at(-1).hasOlder, undefined)
+    assert.deepEqual(new Set([...first.slice(3), ...second, ...third].map(w => w.id)), ids)
+    assert.ok(workers.get(third.at(-1).id))
+  } finally {
+    db.close()
+  }
+})
+
+test('a Worker decision wakes the Router once only after turn end; a late direct answer stays silent at the newest turn', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  const worker = begin(db, 'ask', 'ask-sid')
+  const late = db.workers.accept({ ...brief, parentTurn: 1, parentSessionId: 'dm' }, 'late').worker
+  const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+  let wakes = 0
+  try {
+    const rt = runtime(ctx, db, {
+      onAdopted: index => { index() },
+      latestTurnOf: () => 3, kickScheduler: () => { wakes++ },
+      readSessionEvidence: async sid => ({ status: 'ok', events: [
+        { type: 'user/message', data: { source: { idempotencyKey: sid === 'ask-sid' ? worker.runId : late.runId } } }, end,
+      ] }),
+    })
+    const ask = rt.teamTools.find(tool => tool.name === 'worker_ask_router')
+    assert.equal(rt.workerToolAllowed('dm', ask.name), false)
+    assert.equal(rt.workerToolAllowed('ask-sid', ask.name), true)
+    await ask.execute({ question: 'Which quarter?' }, { agent: { id: 'ask-sid' } })
+    assert.equal(db.workers.get(worker.id).status, 'running')
+    assert.equal(db.getForegroundWork(bot.id), undefined)
+    db.workers.change(late, ['queued'], { status: 'running', sessionId: 'late-sid', candidate: done })
+    await rt.recoverWorkers()
+    await rt.recoverWorkers()
+    assert.equal(wakes, 1)
+    const blocked = db.workers.get(worker.id)
+    assert.equal(blocked.status, 'blocked')
+    assert.equal(blocked.report.execution, 'waiting')
+    const delivered = db.workers.get(late.id)
+    assert.equal(delivered.parentTurn, 1)
+    assert.equal(delivered.resultTurn, 3)
+    const messages = db.listInbox('fg:b', { includeNotes: true })
+    assert.deepEqual(messages.map(m => m.kind).sort(), ['note', 'result'])
+    assert.match(messages.find(m => m.kind === 'result').payload.renderedText, /Which quarter\?/)
+    assert.equal(db.workers.amend(blocked, 'Q3', 'decision').worker.status, 'queued')
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a rejected report cannot turn a fallback answer into an apparent success', async () => {
   const result = await workerReceipt([
     { type: 'tool/call', data: { callId: 'report', name: 'worker_report' } },
@@ -156,6 +236,14 @@ test('a count comes from the matching write and file, not the report, an old tur
   const auto = await workerReceipt(workerTurn(events, 'first'), claim, s => s, { workDir: dir.path }, () => false)
   assert.equal(auto.measured.distinct, 3)
   assert.equal(auto.measured.lines, 4)
+  const conclusion = { status: 'completed', summary: 'Q3 revenue grew 18% to 4.2M; margin up 4pt.', verification: 'Compared Q2', artifacts: 'ids.txt and appendix' }
+  const analysis = await workerReceipt(workerTurn(events, 'first'), conclusion, s => s, { workDir: dir.path }, () => false)
+  assert.equal(analysis.summary, conclusion.summary)
+  assert.equal(analysis.verification, conclusion.verification)
+  assert.equal(analysis.artifacts, conclusion.artifacts)
+  assert.equal(analysis.reported, true)
+  assert.equal(analysis.measured.bytes, Buffer.byteLength(content))
+  assert.equal(JSON.parse(workerEnvelope({ id: 'w1', report: analysis })).summary, conclusion.summary)
   assert.equal((await inspect('second')).status, 'needs_verification')
   assert.equal((await inspect('first', true)).status, 'needs_verification')
   writeFileSync(join(dir.path, file), '7\n9\n42\n6\n')
