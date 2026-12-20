@@ -1126,8 +1126,11 @@ export function App({ initialTeam } = {}) {
   h('a', {
     className: 'dsb-skip-link',
     href: '#main-content',
+    tabIndex: conversationCovered ? -1 : undefined,
+    'aria-hidden': conversationCovered || undefined,
     onClick: (event) => {
       event.preventDefault()
+      if (conversationCovered || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
       mainRef.current?.focus?.()
     },
   }, t('Skip to main content')),

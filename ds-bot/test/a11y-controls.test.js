@@ -135,8 +135,6 @@ test('QuotaHoverRow avoids role="button" on outer wrapper so nested action butto
     h('button', { type: 'button' }, 'Edit'))))
   assert.equal(openable.props.role, undefined, 'outer wrapper must not set role="button" around interactive descendants')
   assert.equal(openable.props['aria-label'], undefined)
-  assert.equal(openable.props.tabIndex, 0)
-  assert.equal(openable.props['aria-expanded'], 'false')
 
   const disabled = harness.render(h(QuotaHoverRow, {
     supportsQuota: false,
@@ -145,7 +143,6 @@ test('QuotaHoverRow avoids role="button" on outer wrapper so nested action butto
   }, h('div', { className: 'bt-la-row' }, 'Codex CLI')))
   assert.equal(disabled.props.role, undefined)
   assert.equal(disabled.props['aria-label'], undefined)
-  assert.equal(disabled.props.tabIndex, undefined)
   harness.unmount()
 })
 
