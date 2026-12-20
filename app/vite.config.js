@@ -154,12 +154,14 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
+  ['activity-row.js', lazyTarget('activity-row-lazy.js')],
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
+  ['inline-clean-history.js', lazyTarget('inline-clean-history-lazy.js')],
   ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-lazy.js'))],
   ['deep-view-blueprint.js', lazyTarget('deep-view-lazy.js')],
   ['widget-cell.js', lazyTarget('widget-cell-lazy.js')],
@@ -201,6 +203,7 @@ const UI_LAZY_ALIASES = new Map([
   ['code-highlight.js', lazyTarget('code-highlight-lazy.js')],
   ['composer-menus.js', lazyTarget('composer-menus-lazy.js')],
   ['composer-rails.js', lazyTarget('composer-rails-lazy.js')],
+  ['composer-staging.js', lazyTarget('composer-staging-lazy.js')],
   ['failed-send-bar.js', lazyTarget('failed-send-bar-lazy.js')],
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],

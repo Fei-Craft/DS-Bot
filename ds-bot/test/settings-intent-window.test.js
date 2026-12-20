@@ -397,11 +397,18 @@ test('a letter typed anywhere goes to the input, but not from a field, an open m
   await away()
   await key(window.document.body)
   assert.ok(window.document.activeElement === input)
-  for (const init of [{ metaKey: true }, { ctrlKey: true }, { key: ' ' }, { key: 'Tab' }]) {
+  for (const init of [{ metaKey: true }, { ctrlKey: true }, { key: ' ' }, { key: 'Backspace' }]) {
     await away()
     await key(window.document.body, init)
     assert.notEqual(window.document.activeElement, input, JSON.stringify(init))
   }
+  // Tab from outside a masked modal dialog is trapped into the dialog; Tab from the input
+  // advances to the next dialog control without catchLetter pulling focus back to the input.
+  await away()
+  await key(window.document.body, { key: 'Tab' })
+  assert.equal(window.document.activeElement, input, 'focus trap pulls Tab from body into the dialog')
+  await key(input, { key: 'Tab' })
+  assert.notEqual(window.document.activeElement, input, 'Tab from input advances focus without catchLetter stealing it back')
   const item = ui.$('.bt-settings-item')
   item.setAttribute('aria-haspopup', 'menu')
   item.setAttribute('aria-expanded', 'true')
