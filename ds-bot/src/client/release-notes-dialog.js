@@ -9,6 +9,7 @@ import { ArrowUpRightIcon, CloseIcon } from './icons.js'
 import { toTraditional } from './locales/zh-tw.js'
 import { BotMark } from './mark.js'
 import { matchProviderId, ProviderLogo } from './provider-logos.js'
+import { ESCAPE_PRIORITY } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import {
   cleanSemver,
@@ -137,7 +138,7 @@ export function ReleaseNotesDialog({
     dialogRef,
     initialFocusRef: dialogRef,
     ariaLabelledBy: titleId,
-    escapePriority: 20,
+    escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
     focusTrap: true,
     variant: 'modal', scrim: 'blur',
     className: 'bt-rn-dialog',

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
+import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
+export { mergeCapabilityLibrary }
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
@@ -70,18 +71,6 @@ export function expandCapabilityNames(capabilities, library) {
     }
   }
   return expanded
-}
-
-// Saved items shadow a built-in of the same name, so an older saved capability keeps working;
-// a built-in pack then leaves that name out instead of loading the saved item in its place.
-export function mergeCapabilityLibrary(savedItems) {
-  const saved = savedItems ?? {}
-  const merged = { ...BUILTIN_CAPABILITIES, ...saved }
-  for (const item of Object.values(BUILTIN_CAPABILITIES)) {
-    if (item.kind !== 'pack' || Object.hasOwn(saved, item.name) || !item.items.some(child => Object.hasOwn(saved, child))) continue
-    merged[item.name] = { ...item, items: item.items.filter(child => !Object.hasOwn(saved, child)) }
-  }
-  return merged
 }
 
 // The edit-permission rules as pure functions so `editCheck` inside `install` and the
@@ -1988,6 +1977,31 @@ export function install(rt) {
       return undefined
     }
   }
+  const capabilitiesReady = (sessionId) => {
+    if (stopped) return false
+    const bot = botOfSession(sessionId)
+    if (!bot) return true
+    const agent = agents.get(sessionId)?.deref()
+    const agentMounts = mounts.get(agent)
+    if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !agentMounts?.size) return true
+    if (!agent) return false
+    if (preparations.get(agent) !== undefined || activeReconciles.has(agent)) return false
+    if (hasTimedOutInflightMounts(agent)) return false
+    if ((inflightMounts.get(agent)?.size ?? 0) > 0) return false
+    let desired
+    try {
+      desired = desiredFor(agent, bot)
+    } catch {
+      return false
+    }
+    if (agentMounts !== undefined) {
+      for (const name of agentMounts.keys()) {
+        if (!desired.has(name)) return false
+      }
+    }
+    if (hasPendingCapabilityWork(agent, sessionId)) return false
+    return true
+  }
   async function ensureCapabilities(sessionId, options = {}) {
     if (stopped) return
     await rt.load()
@@ -2541,6 +2555,7 @@ export function install(rt) {
     capabilityStartupTelemetry: () => (startupTelemetry ? { ...startupTelemetry } : null),
     reconcileCapabilities: reconcile,
     scheduleCapabilitiesReconcile: scheduleReconcile,
+    capabilitiesReady,
     ensureCapabilities,
     beginVisibleCapabilities,
     expandCapabilities: names => expandCapabilityNames(names, library()),
