@@ -56,3 +56,29 @@ test('host-hooks validates inputs and ensureHostHooks is idempotent', () => {
   assert.throws(() => rt.hooks.on('', () => {}), TypeError)
   assert.throws(() => rt.hooks.on('x', 'not-a-fn'), TypeError)
 })
+
+test('host-hooks version advances monotonically on add/remove even when count is unchanged', () => {
+  const hooks = createHostHooks()
+  assert.equal(hooks.version('storeLoad'), 0)
+
+  const fnA = () => {}
+  const fnB = () => {}
+  const offA = hooks.on('storeLoad', fnA)
+  assert.equal(hooks.count('storeLoad'), 1)
+  assert.equal(hooks.version('storeLoad'), 1)
+
+  // Re-registering the same listener is a no-op and does not advance version.
+  hooks.on('storeLoad', fnA)
+  assert.equal(hooks.version('storeLoad'), 1)
+
+  // Unsubscribing and re-registering a different listener keeps count === 1
+  // while advancing version so caches invalidate reliably.
+  offA()
+  assert.equal(hooks.version('storeLoad'), 2)
+  offA() // idempotent
+  assert.equal(hooks.version('storeLoad'), 2)
+
+  hooks.on('storeLoad', fnB)
+  assert.equal(hooks.count('storeLoad'), 1)
+  assert.equal(hooks.version('storeLoad'), 3)
+})

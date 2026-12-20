@@ -6,6 +6,12 @@
 export function createHostHooks() {
   /** @type {Map<string, Set<Function>>} */
   const listeners = new Map()
+  /** @type {Map<string, number>} */
+  const versions = new Map()
+
+  function bumpVersion(name) {
+    versions.set(name, (versions.get(name) ?? 0) + 1)
+  }
 
   function on(name, listener) {
     if (typeof name !== 'string' || name.length === 0) {
@@ -19,10 +25,15 @@ export function createHostHooks() {
       set = new Set()
       listeners.set(name, set)
     }
-    set.add(listener)
+    if (!set.has(listener)) {
+      set.add(listener)
+      bumpVersion(name)
+    }
     return () => {
-      set.delete(listener)
-      if (set.size === 0) listeners.delete(name)
+      if (set.delete(listener)) {
+        bumpVersion(name)
+        if (set.size === 0) listeners.delete(name)
+      }
     }
   }
 
@@ -33,6 +44,10 @@ export function createHostHooks() {
 
   function count(name) {
     return listeners.get(name)?.size ?? 0
+  }
+
+  function version(name) {
+    return versions.get(name) ?? 0
   }
 
   function emit(name, ...args) {
@@ -74,7 +89,7 @@ export function createHostHooks() {
     return results
   }
 
-  return { on, has, count, emit, emitSome, emitAny, emitAsync }
+  return { on, has, count, version, emit, emitSome, emitAny, emitAsync }
 }
 
 export function ensureHostHooks(rt) {

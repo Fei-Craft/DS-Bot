@@ -791,7 +791,7 @@ export function install(rt) {
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   registerProviderModelRoutes(registerChannelRoutes, rt, { modelsKey })
-  registerIntegrationRoutes(registerChannelRoutes, rt, ctx)
+  registerIntegrationRoutes(registerChannelRoutes, rt)
   registerWorkspaceMediaRoutes(registerChannelRoutes, rt)
   registerTeamSessionRoutes(registerChannelRoutes, rt, ctx, { view, runStatsValues })
   registerCoreChannelRoutes(registerChannelRoutes, rt, ctx, {

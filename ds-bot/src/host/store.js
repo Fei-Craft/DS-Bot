@@ -1109,13 +1109,13 @@ export function install(rt) {
   })()
 
   let loadedWithHooks
-  let loadedHooksCount = -1
+  let loadedHooksVersion = -1
   const load = () => {
-    const count = hooks.count('storeLoad')
-    if (loadedWithHooks !== undefined && loadedHooksCount === count) return loadedWithHooks
-    loadedHooksCount = count
+    const version = hooks.version('storeLoad')
+    if (loadedWithHooks !== undefined && loadedHooksVersion === version) return loadedWithHooks
+    loadedHooksVersion = version
     const p = baseLoad()
-    return (loadedWithHooks = count === 0 ? p : p.then(() => hooks.emitAsync('storeLoad')))
+    return (loadedWithHooks = hooks.has('storeLoad') ? p.then(() => hooks.emitAsync('storeLoad')) : p)
   }
 
   // An outside edit of state.json while this host held the lock, found at a
