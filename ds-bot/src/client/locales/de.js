@@ -3948,6 +3948,13 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
+  "Items": "Einträge",
+  "Previous": "Zurück",
+  "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+  "Preparing card…": "Karte wird vorbereitet…",
+  "Loading card…": "Karte wird geladen…",
+  "Search plugins": "Plugins durchsuchen",
 }
 
 export const HOST_ERRORS_DE = [
