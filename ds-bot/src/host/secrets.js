@@ -1797,15 +1797,31 @@ export function install(rt) {
   let unlockSequence = 0
   const externalProviderRefresh = new Map()
   const providerSessionEpochs = new Map()
-  const activeUnlockGen = new Map()
+  /** @type {Map<string, { driver: any, latestGen: number, confirmedGen: number, inFlight: number, dirtyGen: number }>} */
+  const providerUnlockState = new Map()
   const externalRefreshVersion = (providerId) => [
     externalGlobalRefresh,
     typeof providerId === 'string' && providerId !== '' ? (externalProviderRefresh.get(providerId) ?? 0) : 0,
   ]
   const sessionEpochOf = providerId => providerSessionEpochs.get(providerId) ?? 0
   const bumpSessionEpoch = (providerId) => {
-    activeUnlockGen.delete(providerId)
+    providerUnlockState.delete(providerId)
     providerSessionEpochs.set(providerId, sessionEpochOf(providerId) + 1)
+  }
+  const unlockStateFor = (providerId, driver) => {
+    let entry = providerUnlockState.get(providerId)
+    if (entry === undefined || entry.driver !== driver) {
+      entry = { driver, latestGen: 0, confirmedGen: 0, inFlight: 0, dirtyGen: 0 }
+      providerUnlockState.set(providerId, entry)
+    }
+    return entry
+  }
+  const clearProviderSessionAndCache = (providerId, driver) => {
+    try { driver.clearSession?.() } catch { /* ignore */ }
+    if (providerRegistry.get(providerId) === driver) {
+      bumpSessionEpoch(providerId)
+      try { invalidateExternal(providerId) } catch { /* ignore */ }
+    }
   }
   const invalidateExternal = (providerId) => {
     retireCachedExternals(providerId)
@@ -1949,43 +1965,66 @@ export function install(rt) {
       : typeof body.masterPassword === 'string' ? body.masterPassword : ''
     const epoch = sessionEpochOf(providerId)
     const unlockGen = ++unlockSequence
-    activeUnlockGen.set(providerId, unlockGen)
-    const isSupersededOnSameDriver = () => (
-      providerRegistry.get(providerId) === driver
-      && activeUnlockGen.get(providerId) !== undefined
-      && activeUnlockGen.get(providerId) !== unlockGen
-    )
-    const cleanupAbandonedUnlock = () => {
-      if (isSupersededOnSameDriver()) return
-      try { driver.clearSession?.() } catch { /* ignore */ }
-      if (providerRegistry.get(providerId) === driver) {
-        bumpSessionEpoch(providerId)
-        try { invalidateExternal(providerId) } catch { /* ignore */ }
+    const unlockState = unlockStateFor(providerId, driver)
+    unlockState.latestGen = unlockGen
+    unlockState.inFlight += 1
+
+    // When an abandoned or superseded unlock finishes without a newer confirmed unlock
+    // on this driver, defer cleanup while another unlock is in flight (recording dirtyGen)
+    // and sweep immediately once no unlock remains in flight.
+    const settleUnconfirmedSession = () => {
+      if (providerRegistry.get(providerId) !== driver) {
+        try { driver.clearSession?.() } catch { /* ignore */ }
+        return
+      }
+      const current = providerUnlockState.get(providerId)
+      if (current !== undefined && current.driver === driver) {
+        if (current.confirmedGen > unlockGen) return
+        if (current.inFlight > 0) {
+          if (unlockGen > current.dirtyGen) current.dirtyGen = unlockGen
+          return
+        }
+      }
+      clearProviderSessionAndCache(providerId, driver)
+    }
+
+    const flushDirtyIfIdle = () => {
+      if (providerRegistry.get(providerId) !== driver) return
+      const current = providerUnlockState.get(providerId)
+      if (current === undefined || current.driver !== driver) return
+      if (current.inFlight === 0 && current.dirtyGen > current.confirmedGen) {
+        clearProviderSessionAndCache(providerId, driver)
       }
     }
+
     let view
     try {
       view = await withDriverTimeout(
         driverSignal => driver.unlock(providerConfigOf(providerId), secret, { signal: driverSignal }),
-        { providerId, signal: options.signal, onLateResolve: cleanupAbandonedUnlock },
+        { providerId, signal: options.signal, onLateResolve: settleUnconfirmedSession },
       )
     } catch (error) {
-      if (activeUnlockGen.get(providerId) === unlockGen) activeUnlockGen.delete(providerId)
+      if (unlockState.inFlight > 0) unlockState.inFlight -= 1
+      flushDirtyIfIdle()
       throw error
     }
+
+    if (unlockState.inFlight > 0) unlockState.inFlight -= 1
+
     // A lock, config switch, uninstall or newer unlock while the CLI call was in flight
-    // wins: a superseded unlock must neither claim readiness nor wipe a newer session.
-    const superseded = isSupersededOnSameDriver()
-    if (providerRegistry.get(providerId) !== driver || sessionEpochOf(providerId) !== epoch || superseded) {
-      if (!superseded) {
-        try { driver.clearSession?.() } catch { /* ignore */ }
-        if (providerRegistry.get(providerId) === driver) {
-          if (activeUnlockGen.get(providerId) === unlockGen) activeUnlockGen.delete(providerId)
-          invalidateExternal(providerId)
-        }
-      }
+    // wins: a superseded unlock must neither claim readiness nor leave an unconfirmed session.
+    const current = providerUnlockState.get(providerId)
+    const isLatestOnSameDriver = providerRegistry.get(providerId) === driver
+      && sessionEpochOf(providerId) === epoch
+      && current === unlockState
+      && current.latestGen === unlockGen
+    if (!isLatestOnSameDriver) {
+      settleUnconfirmedSession()
       throw refusedProviderError('Secret provider session changed during unlock.')
     }
+
+    unlockState.confirmedGen = unlockGen
+    if (unlockState.dirtyGen <= unlockGen) unlockState.dirtyGen = 0
     invalidateExternal(providerId)
     return view
   }

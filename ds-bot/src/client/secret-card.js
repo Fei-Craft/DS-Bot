@@ -59,12 +59,11 @@ const hasControlChar = (value) => {
 // its own referencePrefix declares, and the host does the final validation. A
 // provider with no prefix delegates the reference shape to its own isReference.
 const validProviderReference = (provider, value) => {
-  const raw = String(value ?? '')
-  const trimmed = raw.trim()
+  const trimmed = String(value ?? '').trim()
   if (trimmed.length === 0 || trimmed.length > MAX_OP_REF_LENGTH || !provider) return false
   if (provider.kind === 'onepassword' || provider.referencePrefix === 'op://') return validOpRef(trimmed)
   const prefix = typeof provider.referencePrefix === 'string' ? provider.referencePrefix : ''
-  if (prefix === '') return raw === trimmed && !hasControlChar(trimmed)
+  if (prefix === '') return !hasControlChar(trimmed)
   if (!trimmed.startsWith(prefix) || trimmed.length === prefix.length) return false
   return !/\s/.test(trimmed) && !hasControlChar(trimmed)
 }

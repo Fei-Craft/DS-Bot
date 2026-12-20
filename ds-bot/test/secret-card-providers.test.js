@@ -475,7 +475,7 @@ test('vault, ref and file request cards keep their existing flows and op:// keep
   assert.equal(saveKey().props.disabled, false)
 })
 
-test('a provider without referencePrefix validates non-empty references without control characters or edge whitespace', async () => {
+test('a provider without referencePrefix validates trimmed non-empty references without control characters', async () => {
   const noprefix = provider('noprefix', { label: 'NoPrefix', referencePrefix: '', referenceHint: 'item/field' })
   const add = await loadSecretCard()
   const calls = {}
@@ -490,15 +490,15 @@ test('a provider without referencePrefix validates non-empty references without 
   tree = add.render(add.SecretsPage, props)
   const refInput = () => add.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0]
   const saveKey = () => add.findAll(tree, n => n.type === 'button' && add.textOf(n).trim() === 'Save key')[0]
-  refInput().props.onChange({ target: { value: '  item/field' } })
+  refInput().props.onChange({ target: { value: '   ' } })
   tree = add.render(add.SecretsPage, props)
   assert.equal(saveKey().props.disabled, true)
   refInput().props.onChange({ target: { value: 'item\u0001field' } })
   tree = add.render(add.SecretsPage, props)
   assert.equal(saveKey().props.disabled, true)
-  refInput().props.onChange({ target: { value: 'item/field' } })
+  refInput().props.onChange({ target: { value: '  item/field \n' } })
   tree = add.render(add.SecretsPage, props)
-  assert.equal(saveKey().props.disabled, false)
+  assert.equal(saveKey().props.disabled, false, 'pasted leading/trailing whitespace must trim cleanly like ReferenceEditor')
   saveKey().props.onClick()
   await tick()
   assert.deepEqual(plain(calls.set), [{ name: 'NP_KEY', purpose: '', reference: 'item/field', providerId: 'noprefix', scope: 'all' }])
@@ -534,9 +534,11 @@ test('a provider without referencePrefix validates non-empty references without 
   tree = card.render(card.SecretCard, cardProps)
   card.buttonWithText(tree, 'NoPrefix').props.onClick()
   tree = card.render(card.SecretCard, cardProps)
-  card.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0].props.onChange({ target: { value: 'item/field' } })
+  card.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0].props.onChange({ target: { value: '  item/field  ' } })
   tree = card.render(card.SecretCard, cardProps)
-  card.findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0].props.onClick()
+  const submit = card.findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0]
+  assert.equal(submit.props.disabled, false, 'SecretCard must accept pasted surrounding whitespace for prefixless providers')
+  submit.props.onClick()
   await tick()
   assert.deepEqual(plain(cardCalls.set), { requestId: 'r1', reference: 'item/field', providerId: 'noprefix', scope: 'all' })
 })

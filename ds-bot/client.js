@@ -69151,12 +69151,11 @@ var hasControlChar = (value) => {
   return false;
 };
 var validProviderReference = (provider, value) => {
-  const raw = String(value ?? "");
-  const trimmed2 = raw.trim();
+  const trimmed2 = String(value ?? "").trim();
   if (trimmed2.length === 0 || trimmed2.length > MAX_OP_REF_LENGTH || !provider) return false;
   if (provider.kind === "onepassword" || provider.referencePrefix === "op://") return validOpRef(trimmed2);
   const prefix = typeof provider.referencePrefix === "string" ? provider.referencePrefix : "";
-  if (prefix === "") return raw === trimmed2 && !hasControlChar(trimmed2);
+  if (prefix === "") return !hasControlChar(trimmed2);
   if (!trimmed2.startsWith(prefix) || trimmed2.length === prefix.length) return false;
   return !/\s/.test(trimmed2) && !hasControlChar(trimmed2);
 };
