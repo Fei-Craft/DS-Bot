@@ -1468,10 +1468,19 @@ test('In-place activeSessionId transition after follow breaks without non-bottom
     Object.defineProperty(node, 'scrollHeight', { value: 2000, configurable: true })
     Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true })
     Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true })
-    // Break follow via wheel-up without firing onScroll (leaves lastVisibleSnapshotRef at { atBottom: true }).
+    // Break follow via wheel-up without firing onScroll, then simulate real browser layout clamping
+    // (incoming shorter session collapses scrollTop to 0 during commit, before outgoing cleanup runs).
     node.scrollTop = 900
     React.act(() => { node.dispatchEvent(makeEvent('wheel', { bubbles: true, deltaY: -120 })) })
+    let clampedForN2 = false
+    const origUseRoster = hooks.useRoster
+    hooks.useRoster = (sel) => {
+      if (clampedForN2) node.scrollTop = 0
+      return origUseRoster(sel)
+    }
+    clampedForN2 = true
     view.rerender(h(Transcript, makeProps('n2')))
+    hooks.useRoster = origUseRoster
     await flush(20)
     const saved = getCachedScrollPosition('n1')
     assert.ok(saved !== null && typeof saved === 'object', `cache entry must never be null, got ${JSON.stringify(saved)}`)

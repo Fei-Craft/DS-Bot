@@ -947,6 +947,15 @@ export const Transcript = memo(function Transcript({
       notifyBreakFollow()
       follow.current = false
     }
+    if (
+      activeSessionIdRef.current
+      && !viewingSubagentRef.current
+      && (node.scrollHeight ?? 0) > (node.clientHeight ?? 0) + 1
+      && node.clientHeight > 0
+      && node.clientWidth > 0
+    ) {
+      saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node))
+    }
     setFollowing(prev => (prev ? false : prev))
   }, [scrollerRef])
 
@@ -1028,8 +1037,15 @@ export const Transcript = memo(function Transcript({
         rememberScrollPosition(activeSessionId, keepSnap)
         return
       }
-      if (activeSessionIdRef.current !== activeSessionId && (atBottom ? snap : keepSnap)) {
-        rememberScrollPosition(activeSessionId, atBottom ? { atBottom: true, scrollTop: 0 } : keepSnap)
+      if (activeSessionIdRef.current !== activeSessionId) {
+        if (atBottom) {
+          if (snap) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
+        } else {
+          rememberScrollPosition(activeSessionId, keepSnap ?? {
+            atBottom: false,
+            scrollTop: lastScrollTopRef.current ?? 0,
+          })
+        }
         return
       }
       const anchor = atBottom ? null : captureScrollAnchor(node)
