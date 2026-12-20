@@ -1,7 +1,7 @@
 // External API configuration, token store, scope/target authorization, rate limits,
 // DNS-rebinding guards, and metadata-only audit log.
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, watch } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
@@ -31,6 +31,7 @@ const DEFAULT_CONCURRENT_RUNS = 4
 const AUTH_WINDOW_MS = 60_000
 const AUTH_FAILURE_LIMIT = 10
 const VERIFICATION_TTL_MS = 30_000
+const WATCHER_FALLBACK_SYNC_MS = 5_000
 const AUTH_CACHE_LIMIT = 1024
 const positiveLimit = (value, fallback) => Number.isInteger(value) && value > 0 ? value : fallback
 
@@ -209,7 +210,9 @@ export function createApiAuth(rt) {
   let tokenReloadGen = 0
   let appliedReloadGen = 0
   let lastTokensStat = null
+  let lastTokenSyncAt = 0
   let syncingTokens = false
+  const tokensByKeyId = new Map()
   const tokenChangeListeners = new Set()
   let tokenWatcher = null
   let externalReloadInFlight = false
@@ -243,7 +246,7 @@ export function createApiAuth(rt) {
 
   function statTokensSync() {
     try {
-      return statFromFs(statSync(tokensPath, { bigint: true }))
+      return statFromFs(fs.statSync(tokensPath, { bigint: true }))
     } catch (error) {
       return error?.code === 'ENOENT' ? { missing: true } : null
     }
@@ -297,13 +300,17 @@ export function createApiAuth(rt) {
     }
     if (tokenWatcher !== null) return
     try {
-      tokenWatcher = watch(rt.home, { persistent: false }, (_eventType, filename) => {
+      const watcher = fs.watch(rt.home, { persistent: false }, (_eventType, filename) => {
         if (filename && String(filename) !== TOKENS_FILE) return
         triggerExternalReload()
       })
-      tokenWatcher.unref?.()
-      tokenWatcher.on('error', () => {
-        stopTokenWatcher()
+      tokenWatcher = watcher
+      watcher.unref?.()
+      watcher.on('error', () => {
+        if (tokenWatcher === watcher) stopTokenWatcher()
+      })
+      watcher.on('close', () => {
+        if (tokenWatcher === watcher) tokenWatcher = null
       })
     } catch {
       tokenWatcher = null
@@ -396,6 +403,7 @@ export function createApiAuth(rt) {
         })
       }
       tokens = list
+      rebuildTokenIndex()
       writeJsonAtomic(tokensPath, tokens)
     }
   }
@@ -467,9 +475,28 @@ export function createApiAuth(rt) {
     return Math.max(sidecar, embedded)
   }
 
+  const indexTokenEntry = (entry) => {
+    const fingerprint = tokenFingerprint(entry)
+    tokensByKeyId.set(entry.keyId, { entry, fingerprint })
+    return fingerprint
+  }
+
+  const rebuildTokenIndex = () => {
+    tokensByKeyId.clear()
+    const fingerprints = []
+    for (const item of tokens) {
+      const fingerprint = tokenFingerprint(item)
+      fingerprints.push(fingerprint)
+      if (!tokensByKeyId.has(item.keyId)) {
+        tokensByKeyId.set(item.keyId, { entry: item, fingerprint })
+      }
+    }
+    return fingerprints
+  }
+
   const applyLoadedTokens = (raw) => {
     tokens = Array.isArray(raw) ? raw.filter(item => item && typeof item === 'object' && typeof item.keyId === 'string') : []
-    const version = computeTokenVersion(tokens)
+    const version = JSON.stringify(rebuildTokenIndex())
     if (version !== tokenVersion) {
       const hadVersion = tokenVersion !== ''
       verified.clear()
@@ -479,9 +506,23 @@ export function createApiAuth(rt) {
     return tokens
   }
 
-  function syncTokensIfChangedSync() {
+  function syncTokensIfChangedSync({ force = false } = {}) {
     if (syncingTokens) return
+    // While fs.watch is active on rt.home, avoid per-chunk statSync calls on
+    // the SSE hot path and fall back to an asynchronous reload if the watcher
+    // has been quiet past the TTL window. Callers at one-time pre-flush
+    // boundaries (pipelined socket attach) pass { force: true } to catch
+    // cross-process revocations before queued bytes hit the wire.
+    if (!force && tokenWatcher !== null) {
+      const now = Date.now()
+      if (now - lastTokenSyncAt >= WATCHER_FALLBACK_SYNC_MS || now < lastTokenSyncAt) {
+        lastTokenSyncAt = now
+        triggerExternalReload()
+      }
+      return
+    }
     const currentStat = statTokensSync()
+    lastTokenSyncAt = Date.now()
     if (currentStat === null || sameTokensStat(currentStat, lastTokensStat)) return
     syncingTokens = true
     try {
@@ -502,6 +543,7 @@ export function createApiAuth(rt) {
     if (!ok) return tokens
     appliedReloadGen = ++tokenReloadGen
     if (statBefore !== null) lastTokensStat = statBefore
+    lastTokenSyncAt = Date.now()
     return applyLoadedTokens(raw)
   }
 
@@ -512,9 +554,10 @@ export function createApiAuth(rt) {
     const gen = ++tokenReloadGen
     const statBefore = await statTokensAsync()
     const { ok, raw } = await readTokensAsyncResult()
-    if (!ok || seqBefore !== tokenMutationSeq || gen < appliedReloadGen) return tokens
+    if (disposed || !ok || seqBefore !== tokenMutationSeq || gen < appliedReloadGen) return tokens
     appliedReloadGen = gen
     if (statBefore !== null) lastTokensStat = statBefore
+    lastTokenSyncAt = Date.now()
     return applyLoadedTokens(raw)
   }
 
@@ -527,6 +570,7 @@ export function createApiAuth(rt) {
     writeJsonAtomic(tokensPath, tokens)
     const after = statTokensSync()
     if (after !== null) lastTokensStat = after
+    lastTokenSyncAt = Date.now()
   }
 
   async function ensureHomeDirAsync() {
@@ -714,6 +758,7 @@ export function createApiAuth(rt) {
     }
     reloadTokens()
     tokens.push(entry)
+    indexTokenEntry(entry)
     saveTokens()
     tokenVersion = computeTokenVersion(tokens)
     return {
@@ -765,6 +810,7 @@ export function createApiAuth(rt) {
       entry.rateLimitPerMin = sanitizeLimit(patch.rateLimitPerMin, { name: 'Rate limit per minute', min: 1, max: 10_000 })
     }
     saveTokens()
+    indexTokenEntry(entry)
     const nextVersion = computeTokenVersion(tokens)
     if (nextVersion !== tokenVersion) {
       verified.clear()
@@ -782,6 +828,7 @@ export function createApiAuth(rt) {
     entry.revoked = true
     entry.revokedAt = Date.now()
     saveTokens()
+    indexTokenEntry(entry)
     rateWindows.delete(entry.keyId)
     const nextVersion = computeTokenVersion(tokens)
     if (nextVersion !== tokenVersion) {
@@ -1093,10 +1140,12 @@ export function createApiAuth(rt) {
 
   // Builds a live authorization principal that always re-checks current Bot privacy on rt.state.
   function buildPrincipal(entry) {
-    const fingerprint = tokenFingerprint(entry)
-    const currentError = () => {
-      syncTokensIfChangedSync()
-      const current = tokens.find(item => item.keyId === entry.keyId)
+    const indexed = tokensByKeyId.get(entry.keyId)
+    const fingerprint = indexed?.entry === entry ? indexed.fingerprint : tokenFingerprint(entry)
+    const currentError = (opts) => {
+      syncTokensIfChangedSync(opts)
+      const record = tokensByKeyId.get(entry.keyId)
+      const current = record?.entry
       if (current === undefined || current.revoked === true) {
         return { status: 401, code: 'api/unauthorized', message: 'API token was revoked' }
       }
@@ -1106,12 +1155,12 @@ export function createApiAuth(rt) {
       if (typeof current.expiresAt === 'number' && Date.now() >= current.expiresAt) {
         return { status: 401, code: 'api/token-expired', message: 'This API token has expired' }
       }
-      if (tokenFingerprint(current) !== fingerprint) {
+      if (record.fingerprint !== fingerprint) {
         return { status: 403, code: 'api/token-changed', message: 'Token authorization changed' }
       }
       return null
     }
-    const isCurrent = () => currentError() === null
+    const isCurrent = (opts) => currentError(opts) === null
     const scopes = new Set(normalizeTokenScopes(entry.scopes))
     // Compatibility with event-driven branch's `allowedTargets` array.
     const legacyTargets = Array.isArray(entry.allowedTargets) ? entry.allowedTargets.filter(id => typeof id === 'string') : []

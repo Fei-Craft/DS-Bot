@@ -233,7 +233,7 @@ export function createSseEnder({ res, req, lease, isCurrent, graceMs = SSE_DESTR
       checkingAttach = true
       let allowed = true
       try {
-        allowed = isCurrent()
+        allowed = isCurrent({ force: true })
       } finally {
         checkingAttach = false
       }
@@ -282,7 +282,7 @@ export function createSseEnder({ res, req, lease, isCurrent, graceMs = SSE_DESTR
     if (watchingAttach || fallback !== null) return
     if (res.writableFinished === true || res.destroyed === true || res.closed === true) return
     if ((res.socket ?? res.connection ?? null) !== null) {
-      if (typeof isCurrent === 'function' && !isCurrent()) {
+      if (typeof isCurrent === 'function' && !isCurrent({ force: true })) {
         cancel()
         destroyResponseAndSocket(res, req)
         lease?.release()

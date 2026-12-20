@@ -239,8 +239,11 @@ async function avatarMutation(change) {
 
 export function assertPrincipalCurrent(principal) {
   if (!principal) return
-  const tokenErr = principal.currentError?.()
-  if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
+  if (typeof principal.currentError === 'function') {
+    const tokenErr = principal.currentError()
+    if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
+    return
+  }
   if (principal.isCurrent?.() === false) {
     throw httpError(403, 'api/token-changed', 'Token authorization changed')
   }
@@ -1657,7 +1660,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
     // ride out with the first event or the 20 s keepalive.
     res.flushHeaders?.()
     const dead = () => cleaned || res.writableEnded || res.destroyed === true
-    const authorized = () => principal?.isCurrent?.() !== false && (isAuthorized ? isAuthorized() : true)
+    const authorized = (opts) => principal?.isCurrent?.(opts) !== false && (isAuthorized ? isAuthorized() : true)
     let pacer
     const keepalive = setInterval(() => {
       if (!authorized()) { client.close(); return }

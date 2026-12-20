@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { createApiAuth } from '../src/host/api/auth.js'
 import { createMcpHandler } from '../src/host/api/mcp.js'
-import { createApiRoutes } from '../src/host/api/routes.js'
+import { assertPrincipalCurrent, createApiRoutes } from '../src/host/api/routes.js'
 import { createOpenAiHandler } from '../src/host/api/openai.js'
 import { createRunCoordinator } from '../src/host/api/runs.js'
 import { createSseLeaseManager } from '../src/host/api/sse-leases.js'
@@ -943,4 +943,192 @@ test('cross-process api-tokens.json edit between auth and waitForRun/openSse reg
   assert.equal(out.includes('event: hello'), false, 'no hello frame sent to externally changed token')
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(counter.live(), 0, 'no listener leak when closing on registration catch-up')
+})
+
+test('principal.isCurrent() and currentError() perform zero statSync and zero JSON.stringify calls while tokenWatcher is active', async t => {
+  const { rt, auth, runs, clients, sseLeases } = streamHarness(t)
+  t.after(() => auth.dispose())
+  const created = auth.createToken({ name: 'FastPath', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const checked = await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+    socket: { remoteAddress: 'local' },
+  })
+  assert.equal(checked.ok, true)
+  const principal = checked.token
+  await openStream(t, 'events', { rt, auth, runs, clients, sseLeases, principal })
+
+  const statSpy = t.mock.method(fs, 'statSync')
+  const stringifySpy = t.mock.method(JSON, 'stringify')
+  for (let i = 0; i < 100; i += 1) {
+    assert.equal(principal.isCurrent(), true)
+    assert.equal(principal.currentError(), null)
+  }
+  assert.equal(statSpy.mock.callCount(), 0, 'no statSync calls while tokenWatcher is active')
+  assert.equal(stringifySpy.mock.callCount(), 0, 'no JSON.stringify calls while tokenWatcher is active')
+})
+
+test('currentError() falls back to syncTokensIfChangedSync when fs.watch fails or closes', async t => {
+  // 1. fs.watch throws on startup (tokenWatcher stays null).
+  {
+    const { home, auth } = streamHarness(t)
+    t.after(() => auth.dispose())
+    const watchMock = t.mock.method(fs, 'watch', () => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    })
+    const created = auth.createToken({ name: 'WatchThrows', scopes: ['read', 'message'], targetScope: 'all_public' })
+    const principal = (await auth.authenticate({
+      headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+      socket: { remoteAddress: 'local' },
+    })).token
+    const off = auth.onTokenChange(() => {})
+    t.after(off)
+    assert.equal(watchMock.mock.callCount(), 1)
+
+    const tokensPath = join(home, 'api-tokens.json')
+    const entries = JSON.parse(readFileSync(tokensPath, 'utf8'))
+    entries[0].revoked = true
+    writeFileSync(tokensPath, JSON.stringify(entries, null, 2))
+
+    const err = principal.currentError()
+    assert.deepEqual(err, { status: 401, code: 'api/unauthorized', message: 'API token was revoked' })
+    watchMock.mock.restore()
+  }
+
+  // 2. Active watcher emits 'close' later (tokenWatcher becomes null).
+  {
+    const { home, auth } = streamHarness(t)
+    t.after(() => auth.dispose())
+    const fakeWatcher = Object.assign(new EventEmitter(), {
+      close() { this.emit('close') },
+      unref() {},
+    })
+    const watchMock = t.mock.method(fs, 'watch', () => fakeWatcher)
+    const created = auth.createToken({ name: 'WatchCloses', scopes: ['read', 'message'], targetScope: 'all_public' })
+    const principal = (await auth.authenticate({
+      headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+      socket: { remoteAddress: 'local' },
+    })).token
+    const off = auth.onTokenChange(() => {})
+    t.after(off)
+    assert.equal(watchMock.mock.callCount(), 1)
+
+    fakeWatcher.emit('close')
+    const tokensPath = join(home, 'api-tokens.json')
+    const entries = JSON.parse(readFileSync(tokensPath, 'utf8'))
+    entries[0].paused = true
+    writeFileSync(tokensPath, JSON.stringify(entries, null, 2))
+
+    const err = principal.currentError()
+    assert.deepEqual(err, { status: 403, code: 'api/token-paused', message: 'This API token is paused' })
+  }
+})
+
+test('non-blocking TTL fallback triggers reloadTokensAsync and closes stream when fs.watch misses an edit', async t => {
+  const { home, rt, auth, counter, runs, clients, sseLeases } = streamHarness(t)
+  t.after(() => auth.dispose())
+  // Install a silent watcher that never delivers fs.watch events.
+  const fakeWatcher = Object.assign(new EventEmitter(), {
+    close() { this.emit('close') },
+    unref() {},
+  })
+  t.mock.method(fs, 'watch', () => fakeWatcher)
+
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+
+  const created = auth.createToken({ name: 'MissedWatch', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principal = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+  const stream = await openStream(t, 'events', { rt, auth, runs, clients, sseLeases, principal })
+  assert.equal(stream.res.writableEnded, false)
+
+  // Externally revoke the token on disk while the silent watcher emits nothing.
+  const tokensPath = join(home, 'api-tokens.json')
+  const entries = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  entries[0].revoked = true
+  writeFileSync(tokensPath, JSON.stringify(entries, null, 2))
+
+  const statSpy = t.mock.method(fs, 'statSync')
+  // Within the TTL window, isCurrent() stays purely in-memory with zero statSync.
+  now += 4_999
+  assert.equal(principal.isCurrent(), true)
+  assert.equal(statSpy.mock.callCount(), 0)
+  assert.equal(stream.res.writableEnded, false)
+
+  // Once the 5s TTL elapses, isCurrent() triggers reloadTokensAsync() without
+  // blocking on statSync, and the async reload closes the invalidated stream.
+  now += 1
+  principal.isCurrent()
+  assert.equal(statSpy.mock.callCount(), 0, 'TTL fallback reload is non-blocking and never calls statSync')
+
+  const deadline = performance.now() + 3_000
+  while (!stream.res.writableEnded && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(stream.res.writableEnded, true, 'TTL fallback reload closes the invalidated stream')
+  assert.equal(clients.size, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(counter.live(), 0)
+})
+
+test('assertPrincipalCurrent and assertRunAuthorized invoke currentError once when present and fall back to isCurrent only when absent', async t => {
+  // 1. assertPrincipalCurrent with currentError present
+  let errCalls = 0
+  let curCalls = 0
+  assertPrincipalCurrent({
+    currentError: () => { errCalls += 1; return null },
+    isCurrent: () => { curCalls += 1; return true },
+  })
+  assert.equal(errCalls, 1)
+  assert.equal(curCalls, 0)
+
+  // 2. assertPrincipalCurrent falls back to isCurrent when currentError is absent
+  let fallbackCalls = 0
+  assert.throws(
+    () => assertPrincipalCurrent({ isCurrent: () => { fallbackCalls += 1; return false } }),
+    error => error.status === 403 && error.code === 'api/token-changed',
+  )
+  assert.equal(fallbackCalls, 1)
+
+  // 3. assertRunAuthorized (via waitForRun) with currentError present vs absent
+  const { bots, auth, runs } = longWaitHarness(t)
+  const tok = auth.createToken({ name: 'SingleCheck', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const realPrincipal = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${tok.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+  const started = await runs.startBotRun({ principal: realPrincipal, bot: bots.b1, text: 'check once', mode: 'chat' })
+
+  let runErrCalls = 0
+  let runCurCalls = 0
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(
+    () => runs.waitForRun(started.run.runId, 1, {
+      principal: {
+        ...realPrincipal,
+        currentError: () => { runErrCalls += 1; return null },
+        isCurrent: () => { runCurCalls += 1; return true },
+      },
+      signal: ac.signal,
+    }),
+    error => error.code === 'api/client-closed',
+  )
+  assert.equal(runErrCalls, 1, 'assertRunAuthorized calls currentError once')
+  assert.equal(runCurCalls, 0, 'assertRunAuthorized does not call isCurrent when currentError exists')
+
+  let runFallbackCalls = 0
+  const { currentError: _omitted, ...principalWithoutCurrentError } = realPrincipal
+  await assert.rejects(
+    () => runs.waitForRun(started.run.runId, 1, {
+      principal: {
+        ...principalWithoutCurrentError,
+        isCurrent: () => { runFallbackCalls += 1; return false },
+      },
+    }),
+    error => error.status === 403 && error.code === 'api/token-changed',
+  )
+  assert.equal(runFallbackCalls, 1, 'assertRunAuthorized falls back to isCurrent when currentError is absent')
 })

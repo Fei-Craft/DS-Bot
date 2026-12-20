@@ -188,7 +188,7 @@ export function createOpenAiHandler({ auth, service, runs, sseClients, sseLeases
           if (run.target?.kind === 'group') return principal.canAccessRoom?.(run.target.id) !== false
           return true
         }
-        const authorized = () => principal.isCurrent?.() !== false && canAccessTarget()
+        const authorized = (opts) => principal.isCurrent?.(opts) !== false && canAccessTarget()
         // Every closing path of this stream — normal completion, revocation,
         // expiry, shutdown — goes through this ender so a stalled socket is
         // always destroyed after the grace window and its lease evicted.

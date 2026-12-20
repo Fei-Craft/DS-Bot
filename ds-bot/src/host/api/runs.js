@@ -2467,11 +2467,12 @@ export function createRunCoordinator(rt, auth) {
 
   function assertRunAuthorized(record, principal) {
     if (!principal) return
-    const tokenErr = principal.currentError?.()
-    if (tokenErr) {
-      throw Object.assign(new Error(tokenErr.message), { status: tokenErr.status, code: tokenErr.code })
-    }
-    if (principal.isCurrent?.() === false) {
+    if (typeof principal.currentError === 'function') {
+      const tokenErr = principal.currentError()
+      if (tokenErr) {
+        throw Object.assign(new Error(tokenErr.message), { status: tokenErr.status, code: tokenErr.code })
+      }
+    } else if (principal.isCurrent?.() === false) {
       throw Object.assign(new Error('Token authorization changed'), { status: 403, code: 'api/token-changed' })
     }
     if (record.target.kind === 'bot') {
