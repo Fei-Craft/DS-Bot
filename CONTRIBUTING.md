@@ -63,7 +63,7 @@ An issue that spans several areas, or none, gets no area label.
 
 1. Open the pull request into `dev` and fill in the template. Link the issue with `Fixes #<number>`; a bug fix always names the bug it fixes. When opening a pull request from a fork, keep **Allow edits from maintainers** turned on so that the maintainer can resolve conflicts or make small adjustments before merging.
 2. Write one sentence about what users will notice in the **Changelog** field of the template, or "none". Do not edit `CHANGELOG.md`: the maintainer writes it from these sentences at release time.
-3. When **Test result** and **PR merge guard** pass—requiring `review/approved` (or a maintainer-verified `review/override`) on PRs targeting `dev` or `main`—merge into `dev` with **Create a merge commit**, then delete the branch.
+3. When **Test result** and **PR merge guard** pass—checking head-bound `review/approved` (or a maintainer-verified `review/override`) on PRs targeting `dev` or `main`—merge into `dev` with **Create a merge commit**, then delete the branch.
 4. A fix that is merged into `dev` does not close its issue: `Fixes #<number>` acts only on the default branch. The issue stays open until the release, which means "fixed in `dev`, not released yet".
 
 Keep one pull request to one issue. Split a large change into several pull requests.
@@ -185,13 +185,13 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint; the path filter covers `ds-bot/`, `link/`, and the source launcher `start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
+CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint; the path filter covers `ds-bot/`, `link/`, and the source launcher `start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, `telemetry`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
 
 ```sh
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
-A "must fix" finding fails CI; "can stay" findings are for reading. Branch rules on `dev` and `main` require **Test result** (which passes only when all CI checks pass) and **PR merge guard** (`.github/workflows/pr-merge-guard.yml`, which enforces `review/approved` or a maintainer-verified `review/override`, `needs-product-ok`, UI guard baselines, and active `dev` Milestones).
+A "must fix" finding fails CI; "can stay" findings are for reading. Branch rules require **Test result** (which passes only when all CI checks pass); once **PR merge guard** (`.github/workflows/pr-merge-guard.yml`) is added to the `Protect dev` and `Protect main` rulesets, merges into `dev` and `main` will also be blocked unless `PR merge guard` passes (enforcing head-bound `review/approved` or a maintainer-verified `review/override`, `needs-product-ok`, UI guard baselines, and active `dev` Milestones).
 
 For a change to the server side (`index.js`, `src/host/`), also run the smoke test. It starts the mock model and a DSH Web with the plugin linked from your checkout, and walks through the main flows (Bots, group chats, conversation parts, condensing, settings). `CONTEXT_WINDOW` and `CHECK_RATIO` give the mock models a small window, so a few long replies reach the check line:
 

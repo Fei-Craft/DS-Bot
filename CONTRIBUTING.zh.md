@@ -63,7 +63,7 @@
 
 1. 向 `dev` 提 Pull Request，按模板填写。用 `Fixes #<号>` 关联 Issue；修 bug 的 PR 一定要写明修的是哪个 bug。从 fork 提 Pull Request 时，请保持勾选 **Allow edits from maintainers**，方便维护者在合并前解决冲突或做小调整。
 2. 在模板的 **Changelog** 一栏写一句用户能看到的变化，没有就写「无」。不要改 `CHANGELOG.md`：维护者发版时根据这些句子统一写。
-3. **Test result** 与 **PR merge guard**（合向 `dev` 或 `main` 的 PR 强制要求 `review/approved`，或由维护者加上的已校验 `review/override`）均通过后，用 **Create a merge commit** 合并到 `dev`，然后删除分支。
+3. **Test result** 与 **PR merge guard**（对合向 `dev` 或 `main` 的 PR 校验绑定当前 head 的 `review/approved`，或由维护者加上的已校验 `review/override`）均通过后，用 **Create a merge commit** 合并到 `dev`，然后删除分支。
 4. 合进 `dev` 的修复不会关闭对应的 Issue：`Fixes #<号>` 只在合入默认分支时生效。Issue 会一直开着，直到发版，意思是「已在 `dev` 修复，尚未发版」。
 
 一个 Pull Request 只对应一个 Issue。大改动拆成多个 Pull Request。
@@ -185,13 +185,13 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint；路径过滤覆盖 `ds-bot/`、`link/` 与源码启动器 `start.cmd`、`start.command`、`start.sh`、`start.ps1`、`scripts/start.mjs`）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`docker`，并对所有 PR 执行 `scan`，统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行泄漏与规范扫描，在仓库根目录执行：
+CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint；路径过滤覆盖 `ds-bot/`、`link/` 与源码启动器 `start.cmd`、`start.command`、`start.sh`、`start.ps1`、`scripts/start.mjs`）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`telemetry`、`docker`，并对所有 PR 执行 `scan`，统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行泄漏与规范扫描，在仓库根目录执行：
 
 ```sh
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
 
-「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。`dev` 与 `main` 分支规则要求 **Test result**（所有 CI 检查都通过才通过）与 **PR merge guard**（`.github/workflows/pr-merge-guard.yml`，强制校验 `review/approved` 或经维护者验证的 `review/override`、`needs-product-ok`、UI 门禁基线与活跃 `dev` Milestone）。
+「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则必检 **Test result**（所有 CI 检查都通过才通过）；将 **PR merge guard**（`.github/workflows/pr-merge-guard.yml`）纳入 `Protect dev` 与 `Protect main` Ruleset 后，合向 `dev` 与 `main` 的 PR 也将强制要求 **PR merge guard** 通过（校验绑定当前 head 的 `review/approved` 或经维护者验证的 `review/override`、`needs-product-ok`、UI 门禁基线与活跃 `dev` Milestone）。
 
 改服务端（`index.js`、`src/host/`）时，还要跑冒烟测试。它启动模拟模型和一个链接到你本地插件的 DSH Web，走一遍主要流程（Bot、群聊、对话分段、压缩、设置）。`CONTEXT_WINDOW` 和 `CHECK_RATIO` 让模拟模型的上下文窗口变小，几条长回复就能到达检查线：
 

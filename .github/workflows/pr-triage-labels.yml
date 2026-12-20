@@ -2,7 +2,7 @@ name: PR Triage Labels
 
 on:
   pull_request_target:
-    types: [opened, edited, synchronize]
+    types: [opened, reopened, edited, synchronize]
   issue_comment:
     types: [created]
   pull_request_review:
@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 # Base-retarget events use a dedicated concurrency lane so comments, body edits, or
 # synchronize pushes can never evict a pending base-retarget invalidation run.
@@ -26,13 +24,17 @@ jobs:
   sync-labels:
     name: Sync agent and review labels
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     if: >-
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open') ||
       (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open')
     steps:
       - name: Checkout pure-sync verifier from trusted base
-        if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
+        if: github.event_name == 'pull_request_target' && (github.event.action == 'synchronize' || github.event.action == 'reopened')
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -306,7 +308,7 @@ jobs:
                 return;
               }
 
-              if (action === 'synchronize') {
+              if (action === 'synchronize' || action === 'reopened') {
                 // review/needs-decision (and its reviewed-by/* attribution) stays intentionally sticky
                 // across pushes until a maintainer decides or explicitly posts Review: re-review.
                 const hasStaleReviewState =
@@ -582,8 +584,13 @@ jobs:
                   REVIEW_OVERRIDE_LABEL,
                   ...getReviewedByLabels(current),
                 ];
-                await applyLabelDiff(owner, repo, issueNumber, current, toRemove, ['review/re-review']);
-                core.info(`PR #${issueNumber}: marked review/re-review after new commits.`);
+                const toAdd = current.has('review/needs-decision') ? [] : ['review/re-review'];
+                await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+                core.info(
+                  toAdd.length > 0
+                    ? `PR #${issueNumber}: marked review/re-review after ${action}.`
+                    : `PR #${issueNumber}: stripped stale review/override labels after ${action} while preserving review/needs-decision.`,
+                );
                 return;
               }
               return;

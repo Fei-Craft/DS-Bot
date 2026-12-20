@@ -61,57 +61,81 @@ jobs:
             const currentVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
             const {
               COMPOSER_SLOT_ALLOWLIST_FILE,
+              REVIEW_APPROVED_LABEL,
               REVIEW_OVERRIDE_LABEL,
               UI_ARCH_DEBT_FILE,
+              STYLE_DEBT_FILE,
+              RT_CONTRACT_BASELINE_FILE,
               UI_GUARD_ENFORCEMENT_FILES,
               UI_SLOT_APPROVED_LABEL,
               collectPrTouchedPaths,
               evaluatePrMergeGuard,
-              findValidLabelActorFromTimeline,
-              isMaintainerPermission,
+              verifyPrLabel,
             } = await import(pathToFileURL(guardPath).href);
 
-            async function verifyMaintainerLabel(pr, targetLabel, { requireAfterHeadCommit = false } = {}) {
-              const targetLower = String(targetLabel || '').toLowerCase();
-              const hasLabel = (pr.labels || []).some(
-                (l) => String(l?.name || '').toLowerCase() === targetLower,
-              );
-              if (!hasLabel) return false;
-              const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
-                owner,
-                repo,
-                issue_number: pr.number,
-                per_page: 100,
-              });
-              const timelineCheck = findValidLabelActorFromTimeline({
-                events,
-                targetLabel: targetLower,
+            function createTimelineLoader(prNumber) {
+              let cached = null;
+              return () => {
+                if (!cached) {
+                  cached = github.paginate(github.rest.issues.listEventsForTimeline, {
+                    owner,
+                    repo,
+                    issue_number: prNumber,
+                    per_page: 100,
+                  });
+                }
+                return cached;
+              };
+            }
+
+            async function verifyLabel(pr, targetLabel, { requireAfterHeadCommit = false, requireMaintainer = true, listTimelineEvents } = {}) {
+              return verifyPrLabel({
+                prLabels: Array.isArray(pr.labels) ? pr.labels : [],
+                targetLabel,
                 headSha: String(pr.head?.sha || ''),
+                repoOwner: owner,
                 requireAfterHeadCommit,
+                requireMaintainer,
+                failClosedOnError: true,
+                listTimelineEvents: listTimelineEvents || createTimelineLoader(pr.number),
+                getCollaboratorPermission: async (username) => {
+                  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                    owner,
+                    repo,
+                    username,
+                  });
+                  return data;
+                },
+                onError: (err) => {
+                  core.warning(
+                    `PR #${pr.number}: failed to verify ${targetLabel} (${err?.message || err}); failing closed.`,
+                  );
+                },
               });
-              if (!timelineCheck.ok || !timelineCheck.actor) return false;
-              if (isMaintainerPermission({ actor: timelineCheck.actor, repoOwner: owner })) return true;
-              const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
-                owner,
-                repo,
-                username: timelineCheck.actor,
-              });
-              return isMaintainerPermission({ actor: timelineCheck.actor, repoOwner: owner, permissionData: perm });
             }
 
-            async function verifyMaintainerUiSlotLabel(pr) {
-              return verifyMaintainerLabel(pr, UI_SLOT_APPROVED_LABEL);
+            async function verifyMaintainerUiSlotLabel(pr, listTimelineEvents) {
+              return verifyLabel(pr, UI_SLOT_APPROVED_LABEL, {
+                requireAfterHeadCommit: false,
+                requireMaintainer: true,
+                listTimelineEvents,
+              });
             }
 
-            async function verifyMaintainerReviewOverrideLabel(pr) {
-              try {
-                return await verifyMaintainerLabel(pr, REVIEW_OVERRIDE_LABEL, { requireAfterHeadCommit: true });
-              } catch (err) {
-                core.warning(
-                  `PR #${pr.number}: failed to verify ${REVIEW_OVERRIDE_LABEL} actor (${err?.message || err}); failing closed.`,
-                );
-                return false;
-              }
+            async function verifyReviewApprovedLabel(pr, listTimelineEvents) {
+              return verifyLabel(pr, REVIEW_APPROVED_LABEL, {
+                requireAfterHeadCommit: true,
+                requireMaintainer: false,
+                listTimelineEvents,
+              });
+            }
+
+            async function verifyMaintainerReviewOverrideLabel(pr, listTimelineEvents) {
+              return verifyLabel(pr, REVIEW_OVERRIDE_LABEL, {
+                requireAfterHeadCommit: true,
+                requireMaintainer: true,
+                listTimelineEvents,
+              });
             }
 
             async function fetchOpenMilestones() {
@@ -139,7 +163,7 @@ jobs:
               }
             }
 
-            async function inspectPrUiGuard(pr) {
+            async function inspectPrUiGuard(pr, listTimelineEvents) {
               const prFiles = await github.paginate(github.rest.pulls.listFiles, {
                 owner,
                 repo,
@@ -150,14 +174,16 @@ jobs:
               const truncatedFileList = Number.isInteger(pr.changed_files) && prFiles.length < pr.changed_files;
               const allowlistTouched = changedFiles.includes(COMPOSER_SLOT_ALLOWLIST_FILE);
               const debtTouched = changedFiles.includes(UI_ARCH_DEBT_FILE);
+              const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE);
+              const rtContractBaselineTouched = changedFiles.includes(RT_CONTRACT_BASELINE_FILE);
               const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some((f) => changedFiles.includes(f));
-              if (!truncatedFileList && !allowlistTouched && !debtTouched && !enforcementTouched) return null;
+              if (!truncatedFileList && !allowlistTouched && !debtTouched && !styleDebtTouched && !rtContractBaselineTouched && !enforcementTouched) return null;
 
               const headOwner = pr.head?.repo?.owner?.login || owner;
               const headRepo = pr.head?.repo?.name || repo;
               const headRef = pr.head?.sha;
               let baseRef = pr.base?.sha || pr.base?.ref || 'dev';
-              if ((allowlistTouched || debtTouched) && headRef && pr.base?.sha) {
+              if ((allowlistTouched || debtTouched || styleDebtTouched || rtContractBaselineTouched) && headRef && pr.base?.sha) {
                 try {
                   const basehead = headOwner.toLowerCase() === owner.toLowerCase()
                     ? `${pr.base.sha}...${headRef}`
@@ -188,7 +214,21 @@ jobs:
                 ? await readRepoJson(headOwner, headRepo, UI_ARCH_DEBT_FILE, headRef)
                 : { value: null, error: false };
 
-              const uiSlotApprovedVerified = await verifyMaintainerUiSlotLabel(pr);
+              const baseSD = styleDebtTouched
+                ? await readRepoJson(owner, repo, STYLE_DEBT_FILE, baseRef)
+                : { value: null, error: false };
+              const headSD = styleDebtTouched && headRef
+                ? await readRepoJson(headOwner, headRepo, STYLE_DEBT_FILE, headRef)
+                : { value: null, error: false };
+
+              const baseRt = rtContractBaselineTouched
+                ? await readRepoJson(owner, repo, RT_CONTRACT_BASELINE_FILE, baseRef)
+                : { value: null, error: false };
+              const headRt = rtContractBaselineTouched && headRef
+                ? await readRepoJson(headOwner, headRepo, RT_CONTRACT_BASELINE_FILE, headRef)
+                : { value: null, error: false };
+
+              const uiSlotApprovedVerified = await verifyMaintainerUiSlotLabel(pr, listTimelineEvents);
 
               return {
                 changedFiles,
@@ -201,6 +241,14 @@ jobs:
                 baseDebt: baseD.value,
                 baseDebtError: baseD.error,
                 headDebt: headD.error ? null : headD.value,
+                styleDebtTouched,
+                baseStyleDebt: baseSD.value,
+                baseStyleDebtError: baseSD.error,
+                headStyleDebt: headSD.error ? null : headSD.value,
+                rtContractBaselineTouched,
+                baseRtContractBaseline: baseRt.value,
+                baseRtContractBaselineError: baseRt.error,
+                headRtContractBaseline: headRt.error ? null : headRt.value,
                 uiSlotApprovedVerified,
               };
             }
@@ -250,7 +298,7 @@ jobs:
               for (const pr of openDevPrs) {
                 try {
                   // Avoid N*listFiles rate-limit burn across 100+ open PRs: only inspect PR files
-                  // if the PR has no prior "PR merge guard" status or was previously blocked by a ui-* code.
+                  // if the PR has no prior "PR merge guard" status or was previously blocked by a guard code.
                   let uiGuard = null;
                   let existingStatus = null;
                   if (pr.head?.sha) {
@@ -262,12 +310,16 @@ jobs:
                     existingStatus = (combined.statuses || []).find((s) => s.context === 'PR merge guard') || null;
                   }
                   const needsUiRecheck = !existingStatus
-                    || (existingStatus.state !== 'success' && /\bui-/.test(String(existingStatus.description || '')));
+                    || (existingStatus.state !== 'success' && /\b(?:ui-|style-debt-increase|rt-contract-baseline-expansion)/.test(String(existingStatus.description || '')));
+                  const listTimelineEvents = createTimelineLoader(pr.number);
                   if (needsUiRecheck) {
                     const { data: fullPr } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
-                    uiGuard = await inspectPrUiGuard(fullPr);
+                    uiGuard = await inspectPrUiGuard(fullPr, listTimelineEvents);
                   }
-                  const reviewOverrideVerified = await verifyMaintainerReviewOverrideLabel(pr);
+                  const [reviewApprovedVerified, reviewOverrideVerified] = await Promise.all([
+                    verifyReviewApprovedLabel(pr, listTimelineEvents),
+                    verifyMaintainerReviewOverrideLabel(pr, listTimelineEvents),
+                  ]);
                   const verdict = evaluatePrMergeGuard({
                     baseRef: String(pr.base?.ref || 'dev'),
                     labels: Array.isArray(pr.labels) ? pr.labels : [],
@@ -275,6 +327,7 @@ jobs:
                     currentVersion,
                     milestones: openMilestones,
                     uiGuard,
+                    reviewApprovedVerified,
                     reviewOverrideVerified,
                   });
                   await publishStatus(pr.number, pr.head?.sha, verdict, { strict: false });
@@ -321,13 +374,16 @@ jobs:
               }
 
               // Fail closed immediately on push (synchronize) or base-branch retarget so there is
-              // no race window before pr-triage-labels.yml strips a stale review/override label.
-              const overrideInvalidatedByEvent =
+              // no race window before pr-triage-labels.yml strips stale review/approved or
+              // review/override labels (and timeline verification catches stale labels on reopened).
+              const reviewInvalidatedByEvent =
                 context.payload.action === 'synchronize'
                 || (context.payload.action === 'edited' && Boolean(context.payload.changes?.base));
-              const [uiGuard, reviewOverrideVerified] = await Promise.all([
-                inspectPrUiGuard(livePr),
-                overrideInvalidatedByEvent ? Promise.resolve(false) : verifyMaintainerReviewOverrideLabel(livePr),
+              const listTimelineEvents = createTimelineLoader(livePr.number);
+              const [uiGuard, reviewApprovedVerified, reviewOverrideVerified] = await Promise.all([
+                inspectPrUiGuard(livePr, listTimelineEvents),
+                reviewInvalidatedByEvent ? Promise.resolve(false) : verifyReviewApprovedLabel(livePr, listTimelineEvents),
+                reviewInvalidatedByEvent ? Promise.resolve(false) : verifyMaintainerReviewOverrideLabel(livePr, listTimelineEvents),
               ]);
               verdict = evaluatePrMergeGuard({
                 baseRef: String(livePr.base?.ref || ''),
@@ -336,6 +392,7 @@ jobs:
                 currentVersion,
                 milestones: openMilestones,
                 uiGuard,
+                reviewApprovedVerified,
                 reviewOverrideVerified,
               });
             } catch (err) {
