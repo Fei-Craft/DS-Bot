@@ -110,9 +110,14 @@ function isDomainLike(segment) {
 
 // Only for automatic detection: explicit file links and @ references can name any path.
 function looksLikeApiRoute(raw, { path, line }) {
-  if (!/^\/(?:api|v\d+)\//i.test(raw)) return false
+  // Query-bearing paths are routes, even when they do not use the common API prefixes.
+  if (path.includes('?')) return true
+  const apiPrefix = /^\/(?:apis?|v\d+(?:(?:alpha|beta|rc)\d*)?)\//i.test(raw)
+  if (!apiPrefix) return false
   const base = basenameOf(path)
-  return /[?#]/.test(path) || (line === null && extOf(base) === '' && !SPECIAL_BASENAMES.has(base))
+  // A dot in a version/model name is not a file extension. Only known path
+  // extensions opt out of the route guard.
+  return path.includes('#') || (line === null && !PATH_FILE_EXTS.has(extOf(base)) && !SPECIAL_BASENAMES.has(base))
 }
 
 function isExternalUrlScheme(value) {
