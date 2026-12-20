@@ -74,6 +74,30 @@ const markdownParseOnly = {
     return null
   },
 }
+export function resolveDshClientEntry(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return toVitePath(toPath(resolve(`${pkg}/client`)), sep)
+  } catch {
+    return toVitePath(toPath(resolve(pkg)), sep)
+  }
+}
+
+export function tryResolveDshClientSubpath(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return toVitePath(toPath(resolve(`${pkg}/client`)), sep)
+  } catch {
+    return null
+  }
+}
+
+export function tryResolveDshClientEntry(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return resolveDshClientEntry(pkg, resolve, toPath, sep)
+  } catch {
+    return null
+  }
+}
+
 const appResolved = new Map([
   ['@deepseek-ai/dsh-client-store', dshClientStoreCompat],
   ['@deepseek-ai/dsh-llm/assistant-stream', toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream')))],
@@ -113,6 +137,7 @@ const EAGER_IMPORTERS = new Set([
   'ds-bot/src/client/sidebar.js',
   'ds-bot/src/client/turn-error.js',
   'ds-bot/src/client/error-boundary.js',
+  'ds-bot/src/client/team-core/actions.js',
   'ds-bot/src/client/transcript-tail.js',
   'app/ui/src/api.js',
   'app/ui/src/app.js',
@@ -131,6 +156,7 @@ const EAGER_IMPORTERS = new Set([
 const SCOPED_LAZY_ALIASES = new Map([
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
+  ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
@@ -141,6 +167,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['feedback.js', lazyTarget('feedback-lazy.js')],
   ['file-save.js', lazyTarget('file-save-lazy.js')],
   ['secret-card.js', lazyTarget('secret-card-lazy.js')],
+  ['session-recovery-card.js', lazyTarget('session-recovery-card-lazy.js')],
   ['computer.js', lazyTarget('computer-lazy.js')],
   ['questions.js', lazyTarget('questions-lazy.js')],
   ['learning-card.js', lazyTarget('learning-card-lazy.js')],
@@ -155,10 +182,12 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([
   ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],
+  ['classic-adapter.js', lazyTarget('classic-adapter-lazy.js')],
   ['classic-controls.js', lazyTarget('classic-lazy.js')],
   ['classic-feedback.js', lazyTarget('classic-lazy.js')],
   ['classic-goal-island.js', lazyTarget('classic-lazy.js')],
@@ -212,6 +241,7 @@ const EAGER_CSS_SPECS = [
   ['queue-dock.js', ['QUEUE_CSS']],
   ['text-annotation.js', ['ANNOTATION_CSS']],
   ['secret-card.js', ['SECRET_CSS']],
+  ['session-recovery-card.js', ['SESSION_RECOVERY_CSS']],
   ['connectors.js', ['CONNECTOR_CSS']],
   ['model-menu.js', ['MODEL_CSS']],
   ['folder-menu.js', ['FOLDER_CSS']],
@@ -320,7 +350,15 @@ const dsBotEagerCss = {
 // and cold-start optional modules also alias to React.lazy wrappers in the desktop build
 // while staying static in the plugin bundle. Bare packages imported by ../ds-bot/src/client/
 // resolve from app/node_modules so CI packaging works without a separate ds-bot install.
-const dshClientPrimitivesReal = toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives')))
+// DSH 0.3.0 moved browser entries of `@deepseek-ai/dsh-client-ui-primitives` and
+// `@deepseek-ai/dsh-client-ui-slots` onto their `/client` subpath (which are runtime
+// `window.__ModuleLoader__.load(...)` scripts with zero ESM exports) while keeping
+// the package root as a Node Host plugin stub. Resolve both via lazy bridge entry
+// specifiers (`./dsh-client-primitives-entry.js` and `./dsh-client-slots-entry.js`)
+// instead of bare package aliases so they execute ONLY after `createDshClientLoader()`
+// installs `__ModuleLoader__`, while preserving direct ESM exports on DSH 0.2.2-rc.5.
+const dshClientPrimitivesReal = resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives')
+const dshClientSlotsReal = tryResolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots')
 const normalizeTargetMap = (entries, sep = nativeSep) => new Map(
   Array.from(entries, ([key, target]) => [key, toVitePath(target, sep)]),
 )
@@ -339,6 +377,8 @@ export function createOwnPrimitivesPlugin(paths = {}) {
   const settingsEntryPath = normPath(paths.lazySettingsEntry ?? lazySettingsEntry)
   const settingsPagesPath = normPath(paths.lazySettingsPages ?? lazySettingsPages)
   const realPrimitivesPath = normPath(paths.dshClientPrimitivesReal ?? dshClientPrimitivesReal)
+  const rawRealSlotsPath = paths.dshClientSlotsReal !== undefined ? paths.dshClientSlotsReal : dshClientSlotsReal
+  const realSlotsPath = rawRealSlotsPath ? normPath(rawRealSlotsPath) : null
   const resolvedBare = normalizeTargetMap(paths.appResolved ?? appResolved, sep)
   const scopedLazy = normalizeTargetMap(paths.scopedLazyAliases ?? SCOPED_LAZY_ALIASES, sep)
   const uiLazy = normalizeTargetMap(paths.uiLazyAliases ?? UI_LAZY_ALIASES, sep)
@@ -362,6 +402,9 @@ export function createOwnPrimitivesPlugin(paths = {}) {
       if (norm === './dsh-client-primitives-entry.js' || norm === `${appUiSrcDir}/dsh-client-primitives-entry.js`) {
         return realPrimitivesPath
       }
+      if (realSlotsPath && (norm === './dsh-client-slots-entry.js' || norm === `${appUiSrcDir}/dsh-client-slots-entry.js`)) {
+        return realSlotsPath
+      }
       const fromDshPrimitives = imp.includes('/@deepseek-ai/dsh-client-ui-primitives/')
       if (fromDshPrimitives && (DSH_PRIMITIVES_SHIMMED_IMPORTS.has(norm) || norm.startsWith('@shikijs/langs/'))) {
         if (norm === 'anser') return anserShimId
@@ -369,7 +412,11 @@ export function createOwnPrimitivesPlugin(paths = {}) {
       }
       if (isEagerImporter(imp)) {
         for (const [suffix, target] of scopedLazy) {
-          if ((norm === `./${suffix}` && fromClient) || norm.endsWith(`/ds-bot/src/client/${suffix}`)) {
+          if (
+            (norm === `./${suffix}` && fromClient)
+            || (norm === `../${suffix}` && impDir.endsWith('/ds-bot/src/client/team-core'))
+            || norm.endsWith(`/ds-bot/src/client/${suffix}`)
+          ) {
             return target
           }
         }
@@ -419,7 +466,7 @@ export default defineConfig({
             { name: 'vendor-deep-view', test: /node_modules[\\/](@dagrejs[\\/]dagre|jsonrepair)[\\/]/, priority: 23 },
             {
               name: 'ds-bot-core',
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|open-window|diagnostics|i18n|text|icons|inks|motion|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|card-hold|request-registry|transcript-tail|approval-match|ui[\\/](?:deep-view|dialog|layers|hover|scroll-fade|index)|avatar[\\/]stage)|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|group-replies|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|open-window|diagnostics|i18n|text|icons|inks|motion|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|card-hold|request-registry|transcript-tail|approval-match|ui[\\/](?:deep-view-row|dialog|layers|hover|scroll-fade|index)|avatar[\\/]stage)|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|group-replies|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {

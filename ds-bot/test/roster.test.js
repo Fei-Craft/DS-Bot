@@ -357,6 +357,29 @@ test('a Bot takes a thinking level its model serves, applied with the model', as
   assert.equal(selected.at(-1).reasoningEffort, 'high')
 })
 
+test('an effort edit retires the durable refusal of the route the Bot will run on', async (t) => {
+  const reasoning = {
+    'deepseek/deepseek-v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+    'deepseek/deepseek-v4-pro': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+  }
+  const { call, stop, rt: host } = start(undefined, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'], reasoning })
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  await call('update-bot', { id: chief, model: 'deepseek/deepseek-v4-flash', effort: 'high' })
+  await settle()
+  host.state.effortRefusals = {
+    'deepseek/deepseek-v4-flash': { at: Date.now(), adaptive: false, fingerprint: null },
+    'deepseek/deepseek-v4-pro': { at: Date.now(), adaptive: false, fingerprint: null },
+  }
+  assert.equal((await call('update-bot', { id: chief, effort: 'low' })).ok, true)
+  assert.equal(host.state.effortRefusals?.['deepseek/deepseek-v4-flash'], undefined, 'the route the Bot keeps retires its refusal record')
+  assert.notEqual(host.state.effortRefusals?.['deepseek/deepseek-v4-pro'], undefined, 'another route keeps its record')
+
+  assert.equal((await call('update-bot', { id: chief, model: 'deepseek/deepseek-v4-pro', effort: 'low' })).ok, true)
+  await settle()
+  assert.equal(host.state.effortRefusals?.['deepseek/deepseek-v4-pro'], undefined, 'the route being switched to retires its refusal record')
+})
+
 test('a new Bot inherits the profile default thinking level', async (t) => {
   const reasoning = { 'deepseek/deepseek-v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } } }
   const selection = { provider: 'deepseek', model: 'deepseek-v4-flash', reasoningEffort: 'high' }
