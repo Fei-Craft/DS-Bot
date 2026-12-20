@@ -631,11 +631,9 @@ export function install(rt, {
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
   // Custom agents arrive with the state load; their routes register then too.
   void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
-  const prevSecretsChanged = rt.secretsChanged
-  rt.secretsChanged = () => {
-    prevSecretsChanged?.()
+  const offSecretsChanged = rt.onSecretsChanged?.(() => {
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
-  }
+  })
   const offAdopted = rt.onAdopted?.(() => {
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
@@ -644,6 +642,7 @@ export function install(rt, {
   // setup would leave the adapter disposed from the moment it installs.
   ctx.effect(() => async () => {
     disposed = true
+    offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
       entry.versionAbort?.abort()
