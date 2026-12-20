@@ -4,6 +4,7 @@ import { dirname, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
+  SRC_EXTS,
   collectDeclaredExports,
   collectImportsFromAst,
   countIdentifierUses,
@@ -87,6 +88,67 @@ test('countIdentifierUses excludes declaration, import, and export-specifier bin
   assert.equal(counts.get('usedDestructured'), 1)
 })
 
+test('countIdentifierUses excludes FunctionExpression, ArrowFunctionExpression, CatchClause, and shadowed bindings', () => {
+  const ast = parseModule(`
+    export function status() {}
+    export function err() {}
+    export function localVar() {}
+    export function loopVar() {}
+    export function namedFn() {}
+    export function hoistedVar() {}
+    export function labelName() {}
+    export function usedOutside() {}
+
+    const arrow = (status, other = status) => status + other
+    const fnExpr = function namedFn(status) { return namedFn(status) }
+    try {
+      arrow(1)
+    } catch (err) {
+      fnExpr(err)
+    }
+    function blockScope() {
+      const localVar = 42
+      for (const loopVar of [1, 2]) {
+        if (loopVar > 0) {
+          var hoistedVar = localVar
+        }
+      }
+      labelName: for (let i = 0; i < 1; i++) {
+        break labelName
+      }
+      return hoistedVar
+    }
+    function outerUse() {
+      {
+        const usedOutside = 1
+        void usedOutside
+      }
+      return usedOutside()
+    }
+    export { blockScope, outerUse }
+  `, 'fixture.js')
+
+  const counts = countIdentifierUses(ast, new Set([
+    'status',
+    'err',
+    'localVar',
+    'loopVar',
+    'namedFn',
+    'hoistedVar',
+    'labelName',
+    'usedOutside',
+  ]))
+
+  assert.equal(counts.get('status'), 0)
+  assert.equal(counts.get('err'), 0)
+  assert.equal(counts.get('localVar'), 0)
+  assert.equal(counts.get('loopVar'), 0)
+  assert.equal(counts.get('namedFn'), 0)
+  assert.equal(counts.get('hoistedVar'), 0)
+  assert.equal(counts.get('labelName'), 0)
+  assert.equal(counts.get('usedOutside'), 1)
+})
+
 test('collectImportsFromAst ignores comments and ordinary strings containing import/export text', () => {
   const ast = parseModule(`
     // import { fakeCommentImport } from '../src/shared/semver.js'
@@ -150,6 +212,54 @@ test('collectImportsFromAst resolves generic parameterized entryPoints and stdin
   const collected = collectNames(ast)
   assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')) ?? [])], ['*'])
   assert.deepEqual([...(collected.get(resolve(PLUGIN_DIR, 'src', 'shared', 'failure-reason.js')) ?? [])], ['*'])
+})
+
+test('collectImportsFromAst resolves stdin.contents variables, interpolated templates, array joins, and entryPoints variables', () => {
+  const ast = parseModule(`
+    const SHARED_DIR = '../src/shared'
+    const entryCode = \`
+      export { parseSemver } from '\${SHARED_DIR}/semver.js'
+    \`
+    const lines = [
+      "export { compareSemver } from '" + SHARED_DIR + "/semver.js'",
+    ]
+    const joinedCode = lines.join('\\n')
+    const entryPath = \`\${SHARED_DIR}/failure-reason.js\`
+
+    await build({
+      stdin: { contents: entryCode, loader: 'js' },
+      entryPoints: [entryPath],
+    })
+
+    async function scopedTest() {
+      const localEntry = "export { formatFailureReason } from '../src/shared/failure-reason.js'"
+      await loadBundle(joinedCode)
+      await build({ stdin: { contents: localEntry } })
+    }
+    export { scopedTest }
+  `, 'fixture.js')
+
+  const collected = collectNames(ast)
+  const semverPath = resolve(PLUGIN_DIR, 'src', 'shared', 'semver.js')
+  const failurePath = resolve(PLUGIN_DIR, 'src', 'shared', 'failure-reason.js')
+  assert.deepEqual([...(collected.get(semverPath) ?? [])].sort(), ['compareSemver', 'parseSemver'])
+  assert.deepEqual([...(collected.get(failurePath) ?? [])].sort(), ['*', 'formatFailureReason'])
+})
+
+test('SRC_EXTS covers all AST-supported source extensions and extracts exports from TS/TSX/JSX', () => {
+  assert.deepEqual(SRC_EXTS, ['.js', '.mjs', '.jsx', '.ts', '.tsx'])
+  const tsAst = parseSourceToAst(`
+    export const usedConst: number = 1
+    export function deadTsFn(x: number): number { return x + usedConst }
+  `, 'fixture.ts')
+  assert.ok(tsAst)
+  assert.deepEqual(collectDeclaredExports(tsAst), [
+    { exported: 'usedConst', local: 'usedConst', reexport: false },
+    { exported: 'deadTsFn', local: 'deadTsFn', reexport: false },
+  ])
+  const counts = countIdentifierUses(tsAst, new Set(['usedConst', 'deadTsFn']))
+  assert.equal(counts.get('usedConst'), 1)
+  assert.equal(counts.get('deadTsFn'), 0)
 })
 
 test('parseSourceToAst parses TSX files via esbuild and ignores comments and strings', () => {

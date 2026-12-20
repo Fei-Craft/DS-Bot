@@ -107,9 +107,27 @@ function resolveSpecifier(fromFile, spec, exportMap) {
 
 const ESBUILD_TSCONFIG = { compilerOptions: { verbatimModuleSyntax: true } }
 
-// Callees that receive JS/TS source strings as parser/assertion fixtures rather
-// than bundler entry snippets.
-const NON_BUNDLE_CALLEES = new Set(['parseModule', 'console', 'assert', 'RegExp', 'Error'])
+// Source extensions parsed into ASTs and audited for dead exports under ds-bot/src.
+export const SRC_EXTS = ['.js', '.mjs', '.jsx', '.ts', '.tsx']
+
+// Callees that receive JS/TS source strings as parser/assertion/UI fixtures
+// rather than bundler entry snippets.
+const NON_BUNDLE_CALLEES = new Set([
+  'parseModule',
+  'console',
+  'assert',
+  'RegExp',
+  'Error',
+  'React',
+  'jsx',
+  'jsxs',
+  'jsxDEV',
+  'String',
+  'Boolean',
+  'Object',
+  'Array',
+  'JSON',
+])
 
 export function stripCommentsForRegex(text) {
   let out = ''
@@ -276,11 +294,31 @@ function collectParamTemplateHelpers(ast) {
   return { helpers, exported }
 }
 
-function extractStaticText(node) {
+function extractStaticText(node, env = null, visited = new Set()) {
   if (!node) return null
   if (node.type === 'Literal' && typeof node.value === 'string') return node.value
+  if (node.type === 'Identifier') {
+    if (!env || !env.has(node.name) || visited.has(node.name)) return null
+    const nextVisited = new Set(visited)
+    nextVisited.add(node.name)
+    return extractStaticText(env.get(node.name), env, nextVisited)
+  }
   if (node.type === 'TemplateLiteral') {
-    return node.quasis.map(q => q.value.cooked ?? q.value.raw).join('\n')
+    let out = ''
+    for (let i = 0; i < node.quasis.length; i++) {
+      out += node.quasis[i].value.cooked ?? node.quasis[i].value.raw
+      if (i < node.expressions.length) {
+        const exprVal = extractStaticText(node.expressions[i], env, visited)
+        out += exprVal !== null ? exprVal : '\n'
+      }
+    }
+    return out
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    const left = extractStaticText(node.left, env, visited)
+    const right = extractStaticText(node.right, env, visited)
+    if (left !== null && right !== null) return left + right
+    return null
   }
   if (
     node.type === 'CallExpression'
@@ -288,14 +326,25 @@ function extractStaticText(node) {
     && !node.callee.computed
     && node.callee.property?.type === 'Identifier'
     && node.callee.property.name === 'join'
-    && node.callee.object?.type === 'ArrayExpression'
   ) {
-    const parts = []
-    for (const el of node.callee.object.elements) {
-      const part = extractStaticText(el)
-      if (part !== null) parts.push(part)
+    let arrayNode = node.callee.object
+    let nextVisited = visited
+    if (arrayNode?.type === 'Identifier' && env?.has(arrayNode.name) && !visited.has(arrayNode.name)) {
+      nextVisited = new Set(visited)
+      nextVisited.add(arrayNode.name)
+      arrayNode = env.get(arrayNode.name)
     }
-    return parts.join('\n')
+    if (arrayNode?.type === 'ArrayExpression') {
+      const sep = node.arguments?.length > 0
+        ? (extractStaticText(node.arguments[0], env, nextVisited) ?? '\n')
+        : '\n'
+      const parts = []
+      for (const el of arrayNode.elements) {
+        const part = extractStaticText(el, env, nextVisited)
+        if (part !== null) parts.push(part)
+      }
+      return parts.join(sep)
+    }
   }
   return null
 }
@@ -400,16 +449,58 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
     }
   }
 
-  walkAst(ast, (node) => {
-    if (node.type === 'ImportExpression' && node.source?.type === 'Literal' && typeof node.source.value === 'string') {
-      const target = resolveSpecifier(file, node.source.value, exportMap)
-      if (target) add(target, '*')
+  const collectScopeBindings = (stmts, parentEnv) => {
+    let env = parentEnv
+    for (const stmt of stmts ?? []) {
+      const decl = stmt?.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+      if (decl?.type !== 'VariableDeclaration') continue
+      for (const item of decl.declarations) {
+        if (item.id?.type === 'Identifier' && item.init) {
+          if (env === parentEnv) env = new Map(parentEnv)
+          env.set(item.id.name, item.init)
+        }
+      }
+    }
+    return env
+  }
+
+  const visit = (node, env) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'Program' || node.type === 'BlockStatement') {
+      const nextEnv = collectScopeBindings(node.body, env)
+      for (const stmt of node.body) visit(stmt, nextEnv)
+      return
+    }
+    if (
+      node.type === 'FunctionDeclaration'
+      || node.type === 'FunctionExpression'
+      || node.type === 'ArrowFunctionExpression'
+    ) {
+      let fnEnv = env
+      const paramNames = []
+      for (const param of node.params ?? []) collectPatternNames(param, paramNames)
+      for (const name of paramNames) {
+        if (fnEnv.has(name)) {
+          if (fnEnv === env) fnEnv = new Map(env)
+          fnEnv.delete(name)
+        }
+      }
+      for (const param of node.params ?? []) visit(param, fnEnv)
+      if (node.body) visit(node.body, fnEnv)
+      return
+    }
+    if (node.type === 'ImportExpression') {
+      const spec = extractStaticText(node.source, env)
+      if (spec) {
+        const target = resolveSpecifier(file, spec, exportMap)
+        if (target) add(target, '*')
+      }
       return
     }
     if (node.type === 'CallExpression') {
       if (node.callee?.type === 'Identifier' && paramHelpers.has(node.callee.name)) {
         for (const rule of paramHelpers.get(node.callee.name)) {
-          const argVal = extractStaticText(node.arguments[rule.paramIndex])
+          const argVal = extractStaticText(node.arguments[rule.paramIndex], env)
           if (typeof argVal !== 'string') continue
           const expanded = `${rule.prefix}${argVal}${rule.suffix}`
           if (rule.kind === 'path') {
@@ -428,24 +519,24 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       const rootCallee = getCalleeRootName(node.callee)
       if (!NON_BUNDLE_CALLEES.has(rootCallee)) {
         for (const arg of node.arguments) {
-          const snippet = extractStaticText(arg)
+          const snippet = extractStaticText(arg, env)
           if (snippet && /\b(?:import|export)\b[\s\S]*\bfrom\s+['"]/.test(snippet)) {
             parseSnippet(snippet, false)
           }
         }
       }
-      return
-    }
-    if (node.type === 'Property' && !node.computed) {
+    } else if (node.type === 'Property' && !node.computed) {
       const key = node.key?.type === 'Identifier'
         ? node.key.name
         : (node.key?.type === 'Literal' ? node.key.value : null)
       if (key === 'entryPoints' && node.value?.type === 'ArrayExpression') {
         walkAst(node.value, (child) => {
-          if (child.type === 'Literal' && typeof child.value === 'string') {
-            const spec = child.value.startsWith('.') ? child.value : `./${child.value}`
+          const val = extractStaticText(child, env)
+          if (typeof val === 'string') {
+            const spec = val.startsWith('.') ? val : `./${val}`
             const target = resolveSpecifier(file, spec, exportMap)
             if (target) add(target, '*')
+            return false
           }
         })
       } else if (key === 'stdin' && node.value?.type === 'ObjectExpression') {
@@ -454,10 +545,24 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
           && !p.computed
           && ((p.key?.type === 'Identifier' && p.key.name === 'contents')
             || (p.key?.type === 'Literal' && p.key.value === 'contents')))
-        parseSnippet(extractStaticText(contentsProp?.value), true)
+        parseSnippet(extractStaticText(contentsProp?.value, env), true)
       }
     }
-  })
+
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item === 'object' && typeof item.type === 'string') {
+            visit(item, env)
+          }
+        }
+      } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+        visit(value, env)
+      }
+    }
+  }
+  visit(ast, new Map())
 }
 
 function collectImports(allFiles, exportMap) {
@@ -598,41 +703,129 @@ function walkPatternExpressions(pattern, visit) {
   }
 }
 
+function collectHoistedVarNames(fnBody, out) {
+  walkAst(fnBody, (node) => {
+    if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+      for (const item of node.declarations) collectPatternNames(item.id, out)
+    }
+  }, { enterFunction: false })
+}
+
 export function countIdentifierUses(ast, names) {
   const counts = new Map([...names].map(name => [name, 0]))
-  const visit = (root) => {
+
+  const addShadowed = (parent, boundNames) => {
+    let next = parent
+    for (const name of boundNames) {
+      if (counts.has(name) && !next.has(name)) {
+        if (next === parent) next = new Set(parent)
+        next.add(name)
+      }
+    }
+    return next
+  }
+
+  const visit = (root, shadowed) => {
     walkAst(root, (node) => {
       if (node.type === 'ImportDeclaration') return false
       if (node.type === 'ExportAllDeclaration') return false
-      if (node.type === 'ExportNamedDeclaration') {
-        if (node.declaration) visit(node.declaration)
+      if (node.type === 'MetaProperty') return false
+      if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') return false
+      if (node.type === 'LabeledStatement') {
+        if (node.body) visit(node.body, shadowed)
         return false
       }
-      if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
-        if (node.superClass) visit(node.superClass)
-        for (const param of node.params ?? []) walkPatternExpressions(param, visit)
-        if (node.body) visit(node.body)
+      if (node.type === 'ExportNamedDeclaration') {
+        if (node.declaration) visit(node.declaration, shadowed)
+        return false
+      }
+      if (
+        node.type === 'FunctionDeclaration'
+        || node.type === 'FunctionExpression'
+        || node.type === 'ArrowFunctionExpression'
+      ) {
+        const bound = []
+        if (node.type === 'FunctionExpression' && node.id?.type === 'Identifier') {
+          bound.push(node.id.name)
+        }
+        for (const param of node.params ?? []) collectPatternNames(param, bound)
+        if (node.body) collectHoistedVarNames(node.body, bound)
+        const fnShadowed = addShadowed(shadowed, bound)
+        for (const param of node.params ?? []) {
+          walkPatternExpressions(param, expr => visit(expr, fnShadowed))
+        }
+        if (node.body) visit(node.body, fnShadowed)
+        return false
+      }
+      if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+        if (node.superClass) visit(node.superClass, shadowed)
+        const classShadowed = node.type === 'ClassExpression' && node.id?.type === 'Identifier'
+          ? addShadowed(shadowed, [node.id.name])
+          : shadowed
+        if (node.body) visit(node.body, classShadowed)
+        return false
+      }
+      if (node.type === 'CatchClause') {
+        const bound = []
+        if (node.param) collectPatternNames(node.param, bound)
+        const catchShadowed = addShadowed(shadowed, bound)
+        if (node.param) walkPatternExpressions(node.param, expr => visit(expr, catchShadowed))
+        if (node.body) visit(node.body, catchShadowed)
+        return false
+      }
+      if (node.type === 'BlockStatement') {
+        const bound = []
+        for (const stmt of node.body) {
+          if (stmt.type === 'VariableDeclaration') {
+            for (const item of stmt.declarations) collectPatternNames(item.id, bound)
+          } else if (
+            (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration')
+            && stmt.id?.type === 'Identifier'
+          ) {
+            bound.push(stmt.id.name)
+          }
+        }
+        const blockShadowed = addShadowed(shadowed, bound)
+        for (const stmt of node.body) visit(stmt, blockShadowed)
+        return false
+      }
+      if (
+        (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration')
+        || ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration')
+      ) {
+        const decl = node.type === 'ForStatement' ? node.init : node.left
+        const bound = []
+        for (const item of decl.declarations) collectPatternNames(item.id, bound)
+        const forShadowed = addShadowed(shadowed, bound)
+        visit(decl, forShadowed)
+        if (node.type === 'ForStatement') {
+          if (node.test) visit(node.test, forShadowed)
+          if (node.update) visit(node.update, forShadowed)
+        } else if (node.right) {
+          visit(node.right, forShadowed)
+        }
+        if (node.body) visit(node.body, forShadowed)
         return false
       }
       if (node.type === 'VariableDeclarator') {
-        walkPatternExpressions(node.id, visit)
-        if (node.init) visit(node.init)
+        walkPatternExpressions(node.id, expr => visit(expr, shadowed))
+        if (node.init) visit(node.init, shadowed)
         return false
       }
       if (node.type === 'MemberExpression' && !node.computed) {
-        visit(node.object)
+        visit(node.object, shadowed)
         return false
       }
-      if ((node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') && !node.computed && !node.shorthand) {
-        if (node.value) visit(node.value)
+      if ((node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') && !node.computed) {
+        if (node.value) visit(node.value, shadowed)
         return false
       }
-      if (node.type === 'Identifier' && counts.has(node.name)) {
+      if (node.type === 'Identifier' && counts.has(node.name) && !shadowed.has(node.name)) {
         counts.set(node.name, counts.get(node.name) + 1)
       }
     })
   }
-  visit(ast)
+  visit(ast, new Set())
   return counts
 }
 
@@ -642,7 +835,8 @@ export function findDeadExports() {
     .filter(file => !GENERATED_FILES.has(file))
   const { importedFrom, astByFile } = collectImports(scanFiles, exportMap)
 
-  const srcFiles = walk(join(PLUGIN, 'src'), ['.js', '.mjs'])
+  const srcFiles = walk(join(PLUGIN, 'src'), SRC_EXTS)
+    .filter(file => !file.endsWith('.d.ts'))
   const issues = []
 
   for (const file of srcFiles) {
@@ -653,7 +847,8 @@ export function findDeadExports() {
     const imps = importedFrom.get(file)
     if (imps?.has('*')) continue
 
-    const ast = astByFile.get(file) ?? parseModule(readFileSync(file, 'utf8'), relPath)
+    const ast = astByFile.get(file) ?? parseSourceToAst(readFileSync(file, 'utf8'), relPath)
+    if (!ast) continue
     const exports = collectDeclaredExports(ast)
     if (exports.length === 0) continue
 
