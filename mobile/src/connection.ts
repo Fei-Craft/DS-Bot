@@ -261,6 +261,15 @@ function openAndroidRelaySocket(url: string): WebSocket {
   return new NativeWebSocket(url, undefined, { headers: { Origin: '' } })
 }
 
+function isLocalRelayHost(hostname: string): boolean {
+  if (hostname === 'localhost' || hostname === '[::1]' || /^\[f[cd][0-9a-f]{2}:/.test(hostname)) return true
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return false
+  const [a, b] = hostname.split('.').map(Number)
+  // Include the shared address range used by the host's Tailscale direct-IP mode.
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+}
+
 /** Opens the encrypted link to the computer. The pairing code goes only with the first connection. */
 export async function openLink(
   computer: SavedComputer,
@@ -273,16 +282,19 @@ export async function openLink(
     if (signal?.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
   throwIfAborted()
-  let validServer = false
+  let parsed: URL | undefined
   try {
-    const parsed = new URL(computer.server)
-    validServer = (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') && parsed.host.length > 0
-  } catch {
-    validServer = false
-  }
-  if (!validServer) {
+    parsed = new URL(computer.server)
+  } catch {}
+  if (!parsed || (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') || parsed.host === '') {
     throw Object.assign(new Error('Invalid relay server address'), { code: 'SERVER_UNREACHABLE' })
   }
+  const androidCleartext = Platform.OS === 'android' && parsed.protocol === 'ws:'
+  // Android's network security config cannot express IP ranges; enforce them before dialing.
+  if (androidCleartext && (parsed.username || parsed.password || !isLocalRelayHost(parsed.hostname))) {
+    throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+  }
+  const socketUrl = androidCleartext ? parsed.href : computer.server
   const allowCloudToken = canSendCloudTokenToRelay(computer.server)
   const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
     throwIfAborted()
@@ -292,7 +304,7 @@ export async function openLink(
       ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
       : null
     throwIfAborted()
-    const relay = new RelayTransport(computer.server, {
+    const relay = new RelayTransport(socketUrl, {
       deviceId: identity.deviceId,
       identityKey: identity.publicKey,
       accessToken: identity.accessToken,

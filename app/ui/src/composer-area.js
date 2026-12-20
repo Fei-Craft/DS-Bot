@@ -19,7 +19,7 @@ import {
   setDraftPendingSend,
   takeDraft,
 } from '../../../ds-bot/src/client/draft-keep.js'
-import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
@@ -30,7 +30,7 @@ import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/clien
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { parseNewPartLine } from '../../../ds-bot/src/client/new-part-syntax.js'
+import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
@@ -1598,7 +1598,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const msg = failure?.message ?? String(failure)
+      const msg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase } = classifyRpcFailure(failure)
       const phase = retryRequest.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -2389,12 +2389,12 @@ export const Composer = memo(function Composer({
         }
         mode = storedPending.pendingSend.mode ?? options?.mode
       } else {
-        request = { requestId: newSendRequestId() }
+        request = { requestId: newSendRequestId(), fresh: true }
         mode = options?.mode
         isFreshRequest = true
       }
     } else {
-      request = { requestId: newSendRequestId() }
+      request = { requestId: newSendRequestId(), fresh: true }
       mode = options?.mode
       isFreshRequest = true
     }
@@ -2497,7 +2497,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const errMsg = failure?.message ?? String(failure)
+      const errMsg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase, aborted } = classifyRpcFailure(failure)
       const phase = request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -2858,7 +2858,7 @@ export const Composer = memo(function Composer({
     try {
       await onStop()
     } catch (failure) {
-      setError(failure?.message ?? String(failure))
+      setError(hostText(failure?.message ?? String(failure)))
     } finally {
       setStopping(false)
     }

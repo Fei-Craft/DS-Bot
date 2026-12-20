@@ -452,6 +452,69 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     assert.equal(lineNumBad.ok, false)
     assert.match(lineNumBad.message, /tools\.read property "lineNumbers" expects boolean, got integer/)
   })
+
+  it('terminates cleanly on cyclic allOf tool schemas', async () => {
+    const refCyclicSchema = {
+      $defs: {
+        Node: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            count: { type: 'integer' },
+          },
+          required: ['id'],
+          additionalProperties: false,
+          allOf: [{ $ref: '#/$defs/Node' }],
+        },
+      },
+      $ref: '#/$defs/Node',
+    }
+    const directCyclicSchema = {
+      type: 'object',
+      properties: { label: { type: 'string' } },
+      required: ['label'],
+      additionalProperties: false,
+      allOf: [],
+    }
+    directCyclicSchema.allOf.push(directCyclicSchema)
+
+    const cyclicBindings = [
+      { path: ['cyclic_ref'], toolName: 'cyclic_ref', dotPath: 'cyclic_ref' },
+      { path: ['cyclic_direct'], toolName: 'cyclic_direct', dotPath: 'cyclic_direct' },
+    ]
+    const cyclicSchemas = new Map([
+      ['cyclic_ref', refCyclicSchema],
+      ['cyclic_direct', directCyclicSchema],
+    ])
+
+    const okRes = await dryRunScript({
+      workerPool: pool,
+      code: `
+        const id = 'n' + '1'
+        await tools.cyclic_ref({ id, count: 2 + 1 })
+        await tools.cyclic_direct({ label: 'ok' })
+      `,
+      bindings: cyclicBindings,
+      toolSchemas: cyclicSchemas,
+    })
+    assert.equal(okRes.ok, true, okRes.message)
+    assert.equal(okRes.errors.length, 0)
+
+    const badRes = await dryRunScript({
+      workerPool: pool,
+      code: `
+        await tools.cyclic_ref({ count: 'three' })
+        await tools.cyclic_direct({ extra: 1 })
+      `,
+      bindings: cyclicBindings,
+      toolSchemas: cyclicSchemas,
+    })
+    assert.equal(badRes.ok, false)
+    assert.match(badRes.message, /missing required property "id"/)
+    assert.match(badRes.message, /property "count" expects integer, got string/)
+    assert.match(badRes.message, /missing required property "label"/)
+    assert.match(badRes.message, /unknown property "extra"/)
+  })
 })
 
 describe('code-mode cross-worker global memory accounting', () => {
