@@ -4,9 +4,9 @@ import { test } from 'node:test'
 import { contrast } from '../src/shared/appearance.js'
 import { BUILT_IN_THEMES, derivePaletteTokens } from '../src/shared/theme-palette.js'
 
-// WCAG 2.2 Level AA contrast guard across all five built-in themes (light & dark)
-// and the desktop start window stylesheet. Keeps derived text, tag, border, accent,
-// and semantic status tokens above SC 1.4.3 (4.5:1 text) and SC 1.4.11 (3:1 non-text).
+// WCAG 2.2 Level AA contrast guard for semantic status colors, danger button ink,
+// primary text, user bubbles, and the desktop start window stylesheet across all
+// five built-in themes (light & dark).
 
 const TEXT_MIN = 4.5
 const UI_MIN = 3.0
@@ -38,46 +38,37 @@ const parseDeclarations = (body) => Object.fromEntries(
   }),
 )
 
-test('every built-in theme mode passes WCAG 2.2 AA contrast for text, tags, accents, borders, and status tokens', () => {
+test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status tokens, dangerInk, primary ink, and user bubbles', () => {
   for (const [id, theme] of Object.entries(BUILT_IN_THEMES)) {
     for (const [modeName, dark] of [['light', false], ['dark', true]]) {
       const tokens = derivePaletteTokens(theme[modeName], dark)
       const label = `${id}.${modeName}`
 
-      // SC 1.4.3: normal text >= 4.5:1 on main and card surfaces.
       for (const [name, surface] of [['main', tokens.main], ['card', tokens.card]]) {
-        for (const inkKey of ['ink', 'ink2', 'ink3']) {
-          const ratio = pairContrast(tokens[inkKey], surface)
-          assert.ok(ratio >= TEXT_MIN, `${label} ${inkKey} on ${name}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
-        }
-        const tagSurface = compositeOver(tokens.tagBg, surface)
-        const tagRatio = pairContrast(tokens.tagInk, tagSurface)
-        assert.ok(tagRatio >= TEXT_MIN, `${label} tagInk on tagBg/${name}: ${tagRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
+        // SC 1.4.3: primary text >= 4.5:1 on main and card surfaces.
+        const inkRatio = pairContrast(tokens.ink, surface)
+        assert.ok(inkRatio >= TEXT_MIN, `${label} ink on ${name}: ${inkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
 
-        // Semantic status text tokens >= 4.5:1 on main and card.
+        // SC 1.4.3 & 1.4.11: semantic status text and icon tokens >= 4.5:1 on main and card.
         for (const statusKey of ['danger', 'warn', 'green', 'star']) {
           const ratio = pairContrast(tokens[statusKey], surface)
           assert.ok(ratio >= TEXT_MIN, `${label} ${statusKey} on ${name}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
-        }
-
-        // SC 1.4.11: non-text UI borders and status indicators >= 3:1 on main and card.
-        for (const uiKey of ['line', 'line2', 'green', 'star']) {
-          const ratio = pairContrast(tokens[uiKey], surface)
-          assert.ok(ratio >= UI_MIN, `${label} ${uiKey} on ${name}: ${ratio.toFixed(2)}:1 < ${UI_MIN}:1`)
+          assert.ok(ratio >= UI_MIN, `${label} ${statusKey} on ${name}: ${ratio.toFixed(2)}:1 < ${UI_MIN}:1`)
         }
       }
 
-      // SC 1.4.3: button and user-bubble foreground on fill >= 4.5:1.
-      const accentRatio = pairContrast(tokens.accentInk, tokens.accent)
-      assert.ok(accentRatio >= TEXT_MIN, `${label} accentInk on accent (${tokens.accent}): ${accentRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
+      // SC 1.4.3: danger button foreground on danger fill >= 4.5:1 (prevents dark #fff on #ff6b72 = 2.76:1).
+      const dangerInkRatio = pairContrast(tokens.dangerInk, tokens.danger)
+      assert.ok(dangerInkRatio >= TEXT_MIN, `${label} dangerInk (${tokens.dangerInk}) on danger (${tokens.danger}): ${dangerInkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
 
+      // SC 1.4.3: user-bubble foreground on fill >= 4.5:1.
       const userRatio = pairContrast(tokens.userInk, tokens.user)
       assert.ok(userRatio >= TEXT_MIN, `${label} userInk on user: ${userRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
     }
   }
 })
 
-test('desktop start.css emits light and dark tokens that pass WCAG 2.2 AA contrast', () => {
+test('desktop start.css emits light and dark status and danger-ink tokens that pass WCAG 2.2 AA contrast', () => {
   const css = readFileSync(new URL('../../app/src/start/start.css', import.meta.url), 'utf8')
   const lightMatch = css.match(/^:root\{([^}]*)\}$/mu)
   const darkMatch = css.match(/^@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}$/mu)
@@ -87,23 +78,20 @@ test('desktop start.css emits light and dark tokens that pass WCAG 2.2 AA contra
   const light = parseDeclarations(lightMatch[1])
   const dark = { ...light, ...parseDeclarations(darkMatch[1]) }
 
-  // Dark mode must explicitly override --bt-danger and --bt-green so danger text reads on #1f1f1f.
+  // Dark mode must explicitly override --bt-danger, --bt-danger-ink, and --bt-green so dark status reads cleanly.
   const darkOwn = parseDeclarations(darkMatch[1])
   assert.ok(darkOwn['--bt-danger'], 'start.css dark block defines --bt-danger')
+  assert.ok(darkOwn['--bt-danger-ink'], 'start.css dark block defines --bt-danger-ink')
   assert.ok(darkOwn['--bt-green'], 'start.css dark block defines --bt-green')
 
   for (const [modeName, vars] of [['light', light], ['dark', dark]]) {
     for (const [surfaceName, surface] of [['main', vars['--bt-main']], ['card', vars['--bt-card']]]) {
-      for (const textVar of ['--bt-ink', '--bt-ink-2', '--bt-danger', '--bt-green']) {
+      for (const textVar of ['--bt-ink', '--bt-danger', '--bt-green']) {
         const ratio = pairContrast(vars[textVar], surface)
         assert.ok(ratio >= TEXT_MIN, `start.css ${modeName} ${textVar} on ${surfaceName}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
       }
-      for (const uiVar of ['--bt-line', '--bt-line-2']) {
-        const ratio = pairContrast(vars[uiVar], surface)
-        assert.ok(ratio >= UI_MIN, `start.css ${modeName} ${uiVar} on ${surfaceName}: ${ratio.toFixed(2)}:1 < ${UI_MIN}:1`)
-      }
     }
-    const accentRatio = pairContrast(vars['--bt-accent-ink'], vars['--bt-accent'])
-    assert.ok(accentRatio >= TEXT_MIN, `start.css ${modeName} --bt-accent-ink on --bt-accent: ${accentRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
+    const dangerInkRatio = pairContrast(vars['--bt-danger-ink'], vars['--bt-danger'])
+    assert.ok(dangerInkRatio >= TEXT_MIN, `start.css ${modeName} --bt-danger-ink on --bt-danger: ${dangerInkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
   }
 })

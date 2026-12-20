@@ -17,7 +17,7 @@ import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
 const client = new URL('../../ds-bot/src/client/', import.meta.url)
 const page = new URL('../src/start/', import.meta.url)
 
-const THEME_TOKENS = ['--bt-main', '--bt-card', '--bt-ink', '--bt-ink-2', '--bt-line', '--bt-line-2', '--bt-hover', '--bt-accent', '--bt-accent-ink', '--bt-green', '--bt-danger']
+const THEME_TOKENS = ['--bt-main', '--bt-card', '--bt-ink', '--bt-ink-2', '--bt-line', '--bt-line-2', '--bt-hover', '--bt-accent', '--bt-accent-ink', '--bt-green', '--bt-danger', '--bt-danger-ink']
 const SPRINGS = ['shape', 'tap', 'pop', 'stretch', 'list']
 // The layer of the team window's card (preload.cjs).
 const CARD_SCOPE = '.dsb-card-layer'

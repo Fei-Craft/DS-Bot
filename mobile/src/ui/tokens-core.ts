@@ -28,7 +28,7 @@ export interface Palette {
   tagBg: string; tagInk: string
   warn: string
   knob: string
-  danger: string; green: string; star: string
+  danger: string; dangerInk: string; green: string; star: string
 }
 
 export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
@@ -47,7 +47,7 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     tagBg: tokens.tagBg, tagInk: tokens.tagInk,
     warn: tokens.warn,
     knob: '#ffffff',
-    danger: tokens.danger, green: tokens.green, star: tokens.star,
+    danger: tokens.danger, dangerInk: tokens.dangerInk, green: tokens.green, star: tokens.star,
   }
 }
 

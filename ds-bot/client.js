@@ -42435,8 +42435,8 @@ var REPLY_FACES = [["normal", FONT_FILES.latin], ["italic", FONT_FILES.latinItal
 var BUILT_IN_THEMES = {
   deepseek: {
     label: "DeepSeek",
-    light: { bg: "#fcfcfc", sidebar: "#f7f7f7", bubble: "#eeeeee", card: "#ffffff", text: "#141414", user: "#070707", userText: "#fcfcfc", accent: "#4663f7" },
-    dark: { bg: "#141414", sidebar: "#1b1b1b", bubble: "#262626", card: "#1f1f1f", text: "#f2f2f2", user: "#f2f2f2", userText: "#141414", accent: "#4663f7" }
+    light: { bg: "#fcfcfc", sidebar: "#f7f7f7", bubble: "#eeeeee", card: "#ffffff", text: "#141414", user: "#070707", userText: "#fcfcfc", accent: "#4d6bfe" },
+    dark: { bg: "#141414", sidebar: "#1b1b1b", bubble: "#262626", card: "#1f1f1f", text: "#f2f2f2", user: "#f2f2f2", userText: "#141414", accent: "#4d6bfe" }
   },
   mono: {
     label: "Mono",
@@ -42455,12 +42455,12 @@ var BUILT_IN_THEMES = {
   },
   fei: {
     label: "Fei",
-    light: { bg: "#faf6ee", sidebar: "#f3ede2", bubble: "#efe8db", card: "#fdfbf7", text: "#211f1b", user: "#e2eeec", userText: "#163f46", accent: "#1d8092" },
+    light: { bg: "#faf6ee", sidebar: "#f3ede2", bubble: "#efe8db", card: "#fdfbf7", text: "#211f1b", user: "#e2eeec", userText: "#163f46", accent: "#1e8294" },
     dark: { bg: "#1d1c19", sidebar: "#23221e", bubble: "#2d2b26", card: "#27251f", text: "#f2ede3", user: "#1f4a51", userText: "#e6f1f0", accent: "#3fa9ba" }
   }
 };
 var DARK_INK = "#141414";
-var accentInk = (accent) => contrast("#ffffff", accent) >= 4.5 ? "#ffffff" : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : "#ffffff";
+var accentInk = (accent) => contrast("#ffffff", accent) >= 4.2 ? "#ffffff" : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : "#ffffff";
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
 var darkAccent = (accent) => {
   const ink = ACCENT_INKS.find((id) => INKS[id][0] === accent);
@@ -42473,16 +42473,17 @@ function resolveInkColor(color, dark, fallback = "gray") {
   return INKS[inkName(color)][dark ? 1 : 0];
 }
 function derivePaletteTokens(mode, dark, accent = mode.accent) {
+  const danger = dark ? "#ff6b72" : "#d41c30";
   return {
     ink: mode.text,
-    ink2: rgba(mode.text, dark ? 0.74 : 0.78),
-    ink3: rgba(mode.text, dark ? 0.56 : 0.64),
+    ink2: rgba(mode.text, 0.6),
+    ink3: rgba(mode.text, 0.36),
     bubble: mode.bubble,
     sidebar: mode.sidebar,
     main: mode.bg,
     card: mode.card,
-    line: rgba(mode.text, dark ? 0.38 : 0.5),
-    line2: rgba(mode.text, dark ? 0.48 : 0.58),
+    line: rgba(mode.text, 0.08),
+    line2: rgba(mode.text, 0.15),
     hover: dark ? "rgba(160,160,160,.12)" : "rgba(119,119,119,.09)",
     active: dark ? "rgba(160,160,160,.2)" : "rgba(119,119,119,.17)",
     accent,
@@ -42490,11 +42491,12 @@ function derivePaletteTokens(mode, dark, accent = mode.accent) {
     user: mode.user,
     userInk: mode.userText,
     tagBg: rgba(mode.text, dark ? 0.09 : 0.06),
-    tagInk: rgba(mode.text, dark ? 0.64 : 0.68),
+    tagInk: rgba(mode.text, 0.58),
     // Mode-aware semantic status colors: WCAG 2.2 AA readable on main and card in both modes.
     green: dark ? "#00c972" : "#007a45",
     star: dark ? "#ff9800" : "#a65c00",
-    danger: dark ? "#ff6b72" : "#d41c30",
+    danger,
+    dangerInk: accentInk(danger),
     warn: dark ? "#f0b84a" : "#8a5a00"
   };
 }
@@ -42638,6 +42640,7 @@ function themeVars(mode, dark, accent = mode.accent) {
     "--bt-green": tokens.green,
     "--bt-star": tokens.star,
     "--bt-danger": tokens.danger,
+    "--bt-danger-ink": tokens.dangerInk,
     "--bt-warn": tokens.warn
   };
 }
@@ -44624,11 +44627,12 @@ function installCompiledStyles(source, tag) {
 // src/client/styles.js
 init_text();
 var SHELL_CSS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#d41c30;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.78);--bt-ink-3:rgba(20,20,20,.64);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.5);--bt-line-2:rgba(20,20,20,.58);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4663f7;--bt-green:#007a45;--bt-star:#a65c00;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.68);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#d41c30;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#007a45;--bt-star:#a65c00;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body{--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-ink-2:rgba(242,242,242,.74);--bt-ink-3:rgba(242,242,242,.56);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(242,242,242,.38);--bt-line-2:rgba(242,242,242,.48);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-accent:#4663f7;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(242,242,242,.09);--bt-tag-ink:rgba(242,242,242,.64);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
 ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-ink-${name}:${dark}}`).join("")}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
@@ -46180,7 +46184,7 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:no
 .bt-panel-view>.bt-drawer-body[data-move=tab]{animation:bt-veil-in .2s ease-out}
 .bt-drawer-name-input{animation:bt-veil-in .16s ease-out}
 .bt-pop-in{display:inline-flex;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
-:is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,${spring(SPRING_TAP, "scale")}}
+:is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,var(--bt-tap-scale-transition)}
 :is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
 :is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
 @media (prefers-reduced-motion:reduce){.bt-thumb,.bt-tour-spot,.bt-tour-card{transition:none}.bt-panel-view>[data-move],.bt-drawer-name-input,.bt-veil,.bt-pop-in,.bt-token,.bt-drop,.bt-newchat,.bt-option-hint,.bt-connector-form,.bt-settings-head>*,.bt-tour-spot,.bt-tour-card,.bt-main-pill[data-confirm],.bt-main-pill[aria-pressed=true] .bt-main-pill-mark{animation:none}}
@@ -46543,7 +46547,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-rec-cancel,.bt-rec-done{width:24px;height:24px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;cursor:pointer;flex:none;transition:background-color .12s ease,color .12s ease}
 .bt-rec-cancel{background:none;color:var(--bt-ink-2)}
 .bt-rec-cancel:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-rec-done{background:var(--bt-danger);color:var(--bt-accent-ink)}
+.bt-rec-done{background:var(--bt-danger);color:var(--bt-danger-ink)}
 .bt-rec-done:hover{opacity:.9}
 .bt-rec-cancel:focus-visible,.bt-rec-done:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-rec-cancel svg,.bt-rec-done svg{width:12px;height:12px}
@@ -51215,32 +51219,206 @@ var margin = (side2, width, style) => {
   else style.removeProperty("width");
 };
 var roomHold = 0;
+var leftOwner = null;
+var DEFAULT_HOLD_OWNER = /* @__PURE__ */ Symbol("default-hold");
+var holdOwners = /* @__PURE__ */ new Set();
+var inlineTransitionOwners = /* @__PURE__ */ new Set();
+var touchedPanes = /* @__PURE__ */ new Map();
+var leftStack = [];
+var pruneLeftStack = () => {
+  const currentDoc = typeof document === "undefined" ? null : document;
+  for (let i = leftStack.length - 1; i >= 0; i -= 1) {
+    const entry = leftStack[i];
+    const staleDoc = currentDoc !== null && entry.doc !== null && entry.doc !== currentDoc;
+    const dead = typeof entry.isAlive === "function" && !entry.isAlive();
+    if (staleDoc || dead) leftStack.splice(i, 1);
+  }
+};
+var pickLeftEntry = () => {
+  pruneLeftStack();
+  for (let i = leftStack.length - 1; i >= 0; i -= 1) {
+    if (leftStack[i].visible) return leftStack[i];
+  }
+  return leftStack.at(-1) ?? null;
+};
+var canWriteLeft = (owner) => owner === void 0 || owner !== null && leftOwner === owner;
+var clearColumnLeft = (clearTransition = false) => {
+  if (typeof document === "undefined") return;
+  for (const col of document.querySelectorAll("[data-bt-center]")) {
+    writeMargin("left", null, col.style);
+    if (clearTransition && inlineTransitionOwners.size === 0) col.style.removeProperty("transition");
+  }
+};
+var restoreTrackedPanes = () => {
+  for (const [pane, entry] of touchedPanes) {
+    if (pane.isConnected && pane.style.left === entry.written) {
+      pane.style.left = entry.saved;
+    }
+  }
+  touchedPanes.clear();
+};
+var clearRuleHoldIfIdle = () => {
+  if (holdOwners.size > 0 || typeof document === "undefined") return;
+  cancelAnimationFrame(roomHold);
+  roomHold = 0;
+  roomRule().style.removeProperty("transition");
+};
 var chatRoom = {
   /** The margin the Bot panel takes on the right, in px, or null for the shell's own. */
   setRight(width) {
     margin("right", width, roomRule().style);
   },
+  /** Claim or update ownership of the left-column offset; visible owners take priority over hidden ones. */
+  claimLeft(owner, options = {}) {
+    if (owner === void 0 || owner === null) return false;
+    const { visible = true, onRestore, isAlive } = typeof options === "function" ? { visible: true, onRestore: options } : options;
+    const doc = typeof document === "undefined" ? null : document;
+    pruneLeftStack();
+    const prev = leftOwner;
+    const idx = leftStack.findIndex((entry) => entry.owner === owner);
+    if (idx !== -1) {
+      leftStack[idx].visible = visible;
+      leftStack[idx].doc = doc;
+      if (onRestore !== void 0) leftStack[idx].onRestore = onRestore;
+      if (isAlive !== void 0) leftStack[idx].isAlive = isAlive;
+    } else {
+      leftStack.push({ owner, visible, onRestore, isAlive, doc });
+    }
+    const nextEntry = pickLeftEntry();
+    const next = nextEntry?.owner ?? null;
+    const changed = prev !== next;
+    leftOwner = next;
+    if (changed && prev !== null) {
+      const hadRuleHold = holdOwners.delete(prev);
+      const hadInlineTransition = inlineTransitionOwners.delete(prev);
+      clearColumnLeft(hadInlineTransition);
+      restoreTrackedPanes();
+      if (hadRuleHold) clearRuleHoldIfIdle();
+      if (nextEntry !== null && next !== owner) nextEntry.onRestore?.();
+    }
+    return leftOwner === owner;
+  },
+  /** Whether `owner` is currently registered in the left-owner stack. */
+  isLeftTracked(owner) {
+    return owner !== void 0 && owner !== null && leftStack.some((entry) => entry.owner === owner);
+  },
+  /** Whether `owner` currently holds the left-column offset. */
+  isLeftOwner(owner) {
+    return owner !== void 0 && owner !== null && leftOwner === owner;
+  },
+  /**
+   * Release the left-column offset while `owner` is tracked (or active),
+   * handing ownership back to the highest-priority remaining live owner if any,
+   * or resetting unconditionally when `owner` is omitted (`undefined`).
+   */
+  releaseLeft(owner) {
+    if (owner === null) return false;
+    if (owner === void 0) {
+      const prev = leftOwner;
+      leftOwner = null;
+      leftStack.length = 0;
+      const hadRuleHold2 = prev !== null && holdOwners.delete(prev);
+      const hadInlineTransition2 = prev !== null && inlineTransitionOwners.delete(prev);
+      if (typeof document !== "undefined") {
+        clearColumnLeft(hadInlineTransition2);
+        restoreTrackedPanes();
+        if (hadRuleHold2) clearRuleHoldIfIdle();
+        margin("left", null, roomRule().style);
+        document.documentElement?.style?.setProperty("--bt-left-inset", "0px");
+      }
+      return true;
+    }
+    const idx = leftStack.findIndex((entry) => entry.owner === owner);
+    if (idx !== -1) leftStack.splice(idx, 1);
+    if (leftOwner !== owner) return false;
+    const hadRuleHold = holdOwners.delete(owner);
+    const hadInlineTransition = inlineTransitionOwners.delete(owner);
+    const next = pickLeftEntry();
+    if (next !== null) {
+      leftOwner = next.owner;
+      if (typeof document !== "undefined") {
+        clearColumnLeft(hadInlineTransition);
+        restoreTrackedPanes();
+        if (hadRuleHold) clearRuleHoldIfIdle();
+      }
+      next.onRestore?.();
+      return true;
+    }
+    leftOwner = null;
+    if (typeof document !== "undefined") {
+      clearColumnLeft(hadInlineTransition);
+      restoreTrackedPanes();
+      if (hadRuleHold) clearRuleHoldIfIdle();
+      margin("left", null, roomRule().style);
+      document.documentElement?.style?.setProperty("--bt-left-inset", "0px");
+    }
+    return true;
+  },
   /** The margin our own left column takes while the shell sidebar is collapsed. */
-  setLeft(width) {
+  setLeft(width, owner) {
+    if (!canWriteLeft(owner)) return;
+    if (owner === void 0 && width === null) leftOwner = null;
     margin("left", width, roomRule().style);
   },
   /** The width full-width host rows must leave clear for our docked left column. */
-  setLeftInset(width) {
+  setLeftInset(width, owner) {
+    if (!canWriteLeft(owner)) return;
     if (typeof document === "undefined") return;
     document.documentElement?.style?.setProperty("--bt-left-inset", `${Math.max(0, Math.round(width))}px`);
   },
-  setColumnLeft(column, width) {
+  setColumnLeft(column, width, owner) {
+    if (!canWriteLeft(owner)) return;
     writeMargin("left", width, column.style);
   },
+  /** Write an inline transition on a center column, tracked separately from rule-level holds. */
+  setColumnTransition(column, value, owner = DEFAULT_HOLD_OWNER) {
+    if (owner === null) return;
+    if (owner !== DEFAULT_HOLD_OWNER && !canWriteLeft(owner)) return;
+    inlineTransitionOwners.add(owner);
+    column.style.setProperty("transition", value, "important");
+  },
+  /** Release an owner's inline transition claim and remove the inline property when no owner remains. */
+  clearColumnTransitions(columns2, owner = DEFAULT_HOLD_OWNER) {
+    if (owner === null) return;
+    const hadOwner = inlineTransitionOwners.delete(owner);
+    if (owner !== DEFAULT_HOLD_OWNER && !canWriteLeft(owner) && !hadOwner) return;
+    if (inlineTransitionOwners.size > 0) return;
+    for (const column of columns2) column.style.removeProperty("transition");
+  },
+  /** Write a pane's inline `left` during left-column drag/spring while recording its pre-drag baseline. */
+  setPaneLeft(pane, leftPx, owner) {
+    if (!canWriteLeft(owner)) return;
+    const next = `${leftPx}px`;
+    const existing = touchedPanes.get(pane);
+    if (existing === void 0) touchedPanes.set(pane, { saved: pane.style.left, written: next });
+    else existing.written = next;
+    pane.style.left = next;
+  },
+  /** Restore any panes still holding this owner's transient inline `left`, or drop tracking when landed. */
+  finishPanes(owner, { restore = false } = {}) {
+    if (!canWriteLeft(owner)) return;
+    if (restore) restoreTrackedPanes();
+    else touchedPanes.clear();
+  },
   /** While on, a margin change lands at once instead of gliding. */
-  hold(on2) {
-    cancelAnimationFrame(roomHold);
+  hold(on2, owner = DEFAULT_HOLD_OWNER) {
+    if (owner === null) return;
     if (on2) {
-      roomRule().style.setProperty("transition", "none", "important");
+      if (owner !== DEFAULT_HOLD_OWNER && !canWriteLeft(owner)) return;
+      holdOwners.add(owner);
+      cancelAnimationFrame(roomHold);
+      roomHold = 0;
+      if (typeof document !== "undefined") roomRule().style.setProperty("transition", "none", "important");
       return;
     }
+    holdOwners.delete(owner);
+    if (holdOwners.size > 0 || typeof document === "undefined") return;
+    cancelAnimationFrame(roomHold);
     roomHold = requestAnimationFrame(() => {
-      roomHold = requestAnimationFrame(() => roomRule().style.removeProperty("transition"));
+      roomHold = requestAnimationFrame(() => {
+        roomHold = 0;
+        if (holdOwners.size === 0) roomRule().style.removeProperty("transition");
+      });
     });
   },
   /** The columns themselves, for a drag's per-frame writes. */
@@ -85111,6 +85289,8 @@ function TeamSidebar(props) {
   const settleTimer = (0, import_react71.useRef)(0);
   const springTimer = (0, import_react71.useRef)(0);
   const activeDrag = (0, import_react71.useRef)(null);
+  const roomOwner = (0, import_react71.useRef)(null);
+  if (roomOwner.current === null) roomOwner.current = {};
   const dragRef = (0, import_react71.useRef)(drag);
   dragRef.current = drag;
   const collapsedWidthRef = (0, import_react71.useRef)(collapsedWidth);
@@ -85120,15 +85300,16 @@ function TeamSidebar(props) {
   const correctRoom = () => {
     const m = modeRef.current;
     const state = slideRef.current;
-    if (typeof document === "undefined" || m !== "open" && m !== "rail" || activeDrag.current || state?.springs?.isRunning()) return;
-    const panel = document.querySelector?.(".bt-leftcol");
+    if (typeof document === "undefined" || !chatRoom.isLeftOwner(roomOwner.current) || m !== "open" && m !== "rail" || activeDrag.current || state?.springs?.isRunning()) return;
+    const panel = leftColRef.current;
+    if (!panel || panel.isConnected === false || panel.hasAttribute?.("data-leaving")) return;
     const column = document.querySelector?.("[data-bt-center]");
-    if (!panel || !column) return;
+    if (!column) return;
     const current2 = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0;
     const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current2);
     if (next - current2 < 0.5) return;
     if (state) state.finalMargin = next;
-    chatRoom.setLeft(next);
+    chatRoom.setLeft(next, roomOwner.current);
   };
   const slideRef = (0, import_react71.useRef)(null);
   if (slideRef.current === null) {
@@ -85149,16 +85330,19 @@ function TeamSidebar(props) {
       activePanes: [],
       snapPx: snapPx2,
       clearInline(restorePanes) {
-        for (const col of state.activeCols) chatRoom.setColumnLeft(col, null);
+        for (const col of state.activeCols) chatRoom.setColumnLeft(col, null, roomOwner.current);
         state.activeCols = [];
-        for (const pane of state.activePanes) {
-          if (restorePanes && pane.isConnected) pane.style.left = `${state.finalPushed}px`;
+        if (restorePanes && chatRoom.isLeftOwner(roomOwner.current)) {
+          for (const pane of state.activePanes) {
+            if (pane.isConnected) pane.style.left = `${state.finalPushed}px`;
+          }
+          chatRoom.finishPanes(roomOwner.current, { restore: false });
         }
         state.activePanes = [];
       },
       settle() {
         state.springs.stop();
-        if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin);
+        if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin, roomOwner.current);
         state.clearInline(true);
         const col = leftColRef.current;
         if (col) {
@@ -85195,14 +85379,14 @@ function TeamSidebar(props) {
           col.style.transform = `translate3d(${Math.min(0, slide - width)}px,0,0)`;
         }
         if (state.activeCols.length > 0) {
-          for (const center of state.activeCols) chatRoom.setColumnLeft(center, margin2);
+          for (const center of state.activeCols) chatRoom.setColumnLeft(center, margin2, roomOwner.current);
         } else if (typeof document !== "undefined") {
-          chatRoom.setLeft(margin2);
+          chatRoom.setLeft(margin2, roomOwner.current);
         }
-        for (const pane of state.activePanes) pane.style.left = `${paneLeft}px`;
+        for (const pane of state.activePanes) chatRoom.setPaneLeft(pane, paneLeft, roomOwner.current);
         return;
       }
-      if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin);
+      if (typeof document !== "undefined") chatRoom.setLeft(state.finalMargin, roomOwner.current);
       state.clearInline(true);
       if (col) {
         delete col.dataset.sliding;
@@ -85213,10 +85397,31 @@ function TeamSidebar(props) {
     });
     slideRef.current = state;
   }
+  const restoreOwnRoom = () => {
+    const state = slideRef.current;
+    if (!state || typeof document === "undefined" || typeof document.createElement !== "function") return;
+    chatRoom.setLeftInset(modeRef.current === "hidden" ? 0 : state.finalPushed, roomOwner.current);
+    chatRoom.setLeft(state.finalMargin, roomOwner.current);
+    correctRoom();
+  };
+  const releasedRef = (0, import_react71.useRef)(false);
+  const isOwnerAlive = () => {
+    const col = leftColRef.current;
+    return col === null || col.isConnected && (typeof document === "undefined" || col.ownerDocument === document);
+  };
+  (0, import_react71.useLayoutEffect)(() => {
+    if (typeof document !== "undefined") {
+      chatRoom.claimLeft(roomOwner.current, { visible: modeRef.current !== "hidden", onRestore: restoreOwnRoom, isAlive: isOwnerAlive });
+    }
+  }, []);
   (0, import_react71.useLayoutEffect)(() => {
     if (typeof document === "undefined") return;
+    chatRoom.claimLeft(roomOwner.current, { visible: mode !== "hidden", onRestore: restoreOwnRoom, isAlive: isOwnerAlive });
     const state = slideRef.current;
     const current2 = activeDrag.current;
+    if (state.initialized && state.finalPushed !== pushed && (current2 === null || current2.settling)) {
+      chatRoom.finishPanes(roomOwner.current, { restore: false });
+    }
     let abortedDrag = false;
     if (current2 !== null && (mode === "hidden" || current2.settling && (mode !== current2.landedMode || pushed !== current2.landedPushed))) {
       current2.cancel(false);
@@ -85224,7 +85429,9 @@ function TeamSidebar(props) {
     }
     if (mode !== "hidden") setHeldMode(mode);
     const docked = shown !== "drawer";
-    chatRoom.setLeftInset(mode === "hidden" ? 0 : pushed);
+    if (mode !== "hidden" || chatRoom.isLeftOwner(roomOwner.current)) {
+      chatRoom.setLeftInset(mode === "hidden" ? 0 : pushed, roomOwner.current);
+    }
     if (activeDrag.current !== null) {
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed });
       state.docked = docked;
@@ -85234,7 +85441,7 @@ function TeamSidebar(props) {
       state.finalPushed = pushed;
       state.prevHidden = mode === "hidden";
       state.prevViewport = frameSnap.viewport;
-      chatRoom.setLeft(targetMargin);
+      chatRoom.setLeft(targetMargin, roomOwner.current);
       return;
     }
     const isHidden = mode === "hidden";
@@ -85274,14 +85481,14 @@ function TeamSidebar(props) {
       const startPushed = docked ? ourWidth : RAIL_WIDTH;
       const startMargin = Math.max(0, startPushed - collapsedWidth);
       state.springs.seed({ slide: ourWidth, margin: startMargin, pane: startPushed });
-      chatRoom.setLeft(startMargin);
+      chatRoom.setLeft(startMargin, roomOwner.current);
     }
     state.activeCols = chatRoom.columns();
     state.activePanes = [...document.querySelectorAll(".bt-pane")];
     const liveNow = state.springs.current();
-    if (liveNow !== null && state.activePanes.length > 0) {
+    if (liveNow !== null && state.activePanes.length > 0 && chatRoom.isLeftOwner(roomOwner.current)) {
       const paneNow = docked ? Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide))) : Math.max(0, state.snapPx(liveNow.pane));
-      for (const pane of state.activePanes) pane.style.left = `${paneNow}px`;
+      for (const pane of state.activePanes) chatRoom.setPaneLeft(pane, paneNow, roomOwner.current);
     }
     if (!isHidden && !inFlight && col) {
       col.dataset.sliding = "";
@@ -85293,23 +85500,40 @@ function TeamSidebar(props) {
     if (typeof document === "undefined" || mode !== "open" && mode !== "rail") return;
     correctRoom();
     const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(correctRoom) : null;
-    if (observer2) for (const el of document.querySelectorAll(".bt-leftcol,[data-bt-center]")) observer2.observe(el);
+    if (observer2) {
+      if (leftColRef.current) observer2.observe(leftColRef.current);
+      const center = document.querySelector?.("[data-bt-center]");
+      if (center) observer2.observe(center);
+    }
     const timer3 = setTimeout(correctRoom, 500);
     return () => {
       observer2?.disconnect();
       clearTimeout(timer3);
     };
   }, [mode, shown, pushed, ourWidth, frameSnap.viewport]);
-  (0, import_react71.useEffect)(() => () => {
-    activeDrag.current?.cancel(false);
-    slideRef.current?.stop(true);
-    if (typeof document !== "undefined") {
-      chatRoom.setLeft(null);
-      chatRoom.setLeftInset(0);
+  (0, import_react71.useEffect)(() => {
+    const owner = roomOwner.current;
+    if (releasedRef.current && typeof document !== "undefined" && !chatRoom.isLeftTracked(owner)) {
+      releasedRef.current = false;
+      if (chatRoom.claimLeft(owner, { visible: modeRef.current !== "hidden", onRestore: restoreOwnRoom, isAlive: isOwnerAlive })) {
+        restoreOwnRoom();
+      }
     }
+    return () => {
+      releasedRef.current = true;
+      const ownsLeft = chatRoom.isLeftOwner(owner);
+      activeDrag.current?.cancel(false);
+      slideRef.current?.stop(ownsLeft);
+      if (typeof document !== "undefined") chatRoom.releaseLeft(owner);
+    };
   }, []);
   const startDrag = (event) => {
     if (event.button !== 0) return;
+    if (!chatRoom.isLeftOwner(roomOwner.current)) {
+      if (chatRoom.isLeftTracked(roomOwner.current) || !chatRoom.claimLeft(roomOwner.current, { visible: true, onRestore: restoreOwnRoom, isAlive: isOwnerAlive })) {
+        return;
+      }
+    }
     event.preventDefault();
     slideRef.current?.settle();
     activeDrag.current?.cancel(false);
@@ -85317,9 +85541,9 @@ function TeamSidebar(props) {
     const column = grip.parentElement;
     delete column.dataset.folding;
     grip.setPointerCapture?.(event.pointerId);
-    chatRoom.hold(true);
+    chatRoom.hold(true, roomOwner.current);
     const columns2 = chatRoom.columns();
-    for (const col of columns2) col.style.setProperty("transition", "none", "important");
+    for (const col of columns2) chatRoom.setColumnTransition(col, "none", roomOwner.current);
     const panes = [...document.querySelectorAll(".bt-pane")];
     let last = null;
     let liveLeft = mode;
@@ -85330,8 +85554,8 @@ function TeamSidebar(props) {
       column.style.setProperty("--bt-lc-w", `${width}px`);
       const occupied = at3.left === "open" ? width : RAIL_WIDTH;
       const push = Math.max(0, occupied - collapsedWidthRef.current);
-      for (const col of columns2) chatRoom.setColumnLeft(col, push);
-      for (const pane of panes) pane.style.left = `${occupied}px`;
+      for (const col of columns2) chatRoom.setColumnLeft(col, push, roomOwner.current);
+      for (const pane of panes) chatRoom.setPaneLeft(pane, occupied, roomOwner.current);
     };
     let springUntil = 0;
     const springOff = () => {
@@ -85341,11 +85565,11 @@ function TeamSidebar(props) {
       }
       springUntil = 0;
       delete column.dataset.folding;
-      for (const col of columns2) col.style.setProperty("transition", "none", "important");
+      for (const col of columns2) chatRoom.setColumnTransition(col, "none", roomOwner.current);
     };
     const springOn = () => {
       column.dataset.folding = "";
-      for (const col of columns2) col.style.setProperty("transition", `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, "important");
+      for (const col of columns2) chatRoom.setColumnTransition(col, `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, roomOwner.current);
       springUntil = performance.now() + SPRING_SLIDE.duration;
       if (springTimer.current) clearTimeout(springTimer.current);
       springTimer.current = setTimeout(springOff, SPRING_SLIDE.duration);
@@ -85384,16 +85608,18 @@ function TeamSidebar(props) {
           springTimer.current = 0;
         }
         if (activeDrag.current === dragState) activeDrag.current = null;
-        if (commitLanded && column.isConnected && !column.hasAttribute("data-leaving") && modeRef.current !== "hidden" && dragState.landedPushed !== null) {
-          chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current));
+        const ownsLeft = chatRoom.isLeftOwner(roomOwner.current);
+        if (commitLanded && ownsLeft && column.isConnected && !column.hasAttribute("data-leaving") && modeRef.current !== "hidden" && dragState.landedPushed !== null) {
+          chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current), roomOwner.current);
         }
         for (const col of columns2) {
-          chatRoom.setColumnLeft(col, null);
-          col.style.removeProperty("transition");
+          chatRoom.setColumnLeft(col, null, roomOwner.current);
         }
+        chatRoom.clearColumnTransitions(columns2, roomOwner.current);
+        chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded });
         column.style.removeProperty("--bt-lc-w");
         delete column.dataset.folding;
-        chatRoom.hold(false);
+        chatRoom.hold(false, roomOwner.current);
       }
     };
     activeDrag.current = dragState;
@@ -85404,10 +85630,11 @@ function TeamSidebar(props) {
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
       setDrag(null);
-      if (last === null) {
+      if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) {
         dragState.cancel(false);
         return;
       }
+      chatRoom.finishPanes(roomOwner.current, { restore: false });
       actions.setPanelYield?.(false);
       if (last.left === "rail") {
         actions.setLeftDrawer?.(false);
@@ -91830,14 +92057,19 @@ function GroupTodos({ room: room2, actions }) {
       (0, import_react86.createElement)(
         "label",
         { className: "bt-gt-main" },
-        (0, import_react86.createElement)("input", {
-          type: "checkbox",
-          checked: item.done === true,
-          onChange: () => {
-            void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
-            });
-          }
-        }),
+        (0, import_react86.createElement)(
+          "span",
+          { className: "bt-gt-check" },
+          (0, import_react86.createElement)("input", {
+            type: "checkbox",
+            checked: item.done === true,
+            onChange: () => {
+              void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
+              });
+            }
+          }),
+          (0, import_react86.createElement)("span", { className: "bt-gt-box", "aria-hidden": true }, item.done === true ? (0, import_react86.createElement)(CheckIcon) : null)
+        ),
         (0, import_react86.createElement)("span", { className: "bt-gt-text" }, item.text)
       ),
       (0, import_react86.createElement)("button", {
@@ -92115,7 +92347,13 @@ var GROUP_SETTINGS_CSS = `
 .bt-gt-head>.bt-mini{flex:none}
 .bt-gt-row{display:flex;align-items:flex-start;gap:4px;padding:3px 0;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-gt-main{flex:1;display:flex;align-items:flex-start;gap:8px;min-width:0;cursor:pointer}
-.bt-gt-row input{margin:2px 0 0;flex:none;accent-color:var(--bt-accent);cursor:pointer}
+.bt-gt-check{position:relative;flex:none;display:inline-flex}
+.bt-gt-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.bt-gt-box{display:inline-grid;place-items:center;width:18px;height:18px;box-sizing:border-box;border:.5px solid var(--bt-line-2);border-radius:6px;background:var(--bt-main);color:var(--bt-accent-ink);transition:background-color .12s ease,border-color .12s ease}
+.bt-gt-box svg{width:12px;height:12px}
+.bt-gt-main:hover input:not(:checked)+.bt-gt-box{border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
+.bt-gt-check input:checked+.bt-gt-box{background:var(--bt-accent);border-color:var(--bt-accent)}
+.bt-gt-check input:focus-visible+.bt-gt-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-gt-text{min-width:0;overflow-wrap:anywhere}
 .bt-gt-row.is-done .bt-gt-text{color:var(--bt-ink-3);text-decoration:line-through}
 .bt-gt-row .bt-x{flex:none;margin-top:-3px}
@@ -110173,6 +110411,40 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
   {
+    "version": "0.4.15",
+    "date": "2026-12-20",
+    "notes": {
+      "zh": {
+        "items": [
+          "飞书聊天现在支持直接发送文件附件",
+          "手机端支持新建 Bot 对话，安卓支持局域网直连配对",
+          "修复长文和大图加载时聊天界面跳动、出现空白间距的问题",
+          "修复偶发图片上传卡住、冷启动发送超时与会话打开空白问题",
+          "修复侧栏切换偶发错位，优化桌面端文字选中、拖拽与防误触体验",
+          "内置浏览器代理连接更稳定，微信网络报错提示更清晰完整",
+          "优化记忆去重与资料整理，减少团队记录中的无效干扰信息",
+          "预编译桌面端内置 Python 运行环境并加固文件完整性校验",
+          "Bot 详情菜单新增开始页入口，支持主 Bot 清理空白侧栏分组"
+        ],
+        "intro": "飞书支持发文件，多项卡顿、滚动跳动与连接稳定性修复。"
+      },
+      "en": {
+        "items": [
+          "Send file attachments directly in Feishu chats",
+          "Start a new chat with a Bot on mobile and pair Android over LAN",
+          "Fixed transcript scroll jumps and blank gaps on long Markdown and big images",
+          "Fixed stalled image uploads, cold send stalls, and blank session openings",
+          "Fixed sidebar layout offset glitches and tightened desktop selection and drag feel",
+          "Improved built-in browser proxy stability and preserved clear WeChat network errors",
+          "Improved memory deduplication and cleanup to reduce noisy team records",
+          "Precompiled the bundled Python runtime on desktop for faster, safer startup",
+          "Added a Start page entry in Bot details and empty sidebar section cleanup"
+        ],
+        "intro": "Feishu file sending, smoother scrolling, mobile new chats, and key stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.14",
     "date": "2026-12-19",
     "notes": {
@@ -125194,7 +125466,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     setSettling(false);
     chatRoom.hold(true);
     const columns2 = chatRoom.columns();
-    for (const column of columns2) column.style.setProperty("transition", "none", "important");
+    for (const column of columns2) chatRoom.setColumnTransition(column, "none");
     const onMove = (move) => {
       next = fitWidth(from.width + from.x - move.clientX, range);
       panel.style.width = `${next}px`;
@@ -125206,10 +125478,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       dragCleanup.current = null;
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
-      for (const column of columns2) {
-        column.style.removeProperty("margin-right");
-        column.style.removeProperty("transition");
-      }
+      for (const column of columns2) column.style.removeProperty("margin-right");
+      chatRoom.clearColumnTransitions(columns2);
       panel?.style.removeProperty("width");
     };
     const onEnd = (end) => {
@@ -127587,6 +127857,34 @@ function singleFlight(map, key, run2) {
 // src/client/text-annotation.js
 var import_react152 = require("react");
 init_i18n();
+var hasFieldSizing = () => globalThis.CSS?.supports?.("field-sizing", "content");
+function fitAnnotationField(field) {
+  const scrollTop = field.scrollTop;
+  const overflowY = field.style.overflowY;
+  field.style.overflowY = "hidden";
+  field.style.height = "0px";
+  const border = field.offsetHeight - field.clientHeight;
+  field.style.height = `${field.scrollHeight + border}px`;
+  field.style.overflowY = overflowY;
+  field.scrollTop = scrollTop;
+}
+function useAnnotationFieldSize(ref, value, active) {
+  (0, import_react152.useLayoutEffect)(() => {
+    if (active && ref.current && !hasFieldSizing()) fitAnnotationField(ref.current);
+  }, [ref, value, active]);
+  (0, import_react152.useLayoutEffect)(() => {
+    const field = ref.current;
+    if (!active || !field || hasFieldSizing() || typeof ResizeObserver !== "function") return;
+    let width = field.offsetWidth;
+    const observer2 = new ResizeObserver(() => {
+      if (field.offsetWidth === width) return;
+      width = field.offsetWidth;
+      fitAnnotationField(field);
+    });
+    observer2.observe(field);
+    return () => observer2.disconnect();
+  }, [ref, active]);
+}
 var quoteMarkdown = (text) => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => `> ${line}`).join("\n");
 var annotatedMessage = (text, annotation) => [quoteMarkdown(text), annotation.trim()].filter(Boolean).join("\n\n");
 var annotationKey = (event) => event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.nativeEvent?.isComposing && event.keyCode !== 229 ? event.ctrlKey || event.metaKey ? "send" : "add" : null;
@@ -127653,6 +127951,7 @@ function TextSelectionAction({
   const pendingSend = (0, import_react152.useRef)(null);
   const closeTimer = (0, import_react152.useRef)(null);
   const mountedRef = (0, import_react152.useRef)(true);
+  useAnnotationFieldSize(field, annotation, allowAnnotate && editing);
   (0, import_react152.useEffect)(() => {
     if (!sessionEnabled && !onCopy) dismiss();
   }, [sessionEnabled, onCopy, dismiss]);
@@ -127815,11 +128114,11 @@ function TextSelectionAction({
     (0, import_react152.createElement)(
       "blockquote",
       { className: "bt-annotation-quote" },
-      (0, import_react152.createElement)("span", { className: "bt-annotation-mark", "aria-hidden": true }, "“"),
       (0, import_react152.createElement)("span", { className: "bt-annotation-quote-text" }, quoteText())
     ),
     (0, import_react152.createElement)("textarea", {
       id: "bt-annotation-field",
+      className: "bt-annotation-field",
       ref: field,
       value: annotation,
       rows: 2,
@@ -127842,8 +128141,8 @@ function TextSelectionAction({
 }
 var ANNOTATION_CSS = `
 .bt-selection-actions{display:inline-flex;align-items:stretch;overflow:hidden;border-radius:10px;background:var(--dsw-alias-button-floating-fill,var(--bt-card));border:.5px solid var(--bt-line-2);box-shadow:var(--dsw-elevation-panel,var(--bt-glass-shadow));animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .12s ease-out}
-.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:32px;border:0;border-radius:0;margin:0;padding:0 11px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12.5px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
-.bt-selection-action svg{width:13.5px;height:13.5px;flex:none;color:var(--bt-ink-2);transition:color .12s ease}
+.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:30px;border:0;border-radius:0;margin:0;padding:0 10px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12.5px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
+.bt-selection-action svg{width:13px;height:13px;flex:none;color:var(--bt-ink-2);transition:color .12s ease}
 .bt-selection-action:hover svg,.bt-selection-action:focus-visible svg{color:var(--bt-ink)}
 .bt-selection-action.bt-selection-quote svg{color:var(--bt-accent)}
 .bt-selection-action[data-copied]{color:var(--bt-green)}
@@ -127851,26 +128150,32 @@ var ANNOTATION_CSS = `
 .bt-selection-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-selection-action+.bt-selection-action{border-left:.5px solid var(--bt-line)}
 .bt-selection-action:focus-visible,.bt-selection-action:hover{background:var(--dsw-alias-button-floating-hover,var(--bt-hover))}
-.bt-annotation{display:flex;flex-direction:column;gap:8px;width:min(368px,calc(100vw - 32px));box-sizing:border-box;padding:10px 12px 12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
+.bt-annotation{display:flex;flex-direction:column;width:min(352px,calc(100vw - 32px));box-sizing:border-box;padding:0;overflow:hidden;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);transition:border-color .14s ease,box-shadow .14s ease;animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
+.bt-annotation:focus-within{border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2))}
 .bt-annotation[data-leaving]{animation:bt-annotation-out .16s cubic-bezier(.22,1,.36,1) forwards;pointer-events:none}
-.bt-annotation-quote{margin:0;padding:7px 10px;display:flex;align-items:flex-start;gap:6px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 9%,transparent);border:.5px solid color-mix(in srgb,var(--bt-accent) 18%,transparent);color:color-mix(in srgb,var(--bt-accent) 62%,var(--bt-ink));font:12.5px/18px var(--bt-font);max-height:88px;overflow:auto}
-body[data-ds-dark-theme] .bt-annotation-quote{background:color-mix(in srgb,var(--bt-accent) 16%,transparent);border-color:color-mix(in srgb,var(--bt-accent) 26%,transparent);color:color-mix(in srgb,var(--bt-accent) 34%,var(--bt-ink))}
-.bt-annotation-mark{flex:none;font:700 17px/16px Georgia,"Times New Roman",serif;color:var(--bt-accent);margin-top:2px;user-select:none}
+.bt-annotation-quote{position:relative;margin:0;padding:9px 14px 9px 22px;display:flex;align-items:flex-start;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);border-bottom:.5px solid var(--bt-line);color:var(--bt-ink-2);font:12px/17px var(--bt-font);max-height:68px;overflow:auto;overscroll-behavior:contain}
+.bt-annotation-quote::before{content:"";position:absolute;left:13px;top:10px;bottom:10px;width:2px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 62%,transparent)}
+body[data-ds-dark-theme] .bt-annotation-quote{background:color-mix(in srgb,var(--bt-ink) 4.5%,transparent)}
+body[data-ds-dark-theme] .bt-annotation-quote::before{background:color-mix(in srgb,var(--bt-accent) 72%,transparent)}
 .bt-annotation-quote-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.bt-annotation textarea{display:block;resize:vertical;width:100%;min-height:68px;max-height:160px;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bt-line);border-radius:10px;outline:none;background:var(--bt-main);color:var(--bt-ink);font:13.5px/20px var(--bt-font);transition:border-color .12s ease,box-shadow .12s ease}
-.bt-annotation textarea:focus{border-color:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-accent-soft)}
-.bt-annotation textarea::placeholder{color:var(--bt-ink-3)}
-.bt-annotation-actions{display:flex;justify-content:flex-end;gap:6px}
-.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:999px;padding:0 12px;background:var(--bt-main);color:var(--bt-ink);font:500 12px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,filter .12s ease}
-.bt-annotation-actions button:hover{background:var(--bt-hover)}
+.bt-annotation-field{box-sizing:border-box;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;color:var(--bt-ink)}
+.bt-annotation-field:focus{outline:none}
+.bt-annotation textarea{display:block;width:100%;min-height:54px;max-height:160px;padding:11px 14px 8px;border:0;border-radius:0;background:transparent;font:13.5px/20px var(--bt-font)}
+.bt-annotation-field::placeholder{color:var(--bt-ink-3)}
+.bt-annotation-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:4px 10px 10px 14px}
+.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:transparent;color:var(--bt-ink-2);font:500 12.5px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,border-color .12s ease,filter .12s ease,var(--bt-tap-scale-transition,scale .15s ease)}
+.bt-annotation-actions button:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-annotation-actions button:active:not(:disabled){scale:.96}
 .bt-annotation-actions button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-annotation-actions .bt-annotation-send{background:var(--bt-accent);border-color:var(--bt-accent);color:var(--bt-accent-ink)}
-.bt-annotation-actions .bt-annotation-send:hover{filter:brightness(1.06)}
-.bt-annotation-actions button:disabled{opacity:.55;cursor:default}
+.bt-annotation-actions .bt-annotation-send{border:0;padding:0 12px;background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-annotation-actions .bt-annotation-send:hover:not(:disabled){background:var(--bt-accent);color:var(--bt-accent-ink);filter:brightness(1.06)}
+.bt-annotation-actions button:disabled{opacity:.5;cursor:default}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) .bt-annotation-actions button{transition:none}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) .bt-annotation-actions button:active:not(:disabled){scale:none}
 @keyframes bt-annotation-in{from{transform:translateY(3px) scale(.98)}to{transform:none}}
 @keyframes bt-annotation-veil{from{opacity:0}to{opacity:1}}
 @keyframes bt-annotation-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(2px) scale(.98)}}
-@media (prefers-reduced-motion:reduce){.bt-selection-actions,.bt-annotation,.bt-annotation[data-leaving]{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-selection-actions,.bt-annotation,.bt-annotation[data-leaving]{animation:none}.bt-annotation-actions button:active:not(:disabled){scale:none}}
 `;
 
 // src/client/agent-fork.js

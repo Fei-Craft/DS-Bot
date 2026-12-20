@@ -13,13 +13,10 @@
       "#f1f3f5": 1,
       "#f6f8fa": 1,
       "#f9fafb": 1,
-      "#fff": 10,
+      "#fff": 9,
       "rgba(15,17,21,.06)": 1,
       "rgba(255,255,255,.06)": 1,
       "rgba(255,255,255,.12)": 1
-    },
-    "app/ui/src/composer-classic.css": {
-      "#fff": 1
     },
     "app/ui/src/message-parity.css": {
       "#ffffff": 1
