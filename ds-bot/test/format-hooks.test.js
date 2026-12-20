@@ -200,7 +200,12 @@ test('pre-commit hook allows clean commits and blocks format, leak-scan, lint, a
   assert.notEqual(linkCommit.status, 0, 'link commit with stale link.js must fail')
   assert.match(`${linkCommit.stdout}\n${linkCommit.stderr}`, /mock-build-link-failed/)
 
-  // 9. Non-ASCII path under ds-bot/ still triggers ds-bot/ gate even with core.quotepath=true.
+  // 9. Non-ASCII path: clean root commit succeeds, and ds-bot/ non-ASCII path still triggers ds-bot/ gate even with core.quotepath=true.
+  writeFileSync(join(repo, '中文干净.js'), 'export const zhOk = 1\n')
+  gitOk(repo, ['add', '中文干净.js'])
+  const nonAsciiOkCommit = runGit(repo, ['commit', '-m', 'clean non-ascii path'])
+  assert.equal(nonAsciiOkCommit.status, 0, `clean non-ASCII commit failed: ${nonAsciiOkCommit.stderr}\n${nonAsciiOkCommit.stdout}`)
+
   const nonAsciiRepo = createHookTestRepo({ lintExit: 1 })
   gitOk(nonAsciiRepo, ['config', 'core.quotepath', 'true'])
   writeFileSync(join(nonAsciiRepo, 'ds-bot', '中文文件.js'), 'export const zh = 1\n')

@@ -21,11 +21,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-TREE="$(git write-tree)"
 mkdir -p "$WORK/tree"
-git archive --format=tar "$TREE" > "$WORK/tree.tar"
-(cd "$WORK/tree" && tar -xf -) < "$WORK/tree.tar"
-node scripts/scan.mjs "$WORK/tree"
+SCAN_DIR="$WORK/tree"
+if command -v cygpath >/dev/null 2>&1; then
+  SCAN_DIR="$(cygpath -m "$WORK/tree")"
+fi
+git checkout-index --all --force --prefix="$SCAN_DIR/"
+node scripts/scan.mjs "$SCAN_DIR"
 
 TOUCHED_DS_BOT=0
 TOUCHED_LINK=0
