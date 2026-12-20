@@ -41,6 +41,47 @@ describe('process-start consolidation', () => {
     assert.equal(lockProcessStartDefault, processStartDefault)
     assert.equal(LOCK_WIN_NATIVE_UNAVAILABLE, WIN_NATIVE_UNAVAILABLE)
   })
+
+  test('processStartDefault handles win32 native probe and PowerShell fallback deterministically', () => {
+    assert.equal(processStartDefault('win32', 0), undefined)
+    assert.equal(processStartDefault('win32', -1), undefined)
+
+    // Native probe returns FILETIME ticks -> prefixed with win:.
+    assert.equal(
+      processStartDefault('win32', 1234, { winNative: () => '133500000000000000' }),
+      'win:133500000000000000',
+    )
+    // Native probe returns null (confirmed exited / access denied) -> null without falling back.
+    assert.equal(
+      processStartDefault('win32', 1234, {
+        winNative: () => null,
+        execFile: () => { throw new Error('should not fall back when native probe returns null') },
+      }),
+      null,
+    )
+    // Native probe unavailable -> falls back to execFile seam.
+    assert.equal(
+      processStartDefault('win32', 1234, {
+        winNative: () => WIN_NATIVE_UNAVAILABLE,
+        execFile: () => '133500000000000001\r\n',
+      }),
+      'win:133500000000000001',
+    )
+    assert.equal(
+      processStartDefault('win32', 1234, {
+        winNative: () => WIN_NATIVE_UNAVAILABLE,
+        execFile: () => 'EXITED\r\n',
+      }),
+      null,
+    )
+    assert.equal(
+      processStartDefault('win32', 1234, {
+        winNative: () => WIN_NATIVE_UNAVAILABLE,
+        execFile: () => 'DENIED\r\n',
+      }),
+      null,
+    )
+  })
 })
 
 describe('code-mode schema-utils cycle safety', () => {
