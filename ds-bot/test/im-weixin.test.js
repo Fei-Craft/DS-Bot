@@ -593,6 +593,71 @@ test('a network failure keeps its cause for diagnosis', async () => {
   }
 })
 
+test('WeChat preserves network messages and wrapped timeouts before and after headers (#3810)', async () => {
+  for (const [cause, expected, timeout] of [
+    [new DOMException('connection interrupted'), 'connection interrupted', false],
+    [{ code: '', message: 'socket closed' }, 'socket closed', false],
+    [{ code: 0 }, 'fetch failed', false],
+    [{ code: ' ', message: '   ' }, 'fetch failed', false],
+    [{ code: ' EPIPE ', message: 'closed' }, 'EPIPE', false],
+    [{ message: 'terminated', cause: { code: ' ECONNRESET ' } }, 'ECONNRESET', false],
+    [{ message: 'terminated', cause: { code: 0, message: ' socket closed ' } }, 'socket closed', false],
+    [{ code: 'ECONNRESET', message: 'reset' }, 'ECONNRESET', false],
+    [new DOMException('cancelled', 'AbortError'), 'timeout', true],
+    [new DOMException('deadline', 'TimeoutError'), 'timeout', true],
+  ]) {
+    const failure = new TypeError('fetch failed', { cause })
+    const fail = async () => { throw failure }
+    for (const afterHeaders of [false, true]) {
+      const fetch = afterHeaders ? async () => ({ ok: true, status: 200, text: fail }) : fail
+      await assert.rejects(weixin.check(FIELDS, { fetch }), error => {
+        assert.equal(error.message, expected)
+        assert.equal(error.cause, failure)
+        assert.equal(error.timeout, timeout)
+        assert.equal(Boolean(error.afterHeaders), afterHeaders)
+        return true
+      })
+    }
+  }
+})
+
+for (const [stage, prefix, expected, streamError] of [
+  ['poll', 'weixin poll failed:', 'connection interrupted'],
+  ['media', 'weixin media download failed:', 'connection interrupted at [hidden]'],
+  ['media stream', 'weixin media download broke off:', 'connection interrupted at [hidden]', detail => detail],
+  ['wrapped media stream', 'weixin media download broke off:', 'connection interrupted at [hidden]', detail => new TypeError('terminated', { cause: detail })],
+  ['media stream with code', 'weixin media download broke off:', 'ECONNRESET', detail => Object.assign(new Error(detail.message), { code: ' ECONNRESET ' })],
+]) {
+  test(`WeChat logs the real ${stage} failure without exposing signed URLs (#3810)`, async t => {
+    const fake = await fakeIlink()
+    const runtime = { cursor: 'before' }
+    const { env: watched, warns } = tracked(fake, runtime)
+    const image = `${fake.base}image?encrypted_query_param=example`
+    fake.replies.updates = {
+      ret: 0, get_updates_buf: 'after',
+      msgs: [{ from_user_id: 'u1', client_id: 'm1', item_list: [{ type: 2, image_item: { media: { full_url: image } } }] }],
+    }
+    watched.fetch = async (url, options) => {
+      if (stage === 'poll' && String(url).endsWith('/getupdates')) {
+        throw new TypeError('fetch failed', { cause: new DOMException('connection interrupted') })
+      }
+      if (String(url) !== image) return fetch(url, options)
+      const detail = new DOMException(`connection interrupted at ${image}`)
+      if (!streamError) throw new TypeError('fetch failed', { cause: detail })
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Uint8Array.of(1)) },
+        pull(controller) { controller.error(streamError(detail)) },
+      }))
+    }
+    const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+    t.after(() => { handle.stop(); fake.close() })
+    const warning = await until(() => warns.find(line => line.includes(prefix)))
+    assert.ok(warning?.endsWith(`${prefix} ${expected}`), warning)
+    assert.doesNotMatch(warning, /https?:|encrypted_query_param|example/)
+    assert.equal(runtime.cursor, 'before')
+  })
+}
+
 // A missing ret only means success when the body is a real getupdates answer: a
 // proxy error page (non-JSON) or an empty object must not read as an idle poll.
 test('check refuses a non-JSON answer and an empty object without ret', async () => {
