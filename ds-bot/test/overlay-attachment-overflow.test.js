@@ -16,7 +16,7 @@ const { outputFiles } = await build({
       "export { PRIVACY_CSS } from './src/client/privacy-page.js'",
       "export { FEEDBACK_CSS } from './src/client/feedback.js'",
       "export { USER_MESSAGE_CSS } from './src/client/user-message.js'",
-      "export { AskCard, clampAskPosition } from './src/client/reader-app.js'",
+      "export { AskCard, AskPill, clampAskPosition } from './src/client/reader-app.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
   },
@@ -30,6 +30,22 @@ const { outputFiles } = await build({
 
 const mod = { exports: {} }
 const resizeListeners = new Set()
+const resizeObservers = new Set()
+class FakeResizeObserver {
+  constructor(cb) {
+    this.cb = cb
+    this.targets = new Set()
+    this.disconnected = false
+    resizeObservers.add(this)
+  }
+  observe(target) { this.targets.add(target) }
+  disconnect() {
+    this.disconnected = true
+    this.targets.clear()
+    resizeObservers.delete(this)
+  }
+  trigger() { this.cb() }
+}
 const fakeWindow = {
   innerWidth: 508,
   innerHeight: 600,
@@ -77,12 +93,13 @@ runInNewContext(outputFiles[0].text, {
   module: mod,
   exports: mod.exports,
   window: fakeWindow,
+  ResizeObserver: FakeResizeObserver,
   document: { hidden: false, body: {}, addEventListener() {}, removeEventListener() {} },
   localStorage: { getItem: () => null, setItem() {} },
   require: id => (id === 'react' ? fakeReact : id === 'react-dom' ? { createPortal: x => x } : { MarkdownText: () => null }),
 })
 
-const { SIDE_APP_CSS, PRIVACY_CSS, FEEDBACK_CSS, USER_MESSAGE_CSS, AskCard, clampAskPosition } = mod.exports
+const { SIDE_APP_CSS, PRIVACY_CSS, FEEDBACK_CSS, USER_MESSAGE_CSS, AskCard, AskPill, clampAskPosition } = mod.exports
 
 function ruleBody(css, selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -91,7 +108,7 @@ function ruleBody(css, selector) {
   return match[1]
 }
 
-test('Reader Ask-Bot card uses border-box and clamps position at runtime and on resize', () => {
+test('Reader Ask-Bot card and pill clamp position by actual size on mount, window resize, and box resize', () => {
   const askRule = ruleBody(SIDE_APP_CSS, '.bt-sapp-ask')
   assert.match(askRule, /\bbox-sizing\s*:\s*border-box\b/)
   assert.match(askRule, /\bwidth\s*:\s*min\(320px,\s*calc\(100vw - 16px\)\)/)
@@ -109,10 +126,11 @@ test('Reader Ask-Bot card uses border-box and clamps position at runtime and on 
     { left: 8, top: 8 },
   )
 
-  const renderAskCard = (pick, boxSize, viewport) => {
+  const renderFloating = (Component, props, boxSize, viewport) => {
     fakeWindow.innerWidth = viewport.width
     fakeWindow.innerHeight = viewport.height
     resizeListeners.clear()
+    resizeObservers.clear()
     hookStates = []
     hookStateIndex = 0
     hookRefs = []
@@ -120,36 +138,60 @@ test('Reader Ask-Bot card uses border-box and clamps position at runtime and on 
     layoutEffects = []
     stateUpdates = []
 
-    const tree = AskCard({ pick, onClose() {}, onAdd() {}, onSend() {} })
-    // Attach simulated DOM box metrics to the card's ref before running layout effects.
+    const tree = Component(props)
+    // Attach simulated DOM box metrics to the element's ref before running layout effects.
     tree.props.ref.current = boxSize
     const cleanups = layoutEffects.map(fn => fn()).filter(fn => typeof fn === 'function')
     return { cleanups }
   }
 
-  // Case 1: Out-of-bounds pick clamps against real box dimensions, and shrinks further on window resize.
-  const first = renderAskCard({ left: 260, top: 450, quote: 'test' }, { offsetWidth: 320, offsetHeight: 220 }, { width: 508, height: 600 })
+  // Case 1: Out-of-bounds AskCard clamps against real box dimensions, re-clamps on box resize and window resize, and cleans up.
+  const cardBox = { offsetWidth: 320, offsetHeight: 220 }
+  const first = renderFloating(AskCard, { pick: { left: 260, top: 450, quote: 'test' }, onClose() {}, onAdd() {}, onSend() {} }, cardBox, { width: 508, height: 600 })
   assert.equal(stateUpdates.length, 1)
   assert.equal(stateUpdates[0].sameRef, false)
   assert.deepEqual({ ...stateUpdates[0].value }, { left: 180, top: 372 })
   assert.equal(resizeListeners.size, 1)
+  assert.equal(resizeObservers.size, 1)
 
+  // Dynamic card height growth triggers ResizeObserver re-clamp.
+  cardBox.offsetHeight = 300
+  for (const observer of resizeObservers) observer.trigger()
+  assert.equal(stateUpdates.length, 2)
+  assert.equal(stateUpdates[1].sameRef, false)
+  assert.deepEqual({ ...stateUpdates[1].value }, { left: 180, top: 292 })
+
+  // Window resize re-clamps against updated viewport dimensions.
   fakeWindow.innerWidth = 360
   fakeWindow.innerHeight = 300
   for (const listener of resizeListeners) listener()
-  assert.equal(stateUpdates.length, 2)
-  assert.equal(stateUpdates[1].sameRef, false)
-  assert.deepEqual({ ...stateUpdates[1].value }, { left: 32, top: 72 })
+  assert.equal(stateUpdates.length, 3)
+  assert.equal(stateUpdates[2].sameRef, false)
+  assert.deepEqual({ ...stateUpdates[2].value }, { left: 32, top: 8 })
 
   for (const cleanup of first.cleanups) cleanup()
   assert.equal(resizeListeners.size, 0)
+  assert.equal(resizeObservers.size, 0)
 
-  // Case 2: Already in-bounds pick preserves previous state object reference (no redundant re-render).
-  const second = renderAskCard({ left: 100, top: 120, quote: 'test' }, { offsetWidth: 320, offsetHeight: 220 }, { width: 508, height: 600 })
+  // Case 2: Already in-bounds AskCard preserves previous state object reference (no redundant re-render).
+  const second = renderFloating(AskCard, { pick: { left: 100, top: 120, quote: 'test' }, onClose() {}, onAdd() {}, onSend() {} }, { offsetWidth: 320, offsetHeight: 220 }, { width: 508, height: 600 })
   assert.equal(stateUpdates.length, 1)
   assert.equal(stateUpdates[0].sameRef, true)
   assert.deepEqual({ ...stateUpdates[0].value }, { left: 100, top: 120 })
   for (const cleanup of second.cleanups) cleanup()
+
+  // Case 3: Narrower AskPill clamps against its own width instead of AskCard's 320px width.
+  const pillInBounds = renderFloating(AskPill, { pick: { left: 350, top: 120, quote: 'test' }, onOpen() {} }, { offsetWidth: 76, offsetHeight: 28 }, { width: 508, height: 600 })
+  assert.equal(stateUpdates.length, 1)
+  assert.equal(stateUpdates[0].sameRef, true)
+  assert.deepEqual({ ...stateUpdates[0].value }, { left: 350, top: 120 })
+  for (const cleanup of pillInBounds.cleanups) cleanup()
+
+  const pillNearEdge = renderFloating(AskPill, { pick: { left: 460, top: 120, quote: 'test' }, onOpen() {} }, { offsetWidth: 76, offsetHeight: 28 }, { width: 508, height: 600 })
+  assert.equal(stateUpdates.length, 1)
+  assert.equal(stateUpdates[0].sameRef, false)
+  assert.deepEqual({ ...stateUpdates[0].value }, { left: 424, top: 120 })
+  for (const cleanup of pillNearEdge.cleanups) cleanup()
 })
 
 test('Privacy dialog uses border-box, viewport-safe max-height, vertical scroll, and non-shrinking card', () => {

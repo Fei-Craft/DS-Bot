@@ -122722,23 +122722,35 @@ function clampAskPosition(left, top, width, height, viewportWidth, viewportHeigh
     top: Math.max(8, Math.min(top, viewportHeight - height - 8))
   };
 }
+function useClampedPosition(ref, left, top) {
+  const [pos, setPos] = (0, import_react145.useState)(() => ({ left, top }));
+  (0, import_react145.useLayoutEffect)(() => {
+    const clamp5 = () => {
+      const node = ref.current;
+      if (!node) return;
+      const next = clampAskPosition(left, top, node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight);
+      setPos((prev) => prev.left === next.left && prev.top === next.top ? prev : next);
+    };
+    clamp5();
+    window.addEventListener("resize", clamp5);
+    let observer2 = null;
+    if (typeof ResizeObserver === "function" && ref.current) {
+      observer2 = new ResizeObserver(clamp5);
+      observer2.observe(ref.current);
+    }
+    return () => {
+      window.removeEventListener("resize", clamp5);
+      observer2?.disconnect();
+    };
+  }, [ref, left, top]);
+  return pos;
+}
 function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
   const [request2, setRequest] = (0, import_react145.useState)("");
   const [leaving, setLeaving] = (0, import_react145.useState)(false);
   const field = (0, import_react145.useRef)(null);
   const box = (0, import_react145.useRef)(null);
-  const [pos, setPos] = (0, import_react145.useState)(() => ({ left: pick2.left, top: pick2.top }));
-  (0, import_react145.useLayoutEffect)(() => {
-    const clamp5 = () => {
-      const node = box.current;
-      if (!node) return;
-      const next = clampAskPosition(pick2.left, pick2.top, node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight);
-      setPos((prev) => prev.left === next.left && prev.top === next.top ? prev : next);
-    };
-    clamp5();
-    window.addEventListener("resize", clamp5);
-    return () => window.removeEventListener("resize", clamp5);
-  }, [pick2.left, pick2.top]);
+  const pos = useClampedPosition(box, pick2.left, pick2.top);
   (0, import_react145.useEffect)(() => {
     field.current?.focus();
   }, []);
@@ -122785,10 +122797,13 @@ function AskCard({ pick: pick2, onClose, onAdd, onSend }) {
   );
 }
 function AskPill({ pick: pick2, onOpen }) {
+  const pill = (0, import_react145.useRef)(null);
+  const pos = useClampedPosition(pill, pick2.left, pick2.top);
   return (0, import_react145.createElement)("button", {
+    ref: pill,
     type: "button",
     className: "bt-sapp-pill",
-    style: { left: `${pick2.left}px`, top: `${pick2.top}px` },
+    style: { left: `${pos.left}px`, top: `${pos.top}px` },
     onMouseDown: (event) => event.preventDefault(),
     onClick: onOpen
   }, t("Ask Bot"));
@@ -122827,7 +122842,7 @@ function ReadingBody({ tab, text, revision, scroller, headings, onHeadings, open
       return;
     }
     const rect = range.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 320 - 8));
+    const left = Math.max(8, rect.left);
     const below = rect.bottom + 8;
     const top = below > window.innerHeight - 44 ? Math.max(8, rect.top - 36) : below;
     setPick({ quote: quote2, section: sectionOfRange(headings.current, range), left, top });
