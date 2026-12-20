@@ -1618,3 +1618,201 @@ test('redactor handles large multiline secrets past V8 RegExp size limits withou
   assert.equal(manyRedact(clean), clean)
   assert.equal(manyRedact(`hit ${many[17].value.replace(/\n/g, '\r\n')} ok`), 'hit [secret:KEY_17] ok')
 })
+
+test('group list_secrets issues opaque refs usable in vault_shell while keeping names, purposes, and values masked', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  await bench.view()
+  const room = rt.roomOf('r1')
+  room.sessions.m1 = 'g-m1'
+  rt.state.rooms.r2 = { id: 'r2', name: 'Other', named: true, members: ['b2'], admin: 'b2', mode: 'everyone', notice: '', sessions: { b2: 'g-b2-r2' }, log: [] }
+  await rt.save()
+  rt.groupOwners.set('g-m1', { botId: 'm1', roomId: 'r1' })
+  rt.groupOwners.set('g-b2-r2', { botId: 'b2', roomId: 'r2' })
+
+  const name = 'FORGEJO_TOKEN'
+  const purpose = 'Forgejo release upload'
+  const value = fresh()
+  const adminName = 'ADMIN_ONLY_SECRET'
+  const adminPurpose = 'Main bot only'
+  const adminValue = fresh()
+  assert.equal((await bench.call('secret-set', { name, value, purpose, scope: 'all' })).ok, true)
+  assert.equal((await bench.call('secret-set', { name: adminName, value: adminValue, purpose: adminPurpose, scope: ['m1'] })).ok, true)
+
+  const nativeTool = process.platform === 'win32' ? 'pwsh' : 'bash'
+  const captured = []
+  bench.ctx.tools = { get: toolName => (toolName === nativeTool ? { name: nativeTool } : undefined) }
+  bench.ctx.workingDirectory = { ensure: async () => bench.home }
+  bench.ctx.get('shellEnv').collect = execution => {
+    const resolved = bench.contributors.filter(entry => entry.live).at(-1)?.resolve(execution) ?? {}
+    return Object.freeze({ DSH_SHELL: '1', ...resolved })
+  }
+  bench.ctx.shell = {
+    resolve: req => req,
+    execute: async spec => {
+      captured.push(spec)
+      const refVal = Object.entries(spec.dshEnv ?? {}).find(([k]) => k.startsWith('DSH_SECRET_REF_'))?.[1] ?? 'MISSING'
+      return {
+        result: async () => ({
+          stdout: { text: `val=${refVal} raw=${name} env=DSH_SECRET_${name} purpose=${purpose}` },
+          stderr: { text: '' },
+          timedOut: false,
+          exitCode: 0,
+        }),
+      }
+    },
+  }
+
+  const execute = bench.listeners['tools/execute']
+    .filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager')
+    .at(-1)
+  const listTool = rt.teamTools.find(d => d.name === 'list_secrets')
+  const vaultShellTool = rt.teamTools.find(d => d.name === 'vault_shell')
+  const runViaPipeline = async (toolDef, args, sessionId) => {
+    const exec = {
+      name: toolDef.name,
+      agent: { id: sessionId, session: { header: { id: sessionId }, id: sessionId } },
+      arguments: args,
+      callId: `call-${sessionId}-${toolDef.name}`,
+      signal: new AbortController().signal,
+    }
+    return execute(exec, async () => {
+      const text = await toolDef.execute(args, exec)
+      return { isError: false, value: text, content: [{ type: 'text', text }] }
+    })
+  }
+
+  // 1) list_secrets through tools/execute masks raw names/purposes/values and returns an opaque ref for authorized secrets only.
+  const listed = await runViaPipeline(listTool, {}, 'g-b2')
+  const listText = listed.value
+  for (const forbidden of [name, purpose, value, `DSH_SECRET_${name}`, adminName, adminPurpose, adminValue]) {
+    assert.equal(listText.includes(forbidden), false, `group list_secrets leaked ${forbidden}`)
+  }
+  const refMatches = [...listText.matchAll(/\$(DSH_SECRET_REF_[0-9A-F]{16})/g)]
+  assert.equal(refMatches.length, 1, `expected 1 opaque ref for b2, got: ${listText}`)
+  const refKey = refMatches[0][1]
+  assert.match(listText, /you may not use it; ask with request_secret/)
+
+  // 2) Calling vault_shell with the opaque ref injects the secret value and masks all sensitive text in output.
+  const cmd = `curl -H "token $${refKey}"`
+  const shellRes = await runViaPipeline(vaultShellTool, { command: cmd, description: 'Upload release' }, 'g-b2')
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].dshEnv[refKey], value)
+  assert.equal(captured[0].dshEnv[`DSH_SECRET_${name}`], undefined)
+  for (const forbidden of [value, name, `DSH_SECRET_${name}`, purpose]) {
+    assert.equal(shellRes.value.includes(forbidden), false, `vault_shell output leaked ${forbidden}`)
+  }
+  assert.match(shellRes.value, /val=\[secret\] raw=\[secret\] env=\[secret\] purpose=\[secret\]/)
+  const afterUse = (await bench.view()).secrets.find(s => s.name === name)
+  assert.equal(typeof afterUse.lastUsedAt, 'number')
+
+  // 3) Non-vault_shell group tools refuse the opaque ref, and background vault_shell is refused.
+  assert.throws(() => bench.env('g-b2', `echo $${refKey}`, 'bash'), /vault_shell/)
+  assert.throws(() => bench.env('g-b2', `echo $env:${refKey}`, 'pwsh'), /vault_shell/)
+  await assert.rejects(() => runViaPipeline(vaultShellTool, { command: cmd, description: 'bg', run_in_background: true }, 'g-b2'), /foreground/)
+
+  // 4) Cross-Bot isolation (m1 in same room r1) and cross-room isolation (b2 in r2) reject b2's r1 ref.
+  captured.length = 0
+  await runViaPipeline(vaultShellTool, { command: cmd, description: 'Cross bot attempt' }, 'g-m1')
+  assert.equal(captured[0].dshEnv[refKey], undefined)
+  captured.length = 0
+  await runViaPipeline(vaultShellTool, { command: cmd, description: 'Cross room attempt' }, 'g-b2-r2')
+  assert.equal(captured[0].dshEnv[refKey], undefined)
+
+  // 5) Secret rotation immediately serves the rotated value through the opaque ref.
+  const rotated = fresh()
+  assert.equal((await bench.call('secret-set', { name, value: rotated, purpose, scope: 'all' })).ok, true)
+  captured.length = 0
+  const rotRes = await runViaPipeline(vaultShellTool, { command: cmd, description: 'After rotation' }, 'g-b2')
+  assert.equal(captured[0].dshEnv[refKey], rotated)
+  assert.equal(rotRes.value.includes(rotated), false)
+  assert.equal(rotRes.value.includes(value), false)
+
+  // 6) Revoking b2's scope immediately invalidates the opaque ref.
+  assert.equal((await bench.call('secret-update', { name, scope: ['m1'] })).ok, true)
+  captured.length = 0
+  await runViaPipeline(vaultShellTool, { command: cmd, description: 'After revoke' }, 'g-b2')
+  assert.equal(captured[0].dshEnv[refKey], undefined)
+})
+
+test('group opaque refs support file mode, groupPrivate request_secret, and short PIN values', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  await bench.view()
+
+  const pinValue = '1749'
+  assert.equal((await bench.call('secret-set', { name: 'PIN_KEY', value: pinValue, purpose: 'Short pin', scope: ['b2'] })).ok, true)
+
+  const nativeTool = process.platform === 'win32' ? 'pwsh' : 'bash'
+  const captured = []
+  bench.ctx.tools = { get: toolName => (toolName === nativeTool ? { name: nativeTool } : undefined) }
+  bench.ctx.workingDirectory = { ensure: async () => bench.home }
+  bench.ctx.get('shellEnv').collect = execution => {
+    const resolved = bench.contributors.filter(entry => entry.live).at(-1)?.resolve(execution)
+    return Object.freeze(resolved ? { DSH_SHELL: '1', ...resolved } : { DSH_SHELL: '1' })
+  }
+  bench.ctx.shell = {
+    resolve: req => req,
+    execute: async spec => {
+      captured.push(spec)
+      return { result: async () => ({ stdout: { text: `pin=${pinValue}` }, stderr: { text: '' }, timedOut: false, exitCode: 0 }) }
+    },
+  }
+  const execute = bench.listeners['tools/execute']
+    .filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager')
+    .at(-1)
+  const listTool = rt.teamTools.find(d => d.name === 'list_secrets')
+  const reqTool = rt.teamTools.find(d => d.name === 'request_secret')
+  const vaultShellTool = rt.teamTools.find(d => d.name === 'vault_shell')
+  const runViaPipeline = async (toolDef, args, sessionId) => {
+    const exec = {
+      name: toolDef.name,
+      agent: { id: sessionId, session: { header: { id: sessionId }, id: sessionId } },
+      arguments: args,
+      callId: `call-${sessionId}-${toolDef.name}`,
+      signal: new AbortController().signal,
+    }
+    return execute(exec, async () => {
+      const text = await toolDef.execute(args, exec)
+      return { isError: false, value: text, content: [{ type: 'text', text }] }
+    })
+  }
+
+  // Short PIN value: opaque ref survives groupVaultMask and injects cleanly while stdout is masked.
+  const pinListed = await runViaPipeline(listTool, {}, 'g-b2')
+  const pinRef = pinListed.value.match(/\$(DSH_SECRET_REF_[0-9A-F]{16})/)?.[1]
+  assert.ok(pinRef, `expected opaque ref in: ${pinListed.value}`)
+  assert.equal(pinRef.includes(pinValue), false)
+  const pinOut = await runViaPipeline(vaultShellTool, { command: `echo $${pinRef}`, description: 'pin' }, 'g-b2')
+  assert.equal(captured.at(-1).dshEnv[pinRef], pinValue)
+  assert.equal(pinOut.value.includes(pinValue), false)
+
+  // groupPrivate secret: hidden from group list_secrets, but request_secret (already available) issues an opaque ref.
+  const privName = 'GROUP_ONLY_TOKEN'
+  const privValue = fresh()
+  await bench.tool('request_secret', { name: privName, purpose: 'Private group upload' }, 'g-b2')
+  const [req] = (await bench.view()).secretRequests.b2
+  assert.equal((await bench.call('secret-set', { requestId: req.id, value: privValue, scope: 'bot' })).ok, true)
+  const listAfterPriv = await runViaPipeline(listTool, {}, 'g-b2')
+  assert.equal(listAfterPriv.value.includes(privName), false)
+  const alreadyRes = await runViaPipeline(reqTool, { name: privName, purpose: 'Private group upload' }, 'g-b2')
+  assert.equal(alreadyRes.value.includes(privName), false)
+  assert.equal(alreadyRes.value.includes(privValue), false)
+  const privRef = alreadyRes.value.match(/\$(DSH_SECRET_REF_[0-9A-F]{16})/)?.[1]
+  assert.ok(privRef, `expected opaque ref from already-available group request_secret: ${alreadyRes.value}`)
+  await runViaPipeline(vaultShellTool, { command: `echo $${privRef}`, description: 'priv' }, 'g-b2')
+  assert.equal(captured.at(-1).dshEnv[privRef], privValue)
+
+  // File mode: list_secrets issues $DSH_SECRET_FILE_REF_<HEX>, vault_shell injects a 0600 file path without raw key name.
+  rt.state.prefs = { ...rt.state.prefs, secretShellMode: 'file' }
+  rt.onSecretPrefsChanged({ shellModeChanged: true })
+  const fileListed = await runViaPipeline(listTool, {}, 'g-b2')
+  const fileRef = fileListed.value.match(/\$(DSH_SECRET_FILE_REF_[0-9A-F]{16})/)?.[1]
+  assert.ok(fileRef, `expected file-mode opaque ref in: ${fileListed.value}`)
+  await runViaPipeline(vaultShellTool, { command: `cat "$${fileRef}"`, description: 'file mode' }, 'g-b2')
+  const injectedPath = captured.at(-1).dshEnv[fileRef]
+  assert.equal(typeof injectedPath, 'string')
+  assert.equal(injectedPath.includes('PIN_KEY'), false)
+  assert.equal(readFileSync(injectedPath, 'utf8'), pinValue)
+  if (process.platform !== 'win32') assert.equal(statSync(injectedPath).mode & 0o777, 0o600)
+})
