@@ -573,7 +573,7 @@ describe('updater-channel-provider', () => {
     assert.equal(client.__dsbChannelPatched, true)
     uninstall()
     assert.equal(updater.getUpdateInfoAndProvider, origMethod)
-    assert.equal(Object.prototype.hasOwnProperty.call(updater, 'getUpdateInfoAndProvider'), false, 'uninstall must restore prototype method via delete')
+    assert.equal(Object.hasOwn(updater, 'getUpdateInfoAndProvider'), false, 'uninstall must restore prototype method via delete')
     assert.equal(client.__dsbChannelPatched, undefined)
   })
 
@@ -1112,9 +1112,9 @@ describe('updater-channel-provider', () => {
 
     watcher.stop()
     assert.equal(updater.isUpdateAvailable, origIsUpdateAvailable)
-    assert.equal(Object.prototype.hasOwnProperty.call(updater, 'isUpdateAvailable'), false)
+    assert.equal(Object.hasOwn(updater, 'isUpdateAvailable'), false)
     assert.equal(updater.getUpdateInfoAndProvider, origGetUpdateInfoAndProvider)
-    assert.equal(Object.prototype.hasOwnProperty.call(updater, 'getUpdateInfoAndProvider'), false)
+    assert.equal(Object.hasOwn(updater, 'getUpdateInfoAndProvider'), false)
     assert.equal(updater.__dsbEligibilityWrapped, undefined)
     assert.equal(updater.__dsbRawIsUpdateAvailable, undefined)
     assert.equal(updater.__dsbChannelProviderWrapped, undefined)
@@ -1171,7 +1171,7 @@ describe('updater-channel-provider', () => {
 
       const client = await updater.clientPromise
       assert.equal(client.__dsbChannelPatched, undefined, 'stopped Alpha wrapper must not patch provider after whenReady() settles')
-      assert.equal(Object.prototype.hasOwnProperty.call(client, 'getLatestVersion'), false, 'stopped Alpha wrapper must not overwrite provider.getLatestVersion')
+      assert.equal(Object.hasOwn(client, 'getLatestVersion'), false, 'stopped Alpha wrapper must not overwrite provider.getLatestVersion')
       assert.equal(updater.__dsbChannelProviderWrapped, undefined)
 
       const beforeStable = requests.length
@@ -1196,7 +1196,7 @@ describe('updater-channel-provider', () => {
 
       stableWatcher.stop()
       assert.equal(client.__dsbChannelPatched, undefined, 'Stable watcher stop() must cleanly unpatch provider')
-      assert.equal(Object.prototype.hasOwnProperty.call(client, 'getLatestVersion'), false)
+      assert.equal(Object.hasOwn(client, 'getLatestVersion'), false)
       assert.equal(updater.__dsbChannelProviderWrapped, undefined)
     }
 
@@ -1257,7 +1257,7 @@ describe('updater-channel-provider', () => {
       const client = await updater.clientPromise
       stableWatcher.stop()
       assert.equal(client.__dsbChannelPatched, undefined)
-      assert.equal(Object.prototype.hasOwnProperty.call(client, 'getLatestVersion'), false)
+      assert.equal(Object.hasOwn(client, 'getLatestVersion'), false)
       assert.equal(updater.__dsbChannelProviderWrapped, undefined)
     }
 
@@ -1296,7 +1296,7 @@ describe('updater-channel-provider', () => {
       assert.equal(setFeedCalls, 0, 'disposed wrapper must not mutate updater via setFeedURL after stop()')
       const client = await updater.clientPromise
       assert.equal(client.__dsbChannelPatched, undefined)
-      assert.equal(Object.prototype.hasOwnProperty.call(client, 'getLatestVersion'), false)
+      assert.equal(Object.hasOwn(client, 'getLatestVersion'), false)
     }
   })
 
