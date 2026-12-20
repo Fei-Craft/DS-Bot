@@ -972,9 +972,10 @@ export const Transcript = memo(function Transcript({
 
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
   const contentLoading = isRoom ? roomChat.view.loading : dmChat.loading
+  const dmHeaderPresent = dmChat.log.header !== null
   const contentMatches = isRoom
     ? (Boolean(room?.id) && roomChat.view.sessionId === room.id)
-    : (dmChat.displaySessionId === viewedSessionId)
+    : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent)
   const contentLoadingRef = useRef(contentLoading)
   contentLoadingRef.current = contentLoading
   const restorePosition = useCallback(node => {

@@ -1898,6 +1898,7 @@ export function computeVirtualOriginTop(scroller, flow) {
       continue
     }
     if (el.classList?.contains('dsb-vspacer') || el.classList?.contains('dsb-vrow')) break
+    if (!el.classList?.contains('bt-earlier') && !el.hasAttribute?.('data-bt-history-reloaded') && !el.classList?.contains('bt-time-sep')) break
     if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue
     const r = el.getBoundingClientRect()
     if (r.height > 0 || r.width > 0) prefixBottom = r.bottom
@@ -2087,6 +2088,8 @@ export function SessionTranscript({
   const anchorRef = useRef(null)
   const prevHeadRef = useRef({ sessionId: null, firstKey: null, len: 0 })
   const lastObservedWidthRef = useRef(0)
+  const mountedSessionRef = useRef(null)
+  const sessionVisitRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
     measuredHeightsRef.current = { sessionId, width: 0, map: new Map() }
     pendingShrinkKeysRef.current = new Set()
@@ -2094,13 +2097,16 @@ export function SessionTranscript({
     anchorRef.current = null
     prevHeadRef.current = { sessionId, firstKey: null, len: 0 }
     lastObservedWidthRef.current = 0
+    mountedSessionRef.current = null
+    sessionVisitRef.current += 1
   }
+  const sessionVisit = sessionVisitRef.current
   const [heightTick, setHeightTick] = useState(0)
   const earlierPartsMountedRef = useRef(null)
-  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, scrollTop: 0, height: 0, flowTop: 0 })
-  const activeMetrics = viewportMetrics.sessionId === sessionId
+  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, visit: -1, scrollTop: 0, height: 0, flowTop: 0 })
+  const activeMetrics = viewportMetrics.visit === sessionVisit
     ? viewportMetrics
-    : { sessionId, scrollTop: 0, height: 0, flowTop: 0 }
+    : { sessionId, visit: sessionVisit, scrollTop: 0, height: 0, flowTop: 0 }
   const canVirtualize = !classic
     && !forceFullMount
     && totalCommitted > VIRTUAL_THRESHOLD
@@ -2110,7 +2116,6 @@ export function SessionTranscript({
 
   // Only delay the initial mount. A transcript crossing the threshold later
   // must keep its existing contents while the window is being measured.
-  const mountedSessionRef = useRef(null)
   const preparing = canVirtualize && !activeMetrics.height
     && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
   const initialScrollTopRef = useRef(initialScrollTop)
@@ -2130,7 +2135,7 @@ export function SessionTranscript({
     const scrollTop = Number.isFinite(initialScrollTopRef.current)
       ? initialScrollTopRef.current
       : (node.scrollTop || 0)
-    setViewportMetrics({ sessionId, scrollTop, height, flowTop })
+    setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop, height, flowTop })
     return true
   }, [sessionId])
   useLayoutEffect(() => {
@@ -2208,12 +2213,12 @@ export function SessionTranscript({
       const followingNow = isFollowingTail(scroller)
       if (!followingNow) anchorRef.current = captureViewportAnchor(scroller, flow)
       setViewportMetrics((prev) => (
-        prev.sessionId === sessionId
+        prev.visit === sessionVisitRef.current
           && (followingNow || Math.abs(prev.scrollTop - nextTop) < 80)
           && Math.abs(prev.height - nextHeight) < 16
           && Math.abs(prev.flowTop - nextFlowTop) < 16
           ? prev
-          : { sessionId, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop }
+          : { sessionId, visit: sessionVisitRef.current, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop }
       ))
       if (bumpHeights) setHeightTick(tick => tick + 1)
     }
@@ -2487,12 +2492,12 @@ export function SessionTranscript({
         const curH = scroller.clientHeight || 0
         const curFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
         setViewportMetrics(prev => (
-          prev.sessionId === sessionId
+          prev.visit === sessionVisitRef.current
             && Math.abs(prev.scrollTop - curTop) < 1
             && Math.abs(prev.height - curH) < 1
             && Math.abs(prev.flowTop - curFlowTop) < 1
             ? prev
-            : { sessionId, scrollTop: curTop, height: curH, flowTop: curFlowTop }
+            : { sessionId, visit: sessionVisitRef.current, scrollTop: curTop, height: curH, flowTop: curFlowTop }
         ))
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx }
