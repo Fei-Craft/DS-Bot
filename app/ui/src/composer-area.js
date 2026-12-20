@@ -2,7 +2,6 @@ import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client
 import { memo } from './memo.js'
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
@@ -65,6 +64,7 @@ import { DesktopQueueDock } from './queue-dock.js'
 import { CardErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
+import { stageAttachmentItems, stageSingleAttachment, stageSingleAttachmentWithRetry } from './upload.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const IMAGE_MIME_BY_EXT = Object.freeze({
@@ -74,7 +74,6 @@ const IMAGE_MIME_BY_EXT = Object.freeze({
   webp: 'image/webp',
   gif: 'image/gif',
 })
-const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
 
 function normalizeAttachmentMediaType(file) {
   const raw = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : ''
@@ -88,28 +87,6 @@ function normalizeAttachmentMediaType(file) {
   return ''
 }
 
-function isTransientUploadFailure(error, signal) {
-  if (!error || signal?.aborted) return false
-  if (error.name === 'AbortError') return true
-  if (error.transport === true) return true
-  return error.code === 'bot/network' || error.code === 'bot/unavailable'
-}
-
-function waitAbortable(ms, signal) {
-  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(makeUploadAbortError())
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener?.('abort', onAbort)
-      resolve()
-    }, ms)
-    timer?.unref?.()
-    signal?.addEventListener?.('abort', onAbort, { once: true })
-  })
-}
 const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
 const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
@@ -284,119 +261,7 @@ export function withdrawQueuedText({ chatId, chatKey, sessionId, text }) {
   keepDraftText({ chatId, part: sessionId, text: merged })
 }
 
-function makeUploadAbortError() {
-  const err = new Error('Upload aborted')
-  err.name = 'AbortError'
-  return err
-}
-
-function markPreSendFailure(error) {
-  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
-  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
-  try {
-    error.phase = DELIVERY_PHASE.NOT_DELIVERED
-    return error
-  } catch {
-    return Object.assign(new Error(error.message ?? String(error)), {
-      ...(error.code !== undefined ? { code: error.code } : {}),
-      ...(error.status !== undefined ? { status: error.status } : {}),
-      ...(error.transport !== undefined ? { transport: error.transport } : {}),
-      ...(error.details !== undefined ? { details: error.details } : {}),
-      cause: error,
-      phase: DELIVERY_PHASE.NOT_DELIVERED,
-    })
-  }
-}
-
-export async function stageSingleAttachment(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}) {
-  if (signal?.aborted) throw makeUploadAbortError()
-  if (typeof actions?.uploadAttachment === 'function') {
-    onProgress?.(5)
-    try {
-      const staged = await actions.uploadAttachment(item.file, {
-        isImage: item.isImage,
-        mediaType: item.mediaType,
-        name: item.name,
-        sessionId,
-        ...(idempotencyKey ? { idempotencyKey } : {}),
-        onProgress,
-        signal,
-      })
-      if (signal?.aborted) throw makeUploadAbortError()
-      onProgress?.(100)
-      return staged.id
-    } catch (error) {
-      if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-      if (error?.code !== 'bot/upload-unavailable') throw markPreSendFailure(error)
-      // Older hosts without POST /api/bot/upload fall back cleanly to base64 JSON RPC.
-    }
-  }
-  onProgress?.(20)
-  try {
-    const base64 = await fileToBase64(item.file, signal)
-    if (signal?.aborted) throw makeUploadAbortError()
-    onProgress?.(65)
-    if (item.isImage) {
-      const staged = await (typeof actions?.stageImage === 'function'
-        ? actions.stageImage(item.mediaType, base64, item.name, signal)
-        : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }, signal))
-      if (signal?.aborted) throw makeUploadAbortError()
-      onProgress?.(100)
-      return staged.id
-    }
-    const staged = await (typeof actions?.stageFile === 'function'
-      ? actions.stageFile(item.name, base64, item.mediaType, signal)
-      : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }, signal))
-    if (signal?.aborted) throw makeUploadAbortError()
-    onProgress?.(100)
-    return staged.id
-  } catch (error) {
-    if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-    throw markPreSendFailure(error)
-  }
-}
-
-export async function stageAttachmentItems(items, actions, { forceReupload = false, pendingUploads = null, limits = null, sessionId = '' } = {}) {
-  if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  const maxBatch = limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
-  const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
-  if (batchCost > maxBatch) {
-    throw markPreSendFailure(new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) })))
-  }
-  const imageItems = items.filter(item => item.isImage)
-  if (Number.isFinite(limits?.maxImagesPerMessage) && imageItems.length > limits.maxImagesPerMessage) {
-    throw markPreSendFailure(new Error(t('Too many images (max {count})', { count: limits.maxImagesPerMessage })))
-  }
-  if (Number.isFinite(limits?.maxMessageImageBytes)) {
-    const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
-    if (totalImgBytes > limits.maxMessageImageBytes) {
-      throw markPreSendFailure(new Error(t('Images too large (max {size} total)', { size: fileSizeText(limits.maxMessageImageBytes) })))
-    }
-  }
-  const images = []
-  const files = []
-  const stagedById = new Map()
-  let hadPreStaged = false
-  for (const item of items) {
-    let stagedId = !forceReupload && typeof item.stagedId === 'string' && item.stagedId !== '' ? item.stagedId : null
-    if (stagedId) hadPreStaged = true
-    if (!stagedId && !forceReupload && pendingUploads?.has?.(item.id)) {
-      try {
-        stagedId = await pendingUploads.get(item.id)
-        if (stagedId) hadPreStaged = true
-      } catch {
-        stagedId = null
-      }
-    }
-    if (!stagedId) {
-      stagedId = await stageSingleAttachment(item, actions, { sessionId })
-    }
-    if (stagedId && item?.id) stagedById.set(item.id, stagedId)
-    if (item.isImage) images.push(stagedId)
-    else files.push(stagedId)
-  }
-  return { images, files, hadPreStaged, stagedById }
-}
+export { stageAttachmentItems, stageSingleAttachment }
 
 export function bytesToBase64(bytes) {
   if (typeof globalThis.btoa === 'function') {
@@ -409,38 +274,6 @@ export function bytesToBase64(bytes) {
   }
   if (typeof globalThis.Buffer === 'function') {
     return globalThis.Buffer.from(bytes).toString('base64')
-  }
-  return ''
-}
-
-async function fileToBase64(file, signal) {
-  if (signal?.aborted) throw makeUploadAbortError()
-  if (typeof file?.arrayBuffer === 'function') {
-    const buf = await file.arrayBuffer()
-    if (signal?.aborted) throw makeUploadAbortError()
-    return bytesToBase64(new Uint8Array(buf))
-  }
-  if (typeof globalThis.FileReader === 'function') {
-    return new Promise((resolve, reject) => {
-      const reader = new globalThis.FileReader()
-      const onAbort = () => {
-        try { reader.abort() } catch {}
-        reject(makeUploadAbortError())
-      }
-      signal?.addEventListener?.('abort', onAbort, { once: true })
-      reader.onload = () => {
-        signal?.removeEventListener?.('abort', onAbort)
-        if (signal?.aborted) { reject(makeUploadAbortError()); return }
-        const result = String(reader.result ?? '')
-        const comma = result.indexOf(',')
-        resolve(comma >= 0 ? result.slice(comma + 1) : result)
-      }
-      reader.onerror = () => {
-        signal?.removeEventListener?.('abort', onAbort)
-        reject(reader.error ?? new Error(t('Failed to read file')))
-      }
-      reader.readAsDataURL(file)
-    })
   }
   return ''
 }
@@ -525,7 +358,6 @@ function countNewlines(str) {
 
 export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   refs,
-  classicActions,
   callbacks,
   initialText,
   sessionId,
@@ -562,8 +394,6 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     openFilePicker,
     openPermissionPicker,
     openSessionFeedback,
-  } = classicActions
-  const {
     noteTextEdit,
     saveDraftNow,
     onDraftFlagsChange,
@@ -571,11 +401,11 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     onRemoveQuote,
     onSubmit,
     onExecuteNewPart,
-    onClearError,
-    onReportError,
+    setError,
   } = callbacks
-  const [text, setText] = useState(() => textRef.current ?? initialText)
-  const [caret, setCaret] = useState(() => (textRef.current ?? initialText).length)
+  const initText = textRef.current ?? initialText
+  const [text, setText] = useState(initText)
+  const [caret, setCaret] = useState(initText.length)
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState(null)
   const [referenceTrigger, setReferenceTrigger] = useState(null)
@@ -585,7 +415,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const [, setPortalReady] = useState(false)
 
   const field = useRef(null)
-  const caretRef = useRef((textRef.current ?? initialText).length)
+  const caretRef = useRef(initText.length)
   const mountedRef = useRef(true)
   const sessionIdRef = useRef(sessionId)
   const chatKeyRef = useRef(chatKey)
@@ -594,15 +424,12 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const skillsPromiseRef = useRef(null)
   const composingRef = useRef(false)
   const compositionEndAtRef = useRef(0)
-  const lastFlagsRef = useRef({
-    hasText: (textRef.current ?? initialText).trim() !== '',
-    isMultiline: (textRef.current ?? initialText).includes('\n'),
-  })
+  const lastFlagsRef = useRef({ hasText: initText.trim() !== '', isMultiline: initText.includes('\n') })
   const resizeStateRef = useRef({
     height: null,
     baseHeight: null,
-    newlineCount: countNewlines(textRef.current ?? initialText),
-    text: textRef.current ?? initialText,
+    newlineCount: countNewlines(initText),
+    text: initText,
     width: null,
     wrapped: false,
   })
@@ -691,8 +518,12 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     if (!node || supportsFieldSizing()) return
     const prev = resizeStateRef.current
     const width = Number.isFinite(node.clientWidth) ? node.clientWidth : null
+    const setH = (px) => {
+      const nextStyle = px > 0 ? `${px}px` : ''
+      if (node.style.height !== nextStyle) node.style.height = nextStyle
+    }
     if (!value) {
-      if (node.style.height !== '') node.style.height = ''
+      setH(0)
       prev.height = null
       prev.newlineCount = 0
       prev.text = ''
@@ -706,52 +537,30 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     const mightShrink = !atBaseHeight && (
       forceRemeasure
       || newlines < prev.newlineCount
-      || (prev.wrapped && !isPureAppend)
-      || (prev.newlineCount > 0 && !isPureAppend)
-      || (prev.baseHeight === null && prev.height !== null && !isPureAppend)
+      || (!isPureAppend && (prev.wrapped || prev.newlineCount > 0 || (prev.baseHeight === null && prev.height !== null)))
     )
     if (mightShrink) {
       node.style.height = 'auto'
       const nextHeight = node.scrollHeight
-      if (nextHeight > 0) {
-        const nextStyle = `${nextHeight}px`
-        if (node.style.height !== nextStyle) node.style.height = nextStyle
-        prev.height = nextHeight
-        if (newlines === 0 && prev.baseHeight === null) prev.baseHeight = nextHeight
-        prev.wrapped = newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight
-      } else {
-        node.style.height = ''
-        prev.height = null
-        prev.wrapped = false
-      }
+      setH(nextHeight)
+      prev.height = nextHeight > 0 ? nextHeight : null
+      if (nextHeight > 0 && newlines === 0 && prev.baseHeight === null) prev.baseHeight = nextHeight
+      prev.wrapped = nextHeight > 0 && newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight
     } else {
       const nextHeight = node.scrollHeight
       if (nextHeight > 0) {
         if (prev.height === null) {
           const clientH = node.clientHeight
           if (newlines === 0) {
-            if (clientH > 0) {
-              prev.baseHeight = clientH
-              prev.wrapped = nextHeight > clientH
-            } else if (value.length <= 2) {
-              prev.baseHeight = nextHeight
-              prev.wrapped = false
-            } else {
-              prev.wrapped = false
-            }
+            prev.baseHeight = clientH > 0 ? clientH : (value.length <= 2 ? nextHeight : prev.baseHeight)
+            prev.wrapped = clientH > 0 && nextHeight > clientH
           }
           prev.height = nextHeight
-          if (clientH === 0 || nextHeight > clientH) {
-            const nextStyle = `${nextHeight}px`
-            if (node.style.height !== nextStyle) node.style.height = nextStyle
-          }
+          if (clientH === 0 || nextHeight > clientH) setH(nextHeight)
         } else if (nextHeight > prev.height) {
-          const nextStyle = `${nextHeight}px`
-          if (node.style.height !== nextStyle) node.style.height = nextStyle
+          setH(nextHeight)
           prev.height = nextHeight
-          if (newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight) {
-            prev.wrapped = true
-          }
+          if (newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight) prev.wrapped = true
         }
       }
     }
@@ -764,8 +573,9 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     syncFallbackHeight(text)
   }, [text, syncFallbackHeight])
 
+  const hasRawText = text !== ''
   useEffect(() => {
-    if (supportsFieldSizing() || typeof ResizeObserver !== 'function') return undefined
+    if (!hasRawText || supportsFieldSizing() || typeof ResizeObserver !== 'function') return undefined
     const node = field.current
     if (!node) return undefined
     const observer = new ResizeObserver(() => {
@@ -777,7 +587,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [syncFallbackHeight, textRef])
+  }, [hasRawText, syncFallbackHeight, textRef])
 
   const mountedFocusRef = useRef(false)
   useEffect(() => {
@@ -947,18 +757,17 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     }
     const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, '')
     applyText(nextText, { caret: nextCaret })
-    onClearError()
+    setError(null)
     const originChatKey = chatKey
-    try {
-      void Promise.resolve(item.run?.()).catch((failure) => {
-        if (mountedRef.current && chatKeyRef.current === originChatKey) {
-          onReportError(hostText(failure?.message ?? String(failure)))
-        }
-      })
-    } catch (failure) {
+    const reportFailure = (failure) => {
       if (mountedRef.current && chatKeyRef.current === originChatKey) {
-        onReportError(hostText(failure?.message ?? String(failure)))
+        setError(hostText(failure?.message ?? String(failure)))
       }
+    }
+    try {
+      void Promise.resolve(item.run?.()).catch(reportFailure)
+    } catch (failure) {
+      reportFailure(failure)
     }
   }
 
@@ -978,30 +787,17 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     : trigger?.kind === 'reference' ? t('Reference a chat')
       : isAgentChat ? t('Workspace files') : t('Mention a Bot')
 
-  const canSteerQueuedEmpty = !disabled
-    && text === ''
-    && !hasNonTextDraft
-    && running
-    && userQueuedIds.length > 0
-    && typeof actions?.steerSessionQueue === 'function'
-  const canSendQueuedEmpty = !disabled
-    && !isRoomChat
-    && !isSubagent
-    && text === ''
-    && !hasNonTextDraft
-    && !running
-    && userQueuedIds.length > 0
-    && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
+  const canTriggerQueued = running
+    ? typeof actions?.steerSessionQueue === 'function'
+    : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
+  const queuedEmptyReady = !disabled && text === '' && !hasNonTextDraft && userQueuedIds.length > 0 && canTriggerQueued
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
-  const effectivePlaceholder = canSteerQueuedEmpty
-    ? (enterToSend
-      ? t('Press Enter to steer queued messages')
-      : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-    : canSendQueuedEmpty
-      ? (enterToSend
-        ? t('Press Enter to send queued messages')
-        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-      : placeholder
+  const shortcut = isMacPlatform ? '⌘Enter' : 'Ctrl+Enter'
+  const effectivePlaceholder = queuedEmptyReady
+    ? (running
+      ? (enterToSend ? t('Press Enter to steer queued messages') : t('Press {shortcut} to steer queued messages', { shortcut }))
+      : (enterToSend ? t('Press Enter to send queued messages') : t('Press {shortcut} to send queued messages', { shortcut })))
+    : placeholder
 
   const menuNode = menuItems.length > 0 ? h(ComposerMenu, {
     items: menuItems,
@@ -1029,15 +825,8 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
             draftSends.delete(chatKey)
           }
           noteTextEdit()
-          textRef.current = nextText
           const pos = event.target?.selectionStart
-          const nextCaret = typeof pos === 'number' ? pos : nextText.length
-          caretRef.current = nextCaret
-          setText(nextText)
-          setCaret(nextCaret)
-          setReferenceTrigger(null)
-          setDismissedKey(null)
-          notifyDraftFlags(nextText)
+          applyText(nextText, { caret: typeof pos === 'number' ? pos : nextText.length, resetTrigger: true })
         },
         onCompositionStart: () => {
           composingRef.current = true
@@ -1060,33 +849,27 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
         },
         onPaste,
         onKeyDown: (event) => {
-          if (menuItems.length > 0 && !isComposing(event)) {
-            if (event.key === 'ArrowDown') {
+          const { key, shiftKey, altKey, ctrlKey, metaKey } = event
+          const noMod = !altKey && !ctrlKey && !metaKey
+          const composing = isComposing(event)
+          if (menuItems.length > 0 && !composing) {
+            if (key === 'ArrowDown' || key === 'ArrowUp') {
               event.preventDefault()
-              setMenuIndex((clampedMenuIndex + 1) % menuItems.length)
+              setMenuIndex((clampedMenuIndex + (key === 'ArrowDown' ? 1 : menuItems.length - 1)) % menuItems.length)
               return
             }
-            if (event.key === 'ArrowUp') {
+            if (key === 'Tab' && noMod) {
               event.preventDefault()
-              setMenuIndex((clampedMenuIndex - 1 + menuItems.length) % menuItems.length)
+              if (shiftKey) closeMenu()
+              else selectMenuItem(menuItems[clampedMenuIndex], { via: 'tab' })
               return
             }
-            if (event.key === 'Tab' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-              event.preventDefault()
-              closeMenu()
-              return
-            }
-            if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-              event.preventDefault()
-              selectMenuItem(menuItems[clampedMenuIndex], { via: 'tab' })
-              return
-            }
-            if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            if (key === 'Enter' && !shiftKey && noMod) {
               event.preventDefault()
               selectMenuItem(menuItems[clampedMenuIndex], { via: 'enter' })
               return
             }
-            if (event.key === 'Escape') {
+            if (key === 'Escape') {
               lastEscAtRef.current = 0
               event.preventDefault()
               event.stopPropagation()
@@ -1094,20 +877,17 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
               return
             }
           }
-          if (event.key !== 'Escape') lastEscAtRef.current = 0
-          if (event.key === 'Backspace' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !isComposing(event) && text === '' && (quotesRef.current?.length ?? 0) > 0) {
+          if (key !== 'Escape') lastEscAtRef.current = 0
+          if (key === 'Backspace' && !event.repeat && noMod && !composing && text === '' && (quotesRef.current?.length ?? 0) > 0) {
             event.preventDefault()
             onRemoveQuote(quotesRef.current.at(-1).id)
             return
           }
-          const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
-          const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+          const plainEnter = key === 'Enter' && !shiftKey && noMod
+          const modEnter = key === 'Enter' && (metaKey || ctrlKey) && !altKey && !shiftKey
           const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
-          if (submitMode !== null && !isComposing(event)) {
+          if (submitMode !== null && !composing) {
             // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
-            const canTriggerQueued = running
-              ? typeof actions?.steerSessionQueue === 'function'
-              : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
             if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && (attachmentsRef.current?.length ?? 0) === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
               event.preventDefault()
               if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
@@ -1647,30 +1427,18 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       && draftViewRef.current === uploadView
     )
     const idempotencyKey = newSendRequestId()
-    const runAttempt = async () => {
-      const stageOnce = () => stageSingleAttachment(item, actions, {
-        sessionId: sessionIdRef.current ?? '',
-        idempotencyKey,
-        signal: controller?.signal,
-        onProgress: (progress) => {
-          if (!isCurrentAttempt()) return
-          patchAttachment(item.id, { status: 'uploading', progress })
-        },
-      })
-      try {
-        return await stageOnce()
-      } catch (firstError) {
-        if (!isCurrentAttempt() || !isTransientUploadFailure(firstError, controller?.signal)) {
-          throw firstError
-        }
-        await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, controller?.signal)
-        if (!isCurrentAttempt()) throw makeUploadAbortError()
-        patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
-        return await stageOnce()
-      }
-    }
     let promise
-    promise = runAttempt()
+    promise = stageSingleAttachmentWithRetry(item, actions, {
+      sessionId: sessionIdRef.current ?? '',
+      idempotencyKey,
+      signal: controller?.signal,
+      isCurrentAttempt,
+      onProgress: (progress) => {
+        if (!isCurrentAttempt()) return
+        patchAttachment(item.id, { status: 'uploading', progress })
+      },
+      onRetry: () => patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null }),
+    })
       .then((stagedId) => {
         if (!isCurrentAttempt()) return stagedId
         const settled = { status: 'ready', progress: 100, stagedId, uploadError: null }
@@ -2441,27 +2209,18 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
 
-  const openModelPicker = useCallback(() => {
+  const openClassicTrigger = useCallback((ref, selector) => {
     if (disabled) return
-    if (typeof openModelRef.current === 'function') {
-      openModelRef.current()
+    if (typeof ref.current === 'function') {
+      ref.current()
       return
     }
-    const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
+    const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.(selector)
     triggerBtn?.focus?.()
     triggerBtn?.click?.()
   }, [disabled])
-
-  const openPermissionPicker = useCallback(() => {
-    if (disabled) return
-    if (typeof openPermissionRef.current === 'function') {
-      openPermissionRef.current()
-      return
-    }
-    const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.()
-    triggerBtn?.click?.()
-  }, [disabled])
+  const openModelPicker = useCallback(() => openClassicTrigger(openModelRef, '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact'), [openClassicTrigger])
+  const openPermissionPicker = useCallback(() => openClassicTrigger(openPermissionRef, '[data-classic-controls] .dsb-perm-btn'), [openClassicTrigger])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -3314,8 +3073,6 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   const executeNewPartRef = useRef(executeNewPart)
   executeNewPartRef.current = executeNewPart
   const onExecuteNewPart = useCallback(line => executeNewPartRef.current(line), [])
-  const onClearError = useCallback(() => setError(null), [])
-  const onReportError = useCallback(message => setError(message), [])
   const onRetryFailedSend = useCallback((entry) => { void retryFailedSend(entry) }, [retryFailedSend])
   const onDismissFailedSend = useCallback((entry) => { removeFailedSend(entry.id, { revoke: true }) }, [removeFailedSend])
   const onZoomAttachment = useCallback((item) => {
@@ -3333,15 +3090,13 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     steering: steeringRef,
     lastSubmitAt: lastSubmitAtRef,
   }), [])
-  const inputClassicActions = useMemo(() => ({
+  const inputCallbacks = useMemo(() => ({
     ensureCommands: ensureClassicCommands,
     runCommand: runClassicCommand,
     openModelPicker,
     openFilePicker,
     openPermissionPicker,
     openSessionFeedback,
-  }), [ensureClassicCommands, runClassicCommand, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
-  const inputCallbacks = useMemo(() => ({
     noteTextEdit,
     saveDraftNow,
     onDraftFlagsChange,
@@ -3349,13 +3104,11 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     onRemoveQuote: removeQuote,
     onSubmit: onSubmitFromInput,
     onExecuteNewPart,
-    onClearError,
-    onReportError,
-  }), [noteTextEdit, saveDraftNow, onDraftFlagsChange, onPaste, removeQuote, onSubmitFromInput, onExecuteNewPart, onClearError, onReportError])
+    setError,
+  }), [ensureClassicCommands, runClassicCommand, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback, noteTextEdit, saveDraftNow, onDraftFlagsChange, onPaste, removeQuote, onSubmitFromInput, onExecuteNewPart])
 
   const inputField = h(ComposerInput, {
     refs: inputRefs,
-    classicActions: inputClassicActions,
     callbacks: inputCallbacks,
     initialText,
     sessionId,

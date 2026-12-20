@@ -199,8 +199,8 @@ const { outputFiles } = await build({
         const { readFileSync } = await import('node:fs')
         let src = readFileSync(args.path, 'utf8')
         src = src.replace(
-          'const [text, setText] = useState(() => textRef.current ?? initialText)',
-          'globalThis.__onRender("ComposerInput");\n  const [text, setText] = useState(() => textRef.current ?? initialText)',
+          'const [text, setText] = useState(initText)',
+          'globalThis.__onRender("ComposerInput");\n  const [text, setText] = useState(initText)',
         )
         src = src.replace(
           'const roster = useRoster(value => value)',
