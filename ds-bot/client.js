@@ -29521,7 +29521,7 @@ var init_read_page = __esm({
   }
 });
 
-// src/client/new-part-syntax.js
+// src/shared/new-part-syntax.js
 function parseNewPartLine(line) {
   const trimmed2 = String(line ?? "").trim();
   if (!trimmed2.startsWith("/")) return null;
@@ -29538,7 +29538,7 @@ function parseNewPartLine(line) {
 }
 var NEW_PART_ALIASES;
 var init_new_part_syntax = __esm({
-  "src/client/new-part-syntax.js"() {
+  "src/shared/new-part-syntax.js"() {
     NEW_PART_ALIASES = Object.freeze(["换段", "新的一段", "换到新的一段"]);
   }
 });
