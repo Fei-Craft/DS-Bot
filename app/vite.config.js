@@ -172,6 +172,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['questions.js', lazyTarget('questions-lazy.js')],
   ['learning-card.js', lazyTarget('learning-card-lazy.js')],
   ['goal.js', lazyTarget('goal-lazy.js')],
+  ['inline-clean-history.js', lazyTarget('inline-clean-history-lazy.js')],
   ['member-status.js', lazyTarget('member-status-lazy.js')],
   ['model-menu.js', lazyTarget('model-menu-lazy.js')],
   ['paste-card.js', lazyTarget('paste-card-lazy.js')],
@@ -184,6 +185,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
+  ['ui/island.js', lazyTarget('island-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([
   ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],

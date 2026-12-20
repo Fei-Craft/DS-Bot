@@ -1,0 +1,133 @@
+// Persistent pre-mounted live-region primitives and transient capsule notice for DynamicIsland.
+// Kept in a lightweight module so desktop cold-start can pre-mount IslandLiveProvider /
+// IslandLiveNodes and IslandNotice eagerly while lazily loading DynamicIsland / IslandPod.
+import { createContext, createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+
+export const IslandLiveContext = /* @__PURE__ */ createContext(null)
+const POLITE_THROTTLE_MS = 1000
+
+function pickLiveEntry(entries, politeness) {
+  let best = null
+  for (const e of entries.values()) {
+    if (e.politeness === politeness && e.text && (!best || e.priority > best.priority || (e.priority === best.priority && e.seq > best.seq))) {
+      best = e
+    }
+  }
+  return best
+}
+
+// Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
+// Measures its real scrollWidth so the capsule's SPRING_STRETCH runs between true widths.
+export function IslandNotice({ shown, icon = null, label, live = 'polite', className = '' }) {
+  const inner = useRef(null)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    if (shown) setWidth(inner.current?.scrollWidth ?? 0)
+  }, [label, shown])
+  const liveRole = live === 'assertive' ? 'alert' : live === 'polite' ? 'status' : undefined
+  return h(Fragment, null,
+    h('span', {
+      className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
+      'aria-hidden': liveRole || !shown ? true : undefined,
+      style: { '--bt-mem-w': `${width}px` },
+    },
+    h('span', { className: 'bt-pill-mem-in', ref: inner },
+      icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
+      label)),
+    liveRole
+      ? h('span', { className: 'bt-sr', role: liveRole, 'aria-live': live, 'aria-atomic': 'true' }, shown ? label : '')
+      : null)
+}
+
+export function useIslandLiveRegion() {
+  const entriesRef = useRef(new Map())
+  const seqRef = useRef(0)
+  const metaRef = useRef({ lastAt: 0, timer: null })
+  const [liveState, setLiveState] = useState({ polite: '', assertive: '' })
+  const clearTimer = () => {
+    if (metaRef.current.timer) {
+      clearTimeout(metaRef.current.timer)
+      metaRef.current.timer = null
+    }
+  }
+  useEffect(() => clearTimer, [])
+  const channel = useMemo(() => {
+    const setText = (politeness, text) => setLiveState(cur => (cur[politeness] === text ? cur : { ...cur, [politeness]: text }))
+    const commit = (politeness) => {
+      const next = pickLiveEntry(entriesRef.current, politeness)?.text ?? ''
+      setText(politeness, next)
+      return next
+    }
+    const schedulePolite = () => {
+      const meta = metaRef.current
+      if (!pickLiveEntry(entriesRef.current, 'polite')) {
+        clearTimer()
+        meta.lastAt = 0
+        setText('polite', '')
+        return
+      }
+      const now = Date.now()
+      const elapsed = now - meta.lastAt
+      if (meta.lastAt === 0 || elapsed >= POLITE_THROTTLE_MS) {
+        clearTimer()
+        meta.lastAt = now
+        commit('polite')
+        return
+      }
+      if (!meta.timer) {
+        meta.timer = setTimeout(() => {
+          meta.timer = null
+          meta.lastAt = commit('polite') ? Date.now() : 0
+        }, POLITE_THROTTLE_MS - elapsed)
+      }
+    }
+    return {
+      report(token, politeness, text, priority = 0) {
+        if (politeness !== 'polite' && politeness !== 'assertive') { this.clear(token); return }
+        const prev = entriesRef.current.get(token)
+        if (prev && prev.politeness === politeness && prev.text === text && prev.priority === priority) return
+        entriesRef.current.set(token, { politeness, text, priority, seq: ++seqRef.current })
+        if (prev && prev.politeness !== politeness) {
+          if (prev.politeness === 'polite') schedulePolite()
+          else commit('assertive')
+        }
+        if (politeness === 'assertive') commit('assertive')
+        else schedulePolite()
+      },
+      clear(token) {
+        const prev = entriesRef.current.get(token)
+        if (!prev) return
+        entriesRef.current.delete(token)
+        if (prev.politeness === 'assertive') { commit('assertive'); return }
+        const remaining = pickLiveEntry(entriesRef.current, 'polite')
+        if (!remaining) {
+          clearTimer()
+          metaRef.current.lastAt = 0
+          setText('polite', '')
+          return
+        }
+        setLiveState(cur => (cur.polite === prev.text ? { ...cur, polite: remaining.text } : cur))
+      },
+    }
+  }, [])
+  return { channel, polite: liveState.polite, assertive: liveState.assertive }
+}
+
+export function IslandLiveNodes({ polite, assertive }) {
+  return h(Fragment, null,
+    h('span', { className: 'bt-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-bt-island-live': 'polite' }, polite),
+    h('span', { className: 'bt-sr', role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true', 'data-bt-island-live': 'assertive' }, assertive))
+}
+
+export function IslandLiveScope({ channel, children }) {
+  return h(IslandLiveContext.Provider, { value: channel }, children)
+}
+
+// Persistent pre-mounted live region host for DynamicIsland pods so screen readers
+// reliably announce the initial message when a conditional pod mounts for the first time.
+export function IslandLiveProvider({ children }) {
+  const ownLive = useIslandLiveRegion()
+  return h(IslandLiveContext.Provider, { value: ownLive.channel },
+    children,
+    h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }))
+}

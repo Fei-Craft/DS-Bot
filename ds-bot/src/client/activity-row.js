@@ -381,38 +381,20 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const [liveAnnouncement, setLiveAnnouncement] = useState('')
   const liveAnnounceRef = useRef({ lastText: '', lastAt: 0, timer: null })
   useEffect(() => {
-    const state = liveAnnounceRef.current
-    if (!livePhrase) {
-      if (state.timer) { clearTimeout(state.timer); state.timer = null }
-      state.lastText = ''
-      state.lastAt = 0
-      setLiveAnnouncement('')
-      return undefined
-    }
-    if (livePhrase === state.lastText) return undefined
+    const s = liveAnnounceRef.current
+    const clear = () => { if (s.timer) { clearTimeout(s.timer); s.timer = null } }
+    const commit = (text, at) => { s.lastText = text; s.lastAt = at; setLiveAnnouncement(text) }
+    if (!livePhrase) { clear(); commit('', 0); return undefined }
+    if (livePhrase === s.lastText) return undefined
     const now = Date.now()
-    const elapsed = now - state.lastAt
-    if (state.lastAt === 0 || elapsed >= PHRASE_HOLD_MS) {
-      if (state.timer) { clearTimeout(state.timer); state.timer = null }
-      state.lastText = livePhrase
-      state.lastAt = now
-      setLiveAnnouncement(livePhrase)
-      return undefined
-    }
-    if (state.timer) clearTimeout(state.timer)
-    state.timer = setTimeout(() => {
-      state.timer = null
-      state.lastText = livePhrase
-      state.lastAt = Date.now()
-      setLiveAnnouncement(livePhrase)
-    }, PHRASE_HOLD_MS - elapsed)
+    const elapsed = now - s.lastAt
+    clear()
+    if (s.lastAt === 0 || elapsed >= PHRASE_HOLD_MS) { commit(livePhrase, now); return undefined }
+    s.timer = setTimeout(() => { s.timer = null; commit(livePhrase, Date.now()) }, PHRASE_HOLD_MS - elapsed)
     return undefined
   }, [livePhrase])
   useEffect(() => () => {
-    if (liveAnnounceRef.current.timer) {
-      clearTimeout(liveAnnounceRef.current.timer)
-      liveAnnounceRef.current.timer = null
-    }
+    if (liveAnnounceRef.current.timer) { clearTimeout(liveAnnounceRef.current.timer); liveAnnounceRef.current.timer = null }
   }, [])
   const liveStatus = h('span', {
     key: 'typing-live',
