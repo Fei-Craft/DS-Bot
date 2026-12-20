@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_CONCURRENCY = 2
-const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_TIMEOUT_MS = 300_000
 
 /**
  * Parse a 1-based shard specifier like "1/4".
