@@ -32,7 +32,10 @@ export function normalizeTopLevelTools(topLevelTools, defaultTopLevelTools = new
   return defaultTopLevelTools
 }
 
-export function matchUnloadedPack(segments, dotPath, unloadedPacks, safeIdent = String) {
+export function matchUnloadedPack(segments, dotPath, unloadedPacks, safeIdent) {
+  if (typeof safeIdent !== 'function') {
+    throw new TypeError('matchUnloadedPack requires a safeIdent function')
+  }
   if (!Array.isArray(unloadedPacks) || unloadedPacks.length === 0) return null
   for (const entry of unloadedPacks) {
     if (!entry || typeof entry !== 'object') continue

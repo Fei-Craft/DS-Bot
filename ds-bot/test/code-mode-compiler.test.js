@@ -18,6 +18,7 @@ import {
   toolFingerprint,
 } from '../src/host/code-mode/sdk-gen.js'
 import { preflightScript } from '../src/host/code-mode/preflight.js'
+import { matchUnloadedPack } from '../src/host/code-mode/schema-helpers.js'
 
 const SAMPLE_TOOLS = [
   {
@@ -808,5 +809,26 @@ describe('code-mode preflight.js', () => {
     assert.ok(msgs.some(m => m.includes('property "count" expects integer, got string')))
     assert.ok(msgs.some(m => m.includes('missing required property "label"')))
     assert.ok(msgs.some(m => m.includes('unknown property "extra"')))
+  })
+
+  test('matchUnloadedPack requires an explicit safeIdent function', () => {
+    const packs = [{ packName: 'github', serverName: 'my-github' }]
+    assert.throws(
+      () => matchUnloadedPack(['mcp', 'my_github', 'list'], 'mcp.my_github.list', packs),
+      TypeError,
+    )
+    assert.throws(
+      () => matchUnloadedPack(['mcp', 'my_github', 'list'], 'mcp.my_github.list', [], undefined),
+      TypeError,
+    )
+    assert.equal(
+      matchUnloadedPack(
+        ['mcp', 'my_github', 'list'],
+        'mcp.my_github.list',
+        packs,
+        s => s.replace(/[^a-zA-Z0-9_]/g, '_'),
+      ),
+      'github',
+    )
   })
 })
