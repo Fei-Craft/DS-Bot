@@ -1,104 +1,111 @@
-export const SESSION_CONTROLS_THROTTLE_MS = 250
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 
-export function sessionControlsEqual(a, b) {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i += 1) {
-      if (!sessionControlsEqual(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
-  if (a instanceof Date) return a.getTime() === b.getTime()
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (let i = 0; i < keysA.length; i += 1) {
-    const key = keysA[i]
-    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
-    if (!sessionControlsEqual(a[key], b[key])) return false
-  }
-  return true
-}
+const THROTTLE_MS = 250
+const NOOP_SUB = () => () => {}
 
-// Reuse unchanged top-level field references (e.g. `todos`, `goal`) so slice subscribers
-// stay referentially stable when unrelated control fields update during streaming.
-export function stabilizeSessionControls(prev, next) {
-  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object' || Array.isArray(prev) || Array.isArray(next)) {
-    return next
-  }
+function stabilize(prev, next) {
+  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object' || Array.isArray(prev) || Array.isArray(next)) return next
   let reused = false
   const out = {}
   for (const key of Object.keys(next)) {
-    const nextVal = next[key]
-    if (Object.prototype.hasOwnProperty.call(prev, key) && sessionControlsEqual(prev[key], nextVal)) {
+    const val = next[key]
+    if (Object.hasOwn(prev, key) && deepEqual(prev[key], val)) {
       out[key] = prev[key]
-      if (prev[key] !== nextVal) reused = true
+      if (prev[key] !== val) reused = true
     } else {
-      out[key] = nextVal
+      out[key] = val
     }
   }
   return reused ? out : next
 }
 
 export function createSessionControlsStore() {
-  let snapshot = { sessionId: null, value: null }
-  let requestSeq = 0
+  let snap = { sessionId: null, value: null }
+  let seq = 0
   const listeners = new Set()
-
-  const emit = () => {
-    for (const listener of listeners) listener()
+  const emit = () => { for (const fn of listeners) fn() }
+  const apply = (sessionId, nextVal) => {
+    const same = snap.sessionId === sessionId
+    const prev = same ? snap.value : null
+    if (same && deepEqual(prev, nextVal)) return false
+    snap = { sessionId, value: same ? stabilize(prev, nextVal) : nextVal }
+    emit()
+    return true
   }
-
   return {
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-    getSnapshot() {
-      return snapshot
-    },
+    subscribe: fn => (listeners.add(fn), () => { listeners.delete(fn) }),
+    getSnapshot: () => snap,
     reset(sessionId) {
-      // Invalidate any in-flight fetches for previous sessions or pre-reset polls.
-      requestSeq += 1
-      const nextSessionId = sessionId ?? null
-      if (snapshot.sessionId === nextSessionId && snapshot.value === null) return false
-      snapshot = { sessionId: nextSessionId, value: null }
+      seq += 1
+      const id = sessionId ?? null
+      if (snap.sessionId === id && snap.value === null) return false
+      snap = { sessionId: id, value: null }
       emit()
       return true
     },
-    beginFetch(sessionId) {
-      requestSeq += 1
-      return { seq: requestSeq, sessionId: sessionId ?? null }
-    },
-    commitFetch(token, value) {
-      if (!token || !token.sessionId || token.seq !== requestSeq || !value) return false
-      if (snapshot.sessionId !== token.sessionId) return false
-      const prevValue = snapshot.value
-      if (sessionControlsEqual(prevValue, value)) return false
-      const stabilized = stabilizeSessionControls(prevValue, value)
-      snapshot = { sessionId: token.sessionId, value: stabilized }
-      emit()
-      return true
-    },
+    beginFetch: sessionId => ({ seq: ++seq, sessionId: sessionId ?? null }),
+    commitFetch: (token, val) => Boolean(token?.sessionId && token.seq === seq && val && snap.sessionId === token.sessionId && apply(token.sessionId, val)),
     update(sessionId, next) {
       if (!sessionId) return false
-      // Supersede any older in-flight poll so it cannot overwrite a direct/manual update.
-      requestSeq += 1
-      const prevValue = snapshot.sessionId === sessionId ? snapshot.value : null
-      const resolved = typeof next === 'function' ? next(prevValue) : next
-      const nextValue = resolved ?? null
-      if (snapshot.sessionId === sessionId && sessionControlsEqual(prevValue, nextValue)) {
-        return false
-      }
-      const stabilized = snapshot.sessionId === sessionId
-        ? stabilizeSessionControls(prevValue, nextValue)
-        : nextValue
-      snapshot = { sessionId, value: stabilized }
-      emit()
-      return true
+      seq += 1
+      const prev = snap.sessionId === sessionId ? snap.value : null
+      return apply(sessionId, (typeof next === 'function' ? next(prev) : next) ?? null)
     },
   }
+}
+
+export function useSessionControlsStore() {
+  const ref = useRef(undefined)
+  if (!ref.current) ref.current = createSessionControlsStore()
+  return ref.current
+}
+
+export function useSessionControlsSlice(store, sessionId, field = null, enabled = true) {
+  const get = useCallback(() => {
+    if (!store || !enabled || !sessionId) return null
+    const snap = store.getSnapshot()
+    if (snap.sessionId !== sessionId) return null
+    return field ? (snap.value?.[field] ?? null) : (snap.value ?? null)
+  }, [store, sessionId, field, enabled])
+  return useSyncExternalStore(store?.subscribe ?? NOOP_SUB, get, get)
+}
+
+export function useSessionControlsPoll(store, sessionId, actions, feed) {
+  const sidRef = useRef(sessionId)
+  sidRef.current = sessionId
+  const update = useCallback((next) => {
+    if (sessionId && sidRef.current === sessionId) store.update(sessionId, next)
+  }, [sessionId, store])
+  const fetchControls = useCallback(() => {
+    if (!sessionId || typeof actions?.sessionControls !== 'function') return
+    const target = sessionId
+    const token = store.beginFetch(target)
+    void Promise.resolve(actions.sessionControls(target))
+      .then((val) => {
+        if (sidRef.current === target && val) store.commitFetch(token, val)
+      })
+      .catch(() => {})
+  }, [sessionId, actions, store])
+  const fetchRef = useRef(fetchControls)
+  fetchRef.current = fetchControls
+  useEffect(() => {
+    store.reset(sessionId)
+    if (!sessionId) return undefined
+    fetchRef.current()
+    let timer = 0
+    const off = feed?.on?.((event, data) => {
+      if (event === 'hello' && data?.resumed !== true) {
+        if (timer) { clearTimeout(timer); timer = 0 }
+        fetchRef.current()
+      } else if ((event === 'live' || event === 'revision') && !timer) {
+        timer = setTimeout(() => { timer = 0; fetchRef.current() }, THROTTLE_MS)
+      }
+    })
+    return () => {
+      if (timer) clearTimeout(timer)
+      off?.()
+    }
+  }, [sessionId, feed, store])
+  return update
 }

@@ -1,4 +1,4 @@
-import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/shared/characters.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
@@ -33,7 +33,7 @@ import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
-import { createSessionControlsStore, SESSION_CONTROLS_THROTTLE_MS } from './session-controls-store.js'
+import { createSessionControlsStore, useSessionControlsPoll, useSessionControlsSlice, useSessionControlsStore } from './session-controls-store.js'
 export { createSessionControlsStore }
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
@@ -310,17 +310,9 @@ function ClassicTitleToggle({ hidden, onToggle }) {
 }
 
 const noConn = () => null
-const NO_SUBSCRIBE = () => () => {}
 
 function AppHeaderPill({ sessionControlsStore, controlSessionId, viewingSubagent, ...props }) {
-  const subscribeControls = sessionControlsStore?.subscribe ?? NO_SUBSCRIBE
-  const getTodos = useCallback(() => {
-    if (!sessionControlsStore || viewingSubagent || !controlSessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    if (snap.sessionId !== controlSessionId) return null
-    return snap.value?.todos ?? null
-  }, [sessionControlsStore, controlSessionId, viewingSubagent])
-  const todos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
+  const todos = useSessionControlsSlice(sessionControlsStore, controlSessionId, 'todos', !viewingSubagent)
   return h(HeaderPill, { ...props, todos })
 }
 
@@ -339,21 +331,8 @@ export function StandaloneIsland({
   onControlsUpdated = null,
   classic = false,
 }) {
-  const subscribeControls = sessionControlsStore?.subscribe ?? NO_SUBSCRIBE
-  const getTodos = useCallback(() => {
-    if (!sessionControlsStore || !showControls || !sessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    if (snap.sessionId !== sessionId) return null
-    return snap.value?.todos ?? null
-  }, [sessionControlsStore, showControls, sessionId])
-  const getGoal = useCallback(() => {
-    if (!sessionControlsStore || !showControls || !sessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    if (snap.sessionId !== sessionId) return null
-    return snap.value?.goal ?? null
-  }, [sessionControlsStore, showControls, sessionId])
-  const storeTodos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
-  const storeGoal = useSyncExternalStore(subscribeControls, getGoal, getGoal)
+  const storeTodos = useSessionControlsSlice(sessionControlsStore, sessionId, 'todos', showControls)
+  const storeGoal = useSessionControlsSlice(sessionControlsStore, sessionId, 'goal', showControls)
   const todos = sessionControlsStore ? storeTodos : propTodos
   const goal = sessionControlsStore ? storeGoal : propGoal
   const useReadConn = useConnection ?? noConn
@@ -1108,55 +1087,8 @@ export function App({ initialTeam } = {}) {
   const shownBot = hooks.useRoster(value => (shown ? value.byId?.[shown] : undefined))
   const shownRoom = hooks.useRoster(value => (shown ? value.roomsById?.[shown] : undefined))
   const activeControlSessionId = shown && !shownRoom ? (shownBot ? currentPart(shownBot) : shown) : null
-  const sessionControlsStore = useMemo(() => createSessionControlsStore(), [])
-  const activeControlSessionRef = useRef(activeControlSessionId)
-  activeControlSessionRef.current = activeControlSessionId
-  const updateSessionControls = useCallback((next) => {
-    const targetId = activeControlSessionId
-    if (!targetId || activeControlSessionRef.current !== targetId) return
-    sessionControlsStore.update(targetId, next)
-  }, [activeControlSessionId, sessionControlsStore])
-  const fetchSessionControls = useCallback(() => {
-    if (!activeControlSessionId || typeof actions?.sessionControls !== 'function') return
-    const targetId = activeControlSessionId
-    const token = sessionControlsStore.beginFetch(targetId)
-    void Promise.resolve(actions.sessionControls(targetId))
-      .then((value) => {
-        if (activeControlSessionRef.current === targetId && value) {
-          sessionControlsStore.commitFetch(token, value)
-        }
-      })
-      .catch(() => {})
-  }, [activeControlSessionId, actions, sessionControlsStore])
-  const fetchSessionControlsRef = useRef(fetchSessionControls)
-  fetchSessionControlsRef.current = fetchSessionControls
-  useEffect(() => {
-    sessionControlsStore.reset(activeControlSessionId)
-    if (!activeControlSessionId) return undefined
-    fetchSessionControlsRef.current()
-    // Host `live` (`{}`) and `revision` (`{ revision }`) are global signals without `sessionId`;
-    // throttle polls at 250ms and rely on store structural equality to skip unchanged re-renders.
-    let throttleTimer = 0
-    const scheduleRefresh = () => {
-      if (throttleTimer) return
-      throttleTimer = setTimeout(() => {
-        throttleTimer = 0
-        fetchSessionControlsRef.current()
-      }, SESSION_CONTROLS_THROTTLE_MS)
-    }
-    const offFeed = team.chat?.on?.((event, data) => {
-      if (event === 'hello' && data?.resumed !== true) {
-        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0 }
-        fetchSessionControlsRef.current()
-      } else if (event === 'live' || event === 'revision') {
-        scheduleRefresh()
-      }
-    })
-    return () => {
-      if (throttleTimer) clearTimeout(throttleTimer)
-      offFeed?.()
-    }
-  }, [activeControlSessionId, team.chat, sessionControlsStore])
+  const sessionControlsStore = useSessionControlsStore()
+  const updateSessionControls = useSessionControlsPoll(sessionControlsStore, activeControlSessionId, actions, team.chat)
   return h('div', {
     className: 'dsb-frame',
     style: { '--dsb-side-w': sideWidthCss },
