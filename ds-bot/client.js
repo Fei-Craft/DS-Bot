@@ -3481,6 +3481,7 @@ var init_zh = __esm({
       "Context usage": "上下文占用",
       "Context": "上下文",
       "Free": "剩余",
+      "Reading session history timed out. Try again.": "读取会话历史超时，请重试。",
       "Items": "项目",
       "Previous": "上一项",
       "The interface could not be shown": "无法显示界面",
@@ -7590,6 +7591,7 @@ var init_zh_tw = __esm({
       "Context usage": "上下文佔用",
       "Context": "上下文",
       "Free": "剩餘",
+      "Reading session history timed out. Try again.": "讀取會話歷史超時，請重試。",
       "Items": "項目",
       "Previous": "上一項",
       "The interface could not be shown": "無法顯示介面",
@@ -12214,6 +12216,7 @@ var init_ja = __esm({
       "Title": "タイトル",
       "Owner": "担当",
       "Plugin": "プラグイン",
+      "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
       "Items": "項目",
       "Previous": "前へ",
       "The interface could not be shown": "インターフェースを表示できませんでした",
@@ -16990,6 +16993,7 @@ var init_ko = __esm({
       "Title": "제목",
       "Owner": "담당자",
       "Plugin": "플러그인",
+      "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
       "Items": "항목",
       "Previous": "이전",
       "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
@@ -21767,6 +21771,7 @@ var init_es = __esm({
       "Title": "Título",
       "Owner": "Responsable",
       "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
       "Items": "Elementos",
       "Previous": "Anterior",
       "The interface could not be shown": "No se pudo mostrar la interfaz",
@@ -26500,6 +26505,7 @@ var init_fr = __esm({
       "Title": "Titre",
       "Owner": "Responsable",
       "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
       "Items": "Éléments",
       "Previous": "Précédent",
       "The interface could not be shown": "Impossible d’afficher l’interface",
@@ -31276,6 +31282,7 @@ var init_de = __esm({
       "Title": "Titel",
       "Owner": "Zuständig",
       "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen.",
       "Items": "Einträge",
       "Previous": "Zurück",
       "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
@@ -32408,14 +32415,15 @@ function presetText(key) {
   return typeof value === "string" && value !== key ? value : void 0;
 }
 function hostText(message) {
+  const normalized2 = message === "session observation was aborted" ? "Reading session history timed out. Try again." : message;
   const lang = resolveLangKey(language());
-  if (lang === "en") return message;
+  if (lang === "en") return normalized2;
   const pack = loadedPacks.get(lang);
-  if (pack?.dict && Object.hasOwn(pack.dict, message)) return t(message);
+  if (pack?.dict && Object.hasOwn(pack.dict, normalized2)) return t(normalized2);
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(message)) return message.replace(pattern, template);
+    if (pattern.test(normalized2)) return normalized2.replace(pattern, template);
   }
-  return message;
+  return normalized2;
 }
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
@@ -45239,6 +45247,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         sessionId: partFor(sessionId),
         text,
         requestId: request2.requestId,
+        ...options.fresh === true ? { fresh: true } : {},
         ...options.mode === "steer" || options.mode === "queue" ? { mode: options.mode } : {},
         ...options.images?.length ? { images: options.images } : {},
         ...options.files?.length ? { files: options.files } : {}
@@ -45257,7 +45266,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           }
           if (!updateSendRequest(request2, error) || explicitRequestId) throw error;
           try {
-            return await dispatch({ ...payload, requestId: request2.requestId });
+            const { fresh: _fresh, ...retryPayload } = payload;
+            return await dispatch({ ...retryPayload, requestId: request2.requestId });
           } catch (retryError) {
             if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
               request2.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;

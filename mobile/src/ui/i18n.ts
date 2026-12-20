@@ -723,15 +723,19 @@ const applyLocalAgentTemplate = (trimmed: string, pattern: RegExp, template: str
 
 // General host error messages reuse the desktop HOST_ERRORS rules across all 8 locales.
 export function hostText(message: string): string {
+  const normalized = message === 'session observation was aborted'
+    ? 'Reading session history timed out. Try again.'
+    : message
   const locale = resolvedLang()
-  if (message === '' || locale === 'en') return message
+  if (normalized === '' || locale === 'en') return normalized
   const pack = loadedPacks.get(locale)
-  if (pack === undefined) return message
-  const trimmed = message.trim()
+  if (pack === undefined) return normalized
+  if (Object.hasOwn(pack.ui, normalized)) return t(normalized)
+  const trimmed = normalized.trim()
   for (const [pattern, template] of pack.hostErrors) {
     if (pattern.test(trimmed)) return trimmed.replace(pattern, template)
   }
-  return message
+  return normalized
 }
 
 // Local-agent host failure messages reuse the desktop local-agent rules across all 8 locales

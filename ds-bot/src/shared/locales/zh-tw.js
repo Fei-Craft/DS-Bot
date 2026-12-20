@@ -3381,6 +3381,7 @@ export const ZH_TW = {
   "Context usage": "上下文佔用",
   "Context": "上下文",
   "Free": "剩餘",
+  "Reading session history timed out. Try again.": "讀取會話歷史超時，請重試。",
   "Items": "項目",
   "Previous": "上一項",
   "The interface could not be shown": "無法顯示介面",

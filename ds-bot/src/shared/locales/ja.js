@@ -3915,6 +3915,7 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。",
   "Items": "項目",
   "Previous": "前へ",
   "The interface could not be shown": "インターフェースを表示できませんでした",
