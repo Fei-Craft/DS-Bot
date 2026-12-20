@@ -159,7 +159,7 @@ jobs:
             link=false
             cloud_auth=false
             docker=false
-            if has '^(ds-bot/|link/|cloud-auth/|start\.ps1$|CHANGELOG\.md$|scripts/(alpha-version|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
@@ -462,6 +462,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -470,6 +471,26 @@ jobs:
       - run: node scripts/scan.mjs "$RUNNER_TEMP/tree"
         env:
           SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
+      - name: Check docs hygiene
+        if: github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('scripts/check-docs.mjs') != ''
+        run: node scripts/check-docs.mjs
+      - name: Check PR hygiene
+        if: github.event_name == 'pull_request' && hashFiles('scripts/check-pr-hygiene.mjs') != ''
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RELEASE_PR: ${{ needs.changes.outputs.release_pr }}
+        run: |
+          args=(--branch "$PR_HEAD_REF" --base-branch "$PR_BASE_REF")
+          if [ "$RELEASE_PR" = "true" ]; then
+            args+=(--release)
+          fi
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            node scripts/check-pr-hygiene.mjs --base HEAD^1 --head HEAD^2 "${args[@]}"
+          else
+            node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head HEAD "${args[@]}"
+          fi
 
   app:
     name: Desktop app profile
@@ -499,6 +520,30 @@ jobs:
       - name: Build desktop UI bundle
         run: npm run build
       - run: npm test
+      - name: Install ds-bot deps for cross-package guards
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        working-directory: ds-bot
+        run: npm ci --no-fund --no-audit
+      - name: Restore DSH test harness for desktop hook lint
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness for desktop hook lint
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '') && steps.harness-cache.outputs.cache-hit != 'true'
+        working-directory: ds-bot
+        run: npm run harness
+      - name: Run desktop hook lint and cross-package guards
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        working-directory: ds-bot
+        run: |
+          node scripts/lint.mjs --app-only
+          node --import ./test/harness-resolve.mjs --test --test-timeout=60000 --test-force-exit \
+            test/i18n.test.js \
+            test/ui-standard-guards.test.js \
+            test/repo-invariants.test.js
 
   app-windows:
     name: Desktop app unit tests (Windows)
