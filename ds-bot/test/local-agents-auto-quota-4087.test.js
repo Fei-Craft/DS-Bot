@@ -582,6 +582,85 @@ test('set-prefs stores localAgentAutoQuota opt-in, clears it on false or null, a
   assert.equal(Object.hasOwn(await prefs(), 'localAgentAutoQuota'), false, 'an unknown value does not turn the preference on')
 })
 
+test('turning automatic checks off before an account reload returns stops the pending quota refresh', async () => {
+  const code = await loadClientBundle("export { LocalAgentsPage } from './src/client/local-agents-page.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const requests = []
+  const timers = makeTimers()
+  const workProfile = { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', name: 'Work', signedIn: true, supportsQuota: true }
+  const view = { detected: [codexAgent, antigravityAgent], profiles: [workProfile], custom: [] }
+  let localAgentsCalls = 0
+  let releaseReload
+  const reloadGate = new Promise(resolve => { releaseReload = resolve })
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    btoa,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    setInterval: timers.setInterval,
+    clearInterval: timers.clearInterval,
+    require: name => (
+      name === 'react' ? harness.React
+        : name === 'react-dom' ? { createPortal: node => node }
+          : name === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : {}
+    ),
+    fetch: async (_url, init) => {
+      const request = JSON.parse(init.body)
+      requests.push(request)
+      if (request.endpoint === 'local-agents') {
+        localAgentsCalls += 1
+        if (localAgentsCalls > 1) await reloadGate
+        return ok(view)
+      }
+      if (request.endpoint === 'local-agent-accounts') return ok({ accounts: [] })
+      if (request.endpoint === 'local-agent-profile-update') return ok({ route: workProfile.route })
+      if (request.endpoint === 'local-agent-quota' || request.endpoint === 'local-agent-quotas') {
+        return ok({ quotas: {}, status: 'ok', fetchedAt: Date.now(), groups: [] })
+      }
+      return ok(null)
+    },
+  })
+  const draw = (autoQuota) => harness.render(harness.React.createElement(mod.exports.LocalAgentsPage, {
+    run: promise => promise,
+    autoQuota,
+  }))
+  try {
+    let tree = draw(true)
+    await settle(6)
+    tree = draw(true)
+    await settle(6)
+    assert.equal(localAgentsCalls, 1, 'mount loads the local agents view once')
+    const probesBefore = liveQuotaProbes(requests).length
+
+    const edit = findAll(tree, node => node.type === 'button' && textOf(node) === 'Edit')[0]
+    assert.ok(edit, 'the named account offers an edit action')
+    edit.props.onClick()
+    tree = draw(true)
+    const save = findAll(tree, node => node.type === 'button' && textOf(node) === 'Save')[0]
+    assert.ok(save, 'the profile form offers a save action')
+    save.props.onClick()
+    await settle(6)
+    assert.equal(localAgentsCalls, 2, 'saving the profile starts the account reload')
+    assert.equal(liveQuotaProbes(requests).length, probesBefore, 'no quota probe starts before the reload returns')
+
+    tree = draw(false)
+    await settle(3)
+    tree = draw(false)
+    assert.equal(liveQuotaProbes(requests).length, probesBefore, 'turning automatic checks off does not probe quotas')
+
+    releaseReload()
+    await settle(10)
+    tree = draw(false)
+    await settle(6)
+    assert.deepEqual(liveQuotaProbes(requests).slice(probesBefore), [], 'the pending account reload must honor the current automatic-checks setting')
+  } finally {
+    releaseReload()
+    harness.unmount()
+  }
+})
+
 test('quota opt-in copy is complete in all seven locales', async () => {
   await loadAllLocales()
   const label = 'Check quotas automatically'

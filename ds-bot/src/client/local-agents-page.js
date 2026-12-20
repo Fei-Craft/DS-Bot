@@ -156,6 +156,8 @@ export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota = fal
   const latestViewRef = useRef(null)
   const latestLoadPromiseRef = useRef(null)
   const droppedRoutesRef = useRef(new Set())
+  const autoQuotaRef = useRef(autoQuota)
+  autoQuotaRef.current = autoQuota
   // run() reports a failure and resolves to whether it worked, so the page's
   // data is taken from the call itself.
   // Only a host that does not know the endpoint falls back to the copy-command sign-in; any
@@ -246,7 +248,7 @@ export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota = fal
     else droppedRoutesRef.current.add(route)
     invalidateClientQuotas([route])
     return load('local-agents').then((next) => {
-      if (next !== null && refetch && autoQuota && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
+      if (next !== null && refetch && autoQuotaRef.current && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
         refreshRoutes([route], true)
       }
       return next

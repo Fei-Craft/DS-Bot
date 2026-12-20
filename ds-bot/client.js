@@ -95061,6 +95061,8 @@ function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuo
   const latestViewRef = (0, import_react90.useRef)(null);
   const latestLoadPromiseRef = (0, import_react90.useRef)(null);
   const droppedRoutesRef = (0, import_react90.useRef)(/* @__PURE__ */ new Set());
+  const autoQuotaRef = (0, import_react90.useRef)(autoQuota);
+  autoQuotaRef.current = autoQuota;
   const loadAccounts = () => {
     const mine = ++accountsSeq.current;
     return call("local-agent-accounts").then((next) => {
@@ -95139,7 +95141,7 @@ function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuo
     else droppedRoutesRef.current.add(route);
     invalidateClientQuotas([route]);
     return load("local-agents").then((next) => {
-      if (next !== null && refetch && autoQuota && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
+      if (next !== null && refetch && autoQuotaRef.current && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
         refreshRoutes([route], true);
       }
       return next;
