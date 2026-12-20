@@ -87,7 +87,6 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     async function check(operation) {
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
-      const original = { ...request, operation }
       const resolved = await store.resolveComponent(request.component, signal)
       if (!resolved) throw denied()
       const config = await resolveManagedMcp(resolved, dataDirectory)
@@ -95,10 +94,16 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
       if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw denied()
       const { session, enabled, terminated, subject, isolated } = facts()
-      const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
-        operation, target, purpose: request.purpose, subject, enabled, terminated }
-      if (isolated !== true || session.intent !== 'execute' || !record.grants.some(grant =>
-        decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')) throw denied()
+      if (isolated !== true || session.intent !== 'execute') throw denied()
+      // DSH synchronizes tools during startup and can refresh them on list changes.
+      // Both grants must remain live for the lifetime of either transport.
+      for (const required of new Set(['connect', 'tools/list', operation])) {
+        const original = { ...request, operation: required }
+        const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
+          operation: required, target, purpose: request.purpose, subject, enabled, terminated }
+        if (!record.grants.some(grant =>
+          decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')) throw denied()
+      }
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
       return config
@@ -128,7 +133,8 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (request.operation !== 'connect') throw denied()
       const summary = await describeManagedMcp(store, request.component, dataDirectory, binding)
       if (summary.purpose !== request.purpose) throw denied()
-      const initial = await authorize('connect')
+      await authorize('connect')
+      const initial = await authorize('tools/list', {})
       const client = await load()
       controller.signal.throwIfAborted()
       const serverName = 'managed'

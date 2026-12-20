@@ -23,7 +23,7 @@ function reply({ id, method, params }, detail) {
   return { jsonrpc: '2.0', id, result: results[method] }
 }
 
-async function fixture(t, server, operations = ['tools/call:echo']) {
+async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-mcp-'))
   const dataDirectory = join(home, 'data')
   const path = join(home, 'source')
@@ -53,15 +53,21 @@ async function fixture(t, server, operations = ['tools/call:echo']) {
   const key = randomUUID()
   const reads = []
   const input = { request, binding, dataDirectory }
-  const open = async (options = {}) => {
+  const open = async (options = {}, attempt = input) => {
     const connect = createManagedMcpAdapter({ store, facts: () => policy, load: async () => client,
       approve: async () => true, credential: ref => { reads.push(ref.id); return key }, ...options })
-    const handle = await connect(input, signal.signal)
+    const handle = await connect(attempt, signal.signal)
     t.after(handle.release)
     return handle
   }
   const revoke = () => store.setGrants({ sourceId: current.sourceId, expectedGeneration: current.generation, grants: [] })
-  return { open, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
+  async function regrant(revoked) {
+    const generation = revoked.generation + 1
+    await store.setGrants({ sourceId: revoked.sourceId, expectedGeneration: revoked.generation,
+      grants: current.grants.map(grant => ({ ...grant, generation })) })
+    return { ...input, request: { ...request, generation } }
+  }
+  return { open, regrant, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
 }
 
 async function endpoint(t, redirect) {
@@ -172,4 +178,44 @@ test('failed credential retrieval neither connects nor includes provider diagnos
   await assert.rejects(f.open({ credential() { throw new Error(f.key) } }), error =>
     !error.stack.includes(f.key) && !error.cause)
   assert.equal(requests.length, 0)
+})
+
+for (const transport of ['stdio', 'streamable-http']) {
+  test(transport + ' requires both discovery grant and approval before startup', async t => {
+    const { server, requests } = await endpoint(t)
+    const local = { type: 'stdio', command: 'node', args: ['-e',
+      "require('node:fs').writeFileSync(process.env.PLUGIN_DATA + '/started', 'yes')"] }
+    for (const granted of [false, true]) {
+      const f = await fixture(t, transport === 'stdio' ? local : server, granted ? ['tools/list'] : [])
+      const approvals = []
+      await assert.rejects(f.open({ approve(scope) {
+        approvals.push(scope.operation)
+        return scope.operation === 'connect'
+      } }))
+      assert.equal(requests.length, 0)
+      await assert.rejects(readFile(join(f.input.dataDirectory, 'started')), { code: 'ENOENT' })
+      assert.equal(f.reads.length, 0)
+      if (granted) assert.deepEqual(approvals, ['connect', 'tools/list'])
+    }
+  })
+}
+
+test('fresh grants reconnect while old requests and live handles remain stale', async t => {
+  const { server, requests } = await endpoint(t)
+  const f = await fixture(t, server)
+  const old = await f.open()
+  const fresh = await f.regrant(await f.revoke())
+  const approvals = []
+  const next = await f.open({ approve(scope) {
+    approvals.push(scope.operation)
+    return true
+  } }, fresh)
+  assert.deepEqual(approvals, ['connect', 'tools/list'])
+  assert.ok(requests.some(r => r.method === 'tools/list'))
+  const count = requests.length
+  await assert.rejects(f.open())
+  await assert.rejects(old.call('echo', {}))
+  assert.equal(requests.length, count)
+  assert.equal(f.reads.length, 2)
+  assert.equal((await next.call('echo', {})).content[0].text, 'remote')
 })
