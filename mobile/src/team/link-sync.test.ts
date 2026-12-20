@@ -938,6 +938,11 @@ test('useTeamLink reports onDialState while dialing and polls after inbox-mutati
   await h.render().call('connector-request-cancel', { requestId: 'c1' })
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.ok(stateCalls > before, 'inbox-mutating endpoints trigger state poll when revision is unchanged')
+
+  const beforeDismiss = stateCalls
+  await h.render().call('dismiss-blocked', { botId: 'b1', at: 123 })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(stateCalls > beforeDismiss, 'dismiss-blocked triggers state poll when revision is unchanged')
 })
 
 test('a refused write keeps asking for the whole state when an older read answers unchanged after it', async (t) => {

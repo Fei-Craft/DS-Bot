@@ -31,16 +31,35 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
   const [picked, setPicked] = usePersistentState<Set<string>>(`${draftKey}/picked`, () => new Set())
   const [custom, setCustom] = usePersistentState<string>(`${draftKey}/custom`, '')
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const busyRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
   const options = question.options ?? []
+  const canDismiss = canCallEndpoint('dismiss-question', Platform.OS)
 
   const send = async (selected: string[]) => {
-    setBusy(true); setFailed(false)
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true); setError(null)
     try {
       await call('answer-question', { sessionId, questionId: question.id, answer: { selected, custom: custom.trim() } })
       clearDrafts(drafts, draftKey)
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-    } catch { setFailed(true) } finally { setBusy(false) }
+    } catch { setError(t('This question is no longer open.')) } finally { busyRef.current = false; setBusy(false) }
+  }
+  const dismiss = async () => {
+    if (busyRef.current || !canDismiss) return
+    busyRef.current = true
+    setBusy(true); setError(null)
+    try {
+      await call('dismiss-question', { sessionId })
+      clearDrafts(drafts, draftKey)
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message ? failure.message : t('This question is no longer open.'))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
   const toggle = (label: string) => {
     if (question.multiSelect !== true) { void send([label]); return }
@@ -66,11 +85,18 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
         ? <View style={styles.answerRow}>
             <TextInput value={custom} onChangeText={setCustom} placeholder={t('Your answer')} placeholderTextColor={p.ink3}
               style={[styles.answerInput, { color: p.ink, backgroundColor: p.hover }]} />
+            {canDismiss
+              ? <DeepViewButton label={t('Dismiss')} variant="secondary" disabled={busy} flex={false} onPress={() => void dismiss()} p={p} />
+              : null}
             <DeepViewButton label={t('Submit')} variant="primary" disabled={busy || (picked.size === 0 && custom.trim() === '')}
               flex={false} onPress={() => void send([...picked])} p={p} />
           </View>
-        : null}
-      {failed ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{t('This question is no longer open.')}</Text> : null}
+        : canDismiss
+          ? <View style={styles.answerRow}>
+              <DeepViewButton label={t('Dismiss')} variant="secondary" disabled={busy} flex={false} onPress={() => void dismiss()} p={p} />
+            </View>
+          : null}
+      {error ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
   )
 }

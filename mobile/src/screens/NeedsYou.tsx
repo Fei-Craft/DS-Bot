@@ -144,7 +144,7 @@ function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: TeamState |
     case 'room-paused':
       return Boolean(item.roomId)
     case 'blocked':
-      return Boolean(item.botId && canCallEndpoint('resume', Platform.OS))
+      return Boolean(item.botId && (canCallEndpoint('resume', Platform.OS) || canCallEndpoint('dismiss-blocked', Platform.OS)))
     case 'learning':
       return Boolean(item.botId && (team.learning?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     default:
@@ -164,10 +164,11 @@ function groupTagColor(group: PendingGroup, p: Palette, dark: boolean): string {
   return p.accent
 }
 
-function CompactAction({ text, label, onPress, disabled = false, error, p }: {
+function CompactAction({ text, label, onPress, secondary, disabled = false, error, p }: {
   text: string
-  label: string
-  onPress: () => void
+  label?: string
+  onPress?: () => void
+  secondary?: { label: string; onPress: () => void; disabled?: boolean }
   disabled?: boolean
   error?: string | null
   p: Palette
@@ -175,31 +176,49 @@ function CompactAction({ text, label, onPress, disabled = false, error, p }: {
   return (
     <View style={{ gap: 6 }}>
       <View style={styles.compactRow}>
-        <Text style={[typeScale.rowPreview, { color: p.ink, fontWeight: '500', flex: 1, minWidth: 0 }]}>{text}</Text>
-        <Pressable
-          accessibilityRole="button"
-          disabled={disabled}
-          onPress={onPress}
-          style={({ pressed }) => [
-            styles.compactBtn,
-            { backgroundColor: p.accent, opacity: disabled ? 0.35 : pressed ? 0.85 : 1 },
-          ]}
-        >
-          <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{label}</Text>
-        </Pressable>
+        <Text style={[typeScale.rowPreview, { color: p.ink, fontWeight: '500', flex: 1, minWidth: 120 }]}>{text}</Text>
+        <View style={styles.compactActions}>
+          {secondary ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={secondary.disabled ?? disabled}
+              onPress={secondary.onPress}
+              style={({ pressed }) => [
+                styles.compactBtn,
+                { backgroundColor: p.hover, opacity: (secondary.disabled ?? disabled) ? 0.35 : pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Text style={[typeScale.small, { color: p.ink, fontWeight: '500' }]}>{secondary.label}</Text>
+            </Pressable>
+          ) : null}
+          {label !== undefined && onPress !== undefined ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={disabled}
+              onPress={onPress}
+              style={({ pressed }) => [
+                styles.compactBtn,
+                { backgroundColor: p.accent, opacity: disabled ? 0.35 : pressed ? 0.85 : 1 },
+              ]}
+            >
+              <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{label}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
       {error ? <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger }]}>{error}</Text> : null}
     </View>
   )
 }
 
-function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p }: {
+function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser, onSettled, p }: {
   row: PendingItem
   bot: Bot | undefined
   team: TeamState | null
   call: Call
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
+  onViewBrowser?: (bot: Bot) => void
   onSettled: () => void
   p: Palette
 }) {
@@ -330,7 +349,13 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{t('Browser handoff')}</Text>
-          <HandoffBody handoff={{ callId: hold.callId, reason: hold.reason, note: hold.note }} botId={row.botId} call={call} p={p} />
+          <HandoffBody
+            handoff={{ callId: hold.callId, reason: hold.reason, note: hold.note }}
+            botId={row.botId}
+            onView={onViewBrowser !== undefined ? () => onViewBrowser(bot) : undefined}
+            call={call}
+            p={p}
+          />
         </View>
       )
     }
@@ -349,19 +374,30 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       )
     }
     case 'blocked': {
-      if (!row.botId || !canCallEndpoint('resume', Platform.OS)) return fallback
+      const canRetry = canCallEndpoint('resume', Platform.OS)
+      const canDismiss = canCallEndpoint('dismiss-blocked', Platform.OS)
+      if (!row.botId || (!canRetry && !canDismiss)) return fallback
       const botId = row.botId
+      const dismissPayload = {
+        botId,
+        ...(Number.isFinite(row.at) ? { at: row.at } : {}),
+      }
       return (
         <CompactAction
           text={row.summary}
-          label={t('Retry')}
-          disabled={busy}
-          error={error}
-          onPress={() => runAction(() => call('resume', {
+          label={canRetry ? t('Retry') : undefined}
+          onPress={canRetry ? () => runAction(() => call('resume', {
             botId,
             ...(row.sessionId !== undefined ? { sessionId: row.sessionId } : {}),
             ...(row.roomId !== undefined ? { roomId: row.roomId } : {}),
-          }))}
+          })) : undefined}
+          secondary={canDismiss ? {
+            label: t('Dismiss'),
+            disabled: busy,
+            onPress: () => runAction(() => call('dismiss-blocked', dismissPayload)),
+          } : undefined}
+          disabled={busy}
+          error={error}
           p={p}
         />
       )
@@ -395,9 +431,10 @@ function EmptyState({ text, p }: { text: string; p: Palette }) {
 // Unified Inbox screen aligned with desktop ds-bot/src/client/inbox.js:
 // "Waiting for you" (filterable single-column direct triage cards across decide / fix / suggest,
 // with a brief Handled grace period) + "New replies" (unread Bot DMs and group chats).
-export function NeedsYou({ onOpen, onOpenConnector }: {
+export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
+  onViewBrowser?: (bot: Bot) => void
 }) {
   const { team, call, refresh, computer, online, onFeed } = useTeam()
   const { p, dark } = useTheme()
@@ -405,6 +442,9 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   const hostId = computer?.hostDeviceId ?? ''
   const [tab, setTab] = useState<Tab>('wait')
   const [who, setWho] = useState<string>('all')
+  const [dismissingAll, setDismissingAll] = useState(false)
+  const [dismissAllError, setDismissAllError] = useState<string | null>(null)
+  const dismissingAllRef = useRef(false)
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
 
@@ -490,6 +530,30 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
     return room ? roomTitle(room) : ''
   }
   const onSettled = () => { refresh?.() }
+  const canDismissBlocked = canCallEndpoint('dismiss-blocked', Platform.OS)
+  const dismissAllBlocked = (targets: PendingItem[]) => {
+    if (!canDismissBlocked || dismissingAllRef.current || targets.length === 0) return
+    const payloadItems = targets
+      .filter((item): item is PendingItem & { botId: string } => typeof item.botId === 'string' && item.botId !== '')
+      .map(item => ({ botId: item.botId, at: item.at }))
+    if (payloadItems.length === 0) return
+    dismissingAllRef.current = true
+    setDismissingAll(true)
+    setDismissAllError(null)
+    void Promise.resolve()
+      .then(() => call('dismiss-blocked', { items: payloadItems }))
+      .then(() => {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+        onSettled()
+      })
+      .catch((failure: unknown) => {
+        setDismissAllError(failure instanceof Error ? failure.message : String(failure))
+      })
+      .finally(() => {
+        dismissingAllRef.current = false
+        setDismissingAll(false)
+      })
+  }
   const count = items.length
 
   return (
@@ -578,15 +642,45 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
           stickySectionHeadersEnabled={false}
           keyboardShouldPersistTaps="handled"
           keyExtractor={row => row.key}
-          renderSectionHeader={({ section }) => (
-            <View style={styles.sectionHead}>
-              <View style={[styles.sectionDot, { backgroundColor: groupDotColor(section.group, p) }]} />
-              <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '600' }]}>{section.title}</Text>
-              {section.left > 0 ? (
-                <Text style={[typeScale.caption, { color: p.ink3, fontVariant: ['tabular-nums'] }]}>{section.left}</Text>
-              ) : null}
-            </View>
-          )}
+          renderSectionHeader={({ section }) => {
+            const dismissible = section.group === 'fix'
+              ? section.data.filter(item => !gone.has(item.key) && item.kind === 'blocked' && typeof item.botId === 'string' && item.botId !== '')
+              : []
+            const showDismissAll = dismissible.length >= 2 && canDismissBlocked
+            return (
+              <View>
+                <View style={styles.sectionHead}>
+                  <View style={styles.sectionHeadLabel}>
+                    <View style={[styles.sectionDot, { backgroundColor: groupDotColor(section.group, p) }]} />
+                    <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '600' }]}>{section.title}</Text>
+                    {section.left > 0 ? (
+                      <Text style={[typeScale.caption, { color: p.ink3, fontVariant: ['tabular-nums'] }]}>{section.left}</Text>
+                    ) : null}
+                  </View>
+                  {showDismissAll ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={dismissingAll}
+                      hitSlop={6}
+                      onPress={() => dismissAllBlocked(dismissible)}
+                      style={({ pressed }) => [
+                        styles.sectionAct,
+                        { opacity: dismissingAll ? 0.35 : pressed ? 0.7 : 1 },
+                        pressed && { backgroundColor: p.hover },
+                      ]}
+                    >
+                      <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '500' }]}>{t('Dismiss all')}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                {section.group === 'fix' && dismissAllError ? (
+                  <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, paddingHorizontal: 2, paddingBottom: 6 }]}>
+                    {dismissAllError}
+                  </Text>
+                ) : null}
+              </View>
+            )
+          }}
           renderItem={({ item: row }) => {
             const room = row.roomId ? roomById.get(row.roomId) : undefined
             const bot = row.botId ? botById.get(row.botId) : undefined
@@ -649,6 +743,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
                       call={call}
                       onOpen={onOpen}
                       onOpenConnector={onOpenConnector}
+                      onViewBrowser={onViewBrowser}
                       onSettled={onSettled}
                       p={p}
                     />
@@ -714,7 +809,9 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: radius.pill },
   list: { flex: 1 },
   listContent: { paddingHorizontal: 14, paddingTop: 6 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 2, paddingTop: 14, paddingBottom: 8 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 2, paddingTop: 14, paddingBottom: 8 },
+  sectionHeadLabel: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 },
+  sectionAct: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.item, flexShrink: 0 },
   sectionDot: { width: 6, height: 6, borderRadius: 3 },
   card: { borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, marginBottom: 10, overflow: 'hidden' },
   cardBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 38, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
@@ -726,7 +823,8 @@ const styles = StyleSheet.create({
   bodyStack: { gap: 4 },
   cardTitle: { fontSize: 15, lineHeight: 21, fontWeight: '600' },
   goneSummary: { paddingHorizontal: 14, paddingVertical: 10 },
-  compactRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  compactRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  compactActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   compactBtn: { minHeight: 34, paddingHorizontal: 14, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   repliesContent: { paddingHorizontal: 8, paddingTop: 8, gap: 2 },
   replyRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 11, borderRadius: radius.row },

@@ -41,6 +41,7 @@ const PENDING_MUTATING = new Set([
   'view-reply',
   'dismiss-question',
   'dismiss-view',
+  'dismiss-blocked',
   'secret-set',
   'secret-allow',
   'secret-cancel',
