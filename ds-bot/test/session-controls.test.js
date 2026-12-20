@@ -430,6 +430,7 @@ function makeHarness({
     continuedAnswers,
     resolveAgentCalls,
     observeSessionCalls,
+    projectionListeners,
     attachWaitCalls,
     uploadedFiles,
     steeredMessages,
@@ -1195,6 +1196,145 @@ test('session-files scans both primary working folder and extra project folders 
   )
 })
 
+test('ContextMeter refreshes on DSH projection batches and clears cached cold questions', async (t) => {
+  const h = makeHarness({
+    coldContinued: [{
+      callId: 'context-test-question',
+      state: 'continued',
+      at: 2000,
+      questions: [{ id: 'context-question', question: 'Continue?', options: [{ label: 'Continue' }] }],
+    }],
+  })
+  t.after(h.stop)
+  const cold = { id: 'classic-cold' }
+  const controls = (await h.call('session-controls', { sessionId: cold.id })).body.value
+  assert.equal(controls.questions.length, 1)
+  let notifications = 0
+  h.rt.notifyLive = () => { notifications += 1 }
+  const emit = (session, changes) => {
+    for (const listener of h.projectionListeners) listener(session, changes, 1)
+  }
+  emit(cold, [{ key: 'unrelated', val: null }])
+  emit({ id: 'foreign-session' }, [{ key: 'contextPressure', val: null }])
+  assert.equal(notifications, 0)
+  emit(cold, [{ key: 'contextPressure', val: { projectedTokens: 275500 } }])
+  assert.equal(notifications, 1)
+  emit(cold, [{ key: 'contextBreakdown', val: null }])
+  assert.equal(notifications, 2)
+  emit(cold, [{ key: 'contextBreakdown', val: null }, { key: 'userQuestions', val: { active: [] } }])
+  assert.equal(notifications, 3, 'one refresh per batch, even when two keys change')
+  const state = (await h.call('state', {})).body.value
+  assert.ok(!state.userQuestions.some(question => question.sessionId === cold.id))
+  emit(cold, { contextPressure: null })
+  assert.equal(notifications, 4, 'object-shaped projection stubs still refresh')
+})
+
+test('ContextMeter uses local CLI occupancy in both cold and live sessions without waking the cold Agent', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  await h.rt.load()
+  const { m1: bot } = h.rt.state.bots
+  bot.model = 'local-codex-cli/gpt-5.4'
+  const reportedPressure = { pressureTokens: 1700000, projectedTokens: 1700000, contextWindow: 1000000 }
+  const contextBreakdown = { systemTokens: 4200, toolsTokens: 36300, messageTokens: 235000 }
+  const values = { contextPressure: reportedPressure, contextBreakdown }
+  h.ctx.get('sessionProjections').snapshot = () => ({ values })
+  h.ctx.get('sessionQuery').observeSession = async () => ({ projections: { values } })
+  let report = { used: 275500, size: 1000000 }
+  h.rt.localAgentContext = (id) => id === 'm1' ? report : undefined
+  const liveAgent = h.liveAgents.get('m1')
+  const read = async () => {
+    const response = await h.call('session-controls', { sessionId: 'm1' })
+    assert.equal(response.body.ok, true)
+    assert.deepEqual(response.body.value.contextBreakdown, contextBreakdown)
+    return response.body.value.contextPressure
+  }
+  for (const live of [false, true]) {
+    if (live) h.liveAgents.set('m1', liveAgent)
+    else h.liveAgents.delete('m1')
+    report = { used: 275500, size: 1000000 }
+    assert.deepEqual(await read(), { pressureTokens: 275500, projectedTokens: 275500, contextWindow: 1000000 })
+    report = { ...report, stale: true }
+    assert.equal(await read(), undefined, 'compaction hides the meter until the next CLI report')
+    report = undefined
+    assert.equal(await read(), undefined, 'cumulative projections are not a fallback for missing CLI usage')
+  }
+  assert.deepEqual(h.resolveAgentCalls, [])
+  bot.model = 'deepseek/deepseek-chat'
+  h.liveAgents.delete('m1')
+  assert.deepEqual(await read(), reportedPressure, 'model-backed cold sessions keep the DSH projection')
+})
+
+test('ContextMeter uses the cold Classic session route without waking its Agent', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  const local = { provider: 'local-codex-cli', model: 'gpt-5.4' }
+  const model = { provider: 'deepseek', model: 'deepseek-chat' }
+  const projected = { pressureTokens: 1700000, projectedTokens: 1700000, contextWindow: 1000000 }
+  const breakdown = { systemTokens: 4200, toolsTokens: 36300, messageTokens: 235000 }
+  const values = { modelSelection: { lastUsed: local, next: model }, contextPressure: projected, contextBreakdown: breakdown }
+  h.ctx.get('sessionQuery').observeSession = async () => ({ projections: { values } })
+  // Without a CLI-reported window, successful lookup proves resolveWindow also gets the cold route.
+  h.ctx.llm.resolveModelInfo = async (provider, name) =>
+    provider === local.provider && name === local.model ? { context: { contextWindow: 500000 } } : undefined
+  let report = { used: 275500 }
+  h.rt.localAgentContext = id => id === 'classic-cold' ? report : undefined
+  const read = async () => {
+    const response = await h.call('session-controls', { sessionId: 'classic-cold' })
+    assert.equal(response.body.ok, true)
+    assert.deepEqual(response.body.value.contextBreakdown, breakdown)
+    return response.body.value.contextPressure
+  }
+  const occupancy = { pressureTokens: 275500, projectedTokens: 275500, contextWindow: 500000 }
+  assert.deepEqual(await read(), occupancy, 'last-used CLI route wins over a queued model change')
+  report = { ...report, stale: true }
+  assert.equal(await read(), undefined)
+  report = undefined
+  assert.equal(await read(), undefined)
+
+  report = { used: 275500 }
+  values.modelSelection = { lastUsed: model, next: local }
+  assert.deepEqual(await read(), projected, 'the last-used API model keeps its projection despite a queued CLI change')
+  values.modelSelection = { next: local }
+  assert.deepEqual(await read(), occupancy, 'a cold session with no last-used model falls back to the next route')
+
+  h.ctx.get('sessionProjections').snapshot = () => ({ values })
+  h.liveAgents.set('classic-cold', { session: { id: 'classic-cold', requestHeader: () => ({ config: model }) } })
+  assert.deepEqual(await read(), projected, 'the warm session header still determines the route')
+  assert.deepEqual(h.resolveAgentCalls, [])
+})
+
+test('ContextMeter trusts a cold group member session route over its Bot defaults', async (t) => {
+  const h = makeHarness({
+    rooms: {
+      r1: { id: 'r1', name: 'War Room', named: true, members: ['m1'], sessions: { m1: 'g-m1' }, createdAt: 1 },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  const { m1: bot } = h.rt.state.bots
+  const local = { provider: 'local-codex-cli', model: 'gpt-5.4' }
+  const model = { provider: 'deepseek', model: 'deepseek-chat' }
+  const projected = { pressureTokens: 1700000, contextWindow: 1000000 }
+  const values = { modelSelection: { lastUsed: local, next: model }, contextPressure: projected }
+  h.ctx.get('sessionQuery').observeSession = async () => ({ projections: { values } })
+  h.rt.localAgentContext = id => id === 'g-m1' ? { used: 16000, size: 128000 } : undefined
+  const read = async () => {
+    const response = await h.call('session-controls', { sessionId: 'g-m1' })
+    assert.equal(response.body.ok, true)
+    return response.body.value.contextPressure
+  }
+  const occupancy = { pressureTokens: 16000, projectedTokens: 16000, contextWindow: 128000 }
+  bot.model = 'deepseek/deepseek-chat'
+  assert.deepEqual(await read(), occupancy)
+  bot.model = 'local-codex-cli/gpt-5.4'
+  values.modelSelection = { lastUsed: model, next: local }
+  assert.deepEqual(await read(), projected, 'an old CLI report does not replace a model-backed projection')
+  delete values.modelSelection
+  assert.deepEqual(await read(), occupancy, 'missing projection still falls back to the owning Bot')
+  assert.deepEqual(h.resolveAgentCalls, [])
+})
+
 test('Batch 3 host: Chinese command aliases, todos/goal/context projections, session-feedback, and binary POST /api/bot/upload', async (t) => {
   const h = makeHarness()
   t.after(h.stop)
@@ -1292,19 +1432,63 @@ test('Batch 3 host: Chinese command aliases, todos/goal/context projections, ses
   assert.equal(h.uploadedFiles.length, beforeUploads + 1, 'claiming pre-uploaded receipt reuses it without re-uploading')
   assert.equal(h.executedCommands.at(-1).submittedAttachments.length, 1)
 
-  // Binary image upload also works through POST /api/bot/upload.
+  // Binary image upload also works through POST /api/bot/upload and honors X-Upload-Idempotency-Key
+  // so transport retries return the existing staged ID without duplicating or evicting sibling entries.
   const imgRes = await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
     method: 'POST',
     headers: {
       'x-file-name': encodeURIComponent('snap.png'),
       'x-upload-kind': 'image',
       'x-media-type': 'image/png',
+      'x-upload-idempotency-key': 'idem-img-1',
     },
     body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
   }))
   const imgBody = await imgRes.json()
   assert.equal(imgBody.ok, true)
   assert.equal(typeof imgBody.value.id, 'string')
+  const imgRetryRes = await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('snap.png'),
+      'x-upload-kind': 'image',
+      'x-media-type': 'image/png',
+      'x-upload-idempotency-key': 'idem-img-1',
+    },
+    body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+  }))
+  const imgRetryBody = await imgRetryRes.json()
+  assert.equal(imgRetryBody.ok, true)
+  assert.equal(imgRetryBody.value.id, imgBody.value.id, 'idempotent image retry must return existing staged ID')
+
+  // Idempotent file streaming retry also returns existing staged ID without a second uploadStream call.
+  const beforeIdemFileUploads = h.uploadedFiles.length
+  const fileFirst = await (await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('idem.txt'),
+      'x-upload-kind': 'file',
+      'x-media-type': 'text/plain',
+      'x-session-id': 'classic-1',
+      'x-upload-idempotency-key': 'idem-file-1',
+    },
+    body: payload,
+  }))).json()
+  const fileRetry = await (await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('idem.txt'),
+      'x-upload-kind': 'file',
+      'x-media-type': 'text/plain',
+      'x-session-id': 'classic-1',
+      'x-upload-idempotency-key': 'idem-file-1',
+    },
+    body: payload,
+  }))).json()
+  assert.equal(fileFirst.ok, true)
+  assert.equal(fileRetry.ok, true)
+  assert.equal(fileRetry.value.id, fileFirst.value.id, 'idempotent file retry must return existing staged ID')
+  assert.equal(h.uploadedFiles.length, beforeIdemFileUploads + 1, 'idempotent file retry must not re-stream into fileUploads')
 })
 
 test('session-question-hold pauses timed question expiry on the host, enforces ownership, and allows answering after hold', async (t) => {
@@ -1363,4 +1547,83 @@ test('session-question-hold pauses timed question expiry on the host, enforces o
   assert.deepEqual(await askPromise, {
     answers: [{ id: 'q1', selected: [], custom: 'yes, thanks' }],
   })
+})
+
+test('session-queue-update send and send-all wake idle sessions, preserve FIFO/unselected rows, cancel idle compaction, and respect hidden work when running', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      m1: [
+        { id: 'u1', content: [{ type: 'text', text: 'first queued' }], source: { kind: 'user' } },
+        { id: 'b1', content: [{ type: 'text', text: 'team relay' }], source: { kind: 'ds-bot', role: 'reply' } },
+        { id: 'u2', content: [{ type: 'text', text: 'second queued' }], source: { kind: 'user' } },
+      ],
+    },
+  })
+  t.after(h.stop)
+  await h.call('state')
+
+  const botAgent = h.liveAgents.get('m1')
+  const sentWakes = []
+  let cancelledIdleCompactionFor = null
+  h.rt.cancelIdleCompaction = (sid) => { cancelledIdleCompactionFor = sid; return true }
+  botAgent.send = (msg, target, wakeup) => {
+    sentWakes.push({ id: msg.id, target, wakeup, nextTurnBeforeWake: botAgent.inbox.nextTurn.map(m => m.id), nextStepBeforeWake: botAgent.inbox.nextStep.map(m => m.id) })
+    // Simulate DSH synchronous claim('next-turn') on idle wakeDriver(): consumes nextStep + tail.
+    botAgent.inbox.nextStep.length = 0
+  }
+
+  // 1. Single-item send on idle session wakes u2 ahead of u1 and b1, preserving [u1, b1] in next-turn.
+  const single = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u2', action: { kind: 'send' } })
+  assert.equal(single.body.ok, true)
+  assert.deepEqual(single.body.value, { accepted: true, sent: 1 })
+  assert.equal(cancelledIdleCompactionFor, 'm1', 'idle send must cancel any active idle compaction')
+  assert.deepEqual(sentWakes[0], { id: 'u2', target: 'next-turn', wakeup: true, nextTurnBeforeWake: [], nextStepBeforeWake: [] })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['u1', 'b1'], 'unselected rows stay in FIFO order in next-turn')
+
+  // 2. Batch send-all on idle session batches multiple user rows in FIFO order and leaves non-user rows in next-turn.
+  botAgent.inbox.nextTurn.push({ id: 'u3', content: [{ type: 'text', text: 'third queued' }], source: { kind: 'user' } })
+  const batch = await h.call('session-queue-update', { sessionId: 'm1', itemIds: ['u1', 'u3'], action: { kind: 'send-all' } })
+  assert.equal(batch.body.ok, true)
+  assert.deepEqual(batch.body.value, { accepted: true, sent: 2 })
+  assert.deepEqual(sentWakes[1], { id: 'u3', target: 'next-turn', wakeup: true, nextTurnBeforeWake: [], nextStepBeforeWake: ['u1'] })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1'], 'non-user bot relay remains queued in next-turn')
+
+  // 3. Race: when a hidden Bot work turn starts before send arrives, send delegates to running steer and preserves isolation.
+  botAgent.inbox.nextTurn.push({ id: 'u4', content: [{ type: 'text', text: 'fourth queued' }], source: { kind: 'user' } })
+  botAgent.status = 'running'
+  h.rt.isHiddenBotWorkTurn = () => true
+  const blocked = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u4', action: { kind: 'send' } })
+  assert.equal(blocked.body.ok, true)
+  assert.equal(blocked.body.value.accepted, false)
+  assert.equal(blocked.body.value.code, 'session/steer-unavailable')
+  assert.equal(sentWakes.length, 2, 'running hidden turn must not call idle send')
+  h.rt.isHiddenBotWorkTurn = () => false
+  const allowedRunning = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u4', action: { kind: 'send' } })
+  assert.equal(allowedRunning.body.ok, true)
+  assert.equal(allowedRunning.body.value.accepted, true, 'non-hidden running turn allows send to fall through to steer')
+
+  // 4. Non-foreground/group room sessions refuse idle send without mutating raw room inbox.
+  botAgent.status = 'idle'
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+  const roomSend = await h.call('session-queue-update', { sessionId: 'r1', itemId: 'rq1', action: { kind: 'send' } })
+  assert.equal(roomSend.body.ok, true)
+  assert.deepEqual(roomSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+
+  // 5. Switching / handing-off sessions refuse idle send cleanly.
+  botAgent.inbox.nextTurn.push({ id: 'u5', content: [{ type: 'text', text: 'fifth queued' }], source: { kind: 'user' } })
+  h.rt.isSwitchingPart = sid => sid === 'm1'
+  const switching = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u5', action: { kind: 'send' } })
+  assert.equal(switching.body.ok, true)
+  assert.deepEqual(switching.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  h.rt.isSwitchingPart = () => false
+
+  // 6. Rollback on agent.send throw restores unclaimed rows in original FIFO order without losing them.
+  botAgent.inbox.nextTurn.push({ id: 'u6', content: [{ type: 'text', text: 'sixth queued' }], source: { kind: 'user' } })
+  const origSend = botAgent.send
+  botAgent.send = () => { throw new Error('boom') }
+  const failed = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u6', action: { kind: 'send' } })
+  assert.equal(failed.body.ok, false)
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
+  botAgent.send = origSend
 })

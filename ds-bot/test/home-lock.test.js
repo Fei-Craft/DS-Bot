@@ -75,6 +75,86 @@ test('an old lock from another host is taken over', (t) => {
   assert.equal(near.owns(), true)
 })
 
+// #1273: a replaced container leaves a foreign-host lock whose heartbeat is
+// still fresh, yet its holder is dead. A foreign lock must stay live only
+// while its heartbeat actually advances; one frozen beat in, the lock is
+// reclaimed instead of blocking for the whole 60 s stale window.
+test('a foreign-host lock whose heartbeat never advances is taken over after one beat window (#1273)', (t) => {
+  const path = join(tempHome(t), 'state.lock')
+  let now = 1_000_000
+  writeFileSync(path, JSON.stringify({ pid: 101, host: 'old-container', token: 'foreign' }))
+  const written = new Date(now)
+  utimesSync(path, written, written)
+  const near = homeLock(path, { pid: 202, isAlive: () => false, now: () => now, beatMs: 15_000, staleMs: 60_000 })
+  t.after(() => near.release())
+  // First sighting: the heartbeat looks fresh, so the lock reads as live.
+  assert.equal(near.claim().token, 'foreign')
+  assert.equal(near.owns(), false)
+  // The window passes with no heartbeat: the holder cannot be alive.
+  now += 16_100
+  assert.equal(near.claim(), undefined)
+  assert.equal(near.owns(), true)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, 202)
+})
+
+test('a foreign-host lock whose heartbeat keeps advancing stays live (#1273)', (t) => {
+  const path = join(tempHome(t), 'state.lock')
+  let now = 1_000_000
+  writeFileSync(path, JSON.stringify({ pid: 101, host: 'other-container', token: 'foreign' }))
+  utimesSync(path, new Date(now), new Date(now))
+  const near = homeLock(path, { pid: 202, isAlive: () => true, now: () => now, beatMs: 15_000, staleMs: 60_000 })
+  t.after(() => near.release())
+  assert.equal(near.claim().token, 'foreign')
+  // The holder beats inside the window: the mtime moves and the lock must
+  // never be taken from it, no matter how long this watcher waits.
+  now += 14_000
+  utimesSync(path, new Date(now), new Date(now))
+  now += 16_100
+  assert.equal(near.claim().token, 'foreign')
+  assert.equal(near.owns(), false)
+  now += 14_000
+  utimesSync(path, new Date(now), new Date(now))
+  now += 16_100
+  assert.equal(near.claim().token, 'foreign')
+  assert.equal(near.owns(), false)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'foreign')
+})
+
+test('a foreign heartbeat that arrives late inside the window resets the probe (#1273)', (t) => {
+  const path = join(tempHome(t), 'state.lock')
+  let now = 1_000_000
+  writeFileSync(path, JSON.stringify({ pid: 101, host: 'slow-container', token: 'foreign' }))
+  utimesSync(path, new Date(now), new Date(now))
+  const near = homeLock(path, { pid: 202, isAlive: () => true, now: () => now, beatMs: 15_000, staleMs: 60_000 })
+  t.after(() => near.release())
+  assert.equal(near.claim().token, 'foreign')
+  // A stall shorter than the window: the beat lands just in time, so this is
+  // a live holder under load, not a dead one.
+  now += 16_000
+  utimesSync(path, new Date(now), new Date(now))
+  now += 100
+  assert.equal(near.claim().token, 'foreign')
+  assert.equal(near.owns(), false)
+})
+
+test('a foreign lock replaced by a live holder mid-probe is never stolen (#1273)', (t) => {
+  const path = join(tempHome(t), 'state.lock')
+  let now = 1_000_000
+  writeFileSync(path, JSON.stringify({ pid: 101, host: 'first-container', token: 'first' }))
+  utimesSync(path, new Date(now), new Date(now))
+  const near = homeLock(path, { pid: 202, isAlive: () => true, now: () => now, beatMs: 15_000, staleMs: 60_000 })
+  t.after(() => near.release())
+  assert.equal(near.claim().token, 'first')
+  // The first holder dies but a live successor takes over with a fresh token
+  // inside the probe window; the probe must not complete against the new lock.
+  writeFileSync(path, JSON.stringify({ pid: 303, host: 'second-container', token: 'second' }))
+  now += 16_100
+  utimesSync(path, new Date(now), new Date(now))
+  assert.equal(near.claim().token, 'second')
+  assert.equal(near.owns(), false)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'second')
+})
+
 test('a stale-lock recheck does not delete a new owner token', (t) => {
   const path = join(tempHome(t), 'state.lock')
   writeFileSync(path, JSON.stringify({ pid: 101, host: hostname(), token: 'stale' }))
@@ -832,36 +912,74 @@ test('real 2-process concurrent stale-lock reclaim race never produces two holde
   const lockPath = join(home, 'coordination.sqlite.recover.lock')
   const rounds = 8
 
-  const spawnRacer = (goAt, holdMs) => new Promise((resolve, reject) => {
+  const startRacer = () => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { createInterface } from 'node:readline'
       import { homeLock } from ${JSON.stringify(lockModule)}
-      const goAt = ${goAt}
-      const holdMs = ${holdMs}
-      while (Date.now() < goAt) {}
+      const rl = createInterface({ input: process.stdin })
+      const nextLine = () => new Promise((resolve) => rl.once('line', resolve))
+      process.stdout.write('READY\\n')
+      await nextLine() // GO
       const lock = homeLock(${JSON.stringify(lockPath)})
       const conflict = lock.claim()
       if (conflict === undefined) {
         const ownsImmediate = lock.owns()
-        const deadline = Date.now() + holdMs
-        while (Date.now() < deadline) {}
+        process.stdout.write('LOCKED\\n')
+        await nextLine() // RELEASE (parent sends only after the other racer finishes claim)
         const ownsAfterHold = lock.owns()
         const holderToken = lock.read()?.token ?? null
         lock.release()
-        process.stdout.write(JSON.stringify({ won: true, pid: process.pid, ownsImmediate, ownsAfterHold, holderToken }))
+        rl.close()
+        process.stdout.write(JSON.stringify({ won: true, pid: process.pid, ownsImmediate, ownsAfterHold, holderToken }) + '\\n')
       } else {
-        process.stdout.write(JSON.stringify({ won: false, pid: process.pid, ownsAfter: lock.owns(), conflictPid: conflict.pid ?? null }))
+        rl.close()
+        process.stdout.write(JSON.stringify({ won: false, pid: process.pid, ownsAfter: lock.owns(), conflictPid: conflict.pid ?? null }) + '\\n')
       }
-    `], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let stdout = ''
+    `], { stdio: ['pipe', 'pipe', 'pipe'] })
+    child.stdin.on('error', () => {})
+    let buffer = ''
     let stderr = ''
-    child.stdout.on('data', chunk => { stdout += chunk })
-    child.stderr.on('data', chunk => { stderr += chunk })
-    child.once('error', reject)
-    child.once('exit', (code) => {
-      if (code !== 0) reject(new Error(`racer exited ${code}: ${stderr}`))
-      else resolve(JSON.parse(stdout))
+    let resultLine = ''
+    let isLocked = false
+    let resolveReady
+    let resolveClaimed
+    const ready = new Promise((resolve) => { resolveReady = resolve })
+    const claimed = new Promise((resolve) => { resolveClaimed = resolve })
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk
+      let nl
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '')
+        buffer = buffer.slice(nl + 1)
+        if (line === 'READY') resolveReady()
+        else if (line === 'LOCKED') {
+          isLocked = true
+          resolveClaimed({ locked: true })
+        } else if (line.startsWith('{')) {
+          resultLine = line
+          resolveClaimed({ locked: false })
+        }
+      }
     })
-  })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    const done = new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('exit', (code) => {
+        resolveReady()
+        resolveClaimed({ locked: false })
+        if (code !== 0) reject(new Error(`racer exited ${code}: ${stderr}`))
+        else resolve(JSON.parse(resultLine))
+      })
+    })
+    return {
+      ready,
+      claimed,
+      go: () => { if (!child.stdin.destroyed) child.stdin.write('GO\n') },
+      release: () => { if (isLocked && !child.stdin.destroyed) child.stdin.end('RELEASE\n') },
+      kill: () => { if (child.exitCode === null && child.signalCode === null) try { child.kill() } catch {} },
+      done,
+    }
+  }
 
   for (let round = 0; round < rounds; round++) {
     writeFileSync(lockPath, JSON.stringify({
@@ -872,8 +990,23 @@ test('real 2-process concurrent stale-lock reclaim race never produces two holde
     }))
     const old = new Date(Date.now() - 120_000)
     utimesSync(lockPath, old, old)
-    const goAt = Date.now() + 120
-    const results = await Promise.all([spawnRacer(goAt, 25), spawnRacer(goAt, 25)])
+    const r1 = startRacer()
+    const r2 = startRacer()
+    let results
+    try {
+      await Promise.all([r1.ready, r2.ready])
+      r1.go()
+      r2.go()
+      // Keep any winner holding the lock until BOTH racers have finished `claim()`,
+      // so a slower Windows child can never observe an already-released lock and falsely win.
+      await Promise.all([r1.claimed, r2.claimed])
+      r1.release()
+      r2.release()
+      results = await Promise.all([r1.done, r2.done])
+    } finally {
+      r1.kill()
+      r2.kill()
+    }
     const winners = results.filter(r => r.won)
     const losers = results.filter(r => !r.won)
     assert.equal(winners.length, 1, `round ${round}: expected exactly 1 winner, got ${JSON.stringify(results)}`)

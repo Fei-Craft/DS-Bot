@@ -40,10 +40,20 @@ const byLabel = (tree, label) => find(tree, node => node.props?.['aria-label'] =
 const textOfNode = node => (typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(textOfNode).join('') : (node?.children ?? []).map(textOfNode).join(''))
 const kindButton = (tree, kind) => find(tree, node => node.props?.['data-kind'] === kind)
 
+// Node has no animation frames: give the page timer-backed ones for the test, and put
+// back exactly what was there (including "nothing") afterwards.
 function withDocument(t) {
-  const before = { document: globalThis.document, FileReader: globalThis.FileReader }
+  const names = ['document', 'FileReader', 'requestAnimationFrame', 'cancelAnimationFrame']
+  const before = Object.fromEntries(names.map(name => [name, globalThis[name]]))
   globalThis.document = { body: { hasAttribute: () => false } }
-  t.after(() => Object.assign(globalThis, before))
+  globalThis.requestAnimationFrame = run => setTimeout(() => run(performance.now()), 0)
+  globalThis.cancelAnimationFrame = id => clearTimeout(id)
+  t.after(() => {
+    for (const name of names) {
+      if (before[name] === undefined) delete globalThis[name]
+      else globalThis[name] = before[name]
+    }
+  })
 }
 
 const GRADIENT = { kind: 'gradient', from: '#223344', to: '#445566', angle: 90 }
@@ -67,6 +77,7 @@ test('Chinese group background settings distinguish the image sizing label from 
   assert.deepEqual(buttons.map(textOfNode), ['铺满', '适应', '平铺'])
   assert.equal(choices.props['aria-label'], '显示方式')
   assert.ok(find(tree, node => node.type === 'span' && textOfNode(node) === '显示方式'))
+  assert.equal(find(tree, node => node.props?.className === 'bt-look-note'), undefined)
   buttons[1].props.onClick()
   assert.deepEqual(saves, [{ roomId: owner.id, background: { ...owner.background, fit: 'contain' } }])
 })

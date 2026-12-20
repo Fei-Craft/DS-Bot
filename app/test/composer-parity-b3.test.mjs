@@ -16,15 +16,20 @@ const { outputFiles } = await build({
         clearFailedSends,
       } from './app/ui/src/composer-area.js'
       export {
-        TodoDock,
-        ClassicGoalDock,
         ContextMeter,
         formatTokensCompact,
       } from './app/ui/src/classic-controls.js'
       export {
+        TodoIslandPod,
+      } from './ds-bot/src/client/todo-island.js'
+      export {
+        ClassicGoalIslandPod,
+      } from './app/ui/src/classic-goal-island.js'
+      export {
         buildComposerMenuItems,
         resolveClassicCommand,
       } from './app/ui/src/composer-menus.js'
+      export { ContextMeter as LazyContextMeter } from './app/ui/src/lazy-client/classic-lazy.js'
       export { uploadAttachment } from './app/ui/src/api.js'
     `,
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
@@ -225,9 +230,10 @@ const {
   attachmentLimitsOf,
   stageAttachmentItems,
   clearFailedSends,
-  TodoDock,
-  ClassicGoalDock,
+  TodoIslandPod,
+  ClassicGoalIslandPod,
   ContextMeter,
+  LazyContextMeter,
   buildComposerMenuItems,
   resolveClassicCommand,
   uploadAttachment,
@@ -620,7 +626,7 @@ test('Fix #2 & #3: Classic Chinese slash aliases (/计划, /压缩, /权限, /�
     assert.equal(recordedFeedback.length, 1)
     assert.equal(recordedFeedback[0][0], 'classic-1')
     assert.equal(recordedFeedback[0][1].text, 'Great experience')
-    const leavingBackdrop = all(tree, n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('dsb-fb-backdrop') && n.props?.['data-leaving'] !== undefined)
+    const leavingBackdrop = all(tree, n => n.props?.['data-bt-dialog-mask'] !== undefined && n.props?.['data-leaving'] !== undefined)
     assert.equal(leavingBackdrop.length, 1, 'feedback dialog transitions to closing state after submit')
   } finally {
     classic.unmount()
@@ -741,62 +747,156 @@ test('Fix #4: Directory drop guard, image count/total-bytes limits, and binary X
   )
   assert.deepEqual(fallbackCalls, ['note.txt'])
   assert.deepEqual(plain(staged.files), ['fallback-1'])
+
+  // 5. uploadAttachment aborts a stalled XHR after stallTimeoutMs and classifies as retryable transport failure.
+  let stalledAborted = false
+  sandbox.XMLHttpRequest = class StalledXHR {
+    constructor() { this.upload = {} }
+    open() {}
+    setRequestHeader() {}
+    send() {}
+    abort() { stalledAborted = true; this.onabort?.() }
+  }
+  await assert.rejects(
+    () => uploadAttachment(regularFile, { isImage: true, mediaType: 'image/png', name: 'stuck.png', stallTimeoutMs: 35 }),
+    (err) => err?.code === 'bot/network' && err?.transport === true && err?.timeout === true && err?.phase === 'not-delivered',
+  )
+  assert.equal(stalledAborted, true, 'stalled upload must abort underlying XHR')
+
+  // 6. Forward progress resets the stall watchdog so slow-but-advancing uploads finish cleanly.
+  sandbox.XMLHttpRequest = class SlowAdvancingXHR {
+    constructor() { this.upload = {} }
+    open() {}
+    setRequestHeader() {}
+    send() {
+      setTimeout(() => { this.upload.onprogress?.({ lengthComputable: true, loaded: 40, total: 100 }) }, 20)
+      setTimeout(() => { this.upload.onprogress?.({ lengthComputable: true, loaded: 80, total: 100 }) }, 40)
+      setTimeout(() => {
+        this.status = 200
+        this.responseText = JSON.stringify({ ok: true, value: { id: 'slow-ok-1' } })
+        this.onload?.()
+      }, 60)
+    }
+    abort() { this.onabort?.() }
+  }
+  const slowUploaded = await uploadAttachment(regularFile, { isImage: true, mediaType: 'image/png', name: 'slow.png', stallTimeoutMs: 45 })
+  assert.equal(slowUploaded.id, 'slow-ok-1')
+
+  // 7. Unsolicited xhr.onabort (without caller signal abort) rejects as retryable bot/network instead of AbortError;
+  //    explicit caller signal abort still rejects as AbortError.
+  sandbox.XMLHttpRequest = class UnsolicitedAbortXHR {
+    constructor() { this.upload = {} }
+    open() {}
+    setRequestHeader() {}
+    send() { setTimeout(() => { this.onabort?.() }, 5) }
+    abort() { this.onabort?.() }
+  }
+  await assert.rejects(
+    () => uploadAttachment(regularFile, { isImage: true, mediaType: 'image/png', name: 'drop.png', stallTimeoutMs: 200 }),
+    (err) => err?.code === 'bot/network' && err?.transport === true && err?.name !== 'AbortError',
+  )
+  const callerAc = new AbortController()
+  sandbox.XMLHttpRequest = class CallerAbortXHR {
+    constructor() { this.upload = {} }
+    open() {}
+    setRequestHeader() {}
+    send() {}
+    abort() { this.onabort?.() }
+  }
+  const callerPromise = uploadAttachment(regularFile, { isImage: true, mediaType: 'image/png', name: 'cancel.png', signal: callerAc.signal, stallTimeoutMs: 200 })
+  callerAc.abort()
+  await assert.rejects(() => callerPromise, (err) => err?.name === 'AbortError')
+
+  // 8. After upload.onload fires (body completely transmitted), watchdog extends to responseTimeoutMs
+  //    so slow host staging completes cleanly, and X-Upload-Idempotency-Key header is forwarded.
+  let capturedHeaders = null
+  sandbox.XMLHttpRequest = class SlowResponseXHR {
+    constructor() { this.upload = {}; this.headers = {} }
+    open() {}
+    setRequestHeader(k, v) { this.headers[k] = v }
+    send() {
+      capturedHeaders = this.headers
+      setTimeout(() => {
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 })
+        this.upload.onload?.()
+      }, 15)
+      // Host replies at 75ms: longer than stallTimeoutMs (40ms) but within responseTimeoutMs (140ms).
+      setTimeout(() => {
+        this.status = 200
+        this.responseText = JSON.stringify({ ok: true, value: { id: 'slow-stage-ok' } })
+        this.onload?.()
+      }, 75)
+    }
+    abort() { this.onabort?.() }
+  }
+  const slowStageUploaded = await uploadAttachment(regularFile, {
+    isImage: true,
+    mediaType: 'image/png',
+    name: 'slow-stage.png',
+    idempotencyKey: 'idem-key-123',
+    stallTimeoutMs: 40,
+    responseTimeoutMs: 140,
+  })
+  assert.equal(slowStageUploaded.id, 'slow-stage-ok')
+  assert.equal(capturedHeaders['X-Upload-Idempotency-Key'], 'idem-key-123')
 })
 
-test('Fix #5: TodoDock, ClassicGoalDock, and ContextMeter render and handle actions', async () => {
-  // 1. TodoDock hides when all completed, renders collapsible list when active todos exist.
-  const doneOnly = mount(TodoDock, { todos: [{ content: 'Done', status: 'completed' }] })
-  assert.equal(doneOnly.render(), null, 'TodoDock hides when all todos are completed')
+test('Fix #5: TodoIslandPod, ClassicGoalIslandPod, and ContextMeter render and handle actions', async () => {
+  // 1. TodoIslandPod hides when all completed, renders collapsible DynamicIsland pod when active todos exist.
+  const doneOnly = mount(TodoIslandPod, { todos: [{ content: 'Done', status: 'completed' }] })
+  assert.equal(doneOnly.render(), null, 'TodoIslandPod hides when all todos are completed')
   doneOnly.unmount()
 
-  const todoDock = mount(TodoDock, {
-    todos: [
-      { content: 'Write tests', status: 'completed' },
-      { content: 'Verify build', status: 'in_progress' },
-      { content: 'Commit cleanly', status: 'pending' },
-    ],
-  })
+  let open = false
+  const todos = [
+    { content: 'Write tests', status: 'completed' },
+    { content: 'Verify build', status: 'in_progress' },
+    { content: 'Commit cleanly', status: 'pending' },
+  ]
+  const todoPod = mount(TodoIslandPod, { todos, open, onToggle: () => { open = !open } })
   try {
-    let tree = todoDock.render()
-    assert.ok(textOf(tree).includes('1/3'), 'TodoDock shows completed/total count')
-    const toggle = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-todo-dock-head')[0]
-    assert.equal(all(tree, n => n.type === 'li').length, 0, 'starts collapsed to keep composer compact')
+    let tree = todoPod.render({ todos, open, onToggle: () => { open = !open } })
+    assert.ok(textOf(tree).includes('1/3'), 'TodoIslandPod shows completed/total count')
+    assert.ok(textOf(tree).includes('Verify build'), 'TodoIslandPod summarizes active in_progress item')
+    const toggle = all(tree, n => n.type === 'button' && n.props?.['data-todo-island'] !== undefined)[0]
+    assert.ok(toggle, 'TodoIslandPod renders IslandPod toggle button')
+    assert.equal(all(tree, n => n.type === 'li').length, 0, 'starts collapsed inside DynamicIsland')
     toggle.props.onClick()
-    tree = todoDock.render()
-    assert.equal(all(tree, n => n.type === 'li').length, 3, 'expands on toggle click')
-    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-todo-dock-head')[0].props.onClick()
-    tree = todoDock.render()
+    tree = todoPod.render({ todos, open, onToggle: () => { open = !open } })
+    assert.equal(all(tree, n => n.type === 'li').length, 3, 'expands inside IslandPanel on toggle click')
+    all(tree, n => n.type === 'button' && n.props?.['data-todo-island'] !== undefined)[0].props.onClick()
+    tree = todoPod.render({ todos, open, onToggle: () => { open = !open } })
     assert.equal(all(tree, n => n.type === 'li').length, 0, 'collapses again on toggle click')
   } finally {
-    todoDock.unmount()
+    todoPod.unmount()
   }
 
-  // 2. ClassicGoalDock renders objective, phase, and invokes Pause / Resume / Clear.
+  // 2. ClassicGoalIslandPod renders objective, phase, and invokes Pause / Resume / Clear inside DynamicIsland.
   const goalCalls = []
   const goalActions = {
     runSessionCommand: async (_sid, line) => { goalCalls.push(line); return { matched: true } },
   }
-  const goalDock = mount(ClassicGoalDock, {
+  const goalPod = mount(ClassicGoalIslandPod, {
     sessionId: 'classic-1',
     goal: { objective: 'Finish Batch 3', phase: 'active', roundsStarted: 2 },
     disabled: false,
     actions: goalActions,
   })
   try {
-    let tree = goalDock.render()
+    let tree = goalPod.render()
     assert.ok(textOf(tree).includes('Finish Batch 3'))
     const pauseBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Pause goal')[0]
     const clearBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Clear goal')[0]
     assert.ok(pauseBtn && clearBtn)
     pauseBtn.props.onClick()
     await tick()
-    tree = goalDock.render()
+    tree = goalPod.render()
     clearBtn.props.onClick()
     await tick()
     assert.deepEqual(goalCalls, ['/goal pause', '/goal clear'])
 
     // Paused goal renders Resume button.
-    tree = goalDock.render({
+    tree = goalPod.render({
       sessionId: 'classic-1',
       goal: { objective: 'Finish Batch 3', phase: 'paused', roundsStarted: 2 },
       disabled: false,
@@ -808,7 +908,38 @@ test('Fix #5: TodoDock, ClassicGoalDock, and ContextMeter render and handle acti
     await tick()
     assert.equal(goalCalls.at(-1), '/goal resume')
   } finally {
-    goalDock.unmount()
+    goalPod.unmount()
+  }
+
+  // 2b. ClassicGoalIslandPod ignores stale response after switching sessions mid-command.
+  let resolveSlowGoal
+  const leakedUpdates = []
+  const slowActions = {
+    runSessionCommand: () => new Promise(resolve => { resolveSlowGoal = resolve }),
+  }
+  const racePod = mount(ClassicGoalIslandPod, {
+    sessionId: 'classic-A',
+    goal: { objective: 'Goal A', phase: 'active' },
+    disabled: false,
+    actions: slowActions,
+    onUpdated: c => leakedUpdates.push(c),
+  })
+  try {
+    const treeA = racePod.render()
+    all(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Pause goal')[0].props.onClick()
+    // Switch to session B while A's command is still in flight.
+    racePod.render({
+      sessionId: 'classic-B',
+      goal: { objective: 'Goal B', phase: 'active' },
+      disabled: false,
+      actions: slowActions,
+      onUpdated: c => leakedUpdates.push(c),
+    })
+    resolveSlowGoal({ matched: true, controls: { sessionId: 'classic-A', goal: { objective: 'Goal A', phase: 'paused' } } })
+    await tick()
+    assert.deepEqual(leakedUpdates, [], 'stale session A controls must not apply after switching to session B')
+  } finally {
+    racePod.unmount()
   }
 
   // 3. ContextMeter renders ring + breakdown popover + Compact trigger, and subtle mode respects 70% threshold.
@@ -844,6 +975,28 @@ test('Fix #5: TodoDock, ClassicGoalDock, and ContextMeter render and handle acti
   } finally {
     meter.unmount()
   }
+})
+
+test('ContextMeter renders the newer projected occupancy after compaction', () => {
+  const meter = mount(ContextMeter, {
+    pressure: { pressureTokens: 1700000, projectedTokens: 275500, contextWindow: 1000000 },
+  })
+  try {
+    const button = all(meter.render(), node => node.type === 'button' && node.props?.['data-context-meter'] === '')[0]
+    assert.ok(button)
+    assert.equal(button.props['aria-label'], 'Context usage: 28%')
+    assert.equal(button.props['data-tone'], 'normal')
+  } finally {
+    meter.unmount()
+  }
+})
+
+test('ContextMeter lazy wrapper respects the same projected occupancy and finite-value fallback', () => {
+  const pressure = { pressureTokens: 1700000, projectedTokens: 275500, contextWindow: 1000000 }
+  assert.equal(LazyContextMeter({ pressure, subtle: true }), null)
+  assert.ok(LazyContextMeter({ pressure: { ...pressure, projectedTokens: Number.NaN }, subtle: true }))
+  assert.ok(LazyContextMeter({ pressure: { ...pressure, projectedTokens: 700000 }, subtle: true }))
+  assert.ok(LazyContextMeter({ pressure, subtle: false }))
 })
 
 test('Fix #6: Global double-Esc to stop and document-level clipboard paste', async () => {
@@ -1072,6 +1225,51 @@ test('Fix #9: @file Tab drill vs Enter select & breadcrumb, running Send labels 
     assert.equal(dropPrevented, true)
     assert.equal(stagedAny, 0, 'workspace file drop must not trigger file upload')
     assert.equal(all(tree, n => n.type === 'textarea')[0].props.value, '@src/app.js ')
+  } finally {
+    chatInst.unmount()
+    clearFailedSends()
+  }
+})
+
+test('Chat/ComposerArea skips duplicate sessionControls fetch when lifted and renders no composer todo or goal dock', async () => {
+  let controlFetches = 0
+  const roster = makeRoster({
+    bots: [{ id: 'b-island', name: 'IslandBot', sessionId: 'b-island', parts: ['b-island'], model: 'deepseek/deepseek-chat' }],
+    byId: { 'b-island': { id: 'b-island', name: 'IslandBot', sessionId: 'b-island', parts: ['b-island'], model: 'deepseek/deepseek-chat' } },
+  })
+  const liftedControls = {
+    sessionId: 'b-island',
+    todos: [{ content: 'Should live in DynamicIsland', status: 'in_progress' }],
+    goal: { objective: 'Should live in DynamicIsland', phase: 'active', roundsStarted: 1 },
+  }
+  const chatInst = mount(Chat, {
+    sessionId: 'b-island',
+    sessionControls: liftedControls,
+    onSessionControlsChange: () => {},
+    team: {
+      actions: {
+        noteSent() {},
+        noteLive() {},
+        sessionControls: async () => { controlFetches += 1; return liftedControls },
+        send: async () => {},
+        speech: () => undefined,
+        openVoice() {},
+        clearQuote() {},
+        canReferenceChat: () => false,
+      },
+      hooks: {
+        useRoster: s => s(roster),
+        useUi: s => s({}),
+        useSessionStatus: s => s(new Map()),
+      },
+      chat: { on: () => () => {} },
+    },
+  })
+  try {
+    const tree = chatInst.render()
+    await tick()
+    assert.equal(controlFetches, 0, 'ComposerArea must not re-fetch sessionControls when lifted by App')
+    assert.equal(textOf(tree).includes('Should live in DynamicIsland'), false, 'Chat/ComposerArea must not render todo or goal docks above the composer')
   } finally {
     chatInst.unmount()
     clearFailedSends()

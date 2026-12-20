@@ -8,16 +8,21 @@ import { serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, offEffortRefusalOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { displayNameOf } from './provider-presets.js'
 
 const CATALOG_TTL_MS = 10_000
+// Populated catalogs are already invalidated via dropCatalog() on settings, credential,
+// and adapter mutations; keep a 60s TTL while keeping all-failed catalogs & reasoningCache at 10s.
+const CATALOG_OK_TTL_MS = 60_000
 const ROUTE_WAIT_MS = 30_000
 // Providers register one by one at every start; a provider that was added or removed
 // re-applies the team's models once after the registrations settle (#1937).
 const ADAPTERS_SYNC_MS = 100
 // The DeepSeek account's sign-in grant (dsh-deepseek-account-platform).
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
-const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE'])
+const MALFORMED_TOOL_CODES = new Set(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])
+const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', ...MALFORMED_TOOL_CODES])
 const MALFORMED_RETRIES = 2
 const SCHEDULED_REQUEST_RETRIES = 2
 const GROUP_OVERLOAD_RETRIES = 3
@@ -33,7 +38,7 @@ const NON_RETRYABLE_ALWAYS_CODES = new Set([
   'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL',
   'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
   'INVALID_REQUEST', 'CONTENT_POLICY', 'CONTENT_REFUSED', INPUT_CONTENT_BLOCKED, 'CONTEXT_WINDOW_EXCEEDED',
-  REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
+  'IMAGE_REQUEST_TOO_LARGE', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
   'NO_ADAPTER', 'UNKNOWN_MODEL', 'HOSTED_ENGINE_ROUTE',
   'ABORTED', 'CLIENT_UPGRADE_REQUIRED', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
   'UNSUPPORTED_OPTION', 'UNSUPPORTED_REASONING_EFFORT', 'INVALID_CONFIG',
@@ -59,6 +64,55 @@ function failureCode(failure) {
   if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
+}
+
+// Whether a stored off-refusal record's settings fingerprint still matches the route's
+// current configuration. The fingerprint is the provider's EFFECTIVE settings value —
+// read at the namespace and path the llm directory names for the route — with every
+// `compat` block stripped. Two deliberate choices:
+// - The effective layer, not the raw user/base layers: the recovery's own adaptive
+//   compat write materializes a `models` array into the user layer, which changes the
+//   raw layers without changing anything the wire sees — the effective view already
+//   held those entries, and its only real delta is the compat block itself.
+// - `compat` stripped: those switches are exactly what the recovery writes, so counting
+//   them would invalidate the record the moment it is justified (#4057).
+// Endpoint, protocol, model lists and declared levels all change what the wire can
+// carry and DO invalidate. Returns:
+// - `undefined` when settings (or the provider directory) are transiently unreadable,
+//   so callers conservatively keep any existing refusal record instead of wiping it;
+// - `null` when settings are readable but do not describe this route;
+// - a canonical JSON string otherwise (#4057 review).
+function refusalFingerprint(ctx, provider, described) {
+  if (!Array.isArray(described) || ctx.llm === undefined) return undefined
+  if (typeof ctx.llm.listConfigurableProviders !== 'function') return null
+  let providers
+  try {
+    providers = ctx.llm.listConfigurableProviders()
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(providers)) return undefined
+  const entry = providers.find(item => item?.provider === provider)
+  if (entry === undefined || typeof entry.settingsNs !== 'string') return null
+  const section = described.find(item => item?.ns === entry.settingsNs)
+  if (section === undefined) return null
+  const path = Array.isArray(entry.settingsPath) ? entry.settingsPath : []
+  let value = section?.value
+  for (const key of path) value = value?.[key]
+  if (value === undefined) return null
+  const stripCompat = (input) => {
+    if (Array.isArray(input)) return input.map(stripCompat)
+    if (input !== null && typeof input === 'object') {
+      const out = {}
+      for (const key of Object.keys(input).sort()) {
+        if (key === 'compat') continue
+        out[key] = stripCompat(input[key])
+      }
+      return out
+    }
+    return input
+  }
+  return JSON.stringify({ ns: entry.settingsNs, value: stripCompat(value) })
 }
 
 function chunkHasOutput(chunk) {
@@ -121,7 +175,7 @@ function abortedAssembler(failure) {
 function canRetryPolicy(policy, code, retry) {
   if (policy?.mode !== 'normal' && policy?.mode !== 'always') return false
   if (NON_RETRYABLE_ALWAYS_CODES.has(code)) return false
-  if (code === 'MALFORMED_RESPONSE') return retry <= (policy.mode === 'normal' ? Math.min(MALFORMED_RETRIES, policy.maxRetries) : MALFORMED_RETRIES)
+  if (MALFORMED_TOOL_CODES.has(code)) return retry <= (policy.mode === 'normal' ? Math.min(MALFORMED_RETRIES, policy.maxRetries) : MALFORMED_RETRIES)
   if (policy.mode === 'always') return retry <= ALWAYS_AUX_RETRY_MAX
   if (policy.mode !== 'normal') return false
   return Array.isArray(policy.retryableCodes) && policy.retryableCodes.includes(code) && retry <= policy.maxRetries
@@ -179,6 +233,199 @@ export function install(rt) {
   const stallTimeoutRetries = new WeakMap()
   const singleToolRetries = new WeakMap()
   const scheduledTurns = new WeakMap()
+  const effortSteps = new Map()
+  const effortReplays = new Map()
+  const effortReplayDiscards = new Map()
+  const holdEffortReplayDiscard = (messageId) => {
+    if (messageId === undefined) return () => {}
+    effortReplayDiscards.set(messageId, (effortReplayDiscards.get(messageId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (effortReplayDiscards.get(messageId) ?? 0) - 1
+      if (remaining > 0) effortReplayDiscards.set(messageId, remaining)
+      else effortReplayDiscards.delete(messageId)
+    }
+  }
+  rt.isEffortReplayDiscard = messageId => messageId !== undefined && effortReplayDiscards.has(messageId)
+
+  // Selection write generations, counted in-memory per Session: every selection
+  // recorded through this module advances the Session's counter. The off recovery
+  // compares the counter across its asynchronous wait — a user re-asserting any level
+  // (including the byte-identical default, which no equality check can see) while the
+  // recovery waited owns the Session, and the recovery must not overwrite that pick
+  // (#4057 review). The counter lives outside the persisted witness records: the
+  // recovery's own continuation never survives a restart either, so durability would
+  // buy nothing and the witness shape stays what it was.
+  let selectionWrites = 0
+  const sessionWriteGenerations = new Map()
+  const advanceWriteGeneration = (sessionId) => {
+    const next = ++selectionWrites
+    sessionWriteGenerations.set(sessionId, next)
+    return next
+  }
+  const writeGenerationOf = sessionId => sessionWriteGenerations.get(sessionId) ?? 0
+
+  // Routes (provider/model keys) whose wire-level `off` refusal is proven durably.
+  // The error recovery heals one Session, but the Bot settings still say `off`: the
+  // startup model sync and every fresh part would write it straight back and die on the
+  // exact same 400 again. The record suppresses `off` for the route everywhere a
+  // desired effort is resolved, until the user explicitly picks a level again or the
+  // route configuration the refusal was proven against changes (#4057 review).
+  let effortEdits = 0
+  const describedSettings = () => {
+    try { return ctx.get?.('settings')?.describe?.({ redactSecrets: true }) } catch { return undefined }
+  }
+  const noteOffRefusal = (provider, model, { adaptive = false } = {}) => {
+    if (readOnly()) return
+    const ref = `${provider}/${model}`
+    state.effortRefusals ??= {}
+    const prior = state.effortRefusals[ref]
+    const fingerprint = refusalFingerprint(ctx, provider, describedSettings())
+    state.effortRefusals[ref] = {
+      at: Date.now(),
+      adaptive: adaptive === true || prior?.adaptive === true,
+      fingerprint: fingerprint === undefined ? (prior?.fingerprint ?? null) : fingerprint,
+    }
+  }
+  // The recorded refusal of `off` on one route, or undefined when the settings it was
+  // proven against no longer match — a changed endpoint, protocol, model list or level
+  // declaration makes the old evidence worthless, and the level deserves one fresh
+  // attempt. Compat blocks never count: they are what the recovery itself writes.
+  // When settings are transiently unreadable (`undefined`), conservatively keep the
+  // existing record rather than deleting durable evidence (#4057 review).
+  const offRefusalOf = (provider, model) => {
+    const ref = `${provider}/${model}`
+    const record = state.effortRefusals?.[ref]
+    if (record === undefined) return undefined
+    const fingerprint = refusalFingerprint(ctx, provider, describedSettings())
+    if (fingerprint === undefined) return record
+    if ((record.fingerprint ?? null) !== fingerprint) {
+      delete state.effortRefusals[ref]
+      return undefined
+    }
+    return record
+  }
+  rt.offRefusalOf = offRefusalOf
+  // An explicit user pick of any thinking level for the route (the Bot's settings,
+  // which is the only surface Bot sessions take levels from) retires the refusal
+  // record: the user owns the level choice, and a later genuine refusal re-records
+  // itself on the next failure.
+  rt.noteUserEffortEdit = (ref) => {
+    effortEdits += 1
+    const route = splitRef(ref)
+    if (route === undefined || state.effortRefusals === undefined) return
+    delete state.effortRefusals[`${route.provider}/${route.model}`]
+  }
+
+  function releaseEffortReplay(replay) {
+    if (effortReplays.get(replay.agent.id) === replay) effortReplays.delete(replay.agent.id)
+    replay.signal?.removeEventListener('abort', replay.onAbort)
+  }
+
+  function finishEffortReplay(replay, { messageId, messageIds, failure, awaitFlush = false } = {}) {
+    const { agent, turn } = replay
+    if (effortReplays.get(agent.id) !== replay) return false
+    const messages = [...replay.pending.values()].filter(({ message }) =>
+      (messageIds === undefined || messageIds.has(message.id)) && (messageId === undefined || message.id === messageId))
+    if (messages.length === 0) return false
+    for (const { message } of messages) replay.pending.delete(message.id)
+    if (replay.pending.size === 0) releaseEffortReplay(replay)
+    let removed = false
+    for (const { message } of messages) {
+      const releaseDiscard = holdEffortReplayDiscard(message?.id)
+      try { removed = agent.inbox.remove(message.id) || removed } catch (error) {
+        if (!lifetime.signal.aborted) rt.warn('ds-bot: removing cancelled recovery input in %s failed: %s', agent.id, error)
+      } finally {
+        releaseDiscard()
+      }
+    }
+    const settle = error => {
+      try {
+        rt.settleEffortReplay?.(agent.id, turn, messages.map(({ message }) => message.source), error)
+      } catch (settlementError) {
+        if (!lifetime.signal.aborted) rt.warn('ds-bot: settling cancelled recovery input in %s failed: %s', agent.id, settlementError)
+      }
+      return true
+    }
+    if (removed || awaitFlush) {
+      const flushed = Promise.resolve().then(() => serviceOf(ctx, 'sessions')?.flush?.(agent.session))
+      void flushed.catch(error => {
+        if (!lifetime.signal.aborted) rt.warn('ds-bot: flushing cancelled recovery input in %s failed: %s', agent.id, error)
+      })
+      if (awaitFlush) return flushed.then(() => settle(failure), error => {
+        settle(error)
+        throw error
+      })
+    }
+    return settle(failure)
+  }
+
+  function activeEffortBatch(replay) {
+    const { agent, batch } = replay
+    return batch !== undefined && agent.status === 'running' && rt.live?.get(agent.id)?.turn === batch.turn ? batch : undefined
+  }
+
+  rt.effortReplayTurn = sessionId => effortReplays.get(sessionId)?.turn
+  rt.canStopEffortReplay = (sessionId, turn) => {
+    const replay = effortReplays.get(sessionId)
+    if (replay === undefined) return false
+    const batch = activeEffortBatch(replay)
+    if (batch !== undefined && (turn === replay.turn || turn === batch.turn)) {
+      for (const id of replay.pending.keys()) if (batch.messages.has(id)) return true
+    }
+    return turn === replay.turn && rt.live?.get(sessionId)?.turn === undefined
+      && [...replay.agent.inbox.nextStep, ...replay.agent.inbox.nextTurn].some(message => replay.pending.has(message.id))
+  }
+  rt.cancelEffortReplay = (sessionId, { turn, exchangeId } = {}) => {
+    const replay = effortReplays.get(sessionId)
+    if (replay === undefined) return false
+    const batch = activeEffortBatch(replay)
+    if (turn !== undefined && turn !== replay.turn && turn !== batch?.turn) return false
+    const { agent } = replay
+    const messages = [...replay.pending.values()].map(input => input.message)
+      .filter(message => exchangeId === undefined || message.source?.exchangeId === exchangeId)
+    const claimed = new Set(messages.filter(message => batch?.messages.has(message.id)).map(message => message.id))
+    let restored = false
+    if (claimed.size > 0) {
+      // The replacement has not admitted these inputs. Abort it without clearing the
+      // queue, then re-park the other inputs from the same batch at their old boundaries.
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      rt.live.get(sessionId).switched = true
+      const pending = new Set([...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id))
+      for (const message of [...batch.messages.values()].reverse()) {
+        if (!claimed.has(message.id) && !pending.has(message.id)) {
+          agent.inbox.prepend(batch.nextStep.has(message.id) ? 'next-step' : 'next-turn', message)
+          restored = true
+        }
+      }
+    }
+    const stopped = new Set(claimed)
+    // Own these discard notifications so the waiter settles at the barrier.
+    try {
+      for (const message of messages) {
+        if (claimed.has(message.id)) continue
+        replay.removing = message.id
+        const releaseDiscard = holdEffortReplayDiscard(message?.id)
+        try {
+          if (agent.inbox.remove(message.id)) stopped.add(message.id)
+        } finally {
+          releaseDiscard()
+        }
+      }
+    } finally {
+      replay.removing = undefined
+    }
+    if (stopped.size === 0) return false
+    const completion = finishEffortReplay(replay, { messageIds: stopped, awaitFlush: restored || stopped.size > claimed.size })
+    // Any other recovered inputs now belong to the ordinary queue, without a wake.
+    if (claimed.size > 0) releaseEffortReplay(replay)
+    // Disposal listeners initiate cancellation synchronously. Stop callers await
+    // the original completion and can still observe a storage failure.
+    void Promise.resolve(completion).catch(() => {})
+    return completion
+  }
   // O(1) tracker of whether any streaming attempt in the current step per sessionId
   // emitted visible text or tool-call chunks, avoiding deprecated O(N) `snapshotEvents()`
   // scans. Never reset on `agent/assistant-stream` `start` for the same (turn, step), so
@@ -211,12 +458,18 @@ export function install(rt) {
     }
     return retries
   }
-  ctx.on?.('agent/pre-step', async ({ agent, step, signal }, next) => {
+  ctx.on?.('agent/pre-step', async ({ agent, turn, step, signal, messages, modelSelection }, next) => {
     if (agent?.id !== undefined) {
       stepOutput.delete(agent.id)
       stepAttemptActivity.delete(agent.id)
+      effortSteps.delete(agent.id)
     }
     const decision = await next()
+    if (decision?.kind === 'enter' && !signal?.aborted && modelSelection?.reasoningEffort !== undefined && rt.isBotSession?.(agent.id)) {
+      // Replay inbox messages, not the context and attachment projections built by the hooks.
+      const accepted = new Set(decision.messages.map(message => message.id))
+      effortSteps.set(agent.id, { turn, step, selection: modelSelection, messages: (messages ?? []).filter(message => accepted.has(message.id)), signal })
+    }
     if (step === 1 && signal !== undefined && rt.chatOwners?.has(agent.id) && !rt.taskOwners?.has(agent.id)
       && decision?.kind === 'enter' && decision.messages.some(message => message.source.kind === 'schedule')) {
       scheduledTurns.set(signal, { retries: 0 })
@@ -248,10 +501,192 @@ export function install(rt) {
     }
   })
   ctx.on?.('session/event', (session, event) => {
+    if (event?.type === 'model/selection' && session?.id !== undefined) {
+      advanceWriteGeneration(session.id)
+    }
+    const replay = effortReplays.get(session?.id)
+    if (event?.type === 'turn/start' && replay !== undefined && event.data.turn !== replay.turn) {
+      // DSH opens the turn before claiming the inbox. Record bucket identity here;
+      // agent/inbox/claimed supplies the complete batch, including non-replay input.
+      replay.batch = { turn: event.data.turn, nextStep: new Set(replay.agent.inbox.nextStep.map(message => message.id)), messages: new Map() }
+    }
+    if (event?.type === 'user/message') {
+      const attempt = effortSteps.get(session?.id)
+      if (attempt !== undefined) attempt.admitted = true
+      const messageId = event.data?.id ?? event.data?.message?.id
+      replay?.batch?.messages.delete(messageId)
+      if (replay?.pending.delete(messageId) && replay.pending.size === 0) releaseEffortReplay(replay)
+    }
     if (event?.type === 'turn/end' && session?.id !== undefined) {
       stepOutput.delete(session.id)
       stepAttemptActivity.delete(session.id)
+      effortSteps.delete(session.id)
+      if (replay !== undefined && event.data?.turn !== replay.turn && rt.live?.get(session.id)?.switched === true) {
+        // A part switch already owns the input claimed by its turn.
+        for (const [id, input] of replay.pending) if (input.claimedTurn === event.data.turn) replay.pending.delete(id)
+        if (replay.pending.size === 0) releaseEffortReplay(replay)
+      }
     }
+  })
+  ctx.on?.('agent/inbox/claimed', ({ agent, message, turn }) => {
+    if (!Number.isSafeInteger(turn)) return
+    const replay = effortReplays.get(agent.id)
+    if (replay?.batch?.turn === turn) replay.batch.messages.set(message.id, message)
+    const input = replay?.pending.get(message.id)
+    if (input !== undefined) input.claimedTurn = turn
+  })
+  ctx.on?.('agent/inbox/discarded', ({ agent, message }) => {
+    const replay = effortReplays.get(agent.id)
+    if (replay?.pending.has(message.id) && replay.removing !== message.id && !rt.isMovingInboxMessage?.(message.id)) {
+      const releaseDiscard = holdEffortReplayDiscard(message.id)
+      queueMicrotask(releaseDiscard)
+      finishEffortReplay(replay, { messageId: message.id })
+    }
+  })
+  ctx.on?.('agent/error', ({ agent, turn, step, error }) => {
+    if (readOnly()) return
+    const id = agent?.id
+    if (id === undefined) return
+    const attempt = effortSteps.get(id)
+    if (attempt === undefined) return
+    // An explicit effort the adapter refuses by name, or the wire-level 'off' refusal:
+    // a config-declared `off` is omission-on-the-wire, which an adaptive-only model
+    // (claude-opus-5-5) or a strict gateway rejects as a plain 400 rather than as
+    // UNSUPPORTED_REASONING_EFFORT. That 400 is the only proof the level cannot run,
+    // so the same recovery clears it instead of failing every later turn (#4057).
+    // Nearly every 400 normalizes to INVALID_REQUEST, so the wire-level match is kept
+    // narrow: the message must accuse the request-level thinking/reasoning parameter
+    // itself. A 400 that names a tool schema parameter (even one called `effort`) or
+    // historical messages[...] thinking blocks is never effort evidence — dropping the
+    // level for it would silently rewrite a healthy user selection and heal nothing.
+    const failure = error?.failure ?? error
+    const code = failureCode(failure)
+    const evidence = offEffortRefusalOf(failure)
+    const effortRejected = code === 'UNSUPPORTED_REASONING_EFFORT'
+      || (code === 'INVALID_REQUEST' && attempt.selection?.reasoningEffort === 'off' && evidence.refusal)
+    if (!effortRejected) return
+    if (attempt.turn !== turn || attempt.step !== step || attempt.signal?.aborted || !rt.isBotSession?.(id)) return
+    effortSteps.delete(id)
+    const current = agent.model.current()
+    if (current === undefined || !sameSelection(current, attempt.selection)) return
+    const route = { provider: current.provider, model: current.model }
+    // The wire-level 'off' refusal is proven against `off` alone, and an unset effort
+    // is omission-on-the-wire again on a pi-ai route without a profile level —
+    // byte-for-byte the request that just failed. The clear below still has to happen
+    // synchronously (this event precedes turn/end, whose Session publication cannot be
+    // re-entered), so stepping up to a positive level is the continuation's first job,
+    // before anything reruns the input (#4057).
+    const offWireRefusal = code === 'INVALID_REQUEST' && attempt.selection?.reasoningEffort === 'off'
+    // An endpoint that itself demands adaptive thinking cannot serve ANY positive level
+    // in the budget wire shape either — the step-up would re-ask the exact shape it
+    // just refused. Declaring the adaptive compat on the route's model entry first is
+    // what makes the positive level real (#4057 review).
+    const compatWrite = offWireRefusal && evidence.adaptive && typeof rt.enableAdaptiveCompat === 'function'
+      ? Promise.resolve(rt.enableAdaptiveCompat(route.provider, route.model)).then(written => written === true, (error) => {
+          rt.warn('ds-bot: the adaptive thinking compat of %s/%s could not be written: %s', route.provider, route.model, error)
+          return false
+        })
+      : undefined
+    // `off` is proven dead on this route by either shape of refusal: the wire-level 400
+    // the endpoint answers it with, and the client-side UNSUPPORTED_REASONING_EFFORT a
+    // catalog `off: null` declaration raises before the request even leaves. When no
+    // adaptive compat write is required, record it synchronously; when an adaptive
+    // compat write IS required, defer recording until `compatReady` actually succeeds
+    // so a failed write never persists an `effortRefusals` record that lets `desiredEffort`
+    // force budget-shaped step-up after restart (#4057 review).
+    if (attempt.selection?.reasoningEffort === 'off' && compatWrite === undefined) {
+      noteOffRefusal(route.provider, route.model, { adaptive: evidence.adaptive })
+    }
+    const entry = rt.live?.get(id)
+    const unadmitted = attempt.admitted ? [] : attempt.messages
+    const replay = step === 1 && entry?.turn === turn && unadmitted.length > 0 && !effortReplays.has(id)
+      ? { agent, turn, signal: attempt.signal, pending: new Map(unadmitted.map(message => [message.id, { message }])) }
+      : undefined
+    try {
+      // This event precedes turn/end, whose Session publication cannot be re-entered.
+      // Clearing the explicit effort also removes the condition for another repair.
+      agent.model.select(route)
+      if (unadmitted.length > 0) rt.restoreStepInput(agent, unadmitted)
+      recordSelection(id, route)
+      sessionSelections.set(id, route)
+      // Keep the delivery and group waiter bound to the replayed input.
+      if (replay !== undefined) {
+        replay.onAbort = () => queueMicrotask(() => finishEffortReplay(replay))
+        replay.signal?.addEventListener('abort', replay.onAbort, { once: true })
+        effortReplays.set(id, replay)
+        entry.switched = true
+      }
+    } catch (error) {
+      rt.warn('ds-bot: could not clear the reasoning effort for %s: %s', id, error)
+      return
+    }
+    // The selection generation right after the clear: any later select — a user pick
+    // in the Bot's settings, a direct DSH model picker write, or another sync write —
+    // advances it, and the step-up below must then not overwrite what the user chose
+    // while the recovery waited.
+    const generationAfterClear = writeGenerationOf(id)
+    const effortEditsBeforeWait = effortEdits
+    void (async () => {
+      // A wire-level 'off' refusal heals only by asking a positive level: the cleared
+      // selection and `off` reach the wire the same way (omission) wherever no profile
+      // level stands in. The compat write comes first — on an adaptive-only endpoint a
+      // positive level in the budget wire shape fails the same way — then the step-up
+      // to the first positive level the model declares, so the retry and later user
+      // turns never repeat the byte-for-byte rejected request. The named refusal keeps
+      // the plain clear: there the level itself was rejected by name and the provider
+      // default is the documented landing.
+      if (offWireRefusal && !readOnly()) {
+        try {
+          const compatReady = compatWrite === undefined ? true : await compatWrite
+          if (!compatReady) {
+            rt.warn('ds-bot: the positive thinking level for %s could not be made wire-compatible; keeping the cleared selection', id)
+          } else {
+            if (compatWrite !== undefined && effortEdits === effortEditsBeforeWait) {
+              noteOffRefusal(route.provider, route.model, { adaptive: evidence.adaptive })
+            }
+            const reasoning = await reasoningOf(`${route.provider}/${route.model}`)
+            const positive = reasoning?.efforts?.find(effort => effort.id !== 'off')?.id
+            const live = agent.model.current()
+            const writeGeneration = writeGenerationOf(id)
+            // The user re-asserting any level while the recovery waited (even the
+            // byte-identical default, which no equality check can see) owns the Session;
+            // stepping up over that pick would silently undo it (#4057 review).
+            if (positive !== undefined && live !== undefined && sameSelection(live, route) && writeGeneration === generationAfterClear) {
+              agent.model.select({ ...route, reasoningEffort: positive })
+              recordSelection(id, { ...route, reasoningEffort: positive })
+              sessionSelections.set(id, { ...route, reasoningEffort: positive })
+            }
+          }
+        } catch (error) {
+          rt.warn('ds-bot: could not step %s up from the refused off thinking level: %s', id, error)
+        }
+      }
+      try {
+        await serviceOf(ctx, 'sessions')?.flush?.(agent.session)
+        await rt.save()
+      } catch (error) {
+        rt.warn('ds-bot: could not flush the reasoning effort recovery for %s: %s', id, error)
+      }
+      // Once input has been admitted or tools have run, leave turn replay to Retry.
+      if (replay === undefined) return
+      await agent.whenIdle()
+      if (effortReplays.get(id) !== replay) return
+      if (attempt.signal?.aborted || readOnly() || lifetime.signal.aborted || !rt.isBotSession?.(id)) {
+        finishEffortReplay(replay)
+        return
+      }
+      const pending = new Set([...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id))
+      if (![...replay.pending.keys()].some(messageId => pending.has(messageId))) {
+        finishEffortReplay(replay)
+        return
+      }
+      rt.redriveInbox(agent)
+      await agent.whenIdle()
+      finishEffortReplay(replay, { failure: error.failure ?? error })
+    })().catch(recoveryError => {
+      if (replay !== undefined) finishEffortReplay(replay, { failure: error.failure ?? error })
+      rt.warn('ds-bot: could not resume %s after clearing the reasoning effort: %s', id, recoveryError)
+    })
   })
   serviceOf(ctx, 'systemPrompt')?.context?.({
     name: 'ds-bot:single-tool-retry',
@@ -266,14 +701,17 @@ export function install(rt) {
   // A retry after malformed tool-call arguments (often parallel calls fused into one) asks for
   // one tool call, whoever decided the retry.
   const askOneTool = (agent, signal, failure) => {
-    if (signal !== undefined && failure.code === 'MALFORMED_RESPONSE' && failure.message?.startsWith('Tool call "')) {
+    if (signal !== undefined && (failure.code === 'INVALID_TOOL_ARGUMENTS' || (failure.code === 'MALFORMED_RESPONSE' && failure.message?.startsWith('Tool call "')))) {
       singleToolRetries.set(signal, agent.id)
     }
   }
   ctx.on?.('agent/request-error', async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
-    if (!signal?.aborted && code === INPUT_CONTENT_BLOCKED && rt.isBotSession(agent.id)) return undefined
+    // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
+    // healthy same-engine sibling account (or after partial output already streamed);
+    // never let a DSH retry policy spin on an exhausted pool.
+    if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA') && rt.isBotSession(agent.id)) return undefined
     const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0
@@ -288,13 +726,13 @@ export function install(rt) {
     // DSH's `retryPolicy.mode === 'always'` ignores both retryableCodes and maxRetries,
     // which turns fatal quota/auth errors or persistent provider failures into an endless
     // loop. Short-circuit fatal codes and cap transient retries per step for Bot sessions,
-    // while handling `MALFORMED_RESPONSE` directly below so its independent cap and
-    // `singleToolRetries` hint always stay active.
+    // while handling `MALFORMED_RESPONSE` / `INVALID_TOOL_ARGUMENTS` directly below so its
+    // independent cap and `singleToolRetries` hint always stay active.
     let decided
     const totalRetries = stepBudget(alwaysRetries, agent, turn, step)
     if (!signal?.aborted && rt.isBotSession(agent.id) && policy?.mode === 'always') {
       if (NON_RETRYABLE_ALWAYS_CODES.has(code)) return undefined
-      if (code === 'MALFORMED_RESPONSE') {
+      if (MALFORMED_TOOL_CODES.has(code)) {
         decided = undefined
       } else {
         if (totalRetries.count >= ALWAYS_RETRY_MAX) {
@@ -303,6 +741,19 @@ export function install(rt) {
         }
         totalRetries.count += 1
         decided = await next()
+      }
+    } else if (failure?.code === 'INVALID_REQUEST' && code === 'SERVER' && rt.isBotSession(agent.id)) {
+      // Let DSH record the MaaS retry against the same step budget as any
+      // other server error. Preserve the adapter's original failure on exit.
+      if (signal?.aborted || hadOutputBeforeNext || policy?.mode !== 'normal'
+        || dshRetries(policy, failure.code) || !dshRetries(policy, code)) return next()
+      payload.failure = { ...failure, code }
+      try {
+        decided = await next()
+        if (decided?.kind === 'retry') totalRetries.count += 1
+        return decided
+      } finally {
+        payload.failure = failure
       }
     } else {
       decided = await next()
@@ -358,7 +809,7 @@ export function install(rt) {
         return { kind: 'retry' }
       }
     }
-    if (code !== 'MALFORMED_RESPONSE' || signal?.aborted || !rt.isBotSession(agent.id)) return decided
+    if (!MALFORMED_TOOL_CODES.has(code) || signal?.aborted || !rt.isBotSession(agent.id)) return decided
     // A retry policy may name MALFORMED_RESPONSE (DSH 0.2.2-rc.5 offers it as a choice), so
     // dsh-llm-retry may retry first.
     if (decided !== undefined) {
@@ -389,6 +840,9 @@ export function install(rt) {
   const readOnly = () => rt.readOnly?.() !== undefined
   const storeLoaded = () => rt.hasLoaded === undefined || rt.hasLoaded() === true
   let catalogCache = { at: 0, value: [] }
+  let catalogPending
+  let previewPending
+  let catalogPreview
   let catalogReads = 0
   let keptRead = 0
   let droppedAt = 0
@@ -420,6 +874,9 @@ export function install(rt) {
   const dropCatalog = () => {
     droppedAt = ++catalogReads
     catalogCache = { at: 0, value: [] }
+    catalogPending = undefined
+    previewPending = undefined
+    catalogPreview = undefined
     reasoningCache.clear()
   }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
@@ -503,11 +960,13 @@ export function install(rt) {
     const route = splitRef(ref)
     const service = llm()
     if (service === undefined) return undefined
+    const generation = droppedAt
     const info = route === undefined ? undefined : await service.resolveModelInfo?.(route.provider, route.model).catch(() => undefined)
     const value = info?.reasoning === undefined ? undefined : {
       efforts: (info.reasoning.efforts ?? []).map(effort => ({ id: effort.id, name: effort.name ?? effort.id, ...(effort.description ? { description: effort.description } : {}) })),
       ...(info.reasoning.defaultEffort === undefined ? {} : { defaultEffort: info.reasoning.defaultEffort }),
     }
+    if (generation !== droppedAt || llm() === undefined) return value
     const at = Date.now()
     for (const [key, entry] of reasoningCache) {
       if (at - entry.at >= CATALOG_TTL_MS) reasoningCache.delete(key)
@@ -520,15 +979,56 @@ export function install(rt) {
   // that is about to be used asks for a `fresh` one. Entries for models a Bot uses
   // also carry their `reasoning`, so the picker can offer thinking levels.
   const catalog = async options => (await listedCatalog(options)).entries
-  // The catalog with the providers whose models could not be listed by the read it
-  // came from: what those serve is unknown, which is not the same as serving nothing.
+  const catalogReady = () => {
+    const hasEntries = catalogCache.value.length > 0
+    if (!hasEntries && !(catalogCache.failed?.size > 0)) return false
+    return Date.now() - catalogCache.at < (hasEntries ? CATALOG_OK_TTL_MS : CATALOG_TTL_MS)
+  }
+  const keptCatalog = () => ({ entries: answerable(catalogCache.value), failed: catalogCache.failed ?? new Set() })
+
+  // Fresh picker reads keep their own listing. Normal reads, including startup
+  // model sync and the state warmup, can share one complete read.
   async function listedCatalog({ fresh = false, localReasoning = true } = {}) {
-    const kept = () => ({ entries: answerable(catalogCache.value), failed: catalogCache.failed ?? new Set() })
-    if (!fresh && localReasoning && Date.now() - catalogCache.at < CATALOG_TTL_MS
-      && (catalogCache.value.length > 0 || catalogCache.failed?.size > 0)) return kept()
+    if (fresh || !localReasoning) return readCatalog(localReasoning)
+    if (catalogReady()) return keptCatalog()
+    if (catalogPending === undefined) {
+      const pending = readCatalog(true).finally(() => {
+        if (catalogPending === pending) catalogPending = undefined
+      })
+      catalogPending = pending
+    }
+    return catalogPending
+  }
+
+  const visibleCatalog = () => catalogPreview ?? catalogCache.value
+  async function prepareStateCatalog() {
+    if (catalogReady()) return
+    // Only a cold state needs a preview. A complete catalog stays visible
+    // during refresh and the preview never counts as a full cache hit.
+    while (catalogCache.at === 0 && llm() !== undefined) {
+      const generation = droppedAt
+      if (previewPending === undefined) {
+        const pending = readCatalog(false).then(({ entries }) => {
+          if (generation === droppedAt && catalogCache.at === 0 && llm() !== undefined) catalogPreview = entries
+        }).catch(error => {
+          if (previewPending === pending) previewPending = undefined
+          throw error
+        })
+        previewPending = pending
+      }
+      await previewPending
+      if (generation === droppedAt) break
+    }
+    if (!catalogReady() && catalogPending === undefined && llm() !== undefined) {
+      void listedCatalog().catch(error => rt.warn?.('ds-bot: model catalog warmup failed: %s', error))
+    }
+  }
+
+  // A failed provider listing is unknown, which is different from serving no models.
+  async function readCatalog(localReasoning) {
     // The host is gone: the last answer stands, and no service is read again.
     const service = llm()
-    if (service === undefined) return kept()
+    if (service === undefined) return keptCatalog()
     const read = ++catalogReads
     const entries = []
     const failed = new Set()
@@ -541,11 +1041,13 @@ export function install(rt) {
         rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
         continue
       }
+      const rawProviderName = typeof provider.name === 'string' ? provider.name.trim() : ''
+      const providerName = displayNameOf(provider.id, rawProviderName === '' ? provider.id : rawProviderName)
       for (const model of models) {
         entries.push({
           ref: `${provider.id}/${model.id}`,
           provider: provider.id,
-          providerName: provider.name ?? provider.id,
+          providerName,
           id: model.id,
           name: model.name ?? model.id,
           ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
@@ -570,7 +1072,8 @@ export function install(rt) {
       const reasoning = await reasoningOf(entry.ref)
       if (reasoning !== undefined) entry.reasoning = reasoning
     }))
-    if (localReasoning && read < keptRead && keptRead > droppedAt) return kept()
+    if (llm() === undefined) return keptCatalog()
+    if (localReasoning && read < keptRead && keptRead > droppedAt) return keptCatalog()
     if (read < droppedAt) {
       const live = new Set(llm()?.listProviders().map(provider => provider.id))
       return {
@@ -581,6 +1084,8 @@ export function install(rt) {
     if (localReasoning) {
       keptRead = read
       catalogCache = { at: Date.now(), value: entries, failed }
+      catalogPreview = undefined
+      previewPending = undefined
     }
     return { entries: answerable(entries), failed }
   }
@@ -620,7 +1125,7 @@ export function install(rt) {
   // Nor is a Bot given a local agent unasked: what it runs on changes only in its settings.
   const usableOf = entries => keyed(entries).filter(entry => !isLocal(entry.ref))
   // By the catalog as last listed, without waiting for a fresh one.
-  const isUsable = ref => keyed(catalogCache.value).some(entry => entry.ref === ref)
+  const isUsable = ref => keyed(visibleCatalog()).some(entry => entry.ref === ref)
   // The profile default model of DSH, when it is served and usable; else the first
   // usable model; else none.
   function pickDefault(entries) {
@@ -694,11 +1199,20 @@ export function install(rt) {
 
   // The thinking level a Bot asked for, when the model it runs on serves it; else the
   // model's own default applies. A level the model does not have is ignored, never
-  // sent: an explicit effort a provider does not know is a hard refusal there.
+  // sent: an explicit effort a provider does not know is a hard refusal there. A level
+  // the ROUTE refused on the wire is not sent again either: the error recovery clears
+  // it on the live Session, but without this suppression the startup sync and every
+  // fresh part would write `off` right back and die on the exact same 400 (#4057). The
+  // replacement is the first positive level the model declares — the same level the
+  // recovery steps up to — or, when the model declares none, the provider default.
   async function desiredEffort(bot, ref, scope = { cwd: bot.workDir }) {
     if (bot.effort === undefined || ref === undefined) return undefined
     const reasoning = await reasoningOf(ref, scope)
-    return reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
+    if (!reasoning?.efforts?.some(effort => effort.id === bot.effort)) return undefined
+    if (bot.effort !== 'off') return bot.effort
+    const route = splitRef(ref)
+    if (route === undefined || offRefusalOf(route.provider, route.model) === undefined) return bot.effort
+    return reasoning.efforts.find(effort => effort.id !== 'off')?.id
   }
 
   // A thinking level id, or a name only one level of the model has, like resolveModel.
@@ -779,19 +1293,27 @@ export function install(rt) {
   // model picker can move it at any time, and loading it costs nothing.
   async function recordedSelection(sessionId) {
     try {
-      if (selectedSessions.has(sessionId)) return undefined
       if (ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined) return undefined
       const record = (await listedSessions())?.get(sessionId)
       if (record === undefined || !record.persisted || record.live) return undefined
       if (ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined) return undefined
+      // DSH 0.3.0 moved zero-I/O projection reads onto `sessionProjections.getProjectionsFromCache`;
+      // fall back to 0.2.2's `sessionProjectionCache.cachedSnapshot` when absent.
+      const projections = serviceOf(ctx, 'sessionProjections')
       const cache = serviceOf(ctx, 'sessionProjectionCache')
-      if (cache?.cachedSnapshot !== undefined) {
-        const selection = cache.cachedSnapshot(record.header, ['modelSelection'])?.values?.modelSelection
-        if (selection !== undefined) return selection?.next ?? selection?.lastUsed ?? undefined
+      let cached
+      try {
+        cached = typeof projections?.getProjectionsFromCache === 'function'
+          ? projections.getProjectionsFromCache(record.header, ['modelSelection'])
+          : (typeof cache?.cachedSnapshot === 'function' ? cache.cachedSnapshot(record.header, ['modelSelection']) : undefined)
+      } catch {
+        cached = undefined
       }
+      const selection = cached?.values?.modelSelection
+      if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
       if (typeof rt.observeSession === 'function') {
         const selection = await rt.observeSession(sessionId, observed => observed.projections?.values?.modelSelection, { projectionMode: 'all' })
-        if (selection !== undefined) return selection?.next ?? selection?.lastUsed ?? undefined
+        if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
       }
       return undefined
     } catch (error) {
@@ -829,6 +1351,21 @@ export function install(rt) {
     return scoped === undefined ? select() : rt.withLocalAgentWorkspaceModels(provider, scoped, select)
   }
 
+  async function needsEffortReset(sessionId, ref, modelScope) {
+    if (!isLocal(ref)) return false
+    const agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    let current = agent?.model?.current?.()
+    if (current === undefined) {
+      const session = agent?.session ?? serviceOf(ctx, 'sessions')?.get?.(sessionId)
+      const attached = session === undefined ? undefined
+        : serviceOf(ctx, 'sessionProjections')?.snapshot?.(session, ['modelSelection'])?.values?.modelSelection
+      current = attached?.next ?? attached?.pending ?? attached?.lastUsed ?? await recordedSelection(sessionId)
+    }
+    if (current?.reasoningEffort === undefined) return false
+    const reasoning = await reasoningOf(ref, modelScope)
+    return !reasoning?.efforts?.some(effort => effort.id === current.reasoningEffort)
+  }
+
   // Select a Bot Session's model directly through the documented Agent model API
   // (`agent.model.select`), mirroring DSH's `sessionController.selectModel` validation
   // without calling `agentDefaultModel.saveSelection` — so a Bot's model never writes
@@ -838,6 +1375,7 @@ export function install(rt) {
   async function selectOnAgent(sessionId, route) {
     const service = llm()
     if (typeof service?.resolveCallConfig !== 'function') return undefined
+    advanceWriteGeneration(sessionId)
     const run = async () => {
       const agent = typeof rt.resolveAgent === 'function'
         ? await rt.resolveAgent(sessionId)
@@ -867,6 +1405,7 @@ export function install(rt) {
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
+      advanceWriteGeneration(sessionId)
       agent.model.select(selected)
       const sessions = serviceOf(ctx, 'sessions')
       if (agent.session !== undefined && typeof sessions?.flush === 'function') {
@@ -887,9 +1426,13 @@ export function install(rt) {
         const requested = witnessed?.requested ?? witnessed
         const resolved = witnessed?.resolved ?? witnessed
         if (requested !== undefined && sameSelection(requested, route)) {
-          const recorded = await recordedSelection(sessionId)
+          const recorded = selectedSessions.has(sessionId) ? undefined : await recordedSelection(sessionId)
           if (recorded !== undefined && (sameSelection(recorded, resolved) || sameSelection(recorded, route))) {
             sessionSelections.set(sessionId, route)
+            // Even a byte-identical re-assertion is someone's explicit pick — counting
+            // it is what keeps an in-flight off recovery from overwriting the level the
+            // user just chose again (#4057 review).
+            advanceWriteGeneration(sessionId)
             return { selected: route }
           }
         } else if (!witnessesPruned && Object.keys(state.sessionModelSelections ?? {}).length > 0) {
@@ -904,6 +1447,7 @@ export function install(rt) {
       let direct = false
       const select = async () => {
         try {
+          advanceWriteGeneration(sessionId)
           const applied = await selectOnAgent(sessionId, route)
           if (applied !== undefined) {
             direct = true
@@ -925,8 +1469,7 @@ export function install(rt) {
       const result = await withSessionModelScope(provider, model, modelScope, select)
       if (llm() === undefined || readOnly()) return result
       const saved = result?.selected ?? route
-      state.sessionModelSelections ??= {}
-      state.sessionModelSelections[sessionId] = { requested: { ...route }, resolved: { ...saved } }
+      recordSelection(sessionId, route, saved)
       if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
@@ -940,6 +1483,12 @@ export function install(rt) {
   }
 
   const sameSelection = (a, b) => a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort
+
+  function recordSelection(sessionId, requested, resolved = requested) {
+    state.sessionModelSelections ??= {}
+    state.sessionModelSelections[sessionId] = { requested: { ...requested }, resolved: { ...resolved } }
+    advanceWriteGeneration(sessionId)
+  }
 
   // The Sessions that still owe their model selection, and whether the next try must
   // write one even when its record looks applied. Recorded per Session, so a retry
@@ -1056,7 +1605,7 @@ export function install(rt) {
         if (sessionId === currentChat && foreground !== undefined && owesWrite(sessionId, foreground.route)) currentMissed = true
         continue
       }
-      const sessionForced = forced(sessionId)
+      let sessionForced = forced(sessionId)
       try {
         const task = taskOfSession(bot, sessionId)
         const roomId = rt.taskOwners?.get(sessionId)?.roomId ?? task?.roomId
@@ -1065,7 +1614,9 @@ export function install(rt) {
         const fixedFolder = destination !== undefined && (task?.workDir !== undefined || roomId !== undefined)
           && (fallback.cwd ?? rt.teamFolder?.()) !== destination.cwd
         const picked = sessionId === currentChat ? foreground : await botSessionRoute(bot, ref, sessionId, fallback, destination, fixedFolder)
-        if (picked === undefined || !owesWrite(sessionId, picked.route)) continue
+        if (picked === undefined) continue
+        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        if (!sessionForced && !owesWrite(sessionId, picked.route)) continue
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
         if (llm() === undefined || readOnly()) return
         settleSessionRetry(sessionId, sessionForced)
@@ -1095,12 +1646,13 @@ export function install(rt) {
         sessionRetry.delete(sessionId)
         continue
       }
-      const sessionForced = forced(sessionId)
+      let sessionForced = forced(sessionId)
       try {
         const owner = rt.groupOwners?.get(sessionId)
         const fallback = owner === undefined ? modelScope : { cwd: rt.workDirOf?.(owner) }
         const picked = await botSessionRoute(bot, ref, sessionId, fallback, destination)
         if (picked === undefined) continue
+        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
         const applied = sessionSelections.get(sessionId)
         if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) { settleSessionRetry(sessionId, false); continue }
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
@@ -1297,7 +1849,7 @@ export function install(rt) {
         for (const sessionId of ownChatSessions(bot)) ownerOf.set(sessionId, bot.id)
         for (const sessionId of rt.groupSessionsOf?.(bot.id) ?? []) ownerOf.set(sessionId, bot.id)
       }
-      for (const sessionId of [...goneParts]) {
+      for (const sessionId of goneParts) {
         const botId = ownerOf.get(sessionId)
         if (botId === undefined) {
           goneParts.delete(sessionId)
@@ -1311,7 +1863,7 @@ export function install(rt) {
       }
     }
     if (missingRoomSessions.size > 0 && records !== undefined) {
-      for (const sessionId of [...missingRoomSessions]) {
+      for (const sessionId of missingRoomSessions) {
         if (!records.has(sessionId)) continue
         missingRoomSessions.delete(sessionId)
         roomRetry.set(sessionId, true)
@@ -1429,8 +1981,11 @@ export function install(rt) {
 
   const forgetSessionModelRuntime = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    rt.cancelEffortReplay(sessionId)
     stepOutput.delete(sessionId)
     stepAttemptActivity.delete(sessionId)
+    effortSteps.delete(sessionId)
+    sessionWriteGenerations.delete(sessionId)
     sessionSelections.delete(sessionId)
     selectedSessions.delete(sessionId)
     sessionRetry.delete(sessionId)
@@ -1446,8 +2001,10 @@ export function install(rt) {
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id
     if (id === undefined) return
+    if (effortReplays.get(id)?.agent === agent) rt.cancelEffortReplay(id)
     stepOutput.delete(id)
     stepAttemptActivity.delete(id)
+    effortSteps.delete(id)
     sessionSelections.delete(id)
     selectedSessions.delete(id)
   })
@@ -1456,6 +2013,8 @@ export function install(rt) {
   ctx.effect?.(() => () => {
     closing = true
     lifetime.abort()
+    for (const replay of effortReplays.values()) finishEffortReplay(replay)
+    effortReplayDiscards.clear()
     if (adaptersSyncTimer !== undefined) {
       clearTimeout(adaptersSyncTimer)
       adaptersSyncTimer = undefined
@@ -1479,7 +2038,7 @@ export function install(rt) {
   Object.assign(rt, {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
-    catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
+    catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
     sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })

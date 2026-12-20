@@ -10,10 +10,11 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHost } from '../src/host/api/auth.js'
+import { OFFLINE_REPAIR_DOCS_URL, buildOfflineRepairCommand } from '../src/shared/session-corruption.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DOCTOR_BIN = join(HERE, 'ds-bot-doctor.mjs')
@@ -147,6 +148,27 @@ function usage() {
     '  --token-file <path>     Read Bearer token from file (default: DS_BOT_API_TOKEN env)',
     '  --json                  Output raw JSON',
   ].join('\n')
+}
+
+function offlineRepairGuidance(error, args, positional) {
+  const catalog = '@deepseek-ai/dsh-session-format-catalog'
+  if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.message.startsWith(`Cannot find package '${catalog}' imported from `)) return undefined
+
+  const guidance = `Quit DS Bot and any DSH instances using the same data folder. With Node.js 24 or later, open a terminal in an empty directory outside DSH and any npm project, then follow the offline npm exec instructions: ${OFFLINE_REPAIR_DOCS_URL}`
+  let cwd = ''
+  if (!positional.every(isAbsolute)) {
+    try {
+      cwd = process.cwd().replace(/[\\/]+$/u, '')
+    } catch {
+      return guidance
+    }
+  }
+  const sep = process.platform === 'win32' ? '\\' : '/'
+  const paths = positional.map(path => isAbsolute(path) ? path : `${cwd}${sep}${path}`)
+  const built = buildOfflineRepairCommand({ args, paths, platform: process.platform })
+  if (built === null) return guidance
+  const label = built.shell === 'powershell' ? 'In PowerShell, run:' : 'In a POSIX shell, run:'
+  return `${guidance}\n${label}\n  ${built.command}`
 }
 
 async function apiRequest({ endpoint, token, method = 'GET', path, body, headers = {} }) {
@@ -389,10 +411,17 @@ export async function main(argv) {
       }
       return 0
     } catch (error) {
+      const guidance = offlineRepairGuidance(error,
+        [...(checkOnly ? ['--check'] : inPlace ? ['--in-place'] : []), ...(asJson ? ['--json'] : [])],
+        positional)
       if (asJson) {
-        console.log(JSON.stringify({ repaired: false, error: error.message, violations: error.violations ?? [] }, null, 2))
+        console.log(JSON.stringify({
+          repaired: false, error: error.message, violations: error.violations ?? [],
+          ...(guidance === undefined ? {} : { guidance }),
+        }, null, 2))
       } else {
         console.error(`Session repair refused: ${error.message}`)
+        if (guidance !== undefined) console.error(guidance)
         if (Array.isArray(error.violations) && error.violations.length > 0) {
           for (const v of error.violations) {
             const loc = v.seq >= 0 ? `seq ${v.seq} (${v.type})` : v.type

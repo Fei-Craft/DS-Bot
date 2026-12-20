@@ -5,6 +5,13 @@
 export function createSource(initial) {
   let value = initial
   const listeners = new Set()
+  let notifyScheduled = false
+  let notifyGen = 0
+  const flushNotify = (gen) => {
+    if (gen !== notifyGen) return
+    notifyScheduled = false
+    for (const listener of Array.from(listeners)) listener()
+  }
   return {
     getSnapshot: () => value,
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
@@ -12,7 +19,21 @@ export function createSource(initial) {
       const resolved = typeof next === 'function' ? next(value) : next
       if (resolved === value) return
       value = resolved
-      for (const listener of [...listeners]) listener()
+      notifyScheduled = false
+      notifyGen += 1
+      for (const listener of Array.from(listeners)) listener()
+    },
+    // Synchronously updates the snapshot while coalescing listener broadcasts within the
+    // same microtask (eliminates O(N^2)/O(N^3) selector storms when hundreds of mounted
+    // cells report turn metadata in one React commit).
+    setBatched(next) {
+      const resolved = typeof next === 'function' ? next(value) : next
+      if (resolved === value) return
+      value = resolved
+      if (listeners.size === 0 || notifyScheduled) return
+      notifyScheduled = true
+      const gen = notifyGen
+      queueMicrotask(() => flushNotify(gen))
     },
   }
 }
@@ -69,7 +90,7 @@ const SHARED_ROSTER_FIELDS = [
   'btwCards', 'sideChats', 'learning', 'learningSettled', 'secrets', 'secretStore',
   'connectors', 'capabilities', 'capabilityStatuses', 'phone', 'api', 'secretRequests',
   'connectorRequests', 'mailRequests', 'imStatus', 'imVia', 'apiVia', 'memoryReviews',
-  'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'imageLimits',
+  'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'resolvedViews', 'imageLimits',
 ]
 
 // A Bot's chat is a chain of Sessions ("parts"): the Bot id is its first part's id

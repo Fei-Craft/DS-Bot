@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { serviceOf } from './services.js'
-import { stableCacheKey } from './cache-key.js'
+import { isIssuedCacheKey, stableCacheKey } from './cache-key.js'
 import { isPrefixReusableCompaction } from './cache-prefix.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
@@ -55,7 +55,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
         // beside them (its retry policy) stays.
         const stored = section(settings)?.user?.providers?.[CHATGPT_PROVIDER]
         const { displayName: _name, api: _api, baseURL: _url, apiKeyEnv: _ref, models: _models, compat: _compat, ...kept } = stored && typeof stored === 'object' ? stored : {}
-        const profile = { ...kept, displayName: 'ChatGPT (plan)', api: 'openai-responses', baseURL: route.baseURL,
+        const profile = { ...kept, displayName: 'ChatGPT Plan', api: 'openai-responses', baseURL: route.baseURL,
           apiKeyEnv: KEY_REF, models: list, compat: { supportsDeveloperRole: true },
         }
         await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], section(settings)?.revision)
@@ -131,6 +131,23 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     const rewritten = Object.freeze({ ...options, sessionId: cacheSessionId })
     affinityOriginal.set(rewritten, options.sessionId)
     return rt.ctx.llm.stream(rewritten)
+  })
+  // Contribute standard session-affinity routing headers (`x-session-affinity`,
+  // `x-session-id`) through DSH's official `llm-pi-ai/request-headers` waterfall
+  // so multi-replica OpenAI-compatible clusters and gateways pin consecutive turns
+  // to the same KV-cache replica. Only reuses digests genuinely minted in-process
+  // by `stableCacheKey` (raw lookalike IDs are still hashed) and preserves any
+  // user-configured header overrides.
+  rt.ctx.on?.('llm-pi-ai/request-headers', function sessionAffinityHeaders(request, headers, next) {
+    const raw = typeof request?.sessionId === 'string' ? request.sessionId : ''
+    if (raw !== '' && typeof headers?.has === 'function' && typeof headers?.set === 'function') {
+      const affinity = isIssuedCacheKey(raw) ? raw : stableCacheKey('session', raw)
+      if (affinity !== undefined) {
+        if (!headers.has('x-session-affinity')) headers.set('x-session-affinity', affinity)
+        if (!headers.has('x-session-id')) headers.set('x-session-id', affinity)
+      }
+    }
+    return next()
   })
   Object.assign(rt, { chatgpt, chatgptSignIn, chatgptModels, isCacheAffinityRewritten, originalSessionId,
     chatgptCancel: () => call('chatgpt:cancel'),

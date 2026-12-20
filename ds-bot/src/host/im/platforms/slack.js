@@ -10,31 +10,16 @@ import {
   mediaSignal, readCappedBytes, readJson,
 } from './media.js'
 import { retryDelay } from './retry.js'
+import { closeOrTerminate, socketClass, terminateSocket } from './socket.js'
 
-// Loaded on first socket so plugin startup skips `ws` when Slack is unused.
-// The production socket has to be `ws`, not Node's built-in WebSocket: the
-// built-in only has close(), which waits for the peer's close handshake, and a
-// gateway that accepts the upgrade, never speaks and blackholes close frames
-// leaves its TCP socket open on every reconnect forever. `ws` speaks the same
-// standard interface (constructor, addEventListener, readyState, send, close)
-// and adds terminate(), which destroys the transport at once.
-let wsModule
-const loadWs = () => (wsModule ??= import('ws').then(mod => mod.default))
-// A test's own WebSocket class wins. Anything else — undefined, or Node's
-// built-in passed straight through by the host — is replaced by `ws`.
-const socketClass = (env) => env.WebSocket !== undefined && env.WebSocket !== null && env.WebSocket !== globalThis.WebSocket
-  ? Promise.resolve(env.WebSocket)
-  : loadWs()
-// Dropping a socket for good: terminate() when the implementation has it, so
-// the TCP transport dies even when the peer ignores close frames; close()
-// otherwise, which is all a standard socket (or a fake one in a test) can do.
-const teardown = (socket, code, reason) => {
-  if (typeof socket?.terminate === 'function') socket.terminate()
-  else socket?.close(code, reason)
-}
+// The production socket comes from socket.js: `ws` with terminate(), so a
+// gateway that blackholes close frames cannot leak its TCP transport on every
+// reconnect; a test's own WebSocket class still wins there.
+const teardown = terminateSocket
 
 const API = 'https://slack.com/api/'
 const TEXT_LIMIT = 4000
+const CHANNEL_TITLES_MAX = 500
 // How long a fresh socket gets to deliver the Socket Mode `hello` envelope.
 // Without this deadline a server that accepts the connection but never speaks
 // held the adapter open forever: no close event, no reconnect, no status.
@@ -52,11 +37,21 @@ const delivered = new WeakMap()
 
 const apiBase = env => `${String(env.config?.api ?? API).replace(/\/+$/, '')}/`
 
+// The Retry-After header is numeric seconds or an RFC 9110 HTTP-date; the date
+// form is a delta from now, so it has to be re-read when the error is built —
+// a hint the response already spent sitting in a stalled body still counts
+// from now, not from when Slack wrote it. Zero, negative, past, or unreadable
+// values are no hint at all (matching discord.js and the > 0 contract
+// im/index.js reads).
 const parseRetryAfter = (headers) => {
   const raw = headers?.get?.('retry-after')?.trim()
   if (!raw) return undefined
   const seconds = Number(raw)
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+  if (Number.isFinite(seconds)) return seconds > 0 ? seconds : undefined
+  const at = Date.parse(raw)
+  if (Number.isNaN(at)) return undefined
+  const delta = Math.ceil((at - Date.now()) / 1000)
+  return delta > 0 ? delta : undefined
 }
 
 // Slack reports most logical errors as HTTP 200 with `ok: false` and an error
@@ -102,6 +97,37 @@ const fail = (reason, status, headers) => {
   return error
 }
 
+// The one place a non-2xx refusal may lose its verdict: the body read itself.
+// readJson() throws transport errors (deadline TimeoutError, stop() AbortError,
+// a reset stream) untouched, and rethrowing one of those bare dropped the HTTP
+// status, the permanent/transient verdict, and the Retry-After hint with it —
+// a 401 or 403 with a stalled error page retried forever instead of failing,
+// a 429 lost its Retry-After, and files.completeUploadExternal even misread the
+// throw as `unknown` and the queue dropped the image reply outright. A response
+// that carries any status at all is a definite answer (Slack refused the send,
+// so nothing was delivered), never an unknown outcome: the verdict is rebuilt
+// from the status and headers, with the transport error kept as the cause.
+// When the response IS ok, delivery may already have happened server-side, so
+// callers that must not duplicate (chat.postMessage, completeUploadExternal)
+// pass `unknownOnOkError` instead and everything else rethrows the bare error.
+const readSlackJson = async (response, signal, { unknownOnOkError } = {}) => {
+  let value
+  try {
+    ({ value } = await readJson(response, { allowInvalid: true, signal }))
+  } catch (error) {
+    if (!response.ok) {
+      const failure = fail(`HTTP ${response.status}`, response.status, response.headers)
+      failure.cause = error
+      throw failure
+    }
+    if (unknownOnOkError !== undefined) {
+      throw Object.assign(new Error(unknownOnOkError), { unknown: true, cause: error })
+    }
+    throw error
+  }
+  return value && typeof value === 'object' ? value : {}
+}
+
 const toMrkdwn = (markdown) => String(markdown ?? '')
   // fenced code keeps its contents verbatim
   .split(/(```[\s\S]*?```)/g)
@@ -134,6 +160,41 @@ export default {
     let reconnectAttempt = 0
     let selfId = ''
 
+    // Slack's events carry the channel id, never the channel's name. It is
+    // read once per channel through conversations.info and kept for the life
+    // of the connection: with an empty title the settings page fell back to
+    // "Direct message" for every channel the bot was bound in (#3182). The
+    // cache holds the pending read too, so two mentions of the same channel
+    // arriving back to back share one lookup. A lookup that fails — missing
+    // channels:read scope, a 5xx, a timeout — or comes back without a name is
+    // forgotten rather than cached, so the next message retries and the real
+    // name replaces the fallback once scope or network recovers; the caller
+    // falls back to the channel id for that one message, which never renders
+    // as "Direct message".
+    const channelTitles = new Map()
+    const channelTitle = async (id) => {
+      if (!id) return ''
+      const known = channelTitles.get(id)
+      if (known) {
+        channelTitles.delete(id)
+        channelTitles.set(id, known)
+        return known
+      }
+      const pending = api('conversations.info', { channel: id }, 'get').then((info) => {
+        const name = typeof info?.channel?.name === 'string' ? info.channel.name : ''
+        if (!name && channelTitles.get(id) === pending) channelTitles.delete(id)
+        return name
+      }, () => {
+        if (channelTitles.get(id) === pending) channelTitles.delete(id)
+        return ''
+      })
+      channelTitles.set(id, pending)
+      if (channelTitles.size > CHANNEL_TITLES_MAX) {
+        channelTitles.delete(channelTitles.keys().next().value)
+      }
+      return pending
+    }
+
     // A send invoked after stop() must not touch the wire and carries `stopped`
     // so the core drops it. An in-flight send interrupted by stop() (e.g. while
     // saving settings or reading a stalled 503 body) rejects retryably WITHOUT
@@ -141,17 +202,30 @@ export default {
     // restarted connection instead of dropping the reply.
     const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
     const interruptedByStopError = () => new Error('Slack connection stopped before delivery')
-    const api = (method, params) => call(env, { botToken }, method, params, stopping.signal)
+    const api = (method, params, encoding) => call(env, { botToken }, method, params, stopping.signal, encoding)
     const openUrl = async () => fetchWithDeadline(env.fetch, `${apiBase(env)}apps.connections.open`, {
       method: 'POST',
       headers: { authorization: `Bearer ${appToken}` },
       signal: stopping.signal,
     }, async (response, signal) => {
-      const { value } = await readJson(response, { allowInvalid: true, signal })
-      const body = value && typeof value === 'object' ? value : {}
-      if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
+      const body = await readSlackJson(response, signal)
+      // The HTTP status is part of the verdict, not just the body's `ok`: an
+      // edge proxy answering non-2xx with a replayed `{ ok: true }` page must
+      // not open a socket against an URL the refusal never handed out.
+      if (!response.ok || !body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
       return body.url
     }, fetchTimeoutOf(env))
+
+    // Inbound envelopes are processed one at a time in socket order. A group
+    // mention now awaits its channel's name and downloads await their files,
+    // and without the queue a plain direct message that arrived after them
+    // would reach the core first, scrambling the order Slack delivered.
+    let inbound = Promise.resolve()
+    const enqueueInbound = (work) => {
+      const run = inbound.then(work)
+      inbound = run.catch(() => {})
+      return run
+    }
 
     const onEvent = async (event) => {
       // Bots and message subtypes (joins, edits) are not user messages.
@@ -171,9 +245,18 @@ export default {
         else files.push({ name: String(file.name ?? 'file'), data: bytes })
       }
       if (stopped) return
+      // DM channels (`D…`) have no name worth one API call — conversations.info
+      // answers them without one — so a direct chat keeps the empty title the
+      // settings page reads as a direct message. A group channel is titled by
+      // its real name, or by its id when the name cannot be read.
+      const key = String(event.channel ?? '')
+      const title = direct || key.startsWith('D')
+        ? ''
+        : (await channelTitle(key)) || key
+      if (stopped) return
       const text = String(event.text ?? '').replaceAll(`<@${selfId}>`, '').trim()
       await handlers.onMessage({
-        chat: { key: String(event.channel ?? ''), kind: direct ? 'direct' : 'group', title: '' },
+        chat: { key, kind: direct ? 'direct' : 'group', title },
         sender: { id: String(event.user ?? ''), name: String(event.user ?? '') },
         text, images, files, mentioned,
         messageId: String(event.ts ?? ''),
@@ -184,8 +267,19 @@ export default {
       if (payload.type !== 'block_actions') return
       const action = payload.actions?.[0]
       if (action === undefined) return
+      // A button pressed in a channel carries its id (and usually its name),
+      // one pressed in a modal only the container's channel_id. The id prefix
+      // is the reliable kind: D opens a direct message, C/G a channel —
+      // hardcoding `direct` routed answers to a group press as if it were a DM.
+      const key = String(payload.channel?.id ?? payload.container?.channel_id ?? '')
+      const group = /^[CG]/.test(key)
+      const named = typeof payload.channel?.name === 'string' ? payload.channel.name : ''
+      const title = group
+        ? (named !== '' ? named : (await channelTitle(key)) || key)
+        : ''
+      if (stopped) return
       await handlers.onAction({
-        chat: { key: String(payload.channel?.id ?? ''), kind: 'direct', title: '' },
+        chat: { key, kind: group ? 'group' : 'direct', title },
         sender: { id: String(payload.user?.id ?? ''), name: String(payload.user?.name ?? payload.user?.id ?? '') },
         data: String(action.value ?? action.action_id ?? ''),
         messageId: String(payload.message?.ts ?? ''),
@@ -278,11 +372,16 @@ export default {
         if (packet.envelope_id !== undefined && next.readyState === 1) {
           try { next.send(JSON.stringify({ envelope_id: packet.envelope_id })) } catch { /* closing */ }
         }
-        if (packet.type === 'disconnect') { next.close(4000); return }
+        // Slack asks for a reconnect with a disconnect frame, not a close. A
+        // bare close() trusts the peer to finish the handshake: a server that
+        // never answers it left the socket in CLOSING until the ws close
+        // timeout (30s) while the status still said ready, so the close gets
+        // the bounded terminate() fallback like every other teardown here.
+        if (packet.type === 'disconnect') { closeOrTerminate(next, 4000, 'disconnect'); return }
         if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
-          void onEvent(packet.payload.event ?? {}).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
+          void enqueueInbound(() => onEvent(packet.payload.event ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
         } else if (packet.type === 'interactive') {
-          void onInteractive(packet.payload ?? {}).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
+          void enqueueInbound(() => onInteractive(packet.payload ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
         }
       })
       next.addEventListener('close', () => {
@@ -377,8 +476,7 @@ export default {
             body: new URLSearchParams({ filename: name, length: String(bytes.byteLength) }),
             signal: stopping.signal,
           }, async (response, signal) => {
-            const { value } = await readJson(response, { allowInvalid: true, signal })
-            return { response, body: value && typeof value === 'object' ? value : {} }
+            return { response, body: await readSlackJson(response, signal) }
           }, imageTimeoutMs)
           let uploadUrl
           try { uploadUrl = meta?.upload_url ? new URL(String(meta.upload_url)) : undefined } catch { uploadUrl = undefined }
@@ -387,7 +485,7 @@ export default {
             && ((customApiHost !== '' && uploadUrl.host === customApiHost && (uploadUrl.protocol === 'http:' || uploadUrl.protocol === 'https:'))
               || (uploadUrl.protocol === 'https:' && (uploadUrl.port === '' || uploadUrl.port === '443')
                 && /(^|\.)(slack\.com|slack-edge\.com|slack-files\.com)$/i.test(uploadUrl.hostname)))
-          if (!meta?.ok || !meta.file_id || !trustedSlackHost) {
+          if (!metaResp.ok || !meta?.ok || !meta.file_id || !trustedSlackHost) {
             throw fail(meta?.error ?? (!trustedSlackHost && meta?.ok ? 'untrusted_upload_url' : `HTTP ${metaResp.status}`), metaResp.status, metaResp.headers)
           }
           await fetchWithDeadline(env.fetch, uploadUrl, {
@@ -412,20 +510,22 @@ export default {
               body: JSON.stringify({ files: [{ id: meta.file_id, title: image.alt || name }], channel_id: chat.key }),
               signal: stopping.signal,
             }, async (response, signal) => {
-              let value
-              try {
-                ({ value } = await readJson(response, { allowInvalid: true, signal }))
-              } catch (error) {
-                if (response.ok) {
-                  throw Object.assign(new Error('Slack did not finish answering the image send'), { unknown: true, cause: error })
-                }
-                throw error
-              }
-              return { response, body: value && typeof value === 'object' ? value : {} }
+              return { response, body: await readSlackJson(response, signal, { unknownOnOkError: 'Slack did not finish answering the image send' }) }
             }, imageTimeoutMs))
           } catch (error) {
             if (error?.unknown === true) throw error
+            // A definite permanent refusal (any 4xx except 429/408) keeps its
+            // verdict even when stop() raced the stalled error body: there is
+            // no point handing the restarted connection an image Slack already
+            // refused. Transient verdicts still convert to the retryable
+            // interruption below, so the reply is preserved for the retry.
+            if (error?.permanent === true) throw error
             if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+            // A TimeoutError/AbortError reaching this point means the response
+            // never arrived at all (a response that did arrive — even a stalled
+            // non-2xx error page — already threw its own verdict above), so
+            // Slack may have completed the upload and a retry could duplicate
+            // the image: the outcome stays genuinely unknown.
             if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
               throw Object.assign(new Error('Slack did not answer the image send in time'), { unknown: true })
             }
@@ -469,6 +569,7 @@ export default {
         stopped = true
         stopping.abort()
         generation += 1
+        channelTitles.clear()
         clearTimeout(reconnectTimer)
         clearTimeout(helloTimer)
         helloTimer = undefined
@@ -480,30 +581,34 @@ export default {
   },
 }
 
-async function call(env, fields, method, params, signal) {
-  return await fetchWithDeadline(env.fetch, `${apiBase(env)}${method}`, {
-    method: 'POST',
+// Slack speaks JSON on the POST methods that write (chat.postMessage and its
+// kin), but conversations.info — like the other read-only GET-style methods —
+// accepts only query parameters or an application/x-www-form-urlencoded POST
+// body and answers a JSON body with invalid_content_type or missing arguments.
+async function call(env, fields, method, params, signal, encoding) {
+  const get = encoding === 'get'
+  const url = `${apiBase(env)}${method}${get ? `?${new URLSearchParams(params)}` : ''}`
+  return await fetchWithDeadline(env.fetch, url, {
+    method: get ? 'GET' : 'POST',
     headers: {
       authorization: `Bearer ${String(fields.botToken ?? fields.appToken ?? '').trim()}`,
-      'content-type': 'application/json; charset=utf-8',
+      ...(get ? {} : { 'content-type': 'application/json; charset=utf-8' }),
     },
-    body: JSON.stringify(params),
+    ...(get ? {} : { body: JSON.stringify(params) }),
     ...(signal !== undefined ? { signal } : {}),
   }, async (response, deadlineSignal) => {
-    let value
-    try {
-      ({ value } = await readJson(response, { allowInvalid: true, signal: deadlineSignal }))
-    } catch (error) {
-      // Once Slack returns HTTP 2xx on a delivery call (`chat.postMessage`),
-      // an abort/timeout while reading the body leaves delivery outcome unknown:
-      // retrying would risk posting a duplicate message.
-      if (response.ok && method === 'chat.postMessage') {
-        throw Object.assign(new Error('Slack accepted the HTTP request but did not finish the response body'), { unknown: true, cause: error })
-      }
-      throw error
-    }
-    const body = value && typeof value === 'object' ? value : {}
-    if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
+    // Once Slack returns HTTP 2xx on a delivery call (`chat.postMessage`), an
+    // abort/timeout while reading the body leaves delivery outcome unknown:
+    // retrying would risk posting a duplicate message. `chat.update` is
+    // idempotent — a retry overwrites the same `ts` — so it deliberately stays
+    // retryable and does not take this branch.
+    const body = await readSlackJson(response, deadlineSignal, {
+      unknownOnOkError: method === 'chat.postMessage' ? 'Slack accepted the HTTP request but did not finish the response body' : undefined,
+    })
+    // The HTTP status is part of the verdict alongside the body's `ok`, so an
+    // edge proxy answering non-2xx with a replayed success page is still a
+    // refusal rather than a phantom delivery.
+    if (!response.ok || !body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
     return body
   }, fetchTimeoutOf(env))
 }

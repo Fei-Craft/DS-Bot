@@ -43,7 +43,7 @@ test('appearanceCss exposes --bt-line-height and Bot/User bubbles honor it over 
   assert.match(SHELL_CSS, /\.bt-look-chat\{[^}]*line-height:var\(--bt-line-height,1\.57\)/)
 })
 
-test('settings palette indexes Notifications and Permissions under General -> Advanced', async () => {
+test('settings palette indexes Notifications under General -> Advanced and Default permissions under General', async () => {
   const { searchHits } = await loadSettingsPalette()
   const roster = { bots: [], rooms: [], models: [] }
   const notifEn = searchHits('notifications', { roster })
@@ -51,7 +51,9 @@ test('settings palette indexes Notifications and Permissions under General -> Ad
   const notifZh = searchHits('通知', { roster })
   assert.ok(notifZh.some(hit => hit.id === 'notifications' && hit.page === 'general' && hit.expandAdvanced === true))
   const perm = searchHits('permission', { roster })
-  assert.ok(perm.some(hit => hit.id === 'permission' && hit.page === 'general' && hit.expandAdvanced === true))
+  assert.ok(perm.some(hit => hit.id === 'permission' && hit.label === 'Default permissions' && hit.page === 'general' && !hit.expandAdvanced))
+  const permZh = searchHits('默认权限', { roster })
+  assert.ok(permZh.some(hit => hit.id === 'permission' && hit.page === 'general' && !hit.expandAdvanced))
 })
 
 test('agent-preset falls back to localized names & descriptions instead of raw IDs when host namespace is absent', () => {
@@ -117,13 +119,14 @@ test('clientFacts reports DS Bot Web when running standalone app/ui without Elec
 
 test('CommandPalette uses ESCAPE_PRIORITY.PALETTE and ReleaseNotesDialog uses ref-counted inert locks', () => {
   const paletteSrc = readFileSync(new URL('../src/client/palette.js', import.meta.url), 'utf8')
-  assert.match(paletteSrc, /useEscape\(close,\s*true,\s*\{\s*priority:\s*ESCAPE_PRIORITY\.PALETTE\s*\}\)/)
+  assert.match(paletteSrc, /h\(Dialog,\s*\{[\s\S]*?variant:\s*'palette'/)
 
   const rnSrc = readFileSync(new URL('../src/client/release-notes-dialog.js', import.meta.url), 'utf8')
   assert.match(rnSrc, /h\(Dialog,\s*\{[\s\S]*?focusTrap:\s*true/)
   assert.equal(rnSrc.includes('savedInert'), false)
 
   const dialogSrc = readFileSync(new URL('../src/client/ui/dialog.js', import.meta.url), 'utf8')
+  assert.match(dialogSrc, /palette:\s*mask\([^)]*ESCAPE_PRIORITY\.PALETTE\)/)
   assert.match(dialogSrc, /useModalFocusTrap\(/)
 
   const hooksSrc = readFileSync(new URL('../src/client/overlay-hooks.js', import.meta.url), 'utf8')

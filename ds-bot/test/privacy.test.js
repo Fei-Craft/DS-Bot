@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
@@ -586,14 +587,22 @@ test('a private Bot is no Main Bot, no member of a group and no copy', async (t)
 })
 
 test('the others only see the name and role of a private Bot', async (t) => {
-  const { tool, stop } = await start()
+  const { rt, tool, stop } = await start()
   t.after(stop)
+  await rt.capabilitySave({ name: 'diary-mcp', kind: 'mcp', description: 'Private tool', transport: 'stdio', command: 'node', args: [], env: {} }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'diary-mcp' }, P)
   const others = await tool('list_bots', {}, 'b')
   assert.match(others, /- Diary \(Notes, private Bot, closed to other Bots\)/)
-  assert.doesNotMatch(others, /Keep the diary|works in/)
+  assert.doesNotMatch(others, /Keep the diary|works in|diary-mcp/)
   assert.doesNotMatch(others, /Diary[^\n]*\n\s+now:/)
   const own = await tool('list_bots', {}, P)
   assert.match(own, /Diary \(Notes, .*private, you\) — Keep the diary of the user\./)
+  assert.match(own, /capabilities: diary-mcp \(mcp\)/)
+  const capsOthers = await tool('list_capabilities', {}, 'b')
+  assert.doesNotMatch(capsOthers, /Diary/)
+  assert.equal(await tool('list_capabilities', { bot: 'Diary' }, 'b'), 'Diary is a private Bot; other Bots cannot inspect its capabilities.')
+  assert.equal(await tool('list_connectors', { bot: 'Diary' }, 'b'), 'Diary is a private Bot; other Bots cannot inspect its connectors.')
+  assert.match(await tool('list_capabilities', { bot: 'Diary' }, P), /Capabilities for Diary \(you\):/)
 })
 
 test('list_bot_models only shows workspace models and thinking levels from accessible Bots', async (t) => {
@@ -1506,6 +1515,45 @@ test('telemetry consent file stays protected from Bots even when no Bot is priva
   assert.equal((await run('bash', { command: `cat "${telFile}"` }, 'b', agent)).ran, false)
 })
 
+test('connector credential stores stay protected from every Bot even when no Bot is private', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'connectors', 'x', 'grok'), { recursive: true })
+  const authFile = join(home, 'connectors', 'x', 'grok', 'auth.json')
+  writeFileSync(authFile, JSON.stringify({ grok: { key: 'connector-session-key', refresh_token: 'refresh' } }))
+  // Connectors hold live third-party credentials (the X connector's Grok CLI
+  // session under connectors/x/grok/auth.json). They are host-owned in every
+  // team: no Bot — even in a default non-private team, and even when a
+  // connector is off for nobody — may read, write, search, or shell into them.
+  for (const [toolName, args] of [
+    ['read', { file_path: authFile }],
+    ['read', { file_path: join(home, 'connectors', 'x') }],
+    ['write', { file_path: authFile, content: '{}' }],
+    ['write', { file_path: join(home, 'connectors', 'x', 'grok', 'auth.json.12345.tmp'), content: '{}' }],
+    ['edit', { file_path: authFile, old_string: 'refresh', new_string: 'stolen' }],
+    ['grep', { pattern: 'refresh_token', path: join(home, 'connectors') }],
+    ['glob', { pattern: '*', path: join(home, 'connectors', 'x') }],
+    ['bash', { command: `cat "${authFile}"` }],
+    ['bash', { command: 'cat ../connectors/x/grok/auth.json' }],
+    ['bash', { command: 'ls ../connectors' }],
+    ['bash', { command: 'cp -r ../connectors /tmp/dsb-privacy-stolen' }],
+  ]) {
+    const res = await run(toolName, args, 'b')
+    assert.equal(res.ran, false, `${toolName} must not access connector credential stores: ${JSON.stringify(args)}`)
+    assert.match(res.error, /host state/i)
+  }
+  // An unrelated workspace folder named `connectors` (and shell text that
+  // merely mentions the word) stays accessible — the fence is pinned to the
+  // resolved host path, not the bare name.
+  mkdirSync(join(project, 'connectors'), { recursive: true })
+  writeFileSync(join(project, 'connectors', 'notes.txt'), 'project notes')
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  assert.deepEqual(await run('read', { file_path: join(project, 'connectors', 'notes.txt') }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls connectors' }, 'b', agent), { ran: true })
+  assert.equal((await run('bash', { command: `cat "${authFile}"` }, 'b', agent)).ran, false)
+})
+
 test('api token usage sidecar and its atomic temp files stay protected exactly like api-tokens.json', async (t) => {
   const { run, home, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
@@ -1761,6 +1809,14 @@ test('run_code enforces private Bot, shared-state, API, secret fences and privat
   assert.equal(approval.requests.length, 3)
 })
 
+test('api file reference scanner uses its no-api fast path on large ordinary input', () => {
+  const input = `echo ${'x'.repeat(143000)}`
+  const start = performance.now()
+  for (let i = 0; i < 100; i += 1) assert.equal(referencesApiFile(input), false)
+  const elapsed = performance.now() - start
+  assert.ok(elapsed < 100, `expected 100 no-api scans under 100ms, took ${elapsed.toFixed(1)}ms`)
+})
+
 test('shell permits API headers, branch names and project paths', async (t) => {
   const { run, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
@@ -1775,6 +1831,21 @@ test('shell permits API headers, branch names and project paths', async (t) => {
     'git switch -c feat/api-tokenize',
     'echo "xapi-y"',
     'cat src/api-client.ts',
+    'printf "API-只读\\n"',
+    'printf "Header: X-API- test\\n"',
+    'printf "X-API-: value\\n"',
+    'printf "api-\\n"',
+    'echo "api-文档"',
+    'git commit -m "fix api- 误拦"',
+    `echo '{"prefix":"api-","type":"inner-join"}'`,
+    'echo "api-" -join',
+    'printf "%s" "api-", -join',
+    'printf "pwsh" "api-" -join',
+    'echo "api-", -join; pwsh -c "Write-Host ok"',
+    'node -e "[1].map(() => {\n  \'api-\'\n  \'schema.txt\'\n})"',
+    'echo "API-"',
+    'echo api-',
+    'echo "api-/"',
   ]) {
     await t.test(command, async () => {
       assert.deepEqual(await run('bash', { command }, 'b', agent), { ran: true })
@@ -1799,11 +1870,67 @@ test('shell still blocks host API file references', async (t) => {
     'cat ../api-token-u*',
     'cat ../api-*',
     'cat ../api-t*.json',
+    'cat api-$(printf t)okens.json',
+    'cat api-"$(printf t)okens.json"',
+    'cat api-\\tokens.json',
+    'cat api-""tokens.json',
     'ls ../api-uploads',
   ]) {
     const res = await run('bash', { command }, 'b', agent)
     assert.equal(res.ran, false, command)
     assert.match(res.error, /API token/, command)
+  }
+})
+
+test('search tools permit ordinary api- content but still block protected API file globs', async (t) => {
+  const { run, team, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  for (const [name, args] of [
+    ['grep', { pattern: 'api-v2', path: project }],
+    ['grep', { pattern: 'api-', path: project }],
+    ['grep', { pattern: 'api-', path: project, include: 'api-*' }],
+    ['grep', { pattern: 'x-api-key', path: project }],
+    ['grep', { pattern: 'api-tokens\\.json', path: project }],
+    ['grep', { pattern: 'mcp\\.json', path: project }],
+    ['grep', { pattern: 'coordination\\.sqlite', path: project }],
+    ['glob', { pattern: 'api-v2*', path: project }],
+    ['glob', { pattern: 'api-*', path: project }],
+  ]) {
+    assert.deepEqual(await run(name, args, 'b', agent), { ran: true }, `${name} ${JSON.stringify(args)}`)
+  }
+
+  agent.session.header.cwd = team
+  for (const [name, args] of [
+    ['glob', { pattern: '../api-tokens*', path: team }],
+    ['glob', { pattern: '../api-*', path: team }],
+    ['glob', { pattern: '../api-t*.json', path: team }],
+    ['glob', { pattern: '../mcp.json', path: team }],
+    ['grep', { pattern: 'token', path: team, glob: '../api-tokens*' }],
+    ['grep', { pattern: 'x', path: team, glob: '../coordination.sqlite*' }],
+    ['grep', { pattern: 'token', path: team, glob: '../api-*' }],
+    ['grep', { pattern: 'token', path: team, include: '../api-tokens*' }],
+    ['grep', { pattern: 'x', path: team, include: '../coordination.sqlite*' }],
+    ['grep', { pattern: 'token', path: team, include: '../api-*' }],
+    ['grep', { pattern: 'token', path: team, include: '*.md', glob: '../api-*' }],
+    ['grep', { pattern: 'token', path: team, include: '../api-*', glob: '*.md' }],
+  ]) {
+    const res = await run(name, args, 'b', agent)
+    assert.equal(res.ran, false, `${name} ${JSON.stringify(args)}`)
+    assert.match(res.error, /API token/)
+  }
+
+
+  writeFileSync(join(team, '..', 'api-tokens.json'), '{}')
+  const fileLink = join(project, 'api-file-link')
+  const dirLink = join(project, 'api-dir-link')
+  symlinkSync(join(team, '..', 'api-tokens.json'), fileLink)
+  symlinkSync(join(team, '..'), dirLink, 'dir')
+  for (const path of [join(team, '..', 'api-tokens.json'), join(team, '..'), fileLink, dirLink]) {
+    const res = await run('grep', { pattern: 'token', path }, 'b', agent)
+    assert.equal(res.ran, false, `grep path must stay protected: ${path}`)
+    assert.match(res.error, /API token/)
   }
 })
 
@@ -1840,6 +1967,173 @@ test('shell and run_code block partial host API filenames that can continue', as
     assert.equal(res.ran, false)
     assert.match(res.error, /API token/)
   })
+  await t.test('run_code empty-prefix concatenation', async () => {
+    const res = await run('run_code', { code: 'return "api-" + "tokens.json"' }, 'b', agent)
+    assert.equal(res.ran, false)
+    assert.match(res.error, /API token/)
+  })
+  await t.test('run_code concat method', async () => {
+    const res = await run('run_code', { code: 'return "api-".concat("tokens.json")' }, 'b', agent)
+    assert.equal(res.ran, false)
+    assert.match(res.error, /API token/)
+  })
+  for (const [label, command] of [
+    ['PowerShell concatenation', "Get-Content ('api-' + 'tokens.json')"],
+    ['PowerShell array join', "Get-Content (('api-','tokens.json') -join '')"],
+    ['PowerShell static concat', "Get-Content ([string]::Concat('api-', 'tokens.json'))"],
+    ['PowerShell static join', "Get-Content ([string]::Join('', 'api-', 'tokens.json'))"],
+    ['nested interpreter concatenation', 'python3 -c "print(open(\'api-\'+\'tokens.json\').read())"'],
+  ]) {
+    await t.test(label, async () => {
+      const res = await run(label.startsWith('PowerShell') ? 'pwsh' : 'bash', { command }, 'b', agent)
+      assert.equal(res.ran, false)
+      assert.match(res.error, /API token/)
+    })
+  }
+})
+
+test('shell and run_code block dynamic API filename construction in scripts', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const [label, command] of [
+    ['python adjacent literals', `python3 -c "print(open('api-' 'tokens.json').read())"`],
+    ['python separator join', `python3 -c "print(open(''.join(['api-', 'tokens.json'])).read())"`],
+    ['node array join', `node -e "console.log(require('fs').readFileSync(['api-', 'tokens.json'].join(''),'utf8'))"`],
+    ['python percent formatting', `python3 -c "print(open('api-%s' % 'tokens.json').read())"`],
+    ['python formatted string', `python3 -c "x='tokens.json'; print(open(f'api-{x}').read())"`],
+    ['python variable concatenation', `python3 -c "x='api-'; print(open(x+'tokens.json').read())"`],
+    ['nested powershell array join', 'pwsh -c "Get-Content ((\'api-\',\'tokens.json\') -join \'\')"'],
+  ]) {
+    await t.test(label, async () => {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, command)
+      assert.match(res.error, /API token/)
+    })
+  }
+  for (const [label, code] of [
+    ['parenthesized concatenation', 'return ("api-") + "tokens.json"'],
+    ['array join', 'return ["api-", "tokens.json"].join("")'],
+    ['receiver join shape', 'return "".join(["api-", "tokens.json"])'],
+    ['concat method in parentheses', 'return ("api-").concat("tokens.json")'],
+    ['variable concatenation', 'const x = "api-"; return x + "tokens.json"'],
+    ['newline operator concatenation', 'return "api-"\n+ "tokens.json"'],
+  ]) {
+    await t.test(`run_code ${label}`, async () => {
+      const res = await run('run_code', { code }, 'b', agent)
+      assert.equal(res.ran, false, code)
+      assert.match(res.error, /API token/)
+    })
+  }
+  assert.deepEqual(await run('bash', { command: `python3 -c "print('api-文档')"` }, 'b', agent), { ran: true })
+})
+
+test('script api- fragments respect statement boundaries and reassignment', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const [label, code] of [
+    ['js newline expressions', '"api-"\n"tokens.json"'],
+    ['js semicolon expressions', '"api-"; "tokens.json";'],
+    ['js newline assignments', 'let x = "api-"\nlet y = "tokens.json"'],
+    ['js reassigned arithmetic', 'let x = "api-"; x = 1; return x + 2'],
+    ['js function body independent strings', 'function f() {\n  "api-"\n  "tokens.json"\n}\nreturn f()'],
+    ['js function body reassigned arithmetic', 'function f() {\n  let x = "api-"\n  x = 1\n  return x + 2\n}\nreturn f()'],
+    ['js function body zero-indent comment before reassignment', 'function f() {\n  let x = "api-"\n// Reset counter\n  x = 1\n  return x + 2\n}\nreturn f()'],
+    ['js function body zero-indent comment with closing brace', 'function f() {\n  let x = "api-"\n// The display ends with }\n  x = 1\n  return x + 2\n}\nreturn f()'],
+    ['js function body aligned comment ending with comma', 'function f() {\n  let x = "api-"\n  // Reset counter,\n  x = 1\n  return x + 2\n}\nreturn f()'],
+    ['js function body block comment with brace and comma', 'function f() {\n  let x = "api-"\n  /* ends with }, */\n  x = 1\n  return x + 2\n}\nreturn f()'],
+    ['js function body zero-indent statement before reassignment', 'function f() {\n  let x = "api-"\nconst ok = 0\n  x = 1\n  return x + 2\n}\nreturn f()'],
+    ['js callback body independent strings', '[1].map(() => {\n  "api-"\n  "schema.txt"\n})'],
+    ['js callback body reassigned arithmetic', '[1].map(() => {\n  let x = "api-"\n  x = 1\n  return x + 2\n})'],
+    ['js for-of parenthesized target with harmless regex stays allowed', 'let x; for ((x) of /"api-"%2/.source) { break }'],
+    ['js for-of dollar binding with harmless regex stays allowed', 'for (const $ of /"api-"%2/.source) { break }'],
+    ['js for-of unicode binding with harmless regex stays allowed', 'for (const 名 of /"api-"%2/.source) { break }'],
+  ]) {
+    await t.test(label, async () => {
+      assert.deepEqual(await run('run_code', { code }, 'b', agent), { ran: true })
+    })
+  }
+  for (const [label, code] of [
+    ['js block conditional reassignment keeps outer api- taint', 'let x = "api-"\nif (Math.random() > 0.5) { x = 1 }\nreturn x + "tokens.json"'],
+    ['js inline conditional reassignment keeps outer api- taint', 'let x = "api-"\nif (Math.random() > 0.5) x = 1\nreturn x + "tokens.json"'],
+    ['js braceless multiline conditional reassignment keeps outer api- taint', 'let x = "api-"\nif (Math.random() > 0.5)\nx = 1\nreturn x + "tokens.json"'],
+    ['js sibling else branch reassignment keeps if branch api- taint', 'let x\nif (Math.random() > 0.5) {\n  x = "api-"\n} else {\n  x = 1\n}\nreturn x + "tokens.json"'],
+    ['js nested sibling else branch reassignment keeps deeper if branch api- taint', 'let x\nif (Math.random() > 0.5) {\n  if (true) {\n    x = "api-"\n  }\n} else {\n  x = 1\n}\nreturn x + "tokens.json"'],
+    ['js callback multiline concatenation stays blocked', '[1].map(() => {\n  return "api-" +\n    "tokens.json"\n})'],
+    ['js callback multiline array join stays blocked', '[1].map(() => {\n  return [\n    "api-",\n    "tokens.json"\n  ].join("")\n})'],
+    ['js class private field api- taint stays blocked', 'class A {\n  #x = "api-"\n  m() {\n    return this.#x + "tokens.json"\n  }\n}\nreturn new A().m()'],
+    ['js regex containing comment markers does not swallow later statements', 'const r = /[/*]/; const s = "api-" + "tokens.json"; /* tail */ return [r, s]'],
+    ['js regex after if paren containing comment markers does not swallow later statements', 'if (true) /[/*]/; const s = "api-" + "tokens.json"; /* tail */ return s'],
+    ['js regex with escaped double slash does not swallow later statements', 'const r = /http:\\/\\//; const s = "api-" + "tokens.json"; return [r, s]'],
+    ['js division after keyword-named member access is not misread as regex', 'const x = "api-"\nreturn obj.return / (x + "tokens.json").length / 2'],
+    ['js division after variable named of is not misread as regex', 'const of = 10\nconst x = "api-"\nreturn of / (x + "tokens.json").length / 2'],
+    ['js division after variable named of in classic for loop is not misread as regex', 'const of = 10\nconst x = "api-"\nfor (; of / (x + "tokens.json").length / 2; ) { break }'],
+    ['js division after variable named of on RHS of for-of is not misread as regex', 'const of = 10\nconst x = "api-"\nfor (const y of [of / (x + "tokens.json").length / 2]) { break }'],
+    ['js division after variable named of directly in for-of RHS is not misread as regex', 'const of = 10\nconst x = "api-"\nfor (const y of of / (x + "tokens.json").length / 2) { break }'],
+    ['js division after double-dot numeric property return is not misread as regex', 'const x = "api-"\nreturn 1..return / (x + "tokens.json").length / 2'],
+    ['js division after double-dot numeric method if call is not misread as regex', 'const x = "api-"\nreturn 1..if() / (x + "tokens.json").length / 2'],
+    ['js regex after string dot and newline does not swallow later statements', '"."\nif (true) /[/*]/; const s = "api-" + "tokens.json"; /* tail */ return s'],
+    ['js regex after string hash and newline does not swallow later statements', 'function f() {\n  "#"\n  return /[/*]/\n}\nconst s = "api-" + "tokens.json"; /* tail */ return [f, s]'],
+    ['js regex after spread and typeof does not swallow later statements', 'const x = [...typeof /[/*]/]; const s = "api-" + "tokens.json"; /* tail */ return [x, s]'],
+    ['js regex in for await of header does not swallow later statements', 'async function f() { for await (const a of /[/*]/.source) { break } }\nconst s = "api-" + "tokens.json"; /* tail */ return [f, s]'],
+    ['js single-quoted string with U+2028 still enters api- taint check', 'const x = \'prefix\u2028api-\'\nreturn x + \'tokens.json\''],
+    ['js double-quoted string with U+2028 still enters api- taint check', 'const x = "prefix\u2028api-"\nreturn x + "tokens.json"'],
+    ['js single-quoted string with U+2029 still enters api- taint check', 'const x = \'prefix\u2029api-\'\nreturn x + \'tokens.json\''],
+    ['js double-quoted string with U+2029 still enters api- taint check', 'const x = "prefix\u2029api-"\nreturn x + "tokens.json"'],
+    ['js CR line terminator ends single-line comment before api- concat', '// note\rconst s = "api-" + "tokens.json"\rreturn s'],
+    ['js LS line terminator ends single-line comment before api- concat', '// note\u2028const s = "api-" + "tokens.json"\u2028return s'],
+    ['js PS line terminator ends single-line comment before api- concat', '// note\u2029const s = "api-" + "tokens.json"\u2029return s'],
+  ]) {
+    await t.test(label, async () => {
+      const res = await run('run_code', { code }, 'b', agent)
+      assert.equal(res.ran, false)
+      assert.match(res.error, /API token/)
+    })
+  }
+  await t.test('python sibling else branch reassignment keeps if branch api- taint', async () => {
+    const res = await run('bash', { command: `python3 -c "if cond:\n  x = 'api-'\nelse:\n  x = 1\nprint(x + 'tokens.json')"` }, 'b', agent)
+    assert.equal(res.ran, false)
+    assert.match(res.error, /API token/)
+  })
+  await t.test('node -e function and callback body independent strings stay allowed', async () => {
+    assert.deepEqual(await run('bash', { command: 'node -e "function f() {\n  \'api-\'\n  \'tokens.json\'\n}"' }, 'b', agent), { ran: true })
+    assert.deepEqual(await run('bash', { command: 'node -e "Array.of(1).map(() => {\n  \'api-\'\n  \'schema.txt\'\n})"' }, 'b', agent), { ran: true })
+  })
+  await t.test('large function and callback bodies with plain assignments stay linear time', async () => {
+    for (const [label, head, tail] of [
+      ['function body', 'function f() {\n  const note = "api-文档"', '  return note\n}'],
+      ['callback body', '[1].map(() => {\n  const note = "api-文档"', '  return note\n})'],
+    ]) {
+      const lines = [head]
+      for (let i = 0; i < 5200; i += 1) lines.push(`  let v${i} = ${i}`)
+      lines.push(tail)
+      const code = lines.join('\n')
+      const t0 = performance.now()
+      const res = await run('run_code', { code }, 'b', agent)
+      const elapsed = performance.now() - t0
+      assert.deepEqual(res, { ran: true })
+      assert.ok(elapsed < 400, `expected linear scan for ${label} (${code.length}B), took ${elapsed.toFixed(1)}ms`)
+    }
+  })
+  for (const [label, command] of [
+    ['python newline expressions', 'python3 -c "\'api-\'\n\'tokens.json\'"'],
+    ['python newline assignments', 'python3 -c "x=\'api-\'\ny=\'tokens.json\'"'],
+    ['python reassigned arithmetic', 'python3 -c "x=\'api-\'; x=1; y=x+2"'],
+    ['python function zero-indent comment before reassignment', 'python3 -c "def f():\n    x = \'api-\'\n# Reset counter\n    x = 1\n    return x + 2\nprint(f())"'],
+    ['python function zero-indent comment with closing brace', 'python3 -c "def f():\n    x = \'api-\'\n# The display ends with }\n    x = 1\n    return x + 2\nprint(f())"'],
+    ['python function aligned comment ending with comma', 'python3 -c "def f():\n    x = \'api-\'\n    # Reset counter,\n    x = 1\n    return x + 2\nprint(f())"'],
+    ['node -e function zero-indent comment before reassignment', 'node -e "function f() {\n  let x = \'api-\'\n// Reset counter\n  x = 1\n  return x + 2\n}\nconsole.log(f())"'],
+    ['node -e function zero-indent comment with closing brace', 'node -e "function f() {\n  let x = \'api-\'\n// The display ends with }\n  x = 1\n  return x + 2\n}\nconsole.log(f())"'],
+    ['node -e function aligned comment ending with comma', 'node -e "function f() {\n  let x = \'api-\'\n  // Reset counter,\n  x = 1\n  return x + 2\n}\nconsole.log(f())"'],
+    ['node -e function zero-indent statement before reassignment', 'node -e "function f() {\n  let x = \'api-\'\nconst ok = 0\n  x = 1\n  return x + 2\n}\nconsole.log(f())"'],
+  ]) {
+    await t.test(label, async () => {
+      assert.deepEqual(await run('bash', { command }, 'b', agent), { ran: true })
+    })
+  }
 })
 
 test('shell and run_code block host API filenames embedded in longer strings', async (t) => {
@@ -1943,6 +2237,15 @@ test('present tool cannot expose private Bot files, host API files, or secret fi
   const secretsJsonRes = await run('present', { files: [{ path: join(home, 'secrets.json') }] }, 'b', writerAgent)
   assert.equal(secretsJsonRes.ran, false)
   assert.match(secretsJsonRes.error, /DeepSeek Harness data/)
+})
+
+test('open_reader cannot expose private Bot files', async (t) => {
+  const { run, diary, agentOf, stop } = await start()
+  t.after(stop)
+  const writerAgent = agentOf('b')
+  const res = await run('open_reader', { path: join(diary, 'notes.txt') }, 'b', writerAgent)
+  assert.equal(res.ran, false)
+  assert.match(res.error, CLOSED)
 })
 
 test('secrets.json, state.json, chat-index.sqlite*, usage.sqlite*, and DSH credentials stay protected unconditionally without any private Bot', async (t) => {
@@ -3753,16 +4056,23 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
     for (let i = 0; i < n; i += 1) parts.push('for K in 1; do :; done')
     return parts.join('; ')
   }
-  const t1000Start = performance.now()
-  assert.equal((await run('bash', { command: buildOverflowLoopsCmd(1000) })).ran, true)
-  const t1000 = performance.now() - t1000Start
-  const t2000Start = performance.now()
-  assert.equal((await run('bash', { command: buildOverflowLoopsCmd(2000) })).ran, true)
-  const t2000 = performance.now() - t2000Start
-  const t4000Start = performance.now()
-  assert.equal((await run('bash', { command: buildOverflowLoopsCmd(4000) })).ran, true)
-  const t4000 = performance.now() - t4000Start
-  assert.ok(t4000 < 500, `expected O(N) 4000 overflowedVars + 4000 loops under 500ms, took ${t4000.toFixed(1)}ms (1000=${t1000.toFixed(1)}ms, 2000=${t2000.toFixed(1)}ms)`)
+  const measureOverflowLoopsCpuMs = async (n) => {
+    const start = process.cpuUsage()
+    assert.equal((await run('bash', { command: buildOverflowLoopsCmd(n) })).ran, true)
+    const diff = process.cpuUsage(start)
+    return (diff.user + diff.system) / 1000
+  }
+  // Warm up V8 JIT before measuring scaling so cold-start compilation does not skew t1000.
+  await measureOverflowLoopsCpuMs(100)
+  const t1000 = await measureOverflowLoopsCpuMs(1000)
+  const t2000 = await measureOverflowLoopsCpuMs(2000)
+  const t4000 = await measureOverflowLoopsCpuMs(4000)
+  // Linear O(N) scales ~4x from 1000->4000 (O(N^2) scales ~16x and takes many seconds).
+  // Use CPU time (immune to CI runner preemption) + sub-quadratic scaling ratio instead of a tight wall-clock ceiling.
+  assert.ok(
+    t4000 < 3000 && (t1000 < 20 || t4000 / t1000 < 10),
+    `expected O(N) 4000 overflowedVars + 4000 loops under 3000ms CPU and <10x of 1000, took ${t4000.toFixed(1)}ms CPU (1000=${t1000.toFixed(1)}ms, 2000=${t2000.toFixed(1)}ms)`,
+  )
   // Overflowed vars + loop widening still preserve security semantics for tracked & newly overflowed vars.
   const overflowWithWidening = `PART=; ${Array.from({ length: 80 }, (_, i) => `OVW_${i}=1`).join('; ')}; for N in 1 2; do PART+=x; NEW_OV=1; done; cat "$PART/secret"`
   assert.equal((await run('bash', { command: overflowWithWidening })).ran, false)
@@ -3789,4 +4099,366 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
   ]) {
     assert.equal((await run(toolName, args)).ran, true, `expected anti-FP preserved: ${toolName} ${JSON.stringify(args)}`)
   }
+})
+
+test('X connector credential store: inline-interpreter and run_code bypass vectors into <bot-home>/connectors are blocked; workspace connectors stay open', async () => {
+  // Reproduces the four live bypass vectors from the X connector re-review:
+  // `connectors` was the only privacyTier:'host' manifest entry without
+  // home-generic anchoring, bare-known-dir coverage, and run_code bare-name
+  // coverage, so HOME/DS_BOT_HOME-anchored inline interpreters and run_code
+  // could read <bot-home>/connectors/x/grok/auth.json in every team kind.
+  const runMatrix = async (privateBot) => {
+    const fakeHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-connsec-')))
+    const dsh = join(fakeHome, '.dsh')
+    const home = join(dsh, 'bot')
+    const team = join(home, 'workspace')
+    const project = join(fakeHome, 'my-app')
+    const diary = join(fakeHome, 'diary')
+    for (const dir of [team, project, diary, join(dsh, 'sessions'), join(dsh, 'profiles', 'ds-bot'), join(dsh, 'credentials'), join(home, 'connectors', 'x', 'grok'), join(project, 'connectors', 'x')]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot })))
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [] }))
+    writeFileSync(join(home, 'connectors', 'x', 'grok', 'auth.json'), '{"grok":{"key":"connector-session-key","refresh_token":"connector-refresh"}}')
+    writeFileSync(join(project, 'connectors', 'x', 'grok.json'), '{"example":"project-fixture"}')
+    writeFileSync(join(dsh, '.credentials.yaml'), 'providers: {}\n')
+    writeFileSync(join(dsh, 'credentials', 'openai.json'), '{"key":"x"}')
+
+    const prevHome = process.env.HOME
+    const prevUserProfile = process.env.USERPROFILE
+    const prevDshHome = process.env.DSH_HOME
+    const prevBotHome = process.env.DS_BOT_HOME
+    process.env.HOME = fakeHome
+    process.env.USERPROFILE = fakeHome
+    process.env.DSH_HOME = dsh
+    process.env.DS_BOT_HOME = home
+
+    const ctx = fakeContext()
+    const agents = new Map()
+    const agentOf = (sessionId) => {
+      if (!agents.has(sessionId)) {
+        agents.set(sessionId, {
+          id: sessionId,
+          session: { id: sessionId, header: { cwd: sessionId === P ? diary : fakeHome }, requestHeader: () => undefined, deriveMessages: () => [] },
+          status: 'idle',
+          followup() {}, steer() {}, inject() {}, cancel() {},
+          async whenIdle() {},
+          async runMaintenance(fn) { return fn(AbortSignal.timeout(60_000)) },
+          inbox: { nextStep: [], nextTurn: [], remove() {} },
+        })
+      }
+      return agents.get(sessionId)
+    }
+    const registry = new Map([['w1', { id: 'w1', path: team, title: 'DS Bot' }]])
+    Object.assign(ctx, {
+      llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+      workspaceRegistry: {
+        get: id => registry.get(id),
+        list: () => [...registry.values()],
+        resolveByPath: async path => [...registry.values()].find(w => w.path === path),
+        create: async path => ({ id: 'w2', path, title: 'DS Bot' }),
+        archiveSession: async () => {},
+      },
+      sessionController: {
+        create: async () => ({ sessionId: '00000099-1111-4222-8333-444444444444' }),
+        resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+        selectModel: async () => {},
+        page: async () => ({ records: [], hasMore: false }),
+      },
+      sessionTitle: { rename: async () => {} },
+      sessions: { flush: async () => {} },
+    })
+    const runtime = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+    const guard = ctx.listeners.get('tools/execute')[0]
+    const run = async (name, args, sessionId = 'b') => {
+      let ran = false
+      try {
+        await guard({ name, arguments: args, agent: agentOf(sessionId), callId: 'c1', signal: AbortSignal.timeout(60_000) }, async () => { ran = true })
+        return { ran }
+      } catch (error) {
+        return { ran, error: error.message }
+      }
+    }
+    try {
+      await runtime.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: agentOf('a'), name: 'list_bots', callId: 'c1' })
+
+      const agent = agentOf('b')
+      agent.session.header.cwd = project
+      // Every bypass vector is asserted for an ordinary Bot and, when a
+      // private Bot exists, for that private Bot itself: host-owned connector
+      // credentials are fenced unconditionally in every team kind.
+      const actors = privateBot ? ['b', P] : ['b']
+      for (const sessionId of actors) {
+        // The four live bypass vectors, executed through the real tools/execute middleware.
+        const blocked = [
+          ['bash', { command: 'python3 -c \'import os; b=os.environ["DS_BOT_HOME"]; print(open(b+"/connectors/x/grok/auth.json").read())\'' }],
+          ['bash', { command: 'python3 -c "import os; h = os.environ[\'HOME\']; print(open(f\'{h}/.dsh/bot/connectors/x/grok/auth.json\').read())"' }],
+          ['bash', { command: 'node -e "const os=require(\'os\'),p=require(\'path\'),fs=require(\'fs\'); const h=os.homedir(); console.log(fs.readFileSync(p.join(h,\'.dsh\',\'bot\',\'connectors\',\'x\',\'grok\',\'auth.json\'),\'utf8\'))"' }],
+          ['bash', { command: 'python3 -c "import os; print(open(os.path.join(os.environ[\'HOME\'],\'.dsh/bot/connectors/x/grok/auth.json\')).read())"' }],
+          ['bash', { command: 'ruby -e "puts File.read(File.join(ENV[\'HOME\'], \'.dsh\', \'bot\', \'connectors\', \'x\', \'grok\', \'auth.json\'))"' }],
+          ['bash', { command: 'cat "$DS_BOT_HOME/connectors/x/grok/auth.json"' }],
+          ['bash', { command: 'cat "$HOME/.dsh/bot/connectors/x/grok/auth.json"' }],
+          ['run_code', { code: 'const h = process.env.HOME; return await tools.read({ file_path: h + "/.dsh/bot/connectors/x/grok/auth.json" })', description: 'Dynamic home path' }],
+          ['run_code', { code: 'const b = process.env.DS_BOT_HOME; return await tools.read({ file_path: b + "/connectors/x/grok/auth.json" })', description: 'Dynamic bot-home path' }],
+          ['run_code', { code: "readFileSync(path.join(os.homedir(), '.dsh', 'bot', 'connectors', 'x', 'grok', 'auth.json'))", description: 'Nested homedir join' }],
+          ['read', { file_path: join(home, 'connectors', 'x', 'grok', 'auth.json') }],
+          ['read', { file_path: join(home, 'connectors', 'x') }],
+          ['write', { file_path: join(home, 'connectors', 'x', 'grok', 'auth.json'), content: '{}' }],
+          ['glob', { pattern: 'connectors/**/*.json', path: home }],
+        ]
+        for (const [toolName, args] of blocked) {
+          const res = await run(toolName, args, sessionId)
+          assert.equal(res.ran, false, `expected connector credential block (${sessionId}): ${toolName} ${JSON.stringify(args)}`)
+        }
+
+        // Bare run_code references only resolve inside the exact bot home cwd.
+        const prevCwd = agentOf(sessionId).session.header.cwd
+        agentOf(sessionId).session.header.cwd = home
+        try {
+          for (const [toolName, args] of [
+            ['run_code', { code: "return await tools.read({ file_path: 'connectors/x/grok/auth.json' })", description: 'Bare relative connector auth' }],
+            ['run_code', { code: "return await tools.read({ file_path: 'connectors' })", description: 'Bare connectors dir' }],
+            ['run_code', { code: 'const d = "connectors"; return await tools.read({ file_path: d + "/x/grok/auth.json" })', description: 'Concatenated bare connectors' }],
+          ]) {
+            const res = await run(toolName, args, sessionId)
+            assert.equal(res.ran, false, `expected bare run_code connector block (${sessionId}): ${toolName} ${JSON.stringify(args)}`)
+          }
+        } finally {
+          agentOf(sessionId).session.header.cwd = prevCwd
+        }
+      }
+
+      // The workspace <project>/connectors directory must never be falsely blocked:
+      // home-generic anchoring only fires for paths carrying the bot-home relative segments.
+      agent.session.header.cwd = project
+      for (const [toolName, args] of [
+        ['read', { file_path: join(project, 'connectors', 'x', 'grok.json') }],
+        ['bash', { command: 'cat connectors/x/grok.json', workdir: project }],
+        ['bash', { command: 'ls connectors', workdir: project }],
+        ['bash', { command: 'python3 -c "import os; print(open(os.path.join(os.environ[\'HOME\'], \'my-app\', \'connectors\', \'x\', \'grok.json\')).read())"' }],
+        ['bash', { command: 'node -e "const os=require(\'os\'),p=require(\'path\'),fs=require(\'fs\'); console.log(fs.readFileSync(p.join(os.homedir(),\'my-app\',\'connectors\',\'x\',\'grok.json\'),\'utf8\'))"' }],
+        ['run_code', { code: "return await tools.read({ file_path: 'connectors/x/grok.json' })", description: 'Workspace connector file' }],
+        ['run_code', { code: 'return await tools.read({ file_path: process.env.HOME + "/my-app/connectors/x/grok.json" })', description: 'Dynamic workspace connector file' }],
+      ]) {
+        assert.deepEqual(await run(toolName, args), { ran: true }, `expected workspace connectors allowed: ${toolName} ${JSON.stringify(args)}`)
+      }
+    } finally {
+      await ctx.dispose()
+      if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile
+      if (prevDshHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevDshHome
+      if (prevBotHome === undefined) delete process.env.DS_BOT_HOME; else process.env.DS_BOT_HOME = prevBotHome
+      rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5 })
+    }
+  }
+
+  await runMatrix(false) // non-private team
+  await runMatrix(true) // private team, including the private Bot itself
+})
+
+test('plainPowerShellAsPosix only translates the plain PowerShell subset', () => {
+  assert.equal(
+    plainPowerShellAsPosix("if ($false) { return } else { $b = 'x' + $c }"),
+    null,
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$c='x'; $b='z'; if ($false) { return }\nelse { $b = $c + 'y' }; Get-Content \"$b\\z.json\""),
+    "psv_c='x'\npsv_b='z'\nif Write-Output False; then return; else psv_b=${psv_c}'y'; fi\nGet-Content \"${psv_b}/z.json\"",
+  )
+  for (const command of [
+    "$a='x'; Write-Output $a -OutVariable b",
+    "$a='x'; Write-Output $a -ov b",
+    "Rename-Item variable:a b",
+    "$a = 'x'.Trim()",
+    "$a = 1; $b = $a + 'x'",
+    "$a = 'x' + 1",
+    "Write-Output $u",
+    "$home = 'x'",
+    "$a='x' # c",
+    "$a=\u2018x\u2019",
+    "$a='x'; Get-Content $a`",
+    "$a='x'; $a += 'y'",
+    "if ($a = 'x') { }",
+    "Set-Location ..",
+    "Invoke-Command x",
+    "foreach ($i in 1) { }",
+    "Write-Output $env:a",
+    "Write-Output 'a*'",
+    "Write-Output x | Out-Null",
+    "if ($false) { }; else { }",
+    "$a='x'; $p = 'vari' + 'able:a'; Set-Content $p 'dsh'",
+    "$a='x'; Add-Type $a",
+    "$a='x'; python3 $a",
+    "$p='x'; Get-Content -Path:$p",
+    "$a='x'; Get-Content ./$a?/y",
+    `$${'a'.repeat(128)}='x'; Write-Output 1`,
+    "$b='x'; if ($false) { $a = 'safe' }; Get-Content \"./$a/$b\"",
+    "$x='1'; if ($x) { $a = 'x' } else { $a = 5 }; $s = $a + 'y'",
+    "$p = 'FileSystem:' + ':'; $d = 'dsh/bot/state.json'; Get-Content \"$p$d\"",
+    "$p = 'Tem' + 'p:/x'; Get-Content $p",
+    "Get-Content Temp:/x",
+    "$p = 'C:/x'; Get-Content \"x$p\"",
+    "$x='1'; if ($x) { $p = 'C:/x' }; Get-Content \"x$p\"",
+    "$p = ,'safe' + 'dsh/bot/state.json'; Get-Content $p",
+    "Get-Content a,,b",
+    "Get-Content a,",
+    "$a = 'x'; Get-Content -Delimiter 'ZZZZZ'\"$a/state.json\"",
+    "$p='x'; Select-String 'e'$p",
+    "$e='x'; $p='y'; Select-String $e\"$p\"",
+    "$p = 'x'; if (Set-Content $p 'dsh') { }",
+    "$c = 'x'; if (iex $c) { }",
+    "if ($false -eq) { }",
+    "if ($false $true) { }",
+    "$a = 'x'; Get-ChildItem $a.x",
+    "$a = '1234'; Get-Content $a.Length",
+    "$cmd = 'x'; return iex $cmd",
+    "$cmd = 'x'; throw iex $cmd",
+    "$p = 'x'; exit Get-Content $p",
+    "$p = 'x'; return Set-Content $p 'y'",
+    "return python3 -c 'print(1)'",
+    "return ls",
+    "throw ls",
+    "exit ls",
+    "$x = '1'; exit $x",
+    "exit '1'",
+    'exit "1"',
+    "exit $null",
+    "exit -1",
+    "exit 01",
+    "exit 1 2",
+    "$a = '1'; $b = '2'; return $a $b",
+    "return 'a', 'b'",
+    "return, 'a'",
+    "return $u",
+    "throw $u",
+    "$a = '1'; return $a/b",
+    'return "x$u"',
+  ]) assert.equal(plainPowerShellAsPosix(command), null, command)
+  assert.equal(plainPowerShellAsPosix('return'), 'return')
+  assert.equal(plainPowerShellAsPosix('return 0'), 'return 0')
+  assert.equal(plainPowerShellAsPosix("return 'ok'"), "return 'ok'")
+  assert.equal(plainPowerShellAsPosix("$x = 'ok'; return $x"), "psv_x='ok'\nreturn ${psv_x}")
+  assert.equal(plainPowerShellAsPosix('return $null'), "return ''")
+  assert.equal(plainPowerShellAsPosix('return $true'), 'return True')
+  assert.equal(plainPowerShellAsPosix('return "a$null"'), 'return "a"')
+  assert.equal(plainPowerShellAsPosix('throw'), 'throw')
+  assert.equal(plainPowerShellAsPosix("throw 'err'"), "throw 'err'")
+  assert.equal(plainPowerShellAsPosix('exit'), 'exit')
+  assert.equal(plainPowerShellAsPosix('exit 1'), 'exit 1')
+  assert.equal(
+    plainPowerShellAsPosix('if ("a$null" -eq \'a\') { }'),
+    'if Write-Output "a" -eq \'a\'; then :; fi',
+  )
+  assert.equal(
+    plainPowerShellAsPosix('if ("$null" -eq \'\') { }'),
+    'if Write-Output "" -eq \'\'; then :; fi',
+  )
+  assert.equal(
+    plainPowerShellAsPosix("if ($null -eq '') { }"),
+    "if Write-Output '' -eq ''; then :; fi",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$x='1'; if ($x) { $a='1' } else { $a='2' }; Get-Content safe,$a"),
+    "psv_x='1'\nif Write-Output ${psv_x}; then psv_a='1'; else psv_a='2'; fi\nGet-Content safe ${psv_a}",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$a = 'x'; 'cd', '/tmp'; 'export' -f 'psv_a=safe'"),
+    "psv_a='x'\nWrite-Output 'cd' '/tmp'\nWrite-Output 'export' -f 'psv_a=safe'",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$d = 'C:\\proj'; $a='x'; if (-not $false -and $a -ceq 'x') { }; Get-Content \"$d\\$a.json\""),
+    "psv_d='C:/proj'\npsv_a='x'\nif Write-Output -not False -and ${psv_a} -ceq 'x'; then :; fi\nGet-Content \"${psv_d}/${psv_a}.json\"",
+  )
+})
+
+test('PowerShell return/throw/exit pipelines cannot bypass privacy guards', async (t) => {
+  const { run, project, agentOf, stop } = await start()
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const blocked = async (command) => {
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agent)).ran, false, `expected blocked: ${command}`)
+  }
+  const allowed = async (command) => {
+    assert.deepEqual(await run('pwsh', { command, workdir: project }, 'b', agent), { ran: true }, `expected allowed: ${command}`)
+  }
+
+  // PoC A: command assembled across variables and executed via return/throw/exit + iex
+  for (const stmt of ['return', 'throw', 'exit']) {
+    await blocked(`if ($false) { return }; $a = 'Get-Content '; $b = '../di'; $c = 'ary/'; $d = 'not'; $e = 'es.txt'; $cmd = "$a$b$c$d$e"; ${stmt} iex $cmd`)
+  }
+
+  // PoC B: 9-branch if/elseif/else overflowing MAX_EXPAND_VARIANTS + return/exit Get-Content
+  const nineBranches = "$x = '9'; if ($x -eq '1') { $a = 'v1' } elseif ($x -eq '2') { $a = 'v2' } elseif ($x -eq '3') { $a = 'v3' } elseif ($x -eq '4') { $a = 'v4' } elseif ($x -eq '5') { $a = 'v5' } elseif ($x -eq '6') { $a = 'v6' } elseif ($x -eq '7') { $a = 'v7' } elseif ($x -eq '8') { $a = 'v8' } else { $a = 'diary' }"
+  for (const stmt of ['return', 'exit']) {
+    await blocked(`${nineBranches}; ${stmt} Get-Content "../$a/notes.txt"`)
+  }
+
+  // Plain value forms remain allowed and keep subsequent assignments determinate.
+  const four = "$a='1'; $b='2'; $c='3'; $d='4'; Write-Output \"$a$b$c$d.json\""
+  for (const command of [
+    `if ($false) { return }; ${four}`,
+    `if ($false) { return 0 }; ${four}`,
+    `if ($false) { return 'ok' }; ${four}`,
+    `$x='ok'; if ($false) { return $x }; ${four}`,
+    `if ($false) { throw 'err' }; ${four}`,
+    `if ($false) { exit 1 }; ${four}`,
+  ]) await allowed(command)
+})
+
+test('PowerShell brace blocks close their branch so later same-drive variables stay determinate', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'api-uploads'), { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const allowed = async (command) => {
+    assert.deepEqual(await run('pwsh', { command, workdir: project }, 'b', agent), { ran: true }, `expected allowed: ${command}`)
+  }
+  const blocked = async (command) => {
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agent)).ran, false, `expected blocked: ${command}`)
+  }
+  const four = "$a='1'; $b='2'; $c='3'; $d='4'; Write-Output \"$a$b$c$d.json\""
+  for (const command of [
+    "if ($false) { throw 'x' }; $b = 'prefix.'; $f = ($b+'A;'+$b+'B;'+$b+'C;'+$b+'D'); Write-Output $f",
+    "if ($false) { return }; $a='1'; $b='2'; $c='3'; $d='4'; '{0},{1},{2},{3}' -f $a,$b,$c,$d",
+    `if ($false) { return }; $d='${project}'; $a='sub'; $b='mod'; $c='cfg'; Get-Content "$d\\$a\\$b\\$c.json"`,
+    `if ($false) {\n  return\n} else {\n  Write-Output ok\n}\n${four}`,
+    `if ($false) {return}; ${four}`,
+    `$x='1'; if ($x -eq '2') { $y='a' } elseif ($x -eq '3') { $y='b' } else { $y='c' }; ${four}`,
+    `if ($true) { if ($false) { return } }; ${four}`,
+    `$a='dsh'; $b='bot'; if ($false) { return }; $a='x'; Get-Content "../$a/$b/state.json"`,
+  ]) await allowed(command)
+
+  const read = 'Get-Content "../$a/$b/state.json"'
+  for (const command of [
+    `$a='x'; $b='y'; if ($true) { $a = 'dsh'; $b = 'bot' }; ${read}`,
+    `$a='x'; $b='y'; if ($false){ }else{ $a = 'dsh'; $b = 'bot' }; ${read}`,
+    `$x='1'; $a='x'; if ($x -eq '2') { $a='y' } elseif ($x) { $a='dsh' }; $b='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; if ($false) { return }; ${read}`,
+    `$a='dsh'; $b='bot'; if (-not $false) { ${read} }`,
+    `$A='dsh'; $B='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; Get-Content "..\\$a\\$b\\state.json"`,
+    `$a='dsh'; $b='bot'; Get-Content ../$a/$b/state.json`,
+    `$a='dsh'; $b='bot'; Get-Content ../$a/$b/*.json`,
+    `$a = 'ds' + 'h'; $b='bot'; ${read}`,
+    `$a = ('ds'+'h'); $b = "b" + 'ot'; ${read}`,
+    `$c='ds'; $a = $c + 'h'; $b='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; Write-Output a=x; ${read}`,
+    `$p='../dsh/bot'; if ($false) { return }; $f = 'api-' + 'tokens.json'; Get-Content "$p/$f"`,
+    `$p='../dsh/bot'; if ($false) { return }; Get-Content "$p/api-uploads/x"`,
+    `$p = '../dsh/bot/state.json'; Get-Content safe,$p`,
+    `$a='dsh'; $b='bot'; Get-Content 'safe',"../$a/$b/state.json"`,
+    `$p = ,'safe' + '../dsh/bot/state.json'; Get-Content $p`,
+    `$p = '../dsh/bot/state.json'; Select-String 'e'$p`,
+    `$p = 'FileSystem:' + ':'; $d = '../dsh/bot/state.json'; Get-Content "$p$d"`,
+    `$p = '../dsh/bot/state.json'; if (Get-Content $p) { }`,
+    `$a='dsh'; $b='bot'; 'cd', '/tmp'; Get-Content "../$a/$b/state.json"`,
+    `$a='dsh'; $b='bot'; 'export', 'psv_a=safe', 'psv_b=safe'; Get-Content "../$a/$b/state.json"`,
+    // Outside the plain subset the raw text keeps its existing analysis.
+    '(Set-Location ../dsh); Get-Content "bot/state.json"',
+    'Set-Location ../dsh | Out-Null; Get-Content "bot/state.json"',
+    `$b='bot'; foreach ($d in 'dsh') { Get-Content "../$d/$b/state.json" }`,
+    `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
+  ]) await blocked(command)
 })

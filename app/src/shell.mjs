@@ -13,6 +13,7 @@ export const SHELL_TEXT = {
     waiting: 'Waiting for you',
     unread: 'Unread activity',
     open: 'Open DS Bot',
+    reloadTeam: 'Reload team view',
     settings: 'Settings…',
     quit: 'Quit DS Bot',
     notice: 'DS Bot keeps running in the system tray. Its Bots go on working while the window is closed.',
@@ -20,6 +21,8 @@ export const SHELL_TEXT = {
     fallback: 'The system tray is not available, so DS Bot cannot stay in the background. Do you want to end it?',
     cancel: 'Cancel',
     stopAll: 'Stop all',
+    menuClose: 'Close',
+    menuReload: 'Reload',
   },
   zh: {
     tooltip: 'DS Bot',
@@ -28,6 +31,7 @@ export const SHELL_TEXT = {
     waiting: '等你处理',
     unread: '有未读',
     open: '打开 DS Bot',
+    reloadTeam: '重新载入团队界面',
     settings: '设置…',
     quit: '退出 DS Bot',
     notice: 'DS Bot 会留在系统托盘里继续运行，关掉窗口时 Bot 们照常工作。',
@@ -35,6 +39,8 @@ export const SHELL_TEXT = {
     fallback: '系统托盘不可用，DS Bot 不能留在后台。要结束它吗？',
     cancel: '取消',
     stopAll: '全部停止',
+    menuClose: '关闭',
+    menuReload: '重新加载',
   },
   'zh-TW': {
     tooltip: 'DS Bot',
@@ -43,6 +49,7 @@ export const SHELL_TEXT = {
     waiting: '等你處理',
     unread: '有未讀',
     open: '打開 DS Bot',
+    reloadTeam: '重新載入團隊介面',
     settings: '設定…',
     quit: '結束 DS Bot',
     notice: 'DS Bot 會留在系統匣裡繼續運行，關掉視窗時 Bot 們照常工作。',
@@ -50,6 +57,8 @@ export const SHELL_TEXT = {
     fallback: '系統匣不可用，DS Bot 不能留在背景。要結束它嗎？',
     cancel: '取消',
     stopAll: '全部停止',
+    menuClose: '關閉',
+    menuReload: '重新載入',
   },
   ja: {
     tooltip: 'DS Bot',
@@ -58,6 +67,7 @@ export const SHELL_TEXT = {
     waiting: '確認待ち',
     unread: '未読あり',
     open: 'DS Bot を開く',
+    reloadTeam: 'チーム画面を再読み込み',
     settings: '設定…',
     quit: 'DS Bot を終了',
     notice: 'DS Bot はシステムトレイで動作し続けます。ウィンドウを閉じても Bot は作業を続けます。',
@@ -65,6 +75,8 @@ export const SHELL_TEXT = {
     fallback: 'システムトレイが利用できないため、DS Bot をバックグラウンドに残せません。終了しますか？',
     cancel: 'キャンセル',
     stopAll: 'すべて停止',
+    menuClose: '閉じる',
+    menuReload: '再読み込み',
   },
   ko: {
     tooltip: 'DS Bot',
@@ -73,6 +85,7 @@ export const SHELL_TEXT = {
     waiting: '확인 대기',
     unread: '읽지 않은 활동',
     open: 'DS Bot 열기',
+    reloadTeam: '팀 화면 다시 불러오기',
     settings: '설정…',
     quit: 'DS Bot 종료',
     notice: 'DS Bot은 시스템 트레이에서 계속 실행됩니다. 창을 닫아도 Bot은 계속 작업합니다.',
@@ -80,6 +93,8 @@ export const SHELL_TEXT = {
     fallback: '시스템 트레이를 사용할 수 없어 DS Bot을 백그라운드에 유지할 수 없습니다. 종료할까요?',
     cancel: '취소',
     stopAll: '모두 중지',
+    menuClose: '닫기',
+    menuReload: '새로 고침',
   },
   es: {
     tooltip: 'DS Bot',
@@ -88,6 +103,7 @@ export const SHELL_TEXT = {
     waiting: 'Esperándote',
     unread: 'Actividad sin leer',
     open: 'Abrir DS Bot',
+    reloadTeam: 'Recargar la vista del equipo',
     settings: 'Ajustes…',
     quit: 'Salir de DS Bot',
     notice: 'DS Bot sigue ejecutándose en la bandeja del sistema. Sus Bots continúan trabajando mientras la ventana está cerrada.',
@@ -95,6 +111,8 @@ export const SHELL_TEXT = {
     fallback: 'La bandeja del sistema no está disponible, por lo que DS Bot no puede permanecer en segundo plano. ¿Quieres cerrarlo?',
     cancel: 'Cancelar',
     stopAll: 'Detener todo',
+    menuClose: 'Cerrar',
+    menuReload: 'Recargar',
   },
   fr: {
     tooltip: 'DS Bot',
@@ -103,6 +121,7 @@ export const SHELL_TEXT = {
     waiting: 'En attente',
     unread: 'Activité non lue',
     open: 'Ouvrir DS Bot',
+    reloadTeam: 'Recharger la vue d’équipe',
     settings: 'Réglages…',
     quit: 'Quitter DS Bot',
     notice: 'DS Bot continue de fonctionner dans la barre d’état système. Ses Bots continuent de travailler lorsque la fenêtre est fermée.',
@@ -110,6 +129,8 @@ export const SHELL_TEXT = {
     fallback: 'La barre d’état système n’est pas disponible, DS Bot ne peut donc pas rester en arrière-plan. Voulez-vous l’arrêter ?',
     cancel: 'Annuler',
     stopAll: 'Tout arrêter',
+    menuClose: 'Fermer',
+    menuReload: 'Recharger',
   },
   de: {
     tooltip: 'DS Bot',
@@ -118,6 +139,7 @@ export const SHELL_TEXT = {
     waiting: 'Wartet auf dich',
     unread: 'Ungelesene Aktivität',
     open: 'DS Bot öffnen',
+    reloadTeam: 'Teamansicht neu laden',
     settings: 'Einstellungen…',
     quit: 'DS Bot beenden',
     notice: 'DS Bot läuft im Systembereich weiter. Seine Bots arbeiten weiter, während das Fenster geschlossen ist.',
@@ -125,6 +147,8 @@ export const SHELL_TEXT = {
     fallback: 'Der Systembereich ist nicht verfügbar, daher kann DS Bot nicht im Hintergrund bleiben. Möchtest du es beenden?',
     cancel: 'Abbrechen',
     stopAll: 'Alle stoppen',
+    menuClose: 'Schließen',
+    menuReload: 'Neu laden',
   },
 }
 
@@ -134,7 +158,7 @@ export const SHELL_TEXT = {
  * @param {{
  *   electron: { app: any, Menu: any, Tray: any, powerMonitor: any },
  *   platform: string,
- *   messages: () => { tooltip: string, open: string, quit: string, notice: string, noticeConfirm: string, fallback: string, cancel: string },
+ *   messages: () => { tooltip: string, open: string, reloadTeam?: string, quit: string, notice: string, noticeConfirm: string, fallback: string, cancel: string },
  *   trayImage: () => any,
  *   window: () => any,
  *   build: () => any,
@@ -234,6 +258,9 @@ export function createShell(options) {
         Tray: electron.Tray, Menu: electron.Menu, platform, osRelease: options.osRelease,
         image, tooltip: text().tooltip,
         open: { label: text().open, run: () => { open() } },
+        reload: typeof options.reloadTeamView === 'function'
+          ? { label: text().reloadTeam ?? 'Reload team view', run: () => { open(); options.reloadTeamView() } }
+          : undefined,
         settings: typeof options.openSettings === 'function'
           ? {
               label: text().settings ?? 'Settings…',

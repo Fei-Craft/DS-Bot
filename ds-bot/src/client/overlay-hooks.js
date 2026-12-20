@@ -101,28 +101,54 @@ function hasHigherModalThan(container, doc) {
 // Traps Tab / Shift+Tab and isolates background siblings with ref-counted `inert`
 // while a foreground modal (such as ShortcutsDialog or PresetConfigModal) is open.
 export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+  const trapActiveRef = useRef(false)
   useSafeLayoutEffect(() => {
     if (!active) return undefined
     const container = containerRef?.current ?? null
     const doc = container?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
     if (!doc) return undefined
 
+    trapActiveRef.current = true
     const returnFocus = doc.activeElement
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement
       const insideClosing = Boolean(container && typeof container.contains === 'function' && container.contains(activeEl))
       const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing
-      if (!shouldRestore || !returnFocus || returnFocus.isConnected === false || typeof returnFocus.focus !== 'function') return
-      if (returnFocus.closest?.('[inert]')) return
+      if (!shouldRestore) return
       const remainingModals = activeModalsIn(doc).filter(m => m !== container && !(container && typeof container.contains === 'function' && container.contains(m)))
-      if (remainingModals.length === 0 || remainingModals.some(m => typeof m.contains === 'function' && m.contains(returnFocus))) {
-        returnFocus.focus({ preventScroll: true })
+      if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === 'function' && !returnFocus.closest?.('[inert]')) {
+        if (remainingModals.length === 0 || remainingModals.some(m => typeof m.contains === 'function' && m.contains(returnFocus))) {
+          returnFocus.focus({ preventScroll: true })
+          return
+        }
+      }
+      const fallbackModal = remainingModals.at(-1)
+      if (fallbackModal && !fallbackModal.closest?.('[inert]')) {
+        const controls = collectFocusableControls([fallbackModal], doc)
+        ;(controls[0] ?? fallbackModal).focus?.({ preventScroll: true })
+      }
+    }
+    const restoreAfterCommit = () => {
+      restorePreviousFocus()
+      // React runs useLayoutEffect cleanups inside flushMutationEffects before
+      // resetAfterCommit restores the pre-commit activeElement. While a closing
+      // modal lingers in the DOM (e.g. exit animation), React can pull focus back
+      // onto the still-connected leaving node right after cleanup; re-apply once
+      // commit finishes so focus does not drop to document.body on unmount.
+      if (container?.isConnected) {
+        queueMicrotask(() => {
+          if (trapActiveRef.current || doc.defaultView === null) return
+          restorePreviousFocus()
+        })
       }
     }
 
     if (!container || !doc.body || typeof doc.addEventListener !== 'function') {
       initialFocusRef?.current?.focus?.({ preventScroll: true })
-      return restorePreviousFocus
+      return () => {
+        trapActiveRef.current = false
+        restoreAfterCommit()
+      }
     }
 
     const held = new Set()
@@ -226,12 +252,13 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     return () => {
       disposed = true
+      trapActiveRef.current = false
       observer?.disconnect()
       doc.removeEventListener('focusin', onFocusIn, true)
       doc.removeEventListener('keydown', onKeyDown, true)
       win?.removeEventListener('keydown', onWinKeyDown, true)
       releaseAll()
-      restorePreviousFocus()
+      restoreAfterCommit()
     }
   }, [active, containerRef, initialFocusRef, isolateRootRef])
 }
@@ -254,6 +281,7 @@ export const ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100,
 }
 
@@ -272,6 +300,8 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
   for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
     if (modal === dialog) continue
     if (dialog && typeof dialog.contains === 'function' && dialog.contains(modal)) continue
+    // `dialog` may be a box inside its own modal, like the Settings window's pages.
+    if (dialog && typeof modal.contains === 'function' && modal.contains(dialog)) continue
     if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
     return false
   }
@@ -342,6 +372,36 @@ export function useEscape(onClose, active = true, { priority = 0 } = {}) {
       const index = escapeLayers.indexOf(layer)
       if (index !== -1) escapeLayers.splice(index, 1)
       if (escapeLayers.length === 0) detachEscapeListeners()
+    }
+  }, [active, priority])
+}
+
+// Separate close-surface stack for Cmd/Ctrl+W (lightboxes, modals, drawers) so transient
+// menus, popovers, inline editors, and the blanket right-panel Escape handler never hijack
+// granular tab/overlay closing.
+const closeLayers = []
+export function hasCloseLayer() {
+  return closeLayers.length > 0
+}
+export function closeTopCloseLayer() {
+  let top = null
+  for (const layer of closeLayers) {
+    if (top === null || layer.priority >= top.priority) top = layer
+  }
+  if (!top) return false
+  top.ref.current?.()
+  return true
+}
+export function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
+  const ref = useRef(onClose)
+  ref.current = onClose
+  useEffect(() => {
+    if (!active) return undefined
+    const layer = { ref, priority }
+    closeLayers.push(layer)
+    return () => {
+      const index = closeLayers.indexOf(layer)
+      if (index !== -1) closeLayers.splice(index, 1)
     }
   }, [active, priority])
 }

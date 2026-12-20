@@ -342,7 +342,7 @@ test('readSecretsSync stays synchronous with mixed vault + external entries, and
 
   // Calling pure host built-in or non-shell tools must NOT trigger `op` (0 spawns, no Touch ID prompt),
   // while still redacting already-known secrets!
-  const execute = listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager').at(-1)
   for (const toolName of ['list_secrets', 'request_secret', 'ask_user', 'show_view', 'read_own_chat', 'read_group_chat', 'save_capability', 'read_file']) {
     const builtinRes = await execute({ name: toolName, agent: { id: 'b2', session: { header: { id: 'b2' } } } }, async () => ({
       isError: false,
@@ -603,6 +603,83 @@ test('SecretResolver isolates per-caller AbortSignal from shared single-flight b
   assert.equal(resolver.getCached('mock', {}, item2.reference), undefined, 'aborted batch must not be cached')
 })
 
+test('SecretResolver invalidate detaches in-flight batches so post-refresh callers start fresh and populate cache', async () => {
+  const calls = []
+  const makeDriver = kind => ({
+    kind,
+    label: kind,
+    isReference: ref => ref.startsWith(`${kind}://`),
+    validateConfig: () => ({}),
+    readBatch: (_cfg, refs, signal) => {
+      const gate = Promise.withResolvers()
+      const record = { kind, refs: [...refs], signal, gate }
+      calls.push(record)
+      return gate.promise
+    },
+  })
+  const resolver = createSecretResolver({
+    registry: createProviderRegistry([makeDriver('mock'), makeDriver('other')]),
+  })
+  const item = { providerId: 'mock', config: {}, reference: 'mock://app/token' }
+  const otherItem = { providerId: 'other', config: {}, reference: 'other://app/token' }
+
+  // 1. Batch 1 starts and stays in flight; invalidate('mock') runs mid-flight.
+  const p1 = resolver.resolve([item])
+  const pOther = resolver.resolve([otherItem])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.filter(c => c.kind === 'mock').length, 1)
+  assert.equal(calls.filter(c => c.kind === 'other').length, 1)
+
+  resolver.invalidate('mock')
+
+  // 2. Post-refresh callers start Batch 2 immediately (not coalesced or blocked behind Batch 1)
+  //    and coalesce with each other.
+  const p2 = resolver.resolve([item])
+  const p3 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  const mockCalls = () => calls.filter(c => c.kind === 'mock')
+  assert.equal(mockCalls().length, 2, 'post-invalidate resolve must launch a fresh batch immediately')
+
+  // 3. Batch 1 finishing BEFORE Batch 2 must not poison cache or remove Batch 2 from inflight.
+  mockCalls()[0].gate.resolve(new Map([[item.reference, 'stale-v1']]))
+  assert.equal((await p1).get(item.reference).value, 'stale-v1')
+  assert.equal(resolver.getCached('mock', {}, item.reference), undefined, 'stale batch must not populate cache')
+
+  const p4 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mockCalls().length, 2, 'stale batch completion must not evict the new in-flight entry')
+
+  // 4. Batch 2 resolves fresh and populates cache; unrelated 'other' provider was untouched.
+  mockCalls()[1].gate.resolve(new Map([[item.reference, 'fresh-v2']]))
+  const [r2, r3, r4] = await Promise.all([p2, p3, p4])
+  assert.equal(r2.get(item.reference).value, 'fresh-v2')
+  assert.equal(r3.get(item.reference).value, 'fresh-v2')
+  assert.equal(r4.get(item.reference).value, 'fresh-v2')
+  assert.deepEqual(resolver.getCached('mock', {}, item.reference), { ok: true, value: 'fresh-v2' })
+  assert.equal((await resolver.resolve([item])).get(item.reference).value, 'fresh-v2')
+  assert.equal(mockCalls().length, 2, 'subsequent resolve must hit fresh cache')
+
+  calls.find(c => c.kind === 'other').gate.resolve(new Map([[otherItem.reference, 'other-v1']]))
+  assert.equal((await pOther).get(otherItem.reference).value, 'other-v1')
+  assert.deepEqual(resolver.getCached('other', {}, otherItem.reference), { ok: true, value: 'other-v1' })
+
+  // 5. Global invalidate() and invalidateRef() also detach in-flight batches, and a late stale
+  //    resolution (or rejection) arriving AFTER the fresh batch must never overwrite the fresh cache.
+  resolver.invalidate()
+  const g1 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mockCalls().length, 3)
+  resolver.invalidateRef('mock', {}, item.reference)
+  const g2 = resolver.resolve([item])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mockCalls().length, 4)
+  mockCalls()[3].gate.resolve(new Map([[item.reference, 'fresh-v3']]))
+  assert.equal((await g2).get(item.reference).value, 'fresh-v3')
+  mockCalls()[2].gate.reject(new Error('late stale failure'))
+  assert.equal((await g1).get(item.reference).ok, false)
+  assert.deepEqual(resolver.getCached('mock', {}, item.reference), { ok: true, value: 'fresh-v3' })
+})
+
 test('1Password fallback isolates per-ref errors so one missing ref does not poison valid refs in the same batch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-op-partial-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -710,7 +787,7 @@ test('invalidateExternal keeps redacting previously resolved external values in 
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
-  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack').at(-1)
+  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack' && l.name !== 'bridgeBotPluginManager').at(-1)
   const streamHook = listeners['llm/stream'].find(listener => listener.name === 'vaultStream')
 
   // 1. Initial resolution caches oldToken and redacts it.
@@ -931,7 +1008,7 @@ test('shell execution resolves only referenced external secrets, and plain ls ne
   })
   t.after(async () => { await ctx.dispose() })
   await rt.loadSecrets()
-  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack').at(-1)
+  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack' && l.name !== 'bridgeBotPluginManager').at(-1)
   const run = command => execute({
     name: 'bash',
     arguments: { command },

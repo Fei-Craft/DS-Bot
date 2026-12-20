@@ -49,6 +49,7 @@ jobs:
       app_unit_win: ${{ steps.filter.outputs.app_unit_win }}
       mobile: ${{ steps.filter.outputs.mobile }}
       link: ${{ steps.filter.outputs.link }}
+      cloud_auth: ${{ steps.filter.outputs.cloud_auth }}
       docker: ${{ steps.filter.outputs.docker }}
     steps:
       - uses: actions/checkout@v4
@@ -134,6 +135,7 @@ jobs:
             app_unit_win=true
             mobile=true
             link=true
+            cloud_auth=true
             docker=true
           elif [ "$main_push" = "true" ]; then
             ds_bot=true
@@ -144,6 +146,7 @@ jobs:
             app_unit_win=false
             mobile=true
             link=true
+            cloud_auth=true
             docker=true
           else
             ds_bot=false
@@ -154,12 +157,14 @@ jobs:
             app_unit_win=false
             mobile=false
             link=false
+            cloud_auth=false
             docker=false
-            if has '^(ds-bot/|link/|start\.ps1$|CHANGELOG\.md$|scripts/(check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|nightly-release|cut-release)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
-            if has '^(mobile/|link/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/host/phone\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
+            if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
             if has '^link/'; then link=true; fi
+            if has '^cloud-auth/'; then cloud_auth=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
             # Hotfix PRs targeting main still run the fast 4-shard Windows unit suites (~5m)
             # whenever plugin or desktop code changes so main never loses Windows test coverage.
@@ -197,6 +202,7 @@ jobs:
             echo "app_unit_win=$app_unit_win"
             echo "mobile=$mobile"
             echo "link=$link"
+            echo "cloud_auth=$cloud_auth"
             echo "docker=$docker"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -255,7 +261,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ds_bot_browser == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -295,8 +301,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json') }}
+      # The runner image already carries the libraries headless Chromium needs, so only the
+      # browser is fetched here. `--with-deps` re-installed them through apt on every run, and
+      # that download is what pushed this job past its timeout on a loaded runner.
       - name: Install Chromium for the browser tests
-        run: npx playwright-core install --with-deps --only-shell chromium
+        run: npx playwright-core install --only-shell chromium
       - name: Save Playwright Chromium
         if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.playwright-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -453,6 +462,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -461,6 +471,26 @@ jobs:
       - run: node scripts/scan.mjs "$RUNNER_TEMP/tree"
         env:
           SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
+      - name: Check docs hygiene
+        if: github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('scripts/check-docs.mjs') != ''
+        run: node scripts/check-docs.mjs
+      - name: Check PR hygiene
+        if: github.event_name == 'pull_request' && hashFiles('scripts/check-pr-hygiene.mjs') != ''
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RELEASE_PR: ${{ needs.changes.outputs.release_pr }}
+        run: |
+          args=(--branch "$PR_HEAD_REF" --base-branch "$PR_BASE_REF")
+          if [ "$RELEASE_PR" = "true" ]; then
+            args+=(--release)
+          fi
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            node scripts/check-pr-hygiene.mjs --base HEAD^1 --head HEAD^2 "${args[@]}"
+          else
+            node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head HEAD "${args[@]}"
+          fi
 
   app:
     name: Desktop app profile
@@ -490,6 +520,30 @@ jobs:
       - name: Build desktop UI bundle
         run: npm run build
       - run: npm test
+      - name: Install ds-bot deps for cross-package guards
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        working-directory: ds-bot
+        run: npm ci --no-fund --no-audit
+      - name: Restore DSH test harness for desktop hook lint
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness for desktop hook lint
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '') && steps.harness-cache.outputs.cache-hit != 'true'
+        working-directory: ds-bot
+        run: npm run harness
+      - name: Run desktop hook lint and cross-package guards
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        working-directory: ds-bot
+        run: |
+          node scripts/lint.mjs --app-only
+          node --import ./test/harness-resolve.mjs --test --test-timeout=60000 --test-force-exit \
+            test/i18n.test.js \
+            test/ui-standard-guards.test.js \
+            test/repo-invariants.test.js
 
   app-windows:
     name: Desktop app unit tests (Windows)
@@ -513,6 +567,8 @@ jobs:
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Build desktop UI bundle
+        run: npm run build
       - run: npm test
 
   mobile:
@@ -564,6 +620,25 @@ jobs:
           cache-dependency-path: link/package-lock.json
       - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
+      - run: npm test
+
+  cloud-auth:
+    name: Cloud Auth Worker
+    needs: changes
+    if: needs.changes.outputs.cloud_auth == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: cloud-auth
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: npm test
 
   docker:
@@ -645,7 +720,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: Test result
-    needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, docker]
+    needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -671,6 +746,8 @@ jobs:
           MOBILE_RESULT: ${{ needs.mobile.result }}
           RUN_LINK: ${{ needs.changes.outputs.link }}
           LINK_RESULT: ${{ needs.link.result }}
+          RUN_CLOUD_AUTH: ${{ needs.changes.outputs.cloud_auth }}
+          CLOUD_AUTH_RESULT: ${{ needs.cloud-auth.result }}
           RUN_DOCKER: ${{ needs.changes.outputs.docker }}
           DOCKER_RESULT: ${{ needs.docker.result }}
         run: |
@@ -704,6 +781,7 @@ jobs:
           check "app-windows" "$RUN_APP_UNIT_WIN" "$APP_WIN_UNIT_RESULT"
           check "mobile" "$RUN_MOBILE" "$MOBILE_RESULT"
           check "link" "$RUN_LINK" "$LINK_RESULT"
+          check "cloud-auth" "$RUN_CLOUD_AUTH" "$CLOUD_AUTH_RESULT"
           check "docker" "$RUN_DOCKER" "$DOCKER_RESULT"
           exit "$fail"
 

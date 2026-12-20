@@ -276,6 +276,63 @@ export function homeLock(path, {
   let ownStart
   let startKnown = false
 
+  // A lock held on another host — a replaced container is the common case — cannot be
+  // checked by pid, so before this file existed only the heartbeat's age decided, and a
+  // dead holder blocked every new instance for the whole `staleMs` window (#1273). The
+  // heartbeat itself is the liveness proof instead: a live holder bumps the file's mtime
+  // every `beatMs`, so a foreign lock stays live only while its mtime actually advances.
+  // Each path is observed once, and a heartbeat that has not moved one beat window later
+  // (`beatMs` plus a margin for the worst-case phase and filesystem timestamp jitter) can
+  // only belong to a dead holder: takeover is never possible from a live one, because a
+  // live one's beat always moves the mtime inside the window. A replaced lock (a new
+  // token or host at the same path) starts a fresh observation, so the probe can never
+  // complete against a successor that took over mid-probe.
+  const foreignProbeMs = beatMs + 1100
+  const foreignObservations = new Map() // filePath -> { key, mtimeMs, since, dead }
+  const foreignAliveAt = (filePath, holder) => {
+    if (ageAt(filePath) >= staleMs) return false
+    const stat = statAt(filePath)
+    if (stat === undefined) return false
+    const key = `${holder?.token ?? ''}:${holder?.host ?? ''}`
+    const seen = foreignObservations.get(filePath)
+    if (seen !== undefined && seen.key === key) {
+      if (stat.mtimeMs > seen.mtimeMs) {
+        // Proof of life: the beat moved inside the window. The clock restarts —
+        // a holder that stalled once is alive, and only a new frozen window counts.
+        foreignObservations.set(filePath, { key, mtimeMs: stat.mtimeMs, since: now(), dead: false })
+        return true
+      }
+      // The death verdict is sticky for as long as the file still names the same
+      // holder: the reclaim path re-reads the lock inside its critical section, and a
+      // probe that re-opened on every read would never finish. Only a moved heartbeat
+      // or a different holder can lift it, never the mere passage of time.
+      if (seen.dead === true) return false
+      if (now() - seen.since < foreignProbeMs) return true
+      foreignObservations.set(filePath, { ...seen, dead: true })
+      return false
+    }
+    // First sighting or a new holder at the same path: the clock starts now.
+    foreignObservations.set(filePath, { key, mtimeMs: stat.mtimeMs, since: now(), dead: false })
+    return true
+  }
+  let cachedReadSig
+  let cachedReadValue
+
+  const statSig = (filePath) => {
+    try {
+      const st = statSync(filePath, { bigint: true })
+      // Guard against same-tick in-place overwrites on coarse-granularity filesystems
+      // (e.g. Windows 15.6ms ticks, Linux jiffies, or 1s-resolution mounts): only trust
+      // the stat fingerprint once the file's latest metadata/content timestamp is at least
+      // 2 seconds old.
+      const latestMs = Math.max(Number(st.ctimeNs / 1_000_000n), Number(st.mtimeNs / 1_000_000n))
+      if (now() - latestMs < 2_000) return undefined
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+    } catch {
+      return undefined
+    }
+  }
+
   // undefined: no lock file; null: a file that does not parse (being written right now).
   const readAt = (filePath) => {
     try {
@@ -285,6 +342,19 @@ export function homeLock(path, {
     }
   }
   const read = () => readAt(path)
+  const readCached = () => {
+    const sig = statSig(path)
+    if (sig !== undefined && sig === cachedReadSig) return cachedReadValue
+    const value = readAt(path)
+    if (sig !== undefined && value !== null && value !== undefined) {
+      cachedReadSig = sig
+      cachedReadValue = value
+    } else {
+      cachedReadSig = undefined
+      cachedReadValue = undefined
+    }
+    return value
+  }
   const statAt = (filePath) => {
     try { return statSync(filePath) } catch { return undefined }
   }
@@ -321,7 +391,7 @@ export function homeLock(path, {
     if (holder === undefined) return false
     if (holder === null || typeof holder !== 'object') return ageAt(filePath) < staleMs
     if (holder.released === true) return false
-    if (holder.host !== host) return ageAt(filePath) < staleMs
+    if (holder.host !== host) return foreignAliveAt(filePath, holder)
     if (holder.pid === pid) return false
     if (!isAlive(holder.pid)) return false
     if (ageAt(filePath) < staleMs) return true
@@ -354,7 +424,7 @@ export function homeLock(path, {
   }
   const live = holder => liveAt(path, holder)
   const owns = () => {
-    const current = read()
+    const current = readCached()
     return current?.token === token && current?.released !== true
   }
 
@@ -365,6 +435,7 @@ export function homeLock(path, {
     }
     const time = new Date(now())
     try { utimesSync(path, time, time) } catch {}
+    cachedReadSig = undefined
   }
   const stop = () => {
     if (timer !== undefined) clearInterval(timer)
@@ -456,6 +527,8 @@ export function homeLock(path, {
       tombstoned = false
     }
     if (!createExclusiveFile(path, makeRecord())) return false
+    cachedReadSig = undefined
+    cachedReadValue = undefined
     activateHeld()
     return true
   }
@@ -655,6 +728,8 @@ export function homeLock(path, {
   }
 
   function release() {
+    cachedReadSig = undefined
+    cachedReadValue = undefined
     stop()
     if (tombstoned) {
       held.delete(release)

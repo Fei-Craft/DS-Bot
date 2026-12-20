@@ -1729,19 +1729,20 @@ test('custom connectors get unique ids that never collide with the catalog', asy
   assert.equal(validateCapabilityName('my-tool'), 'my-tool')
 })
 
-test('an expired remote MCP session remounts only its connector without replaying calls', async (t) => {
+test('an expired remote MCP session transparently re-initializes in the gateway without remounting or replaying calls', async (t) => {
   const plugin = await import('@deepseek-ai/dsh-mcp-client')
   const home = teamHome()
   const ctx = fakeContext({ services: { loader: { import: async () => plugin } } })
   const tools = new Map()
   const ready = new Map()
+  let unregisterCount = 0
   ctx.plugin = (mounted, config) => {
     const disposers = []
     const fiber = { uid: 1 }
     const child = {
       root: ctx, fiber, get() {}, logger: ctx.logger, on() {}, inject() {},
       effect(fn) { disposers.push(fn()) },
-      tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+      tools: { register(tool) { tools.set(tool.name, tool); return () => { unregisterCount++; tools.delete(tool.name) } } },
     }
     const startup = mounted.apply(child, mounted.Config(config))
     ready.set(config.serverName, startup)
@@ -1754,7 +1755,7 @@ test('an expired remote MCP session remounts only its connector without replayin
   const calls = []
   const expired = []
   let expireSession
-  let discoverCount = 0
+  let failNextInit = false
   const upstream = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     let raw = ''
@@ -1766,10 +1767,13 @@ test('an expired remote MCP session remounts only its connector without replayin
       .end(JSON.stringify({ jsonrpc: '2.0', id, result }))
     switch (method) {
       case 'server/discover':
-        discoverCount++
         return res.writeHead(404).end()
       case 'initialize': {
         assert.equal(session, undefined)
+        if (connector === '/target' && failNextInit) {
+          failNextInit = false
+          return res.writeHead(500).end('init failed')
+        }
         const count = (sessions.get(connector) ?? 0) + 1
         sessions.set(connector, count)
         return send({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'Mock MCP', version: '1' } },
@@ -1806,26 +1810,40 @@ test('an expired remote MCP session remounts only its connector without replayin
   const priorReady = ready.get('target')
   const probe = (id) => tools.get(`mcp__${id}__probe`).execute({}, { signal: AbortSignal.timeout(2500) })
   assert.equal((await probe('target')).content[0].text, '/target-1')
+  unregisterCount = 0
   expireSession = '/target-1'
   await Promise.all([assert.rejects(probe('target')), assert.rejects(probe('target'))])
-  const deadline = Date.now() + 2500
-  while (ready.get('target') === priorReady && Date.now() < deadline) await delay(10)
-  assert.notEqual(ready.get('target'), priorReady, 'the rejected session should trigger a new mount')
-  await ready.get('target')
-  const gateway = rt.connectorsInternals.gateways.gw
-  const stale = await fetch(gateway.urlFor('target'), {
-    method: 'POST',
-    headers: { ...gateway.headers(), 'content-type': 'application/json', 'mcp-session-id': '/target-1' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'probe' } }),
-  })
-  assert.equal(stale.status, 404)
-  await stale.text()
+  // Failed calls are never replayed, and the client fiber stays mounted with zero tool churn.
+  assert.equal(ready.get('target'), priorReady, 'expired session should recover in-gateway without remounting')
+  assert.equal(unregisterCount, 0, 'registered MCP tools must stay intact across upstream session expiry')
+  // The very next call transparently re-initializes upstream to /target-2 and succeeds.
   assert.equal((await probe('target')).content[0].text, '/target-2')
   assert.equal((await probe('other')).content[0].text, '/other-2')
   assert.equal(rt.connectorsInternals.mounts.get('other'), otherMount)
+  assert.equal(unregisterCount, 0)
   assert.deepEqual([...sessions], [['/other', 2], ['/target', 2]])
-  assert.equal(discoverCount, 4)
-  assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-1', '/target-2', '/other-2'])
+  assert.deepEqual(calls, ['/target-1', '/target-1', '/target-1', '/target-2', '/other-2'])
+  // A stale client session id that does not match the active gateway session is forwarded as-is
+  // and must not trigger a spurious re-init or remount.
+  const gateway = rt.connectorsInternals.gateways.gw
+  const stale = await fetch(gateway.urlFor('target'), {
+    method: 'POST',
+    headers: { ...gateway.headers(), 'content-type': 'application/json', 'mcp-session-id': '/target-stale' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'probe' } }),
+  })
+  assert.equal(stale.status, 200)
+  await stale.text()
+  // When transparent re-initialization itself fails, it still falls back to remounting only target.
+  expireSession = '/target-2'
+  await assert.rejects(probe('target'))
+  failNextInit = true
+  await assert.rejects(probe('target'))
+  const deadline = Date.now() + 2500
+  while (ready.get('target') === priorReady && Date.now() < deadline) await delay(10)
+  assert.notEqual(ready.get('target'), priorReady, 'failed in-gateway re-init must fall back to remounting')
+  await ready.get('target')
+  assert.equal((await probe('target')).content[0].text, '/target-3')
+  assert.equal(rt.connectorsInternals.mounts.get('other'), otherMount)
 })
 
 test('only a Bot with access can retry a connected remote MCP connector', async (t) => {
@@ -2734,6 +2752,379 @@ test('Google mailbox refresh uses discovered/Google token endpoint, deduplicates
   assert.equal(secrets.get(tokenKey), 'google-access-fallback')
 })
 
+const googleRaceHarness = (t) => {
+  const oldId = process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID
+  const oldSecret = process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET
+  process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID = 'google-race-client'
+  process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET = 'google-race-secret'
+  t.after(() => {
+    if (oldId === undefined) delete process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID
+    else process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID = oldId
+    if (oldSecret === undefined) delete process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET
+    else process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET = oldSecret
+  })
+}
+
+test('removing a Gmail account while its in-flight refresh is parked at the credential write leaves no credentials behind', async (t) => {
+  googleRaceHarness(t)
+  const { install } = await import('../src/host/connectors/mail/index.js')
+  const secrets = new Map()
+  const address = addressAt('gmail.com')
+  const tokenKey = mailSecretName(address, 'TOKEN')
+  const refreshKey = mailSecretName(address, 'REFRESH')
+  secrets.set(tokenKey, 'google-access-old')
+  secrets.set(refreshKey, 'google-refresh-private')
+  const liveAccount = { id: 'g1', address, provider: 'gmail', auth: 'google' }
+  const rt = {
+    state: { connectors: { mail: { accounts: { g1: liveAccount } } } },
+    readOnly: () => undefined,
+    loadSecrets: async () => {},
+    secretValue: key => secrets.get(key),
+    secretEndpoint: async (ep, body) => { if (ep === 'secret-delete') secrets.delete(body.name) },
+    save: async () => {},
+    warn: () => {},
+    config: { mail: { fetch: async (url) => {
+      const href = String(url)
+      if (href.includes('openid-configuration') || href.includes('oauth-authorization-server')) return json({
+        issuer: 'https://accounts.google.com',
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+        token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+      })
+      if (href === 'https://oauth2.googleapis.com/token') {
+        return json({ access_token: 'google-access-stale', refresh_token: 'google-refresh-stale', token_type: 'Bearer' })
+      }
+      return notFound()
+    } } },
+  }
+  // Gate exactly the rotated access-token write: the refresh is then provably inside
+  // its serialized commit (pre-bump epoch paired with valid tokens, one write in flight)
+  // when the account removal starts on the same per-address serialization.
+  const atWrite = Promise.withResolvers()
+  const writeGate = Promise.withResolvers()
+  const mail = install(rt, {
+    reason: e => String(e),
+    secrets: { writeSecret: async (name, value) => {
+      if (value === 'google-access-stale') {
+        atWrite.resolve()
+        await writeGate.promise
+      }
+      secrets.set(name, value)
+    } },
+  })
+  t.after(() => mail.dispose())
+
+  const refresh = mail._internals.refreshGoogle(liveAccount)
+  await atWrite.promise
+  assert.equal(secrets.get(tokenKey), 'google-access-old', 'the rotated write is parked before it lands')
+  const removing = mail.endpoint('mail-account-remove', { id: 'g1' })
+  // The removal eagerly advances the credential epoch before its asynchronous work;
+  // the in-flight write must notice once it resumes, roll back, and never resurrect.
+  const deadline = Date.now() + 5000
+  while ((mail._internals.credentialEpochs.get(address) ?? 0) === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.ok((mail._internals.credentialEpochs.get(address) ?? 0) > 0, 'the removal eagerly advances the credential epoch while queued behind the write')
+  writeGate.resolve()
+  await removing
+  assert.equal(await refresh, false, 'the superseded refresh must not report success')
+  assert.equal(rt.state.connectors.mail.accounts.g1, undefined, 'the account stays removed')
+  assert.equal(secrets.get(tokenKey), undefined, 'the rotated access token is never resurrected')
+  assert.equal(secrets.get(refreshKey), undefined, 'the rotated refresh token is never resurrected')
+  assert.equal(mail._internals.credentialMutations.has(address), false, 'no serialized mutation entry leaks once the address is idle')
+})
+
+test('re-logging a Gmail account in during an in-flight refresh keeps the fresh credentials the user just authorized', async (t) => {
+  googleRaceHarness(t)
+  const { install } = await import('../src/host/connectors/mail/index.js')
+  const secrets = new Map()
+  const address = addressAt('gmail.com')
+  const tokenKey = mailSecretName(address, 'TOKEN')
+  const refreshKey = mailSecretName(address, 'REFRESH')
+  secrets.set(tokenKey, 'google-access-old')
+  secrets.set(refreshKey, 'google-refresh-private')
+  const liveAccount = { id: 'g1', address, provider: 'gmail', auth: 'google' }
+  const rt = {
+    state: { connectors: { mail: { accounts: { g1: liveAccount } } } },
+    readOnly: () => undefined,
+    loadSecrets: async () => {},
+    secretValue: key => secrets.get(key),
+    secretEndpoint: async (ep, body) => { if (ep === 'secret-delete') secrets.delete(body.name) },
+    save: async () => {},
+    warn: () => {},
+    config: { mail: { fetch: async (url, init) => {
+      const href = String(url)
+      if (href.includes('openid-configuration') || href.includes('oauth-authorization-server')) return json({
+        issuer: 'https://accounts.google.com',
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+        token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+      })
+      if (href === 'https://oauth2.googleapis.com/token') {
+        const grant = new URLSearchParams(String(init?.body ?? '')).get('grant_type')
+        if (grant === 'authorization_code') return json({ access_token: 'tok-new', refresh_token: 'ref-new', token_type: 'Bearer' })
+        return json({ access_token: 'google-access-stale', refresh_token: 'google-refresh-stale', token_type: 'Bearer' })
+      }
+      if (href.includes('userinfo')) return json({ email: address })
+      return notFound()
+    } } },
+  }
+  const atWrite = Promise.withResolvers()
+  const writeGate = Promise.withResolvers()
+  const mail = install(rt, {
+    reason: e => String(e),
+    secrets: { writeSecret: async (name, value) => {
+      if (value === 'google-access-stale') {
+        atWrite.resolve()
+        await writeGate.promise
+      }
+      secrets.set(name, value)
+    } },
+  })
+  t.after(() => mail.dispose())
+
+  const refresh = mail._internals.refreshGoogle(liveAccount)
+  await atWrite.promise
+  // The user re-signs in while the refresh is parked at its credential write. The
+  // sign-in's network part runs outside the serialization; its commit queues behind
+  // the refresh write on the same per-address serialization and must win in the end.
+  const begin = await mail.endpoint('mail-account-add', { address, google: true })
+  const authUrl = new URL(begin.pending[0].url)
+  const signingIn = mail.endpoint('mail-sign-in-code', {
+    address,
+    input: `${authUrl.searchParams.get('redirect_uri')}?code=C1&state=${authUrl.searchParams.get('state')}`,
+  })
+  const deadline = Date.now() + 5000
+  while ((mail._internals.credentialEpochs.get(address) ?? 0) === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.ok((mail._internals.credentialEpochs.get(address) ?? 0) > 0, 'the re-login eagerly advances the credential epoch while queued behind the write')
+  writeGate.resolve()
+  const view = await signingIn
+  assert.equal(await refresh, false, 'the superseded refresh must not commit')
+  assert.equal(secrets.get(tokenKey), 'tok-new', 'the stale rotation never overwrites the token the user just authorized')
+  assert.equal(secrets.get(refreshKey), 'ref-new', 'the stale rotation never overwrites the fresh refresh token')
+  assert.equal(rt.state.connectors.mail.accounts.g1?.address, address, 'the re-login merged into the same account row')
+  assert.equal(view.accounts[0]?.state, 'ready')
+  assert.equal(mail._internals.credentialMutations.has(address), false, 'no serialized mutation entry leaks once the address is idle')
+})
+
+// The refresh deduplication map is bound to the credential epoch and the account's
+// liveness: after a delete plus re-login (each advancing the epoch) a refresh on the
+// new account must never join the doomed in-flight refresh of the old one, and the
+// stale entry's cleanup must never remove the newer entry that superseded it.
+test('a Gmail refresh started after delete plus re-login never joins the doomed in-flight refresh', async (t) => {
+  googleRaceHarness(t)
+  const { install } = await import('../src/host/connectors/mail/index.js')
+  const secrets = new Map()
+  const address = addressAt('gmail.com')
+  const tokenKey = mailSecretName(address, 'TOKEN')
+  const refreshKey = mailSecretName(address, 'REFRESH')
+  secrets.set(tokenKey, 'google-access-old')
+  secrets.set(refreshKey, 'google-refresh-private')
+  const liveAccount = { id: 'g1', address, provider: 'gmail', auth: 'google' }
+  let refreshCalls = 0
+  const firstGate = Promise.withResolvers()
+  const rt = {
+    state: { connectors: { mail: { accounts: { g1: liveAccount } } } },
+    readOnly: () => undefined,
+    loadSecrets: async () => {},
+    secretValue: key => secrets.get(key),
+    secretEndpoint: async (ep, body) => { if (ep === 'secret-delete') secrets.delete(body.name) },
+    save: async () => {},
+    warn: () => {},
+    config: { mail: { fetch: async (url, init) => {
+      const href = String(url)
+      if (href.includes('openid-configuration') || href.includes('oauth-authorization-server')) return json({
+        issuer: 'https://accounts.google.com',
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+        token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+      })
+      if (href === 'https://oauth2.googleapis.com/token') {
+        const grant = new URLSearchParams(String(init?.body ?? '')).get('grant_type')
+        if (grant === 'authorization_code') return json({ access_token: 'tok-new', refresh_token: 'ref-new', token_type: 'Bearer' })
+        refreshCalls += 1
+        if (refreshCalls === 1) await firstGate.promise
+        return json({ access_token: 'google-access-refreshed', refresh_token: 'ref-rotated', token_type: 'Bearer' })
+      }
+      if (href.includes('userinfo')) return json({ email: address })
+      return notFound()
+    } } },
+  }
+  const mail = install(rt, {
+    reason: e => String(e),
+    secrets: { writeSecret: async (name, value) => secrets.set(name, value) },
+  })
+  t.after(() => mail.dispose())
+
+  const stale = mail._internals.refreshGoogle(liveAccount)
+  // Park the old account's refresh at its network call, then delete and re-add the
+  // account through a full Google re-login: both mutations advance the credential epoch.
+  const deadline1 = Date.now() + 5000
+  while (refreshCalls === 0 && Date.now() < deadline1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(refreshCalls, 1, 'the stale refresh is parked at its network call')
+  try {
+    await mail.endpoint('mail-account-remove', { id: 'g1' })
+    assert.equal(rt.state.connectors.mail.accounts.g1, undefined)
+    const begin = await mail.endpoint('mail-account-add', { address, google: true })
+    const authUrl = new URL(begin.pending[0].url)
+    const view = await mail.endpoint('mail-sign-in-code', {
+      address,
+      input: `${authUrl.searchParams.get('redirect_uri')}?code=C1&state=${authUrl.searchParams.get('state')}`,
+    })
+    assert.equal(secrets.get(refreshKey), 'ref-new', 'the re-login stored the fresh refresh token')
+    const newRow = Object.values(rt.state.connectors.mail.accounts)[0]
+    assert.ok(newRow !== undefined && newRow.address === address)
+    assert.equal(newRow.auth, 'google')
+
+    // The new account's refresh must not await the parked stale one: it has to reach
+    // the token endpoint on its own, with the fresh refresh token, while the stale
+    // network call is still gated.
+    const fresh = mail._internals.refreshGoogle(newRow)
+    const deadline2 = Date.now() + 5000
+    while (refreshCalls < 2 && Date.now() < deadline2) await new Promise(resolve => setImmediate(resolve))
+    assert.equal(refreshCalls, 2, 'the fresh refresh reached the network instead of joining the stale in-flight refresh')
+    assert.equal(await fresh, true, 'the fresh refresh succeeds with the credentials the user just authorized')
+    assert.equal(secrets.get(tokenKey), 'google-access-refreshed')
+    assert.equal(secrets.get(refreshKey), 'ref-rotated')
+    assert.equal(view.accounts[0]?.state, 'ready')
+  } finally {
+    firstGate.resolve()
+  }
+  assert.equal(await stale, false, 'the doomed stale refresh never reports success')
+  assert.equal(secrets.get(tokenKey), 'google-access-refreshed', 'the released stale refresh never overwrites the fresh credentials')
+})
+
+// Error writebacks are credential mutations themselves: they must serialize on the
+// same per-address chain as adds and removals. An invalid_grant that lands while the
+// user is switching the account to an app password must never stamp the new row, and
+// its persistence must never overwrite the re-add the way an unserialized write can.
+test('invalid_grant racing a switch to an app password never stamps or overwrites the new account', async (t) => {
+  googleRaceHarness(t)
+  const { install } = await import('../src/host/connectors/mail/index.js')
+  const secrets = new Map()
+  const address = addressAt('gmail.com')
+  const tokenKey = mailSecretName(address, 'TOKEN')
+  const refreshKey = mailSecretName(address, 'REFRESH')
+  secrets.set(tokenKey, 'google-access-old')
+  secrets.set(refreshKey, 'google-refresh-private')
+  const liveAccount = { id: 'g1', address, provider: 'gmail', auth: 'google' }
+  // Saves persist like a real writer: the content snapshot is frozen when save() is
+  // invoked, and writes settle asynchronously in whatever order the test drains them.
+  // A writeback that bypasses the credential serialization can then land on top of a
+  // later, newer write — the exact overwrite the serialization exists to prevent.
+  const pendingWrites = []
+  let persisted
+  const save = async () => {
+    const entry = Promise.withResolvers()
+    pendingWrites.push({ snapshot: JSON.parse(JSON.stringify(rt.state)), resolve: entry.resolve })
+    await entry.promise
+  }
+  // Verification of the app password parks until the error writeback is in flight, so
+  // the writeback provably starts while the re-add is not yet committed.
+  const verifyGate = Promise.withResolvers()
+  const rt = {
+    state: { connectors: { mail: { accounts: { g1: liveAccount } } } },
+    readOnly: () => undefined,
+    loadSecrets: async () => {},
+    secretValue: key => secrets.get(key),
+    secretEndpoint: async (ep, body) => { if (ep === 'secret-delete') secrets.delete(body.name) },
+    save,
+    warn: () => {},
+    config: { mail: {
+      connect: async () => {
+        await verifyGate.promise
+        return { kind: 'imap', usable: true, async close() {} }
+      },
+      fetch: async (url) => {
+        const href = String(url)
+        if (href.includes('openid-configuration') || href.includes('oauth-authorization-server')) return json({
+          issuer: 'https://accounts.google.com',
+          authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+          token_endpoint: 'https://oauth2.googleapis.com/token',
+          token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code', 'refresh_token'],
+        })
+        if (href === 'https://oauth2.googleapis.com/token') return json({ error: 'invalid_grant' }, 400)
+        return notFound()
+      },
+    } },
+  }
+  const mail = install(rt, {
+    reason: e => String(e),
+    secrets: { writeSecret: async (name, value) => secrets.set(name, value) },
+  })
+  t.after(() => mail.dispose())
+
+  const refresh = mail._internals.refreshGoogle(liveAccount)
+  // The user switches the account to an app password; verification parks before the
+  // re-add is committed, so the credential epoch is still the one the refresh captured.
+  const adding = mail.endpoint('mail-account-add', { address, password: 'app-pass' })
+  let addingSettled = false
+  adding.then(() => { addingSettled = true }, () => { addingSettled = true })
+  const deadline = Date.now() + 5000
+  while (pendingWrites.length === 0 && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(pendingWrites.length > 0, 'the error writeback attempted its save before the re-add was committed')
+  assert.equal(pendingWrites.length, 1, 'only the writeback save is in flight while verification is parked')
+  verifyGate.resolve()
+  // One event-loop round lets every microtask-only chain settle as far as the writes
+  // currently in flight allow. Completing the newest write in each round reproduces
+  // what an unserialized writeback is exposed to: the re-add's write is already in
+  // flight next to it and completes first, leaving the stale writeback write to land
+  // on top — the overwrite the serialization must prevent. A serialized writeback
+  // instead finishes before the re-add's mutation is even allowed to start.
+  for (let round = 0; round < 20 && !addingSettled; round += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+    const write = pendingWrites.pop()
+    if (write !== undefined) {
+      persisted = write.snapshot
+      write.resolve()
+    }
+  }
+  await adding
+  assert.equal(await refresh, false)
+
+  const row = Object.values(rt.state.connectors.mail.accounts)[0]
+  assert.ok(row !== undefined && row.address === address)
+  assert.equal(row.auth, 'password', 'the app-password account replaced the Google row')
+  assert.equal(row.error, undefined, 'the new account is not stamped with the stale sign-in error')
+  assert.ok(persisted !== undefined, 'the re-add was persisted')
+  const persistedRows = Object.values(persisted.connectors.mail.accounts)
+  assert.equal(persistedRows.length, 1)
+  assert.equal(persistedRows[0].auth, 'password', 'the persisted end state keeps the app-password account')
+  assert.equal(persistedRows[0].error, undefined, 'the persisted end state is not overwritten by the stale error writeback')
+})
+
+// Legacy duplicate rows can differ only in address casing. Their vault keys normalize
+// to the same secret name, so removing one row must treat the secret as shared.
+test('removing one of two mixed-case rows for the same mailbox keeps the shared secret', async (t) => {
+  const upper = 'Jane.Doe@example.com'
+  const lower = 'jane.doe@example.com'
+  assert.equal(mailSecretName(upper, 'PASSWORD'), mailSecretName(lower, 'PASSWORD'))
+  const row = (id, address) => ({ id, address, provider: 'other', auth: 'password', imap: { host: 'imap.example.com', port: 993, secure: true }, smtp: { host: 'smtp.example.com', port: 465, secure: true }, createdAt: 1 })
+  const home = teamHome({ connectors: { mail: { accounts: { ma: row('ma', upper), mb: row('mb', lower) } } } })
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  await rt.secretEndpoint('secret-set', { name: mailSecretName(upper, 'PASSWORD'), value: 'PASSP', scope: [] })
+  await rt.connectorEndpoint('mail-account-remove', { id: 'ma' })
+  await rt.loadSecrets()
+  assert.equal(rt.secretValue(mailSecretName(lower, 'PASSWORD')), 'PASSP', 'the surviving mixed-case row keeps the shared secret')
+  assert.deepEqual(rt.mailView().accounts.map(a => a.id), ['mb'])
+  await rt.connectorEndpoint('mail-account-remove', { id: 'mb' })
+  await rt.loadSecrets()
+  assert.equal(rt.secretValue(mailSecretName(lower, 'PASSWORD')), undefined, 'removing the last row drops the secret')
+})
+
 test('Google sign-in requests offline consent, trusts userinfo email, merges re-sign-in, and honors readOnly', async (t) => {
   const oldId = process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_ID
   const oldSecret = process.env.DS_BOT_GOOGLE_OAUTH_CLIENT_SECRET
@@ -3184,4 +3575,128 @@ test('connector-set offFor on mail persists in mailView, preserves multiple bots
   assert.deepEqual(view3.mail.offFor, ['m2'])
   assert.deepEqual(rt.connectorOffFor('m1'), [])
   assert.deepEqual(rt.connectorOffFor('m2'), ['mail_'])
+})
+
+test('list_connectors inspects peer Bot connector availability and enforces private Bot boundaries', async (t) => {
+  const home = teamHome({
+    bots: {
+      ...TEAM.bots,
+      m2: { id: 'm2', sessionId: 'm2', name: 'Reviewer', role: 'Reviewer', instructions: '', createdAt: 2 },
+      m3: { id: 'm3', sessionId: 'm3', name: 'LocalCodex', role: 'Coder', model: 'local-codex-cli/gpt-5', instructions: '', createdAt: 3 },
+      p1: { id: 'p1', sessionId: 'p1', name: 'Diary', role: 'Notes', private: true, instructions: '', createdAt: 4 },
+    },
+  })
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  await rt.connectorEndpoint('mail-account-add', { address: addressAt('163.com'), password: 'APP-PASSWORD' })
+  await rt.connectorEndpoint('connector-set', { id: 'mail', offFor: ['m2', 'p1'] })
+  rt.state.connectors.custom_secret = {
+    custom: { name: 'SecretMCP', url: 'https://user:rawpass@mcp.example.test/hook?token=rawtok' },
+    offFor: ['m1'],
+  }
+
+  const listConnectors = rt.teamTools.find(d => d.name === 'list_connectors')
+
+  // Team listing shows non-private offFor Bots, local-agent limitations, hides private Bot, and never leaks custom connector URLs.
+  const fromM1 = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.match(fromM1, /Mailbox \(mail\)[^\n]*— connected; turned off for Reviewer(?:\n|$)/)
+  assert.match(fromM1, /Notion \(notion\)[^\n]*unavailable on local-agent Bots \(LocalCodex\)/)
+  assert.match(fromM1, /SecretMCP \(custom_secret\) — custom HTTP MCP server — (?:not connected|connecting); turned off for you; unavailable on local-agent Bots \(LocalCodex\)/)
+  assert.doesNotMatch(fromM1, /Diary|rawpass|rawtok|mcp\.example\.test/)
+
+  // Per-Bot inspection shows turned-off status for Reviewer and local-agent availability for LocalCodex.
+  const forReviewer = String(await listConnectors.execute({ bot: 'Reviewer' }, { agent: { id: 'm1' } }))
+  assert.match(forReviewer, /^Connectors for Reviewer:/)
+  assert.match(forReviewer, /Mailbox \(mail\)[^\n]*— connected; turned off for Reviewer/)
+  assert.doesNotMatch(forReviewer, /rawpass|rawtok|mcp\.example\.test/)
+
+  const forLocal = String(await listConnectors.execute({ bot: 'LocalCodex' }, { agent: { id: 'm1' } }))
+  assert.match(forLocal, /^Connectors for LocalCodex:/)
+  assert.match(forLocal, /Mailbox \(mail\)[^\n]*— connected; enabled for LocalCodex/)
+  assert.match(forLocal, /Notion \(notion\)[^\n]*; unavailable on local-agent Bots/)
+
+  const forSelf = String(await listConnectors.execute({ bot: 'Chief' }, { agent: { id: 'm1' } }))
+  assert.match(forSelf, /^Connectors for Chief \(you\):/)
+  assert.match(forSelf, /Mailbox \(mail\)[^\n]*— connected; enabled for you/)
+
+  // Private Bot cannot be inspected by others, but can inspect itself.
+  assert.equal(
+    await listConnectors.execute({ bot: 'Diary' }, { agent: { id: 'm1' } }),
+    'Diary is a private Bot; other Bots cannot inspect its connectors.',
+  )
+  const selfDiary = String(await listConnectors.execute({ bot: 'Diary' }, { agent: { id: 'p1' } }))
+  assert.match(selfDiary, /^Connectors for Diary \(you\):/)
+  assert.match(selfDiary, /Mailbox \(mail\)[^\n]*— connected; turned off for you/)
+
+  // Unknown Bot returns a clear message.
+  assert.match(String(await listConnectors.execute({ bot: 'Nobody' }, { agent: { id: 'm1' } })), /No Bot named Nobody\. Team:/)
+})
+
+test('public#1217: allowlisted remote MCP (Figma) refuses DCR sign-in and directs users and Bots to the local server', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+
+  const view = rt.connectorsView()
+  const figma = view.connectors.find(c => c.id === 'figma')
+  assert.equal(figma.state, 'off')
+  assert.equal(figma.auth?.allowlist?.localUrl, 'http://127.0.0.1:3845/mcp')
+
+  await assert.rejects(
+    rt.connectorEndpoint('connector-connect', { id: 'figma' }),
+    /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/,
+  )
+  assert.equal(rt.connectorsInternals.statuses.get('figma'), undefined, 'allowlist guard fails before starting OAuth or needs-client')
+  assert.equal(rt.connectorsInternals.pendings.get('figma'), undefined)
+
+  const listConnectors = rt.teamTools.find(d => d.name === 'list_connectors')
+  const listed = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.match(listed, /Figma \(figma\)[^\n]*remote unavailable \(allowlist; use local MCP http:\/\/127\.0\.0\.1:3845\/mcp via Custom\)/)
+
+  const requestConnector = rt.teamTools.find(d => d.name === 'request_connector')
+  const asked = String(await requestConnector.execute({ id: 'figma', purpose: 'inspect mockups' }, { agent: { id: 'm1' } }))
+  assert.match(asked, /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/)
+  assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'no dead-end connector request card is created')
+
+  // Legacy stored Figma token that expired into needs-sign-in must also be blocked from
+  // request_connector / list_connectors re-auth loops instead of emitting an unusable card.
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'stale-figma-token', scope: [] })
+  await rt.loadSecrets()
+  rt.connectorsInternals.statuses.set('figma', { state: 'needs-sign-in', owner: 'refresh' })
+  const listedExpired = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.match(listedExpired, /Figma \(figma\)[^\n]*remote unavailable \(allowlist; use local MCP http:\/\/127\.0\.0\.1:3845\/mcp via Custom\)/)
+  const askedExpired = String(await requestConnector.execute({ id: 'figma', purpose: 'inspect mockups' }, { agent: { id: 'm1' } }))
+  assert.match(askedExpired, /Figma remote MCP only allows approved clients.*127\.0\.0\.1:3845\/mcp/)
+  assert.deepEqual(rt.state.connectorRequests?.m1 ?? [], [], 'legacy needs-sign-in Figma must not emit a dead-end connector request card')
+})
+
+test('concurrent connector-set { botId, enabled } toggles merge atomically without losing earlier Bot disables', async (t) => {
+  const home = teamHome({
+    bots: {
+      m1: { id: 'm1', name: 'Chief', sessionId: 's1' },
+      b2: { id: 'b2', name: 'Reviewer', sessionId: 's2' },
+    },
+    connectors: {
+      context7: { connectedAt: 1, offFor: [] },
+    },
+  })
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+
+  await Promise.all([
+    rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'm1', enabled: false }),
+    rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'b2', enabled: false }),
+  ])
+  const afterDisable = rt.connectorsView().connectors.find(c => c.id === 'context7')
+  assert.deepEqual([...afterDisable.offFor].sort(), ['b2', 'm1'], 'both concurrent disables persist without overwriting each other')
+
+  await rt.connectorEndpoint('connector-set', { id: 'context7', botId: 'm1', enabled: true })
+  const afterEnable = rt.connectorsView().connectors.find(c => c.id === 'context7')
+  assert.deepEqual(afterEnable.offFor, ['b2'], 're-enabling m1 preserves b2 disabled')
 })
