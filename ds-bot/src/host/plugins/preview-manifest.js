@@ -52,7 +52,7 @@ function manifest(bytes, diagnostics) {
 }
 
 // Read only top-level skill fields. Indented metadata cannot supply a missing name.
-function validSkill(id, bytes) {
+export function parsePluginSkill(id, bytes) {
   if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
   const front = decode(bytes).replaceAll('\r\n', '\n').match(/^---\n([\s\S]*?)\n---(?:\n|$)/u)
   if (!front) return false
@@ -72,11 +72,14 @@ function validSkill(id, bytes) {
     if (/^['"]/u.test(value)) {
       if (value.length < 2 || value.at(-1) !== value[0]) return false
       value = value.slice(1, -1)
+    } else if (['user-invocable', 'disable-model-invocation'].includes(key)) {
+      if (!['true', 'false'].includes(value)) return false
     } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     values.set(key, block ? '' : value)
   }
   const description = values.get('description')?.trim()
-  return values.get('name') === id && description && description.length <= 1024 && (values.get('compatibility') ?? '').length <= 500
+  if (values.get('name') !== id || !description || description.length > 1024 || (values.get('compatibility') ?? '').length > 500) return false
+  return { description, values, content: front.input.slice(front[0].length).trim() }
 }
 
 function safePath(path) {
@@ -152,7 +155,7 @@ export function parsePluginPreview(files, directories, onMcp) {
   for (const [path, bytes] of files) {
     const id = /^skills\/([^/]+)\/SKILL\.md$/u.exec(path)?.[1]
     if (!id) continue
-    if (validSkill(id, bytes)) components.push({ type: 'skill', id, dependencies: [] })
+    if (parsePluginSkill(id, bytes)) components.push({ type: 'skill', id, dependencies: [] })
     else diagnostics.push('Skipped invalid skill' + label(id))
   }
   if (files.has('mcp.json') || directories.has('mcp.json')) {
