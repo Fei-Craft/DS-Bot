@@ -124,6 +124,83 @@ async function start(seed) {
 
 const textOf = content => content.map(block => block.text ?? '').join('\n')
 
+test('a model or ACP fault refuses new messages until recovery and keeps request receipts replayable', async (t) => {
+  const { rt, emit, agentOf, tool, exchanges, stop } = await start(team())
+  t.after(stop)
+  const request = { to: 'Writer', goal: 'write the report', request_id: 'report' }
+  const fail = (turn, code) => {
+    emit('b', 'turn/start', { turn })
+    emit('b', 'turn/end', { turn, reason: { kind: 'error', error: { code, message: 'private diagnostic' } } })
+  }
+  fail(1, 'AUTH')
+  const roster = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(roster, /now: faulted/)
+  assert.doesNotMatch(roster, /private diagnostic|AUTH|now: idle/)
+  const refused = /^Error: Not sent: Writer is faulted/
+  await assert.rejects(tool('delegate_work', request, 'a'), refused)
+  await assert.rejects(tool('delegate_work', { ...request, when: 'queue', deliver_to: 'user' }, 'a'), refused)
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'read later' }, 'a'), refused)
+  assert.equal(rt.coordDb.listCalls({}).length, 0)
+  assert.equal(rt.coordDb.peekReady({ botId: 'b' }).length, 0)
+  assert.deepEqual(await exchanges(), [])
+  assert.deepEqual(agentOf('b').calls, [])
+
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.statusOf('b'), 'idle')
+  rt.botOf('b').sessionMissing = 'b'
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'check' }, 'a'), refused)
+  rt.botOf('b').sessionMissing = 'previous-part'
+  assert.equal(rt.statusOf('b'), 'idle')
+  delete rt.botOf('b').sessionMissing
+  fail(3, 'LOCAL_AGENT_EXIT')
+  await assert.rejects(tool('delegate_work', request, 'a'), refused)
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  fail(5, 'SERVER')
+  const receipt = await tool('delegate_work', request, 'a')
+  assert.match(receipt, /^Delegated work/)
+  rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_SIGNIN' })
+  assert.equal(await tool('delegate_work', request, 'a'), receipt)
+  assert.equal(agentOf('b').calls.length, 1)
+})
+
+test('a fault while preparing a message leaves the request id available after repair', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  const request = { to: 'Writer', goal: 'check this', request_id: 'check' }
+  const attach = rt.attachLong
+  rt.attachLong = async (...args) => {
+    rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_ERROR' })
+    return attach(...args)
+  }
+  await assert.rejects(tool('delegate_work', request, 'a'), /Writer is faulted/)
+  assert.equal(rt.coordDb.listCalls({}).length, 0)
+  rt.attachLong = attach
+  await rt.dismissBlocked('b')
+  assert.match(await tool('delegate_work', request, 'a'), /^Delegated work/)
+})
+
+test('group calls reject faulted recipients before posting, including implicit and mixed targets', async (t) => {
+  const seed = team({ group: true })
+  seed.bots.c = { id: 'c', name: 'Editor', sessionId: 'c', createdAt: 3 }
+  seed.rooms.r1.members.push('c')
+  seed.rooms.r1.sessions.a = 'ga'
+  seed.rooms.r1.admin = 'b'
+  seed.bots.b.blocked = { code: 'LOCAL_AGENT_ERROR', roomId: 'r1', sessionId: 'gb', at: 1 }
+  const { rt, tool, agentOf, stop } = await start(seed)
+  t.after(stop)
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'draft' }, 'ga'), /Writer is faulted/)
+  for (const message of ['draft', '@Writer draft', '@Editor @Writer draft', '@all draft']) {
+    assert.match(await tool('post_to_group', { group: 'Ops', message, intent: 'request' }, 'a'), /Writer is faulted/)
+  }
+  assert.deepEqual(agentOf('r1').calls, [])
+  assert.equal(rt.coordDb.listCalls({}).length, 0)
+  assert.equal(rt.roomOf('r1').log?.length ?? 0, 0)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer FYI', intent: 'notice' }, 'a'), /as a notice/)
+  assert.equal(agentOf('r1').calls.length, 1)
+})
+
 test('delegate_work opens a turn on an idle Bot and queues a second request without interrupting a busy turn', async (t) => {
   const { rt, agents, emit, tool, stop } = await start(team())
   t.after(stop)

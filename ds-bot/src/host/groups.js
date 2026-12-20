@@ -36,7 +36,7 @@ import {
 } from './constants.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
 import { searchGroupBook } from './group-search.js'
-import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
+import { assertBotCanReceive, extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
 import { parseBook } from './ledger.js'
 import {
   addressedMembers,
@@ -10206,6 +10206,13 @@ export function install(rt) {
         : roomVisible()
     }
     if (!postExtra.route) postExtra.route = roomVisible()
+    // Resolve implicit admin/everyone posts first. Reject the entire call before
+    // recording a line, opening waits or waking even one of its recipients.
+    if (isCallRoute(postExtra.route)) {
+      for (const target of openingSpeakers(room, { ...postExtra, botId: sender.id })) {
+        assertBotCanReceive(target)
+      }
+    }
 
     const postOrigin = imOrigin ?? callerOrigin
     const noticeOnly = postExtra.resumed === true || (postExtra.stopped === true && !postExtra.askedBy) || (postExtra.failed !== undefined && !postExtra.askedBy)

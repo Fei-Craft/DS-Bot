@@ -21,6 +21,7 @@ import {
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
+import { assertBotCanReceive } from './handoffs.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
@@ -420,6 +421,15 @@ export function install(rt) {
   }
   const tooLong = text => `Not sent: the message has ${text.length} characters, more than ${MESSAGE_INLINE_MAX}, and this DeepSeek Harness cannot send it as a file. Write it to a file in your working folder and send its path instead.`
 
+  // Long messages can yield while an attachment is written. Recheck the
+  // current roster before the caller makes any durable coordination changes.
+  async function prepareBotMessage(target, text, filename) {
+    assertBotCanReceive(target)
+    const long = await rt.attachLong(text, filename)
+    assertBotCanReceive(rt.botOf(target.id))
+    return long
+  }
+
   const groupRefusal = (room, sender, target) => {
     if (room.members.includes(target.id)) return undefined
     const add = rt.isMain(sender.id) || rt.isAdminOf(room, sender.id) ? ', or add it yourself with update_group first' : ''
@@ -645,7 +655,7 @@ export function install(rt) {
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
   async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
     const status = rt.statusOf(target.id)
-    const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
+    const long = await prepareBotMessage(target, text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
       return tooLong(text)
@@ -1047,6 +1057,7 @@ export function install(rt) {
         const seen = await rt.knownRequest(request)
         if (seen !== undefined) return answer(seen)
       }
+      assertBotCanReceive(target)
       const fromResult = (trigger?.role === 'reply' || Boolean(trigger?.resultRef)) && !trigger?.work
       const userTurn = rt.live.get(exec.agent?.id)?.userInput === true
       if (fromResult && !userTurn && resultRef !== undefined) {
@@ -1143,7 +1154,7 @@ export function install(rt) {
       const caller = rt.botOf(resolved.work.from)
       if (caller === undefined) refuse('The calling Bot is no longer on the team.')
       const body = absoluteLinks(question, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await rt.attachLong(body, `Question from ${sender.name}.txt`)
+      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
       const outcome = rt.askBackWork?.(resolved.id, question, {
@@ -1229,7 +1240,7 @@ export function install(rt) {
       const worker = rt.botOf(resolved.work.to)
       if (worker === undefined) refuse('The assigned Bot is no longer on the team.')
       const body = absoluteLinks(answerText, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await rt.attachLong(body, `Answer from ${sender.name}.txt`)
+      const long = await prepareBotMessage(worker, body, `Answer from ${sender.name}.txt`)
       if (long === undefined) return tooLong(body)
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }) ?? foregroundAddress(sender.id)
       const answerExchangeId = randomUUID()
@@ -1392,7 +1403,7 @@ export function install(rt) {
       const rawNote = String(args.note ?? '').trim()
       if (rawNote === '') return 'Write a note to leave.'
       const text = absoluteLinks(rawNote, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await rt.attachLong(text, `Note from ${sender.name}.txt`)
+      const long = await prepareBotMessage(target, text, `Note from ${sender.name}.txt`)
       if (long === undefined) return tooLong(text)
       await sendSilentNote({
         senderId: sender.id,

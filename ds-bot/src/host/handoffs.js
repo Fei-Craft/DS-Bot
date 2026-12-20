@@ -16,6 +16,7 @@ import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
 import { mentionSpans } from '../shared/mentions.js'
 import {
+  currentSession,
   foregroundAddress,
   install as installThreads,
   ownChatSessions,
@@ -25,6 +26,19 @@ import {
 } from './threads.js'
 
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
+
+// Share the repair card's lifetime across model and local-agent Bots. A transient
+// turn failure alone (e.g. an overloaded provider) does not close the inbox.
+function botFaulted(bot) {
+  return bot?.blocked != null || (bot?.sessionMissing != null && bot.sessionMissing === currentSession(bot))
+}
+
+export function assertBotCanReceive(bot) {
+  if (!botFaulted(bot)) return
+  const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
+  error.requestOutcome = 'unsent'
+  throw error
+}
 
 // --- Admission dedup (#2551): goal-level keys and external-reference claim keys.
 // The key is the explicit delegation goal, never the display title: titles are labels
@@ -2123,6 +2137,7 @@ export function install(rt) {
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
+    if (botFaulted(bot)) lines.push('faulted, cannot receive messages from other Bots until repaired')
     const approval = (rt.approvalsView?.() ?? []).find(entry => entry.botId === botId)
     const switching = [...(rt.switchJobs?.() ?? [])].find(job => job.botId === botId)
     const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)
