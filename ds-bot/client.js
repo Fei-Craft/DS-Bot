@@ -3486,7 +3486,13 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Items": "项目",
+      "Previous": "上一项",
+      "The interface could not be shown": "无法显示界面",
+      "Preparing card…": "正在准备卡片…",
+      "Loading card…": "正在加载卡片…",
+      "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
@@ -8234,7 +8240,13 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Items": "項目",
+      "Previous": "前へ",
+      "The interface could not be shown": "インターフェースを表示できませんでした",
+      "Preparing card…": "カードを準備中…",
+      "Loading card…": "カードを読み込み中…",
+      "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
@@ -12951,7 +12963,13 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Items": "항목",
+      "Previous": "이전",
+      "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+      "Preparing card…": "카드 준비 중…",
+      "Loading card…": "카드 불러오는 중…",
+      "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
@@ -17669,7 +17687,13 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Elementos",
+      "Previous": "Anterior",
+      "The interface could not be shown": "No se pudo mostrar la interfaz",
+      "Preparing card…": "Preparando tarjeta…",
+      "Loading card…": "Cargando tarjeta…",
+      "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
@@ -22343,7 +22367,13 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Éléments",
+      "Previous": "Précédent",
+      "The interface could not be shown": "Impossible d’afficher l’interface",
+      "Preparing card…": "Préparation de la carte…",
+      "Loading card…": "Chargement de la carte…",
+      "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
@@ -27060,7 +27090,13 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Einträge",
+      "Previous": "Zurück",
+      "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+      "Preparing card…": "Karte wird vorbereitet…",
+      "Loading card…": "Karte wird geladen…",
+      "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
@@ -47957,6 +47993,7 @@ var ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100
 };
 var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
@@ -49459,6 +49496,7 @@ var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mas
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
+  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", trap: true, size: "sm" },
   console: mask("CONSOLE", "blur", ESCAPE_PRIORITY.DIALOG),
   palette: mask("PALETTE", "dim", ESCAPE_PRIORITY.PALETTE),
   sheet: bare2(null, ESCAPE_PRIORITY.DIALOG, "none"),
@@ -49491,8 +49529,9 @@ function Dialog({
   as = "div",
   label = void 0,
   ariaLabelledBy = void 0,
+  ariaDescribedBy = void 0,
   title = null,
-  size = "md",
+  size = void 0,
   onClose = null,
   onSubmit = void 0,
   closeOnBackdrop = true,
@@ -49513,7 +49552,7 @@ function Dialog({
   footer = null,
   dataAttrs = null,
   variant = "modal",
-  role = "dialog",
+  role = void 0,
   layer = void 0,
   local = false,
   anchor = null,
@@ -49531,6 +49570,8 @@ function Dialog({
   children = null
 }) {
   const cfg = DIALOG_VARIANTS[variant] ?? DIALOG_VARIANTS.modal;
+  const effectiveRole = role ?? cfg.role ?? "dialog";
+  const effectiveSize = size ?? cfg.size ?? "md";
   const effectiveLayer = layer === void 0 ? cfg.layer : layer;
   const effectiveScrim = scrim ?? cfg.scrim;
   const effectiveFrame = frame3 ?? cfg.frame;
@@ -49598,7 +49639,7 @@ function Dialog({
     };
   }, [open, leaving, outsideEnabled, ref]);
   if (!open && !leaving) return null;
-  const sizeClass = size === "sm" ? "bt-ui-dialog-sm" : size === "lg" ? "bt-ui-dialog-lg" : size === "xl" ? "bt-ui-dialog-xl" : "";
+  const sizeClass = effectiveSize === "sm" ? "bt-ui-dialog-sm" : effectiveSize === "lg" ? "bt-ui-dialog-lg" : effectiveSize === "xl" ? "bt-ui-dialog-xl" : "";
   const dialogClasses = ["bt-ui-dialog", sizeClass, className].filter(Boolean).join(" ");
   const maskClasses = ["bt-ui-dialog-mask", maskClassName].filter(Boolean).join(" ");
   const handleBackdrop = () => {
@@ -49616,7 +49657,7 @@ function Dialog({
       ref: layerRef ? setBareRef : ref,
       tabIndex: -1,
       className: dialogClasses,
-      role,
+      role: effectiveRole,
       "aria-modal": ariaModalEffective ? true : void 0,
       "aria-label": label,
       "aria-labelledby": ariaLabelledBy,
@@ -49627,6 +49668,7 @@ function Dialog({
       "aria-busy": busy || void 0,
       "data-busy": busy ? "" : void 0,
       ...dataAttrs,
+      "aria-describedby": ariaDescribedBy ?? dataAttrs?.["aria-describedby"],
       onSubmit,
       onMouseDown: (event) => {
         downInside.current = true;
@@ -50596,6 +50638,8 @@ function useHoverIntent({
       }
     };
     const openNow = (reason = "hover") => {
+      if (s.opts.disabled) return;
+      if (reason !== "pin" && typeof window !== "undefined" && noHover()) return;
       clearOpen();
       clearClose();
       if (s.open) return;
@@ -111402,7 +111446,7 @@ function ReleaseNotesDialog({
       dialogRef,
       initialFocusRef: dialogRef,
       ariaLabelledBy: titleId,
-      escapePriority: 20,
+      escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
       focusTrap: true,
       variant: "modal",
       scrim: "blur",
