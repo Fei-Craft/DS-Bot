@@ -1175,6 +1175,19 @@ test('force fails closed when the coordination database cannot be read', async (
   assert.equal(host.rt.roomOf('r1').sessions.b2, 'g-b2-1', 'unverifiable coordination state must not rotate')
 })
 
+test('force reports stop-failed for an unresolved busy member instead of throwing', async (t) => {
+  const { home, agents, rt } = openGroupHost(t)
+  agents.delete('g-b2-1')
+  mkdirSync(join(home, 'coordination.sqlite'), { recursive: true })
+  t.after(() => rmSync(join(home, 'coordination.sqlite'), { recursive: true, force: true }))
+
+  const forced = await rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(forced.ok, true)
+  assert.deepEqual(forced.value.switched, [])
+  assert.deepEqual(forced.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-failed' }])
+  assert.equal(rt.roomOf('r1').sessions.b2, 'g-b2-1')
+})
+
 test('targeted new-part survives a room-level barrier mid-switch but aborts on the member own activity', async (t) => {
   const host = openGroupHost(t)
   const restoreResolve = mockResolveInMemory(host)

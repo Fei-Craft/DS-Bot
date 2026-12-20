@@ -9554,7 +9554,7 @@ export function install(rt) {
     // agent it never saw (no rt.live entry) is cancelled here, so a turn that
     // started after the snapshot is not torn down on the way to stop-failed.
     const liveTurn = typeof sessionId === 'string' && rt.live?.get(sessionId)?.turn !== undefined
-    if (agent?.status !== 'idle' && !liveTurn) agent.cancel?.({ kind: 'user' })
+    if (agent !== undefined && agent.status !== 'idle' && !liveTurn) agent.cancel?.({ kind: 'user' })
     await clearForcedLeftovers(sessionId, message)
     if (!stopped && forceTargetStillBlocking(sessionId, roomId, botId)) throw forceStopFailed(message)
   }
