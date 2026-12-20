@@ -1052,6 +1052,7 @@ export const Transcript = memo(function Transcript({
     if (el) return { found: true, el }
     const resolved = resolveAnchorRef.current?.(anchor)
     if (resolved?.found) return { found: true, top: resolved.top, virtual: true }
+    if (resolved?.collapsed) return { found: false, collapsed: true }
     return { found: false }
   }, [scrollerRef])
   const restorePosition = useCallback(node => {
@@ -1089,8 +1090,9 @@ export const Transcript = memo(function Transcript({
           return true
         }
       }
-      // The anchor has not entered the loaded window yet, or the page source is exhausted.
-      // A finite fallback keeps the old clamped-scroll behavior for changed/deleted anchors.
+      // The anchor has not entered the loaded window yet, collapsed to zero height, or the page
+      // source is exhausted. Fall back to the clamped numeric offset so restore never stalls.
+      if (found.collapsed) target.exhausted = true
       if (target.exhausted) {
         const fallback = Math.max(0, Math.min(target.scrollTop, end))
         if (Math.abs(fallback - (node.scrollTop ?? 0)) > 0.5) {
@@ -1249,9 +1251,13 @@ export const Transcript = memo(function Transcript({
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
-    const atBottom = (end === 0 && keep.current === null) || (userBrokeFollowRef.current
+    const pendingForActive = pendingRestoreRef.current?.sessionId === activeSessionId
+    const atBottom = (end === 0 && keep.current === null && !pendingForActive) || (userBrokeFollowRef.current
       ? (dist <= 1 && delta > 0)
       : dist < FOLLOW_PX)
+    if (visible && pendingForActive && atBottom && delta > 0.5 && end > 0) {
+      pendingRestoreRef.current = null
+    }
     if (atBottom) {
       smoothScrollRef.current = null
       userBrokeFollowRef.current = false
@@ -1295,7 +1301,15 @@ export const Transcript = memo(function Transcript({
   }
 
   const onWheel = (event) => {
-    if (event.deltaY < 0) breakFollow(event.target)
+    if (event.deltaY < 0) {
+      breakFollow(event.target)
+    } else if (
+      event.deltaY > 0
+      && pendingRestoreRef.current?.sessionId === activeSessionId
+      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+    ) {
+      pendingRestoreRef.current = null
+    }
   }
 
   const onTouchStart = (event) => {
@@ -1545,12 +1559,18 @@ export const Transcript = memo(function Transcript({
   // A bounded session log is restored from the tail after the 250-event cache eviction.
   // Page earlier records until the persisted anchor enters the loaded window, then let
   // `restorePosition` place it exactly. Stop on exhaustion/error/user action/switch.
-  useEffect(() => {
+  const maybeAdvanceAnchorRestore = useCallback(() => {
     const target = pendingRestoreRef.current
     if (!target || target.sessionId !== activeSessionId || !target.anchor || messageJump) return
     if (contentLoading || !contentMatches) return
     if (!isRoom && dmVisibleRef.current.preparing) return
-    if (locateAnchorInLoaded(target.anchor).found) return
+    const located = locateAnchorInLoaded(target.anchor)
+    if (located.found) return
+    if (located.collapsed) {
+      target.exhausted = true
+      restorePositionRef.current?.(scrollerRef.current)
+      return
+    }
     if (target.exhausted) {
       restorePositionRef.current?.(scrollerRef.current)
       return
@@ -1563,7 +1583,12 @@ export const Transcript = memo(function Transcript({
     }
     target.attempts = (target.attempts ?? 0) + 1
     loadEarlierRef.current(false)
-  }, [activeSessionId, viewedSessionId, isRoom, contentRevision, contentLoading, contentMatches, dmMatches, roomMatches, dmChat.hasMore, dmChat.paging, dmChat.pageFailed, dmChat.loading, roomChat.view.cursor, roomChat.view.loading, roomChat.view.failed, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
+  }, [activeSessionId, isRoom, contentLoading, contentMatches, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
+  const maybeAdvanceAnchorRestoreRef = useRef(maybeAdvanceAnchorRestore)
+  maybeAdvanceAnchorRestoreRef.current = maybeAdvanceAnchorRestore
+  useEffect(() => {
+    maybeAdvanceAnchorRestore()
+  }, [maybeAdvanceAnchorRestore, viewedSessionId, contentRevision, dmMatches, roomMatches, dmChat.hasMore, dmChat.paging, dmChat.pageFailed, dmChat.loading, roomChat.view.cursor, roomChat.view.loading, roomChat.view.failed])
 
   const syncScrollAfterHydration = useCallback((virtualActive = false) => {
     const node = scrollerRef.current
@@ -1600,8 +1625,17 @@ export const Transcript = memo(function Transcript({
     lastScrollEndRef.current = scrollEnd(node)
   }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, preparing = false) => {
+    const wasPreparing = dmVisibleRef.current.preparing
+    const nextPreparing = Boolean(preparing)
     deferHeadRef.current = deferring
-    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge, preparing: Boolean(preparing) }
+    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge, preparing: nextPreparing }
+    // `SessionTranscript` clears `preparing` locally without re-rendering `Transcript`; resume any
+    // waiting anchor paging / exhaustion fallback on a microtask once the hidden seat reveals.
+    if (wasPreparing && !nextPreparing) {
+      queueMicrotask(() => {
+        if (!dmVisibleRef.current.preparing) maybeAdvanceAnchorRestoreRef.current?.()
+      })
+    }
   }, [])
   const cachedRestoreEntry = !messageJump && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
   const cachedInitialScrollTop = cachedRestoreEntry && cachedRestoreEntry.atBottom === false && Number.isFinite(cachedRestoreEntry.scrollTop)

@@ -2397,9 +2397,21 @@ export function SessionTranscript({
   // list. The anchor row may be in `displayCommitted` while far outside the mounted
   // window, so callers cannot rely on finding it in the DOM until we position there.
   const resolveRestoreAnchor = useCallback((anchor) => {
-    if (!anchor || anchor.kind !== 'vrow' || !virtualActive || !virtualLayout?.offsets) return null
-    const index = displayCommitted.findIndex(row => row.key === anchor.key)
+    if (!anchor || !virtualActive || !virtualLayout?.offsets) return null
+    let index = -1
+    if (anchor.kind === 'vrow') {
+      index = displayCommitted.findIndex(row => row.key === anchor.key)
+    } else if (anchor.kind === 'msg') {
+      index = displayCommitted.findIndex(row => (
+        sessionEventMessageId(row.seq) === anchor.key
+        || (Array.isArray(row.seqs) && row.seqs.some(s => sessionEventMessageId(s) === anchor.key))
+        || row.key === anchor.key
+      ))
+    }
     if (index < 0) return null
+    // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
+    // by `findAnchorElement`, so signal collapsed instead of paging or stalling on `positionAttempts`.
+    if (!(virtualLayout.offsets[index + 1] > virtualLayout.offsets[index])) return { found: false, collapsed: true }
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!scroller || !flow) return null
