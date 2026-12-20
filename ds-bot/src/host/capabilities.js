@@ -757,55 +757,70 @@ export function install(rt) {
     }
     return item
   })
-  const capabilityDelete = async (name, { botId, ui } = {}) => serializeMutation(async () => {
-    await rt.load()
-    writeCheck()
-    if (builtinOnly(String(name ?? ''))) throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
-    const items = ensureLibrary()
-    const item = own(items, String(name ?? ''))
-    if (!item) throw new Error(`No capability named ${name}.`)
-    if (!ui) editCheck(item, botId, 'delete')
-    let snapshot
-    await commitMutation({
-      apply: () => {
-        const lib = ensureLibrary()
-        const packBefore = new Map()
-        const packAfter = new Map()
-        const botBefore = new Map()
-        const botAfter = new Map()
-        delete lib[item.name]
-        for (const pack of Object.values(lib)) if (pack.kind === 'pack') {
-          packBefore.set(pack, pack.items)
-          pack.items = (pack.items ?? []).filter(child => child !== item.name)
-          packAfter.set(pack, pack.items)
-        }
-        for (const bot of Object.values(state.bots)) {
-          botBefore.set(bot, [bot.capabilities, bot.packs])
-          bot.capabilities = (bot.capabilities ?? []).filter(attached => attached !== item.name)
-          bot.packs = (bot.packs ?? []).filter(attached => attached !== item.name)
-          botAfter.set(bot, [bot.capabilities, bot.packs])
-        }
-        snapshot = { lib, packBefore, packAfter, botBefore, botAfter }
-      },
-      rollback: () => {
-        if (!snapshot) return
-        const { lib, packBefore, packAfter, botBefore, botAfter } = snapshot
-        if (own(lib, item.name) === undefined) lib[item.name] = item
-        for (const [pack, before] of packBefore) {
-          if (pack.items === packAfter.get(pack)) pack.items = before
-        }
-        for (const [bot, [capabilities, packs]] of botBefore) {
-          const after = botAfter.get(bot)
-          if (bot.capabilities === after?.[0]) bot.capabilities = capabilities
-          if (bot.packs === after?.[1]) bot.packs = packs
-        }
-      },
-    })
-    for (const owned of item.ownedSecrets ?? []) {
-      await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
+  const capabilityDeleteHooks = new Set()
+  const onCapabilityDelete = (hook) => {
+    if (typeof hook !== 'function') return () => {}
+    capabilityDeleteHooks.add(hook)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      capabilityDeleteHooks.delete(hook)
     }
+  }
+  const capabilityDelete = async (name, { botId, ui } = {}) => {
+    const deletedName = await serializeMutation(async () => {
+      await rt.load()
+      writeCheck()
+      if (builtinOnly(String(name ?? ''))) throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
+      const items = ensureLibrary()
+      const item = own(items, String(name ?? ''))
+      if (!item) throw new Error(`No capability named ${name}.`)
+      if (!ui) editCheck(item, botId, 'delete')
+      let snapshot
+      await commitMutation({
+        apply: () => {
+          const lib = ensureLibrary()
+          const packBefore = new Map()
+          const packAfter = new Map()
+          const botBefore = new Map()
+          const botAfter = new Map()
+          delete lib[item.name]
+          for (const pack of Object.values(lib)) if (pack.kind === 'pack') {
+            packBefore.set(pack, pack.items)
+            pack.items = (pack.items ?? []).filter(child => child !== item.name)
+            packAfter.set(pack, pack.items)
+          }
+          for (const bot of Object.values(state.bots)) {
+            botBefore.set(bot, [bot.capabilities, bot.packs])
+            bot.capabilities = (bot.capabilities ?? []).filter(attached => attached !== item.name)
+            bot.packs = (bot.packs ?? []).filter(attached => attached !== item.name)
+            botAfter.set(bot, [bot.capabilities, bot.packs])
+          }
+          snapshot = { lib, packBefore, packAfter, botBefore, botAfter }
+        },
+        rollback: () => {
+          if (!snapshot) return
+          const { lib, packBefore, packAfter, botBefore, botAfter } = snapshot
+          if (own(lib, item.name) === undefined) lib[item.name] = item
+          for (const [pack, before] of packBefore) {
+            if (pack.items === packAfter.get(pack)) pack.items = before
+          }
+          for (const [bot, [capabilities, packs]] of botBefore) {
+            const after = botAfter.get(bot)
+            if (bot.capabilities === after?.[0]) bot.capabilities = capabilities
+            if (bot.packs === after?.[1]) bot.packs = packs
+          }
+        },
+      })
+      for (const owned of item.ownedSecrets ?? []) {
+        await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
+      }
+      return item.name
+    })
+    for (const hook of [...capabilityDeleteHooks]) await hook(deletedName)
     return true
-  })
+  }
   // Called with the Bot being deleted, after it left the team. The shared list belongs to
   // the user, so only a local MCP this Bot added, nobody approved and no other Bot or pack
   // uses goes: no one is left to ask for it, and approving it would start a server for no one.
@@ -1977,6 +1992,31 @@ export function install(rt) {
       return undefined
     }
   }
+  const capabilitiesReady = (sessionId) => {
+    if (stopped) return false
+    const bot = botOfSession(sessionId)
+    if (!bot) return true
+    const agent = agents.get(sessionId)?.deref()
+    const agentMounts = mounts.get(agent)
+    if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !agentMounts?.size) return true
+    if (!agent) return false
+    if (preparations.get(agent) !== undefined || activeReconciles.has(agent)) return false
+    if (hasTimedOutInflightMounts(agent)) return false
+    if ((inflightMounts.get(agent)?.size ?? 0) > 0) return false
+    let desired
+    try {
+      desired = desiredFor(agent, bot)
+    } catch {
+      return false
+    }
+    if (agentMounts !== undefined) {
+      for (const name of agentMounts.keys()) {
+        if (!desired.has(name)) return false
+      }
+    }
+    if (hasPendingCapabilityWork(agent, sessionId)) return false
+    return true
+  }
   async function ensureCapabilities(sessionId, options = {}) {
     if (stopped) return
     await rt.load()
@@ -2297,15 +2337,13 @@ export function install(rt) {
     ]),
     Object.values(state.rooms ?? {}).map(room => [room.id, room.sessions]),
   ])
-  const secretsChanged = rt.secretsChanged
-  rt.secretsChanged = () => {
+  const offSecretsChanged = rt.onSecretsChanged?.(() => {
     secretsRev += 1
-    secretsChanged?.()
     if (syncLoadingSecrets === 0) {
       secretRevision += 1
       void scheduleReconcile()
     }
-  }
+  })
   rt.capabilitiesStateSaved = () => {
     const fingerprint = capabilityFingerprint()
     if (fingerprint === lastReconcileFingerprint) return
@@ -2466,6 +2504,8 @@ export function install(rt) {
         queued.delete(agent)
         notifyAgentReleased(agent)
       }
+      offSecretsChanged?.()
+      capabilityDeleteHooks.clear()
       mounts.clear()
       agents.clear()
       sessionStatuses.clear()
@@ -2523,6 +2563,7 @@ export function install(rt) {
   Object.assign(rt, {
     capabilitySave,
     capabilityDelete,
+    onCapabilityDelete,
     dropOrphanCapabilities,
     capabilityEndpoint,
     capabilityLibraryView: libraryView,
@@ -2530,6 +2571,7 @@ export function install(rt) {
     capabilityStartupTelemetry: () => (startupTelemetry ? { ...startupTelemetry } : null),
     reconcileCapabilities: reconcile,
     scheduleCapabilitiesReconcile: scheduleReconcile,
+    capabilitiesReady,
     ensureCapabilities,
     beginVisibleCapabilities,
     expandCapabilities: names => expandCapabilityNames(names, library()),
