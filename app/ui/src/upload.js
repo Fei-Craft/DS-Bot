@@ -61,7 +61,6 @@ export function uploadAttachment(file, { isImage = false, mediaType = '', name =
     const armStallTimer = (ms = effectiveStallMs) => {
       clearStallTimer()
       stallTimer = setTimeout(rejectTimeout, ms)
-      stallTimer?.unref?.()
     }
     const onAbort = () => {
       finish(() => {
