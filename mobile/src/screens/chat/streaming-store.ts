@@ -1,6 +1,6 @@
 // The streaming turn's text, kept outside React state on two separate channels:
 //
-// - the text channel (subscribeText / getSnapshot) carries the token stream itself.
+// - the text channel (subscribeText / getBlocks) carries the token stream itself.
 //   Only StreamingRow subscribes to it, so 500 token pushes redraw one bubble and
 //   never the chat list or the tail rows around it. Because the store is external,
 //   a row remounted after virtualization reads the whole accumulated text back.
@@ -14,73 +14,74 @@ export interface StreamingFrame {
   attemptId?: string
   turn?: number
   step?: number
+  fenceBlock?: number
   phase?: string
   text?: string
 }
+
+type StreamingBlock = Pick<StreamingFrame, 'turn' | 'step' | 'fenceBlock'> & { key: string; text: string }
+const EMPTY_BLOCKS: readonly StreamingBlock[] = []
 
 export interface StreamingStore {
   feed(event: string, data?: StreamingFrame): void
   subscribeText(listener: () => void): () => void
   subscribeActive(listener: () => void): () => void
-  getAddress(): Pick<StreamingFrame, 'turn' | 'step'> | undefined
+  getBlocks(): readonly StreamingBlock[]
   getSnapshot(): string
   getActive(): boolean
   clear(): void
 }
 
 export function createStreamingStore(sessionId: string): StreamingStore {
-  // Each attempt is its own reply part; the saved message shows them as separate bubbles.
-  const attempts = new Map<string, { text: string; address?: Pick<StreamingFrame, 'turn' | 'step'> }>()
+  const attempts = new Map<string, { turn?: number; step?: number; blocks: Map<number | undefined, StreamingBlock> }>()
   const textListeners = new Set<() => void>()
   const activeListeners = new Set<() => void>()
-  let text = ''
+  let blocks = EMPTY_BLOCKS
   let active = false
 
-  const setActive = (next: boolean) => {
-    if (next === active) return
-    active = next
-    for (const listener of activeListeners) listener()
-    if (next) for (const listener of textListeners) listener()
+  const update = (next: readonly StreamingBlock[]) => {
+    if (next.length === blocks.length && next.every((block, i) => block === blocks[i])) return
+    blocks = next
+    const hasText = blocks.length > 0
+    if (hasText !== active) {
+      active = hasText
+      for (const listener of activeListeners) listener()
+    }
+    if (hasText) for (const listener of textListeners) listener()
   }
-
-  const join = () => [...attempts.values()].map(part => part.text).filter(Boolean).join('\n\n')
 
   return {
     feed(event, data) {
       if (event === 'hello') {
         // A reconnect replays the stream from scratch: drop every partial attempt.
         attempts.clear()
-        text = ''
-        setActive(false)
+        update(EMPTY_BLOCKS)
         return
       }
       if (event !== 'stream' || data?.sessionId !== sessionId || typeof data.attemptId !== 'string') return
       const attemptId = data.attemptId
       if (data.phase === 'start') {
-        attempts.set(attemptId, { text: '', address: { turn: data.turn, step: data.step } })
+        attempts.set(attemptId, { turn: data.turn, step: data.step, blocks: new Map() })
       } else if (typeof data.text === 'string') {
-        const attempt = attempts.get(attemptId)
-        if (attempt) attempt.text += data.text
-        else attempts.set(attemptId, { text: data.text })
+        if (data.text === '') return
+        let attempt = attempts.get(attemptId)
+        if (attempt === undefined) {
+          attempt = { blocks: new Map() }
+          attempts.set(attemptId, attempt)
+        }
+        const fenceBlock = data.fenceBlock !== undefined && Number.isSafeInteger(data.fenceBlock) && data.fenceBlock >= 0
+          ? data.fenceBlock : undefined
+        const previous = attempt.blocks.get(fenceBlock)
+        attempt.blocks.set(fenceBlock, {
+          key: previous?.key ?? JSON.stringify([attemptId, fenceBlock]),
+          turn: attempt.turn,
+          step: attempt.step,
+          fenceBlock,
+          text: (previous?.text ?? '') + data.text,
+        })
       } else if (data.phase === 'end') attempts.delete(attemptId)
       else return
-      const next = join()
-      const changed = next !== text
-      text = next
-      if (text !== '') {
-        if (!active) {
-          active = true
-          for (const listener of activeListeners) listener()
-        }
-        if (changed) for (const listener of textListeners) listener()
-      } else {
-        if (active) {
-          active = false
-          for (const listener of activeListeners) listener()
-        } else if (changed) {
-          // An emptying stream that never showed text (a start/end pair) notifies nobody.
-        }
-      }
+      update([...attempts.values()].flatMap(attempt => [...attempt.blocks.values()]))
     },
     subscribeText(listener) {
       textListeners.add(listener)
@@ -90,19 +91,12 @@ export function createStreamingStore(sessionId: string): StreamingStore {
       activeListeners.add(listener)
       return () => { activeListeners.delete(listener) }
     },
-    getAddress() {
-      // The text channel ignores empty attempts, so they cannot change the
-      // identity of a visible reply without a corresponding text notification.
-      if (attempts.size === 1) return attempts.values().next().value?.address
-      const visible = [...attempts.values()].filter(part => part.text !== '')
-      return visible.length === 1 ? visible[0].address : undefined
-    },
-    getSnapshot: () => text,
+    getBlocks: () => blocks,
+    getSnapshot: () => blocks.map(block => block.text).join('\n\n'),
     getActive: () => active,
     clear() {
       attempts.clear()
-      text = ''
-      setActive(false)
+      update(EMPTY_BLOCKS)
     },
   }
 }

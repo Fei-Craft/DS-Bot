@@ -1,13 +1,24 @@
 import { checkShownView, compileDeepUiLang, inputDefault, viewInputs } from '../../../../ds-bot/src/deep-view/core-lite.js'
 
-type Address = { turn?: number; step?: number; block?: number }
+type Address = { turn?: number; step?: number; block?: number; fenceBlock?: number }
 
-// Feed attempts disappear when a saved row replaces the streaming row. Only
-// transfer edits when the host identified one unambiguous step in this chat.
+export function postFenceAddress(rowKey: string | undefined, bodyIndex: number): string | undefined {
+  return rowKey ? JSON.stringify(['post', rowKey, bodyIndex]) : undefined
+}
+
+export function fenceDraftKey(sessionId: string | undefined, fenceKey: string | undefined): string | undefined {
+  return sessionId && fenceKey ? `fence:${JSON.stringify([sessionId, fenceKey])}` : undefined
+}
+
 export function fenceAddress(item: Address, rowKey?: string): string | undefined {
   if (Number.isInteger(item.turn) && Number.isInteger(item.step)) {
-    const block = item.block ?? Number(rowKey?.match(/#(\d+)$/)?.[1] ?? 0)
-    return JSON.stringify([item.turn, item.step, block])
+    if (item.fenceBlock !== undefined && Number.isSafeInteger(item.fenceBlock) && item.fenceBlock >= 0) {
+      return JSON.stringify(['assistant', item.turn, item.step, item.fenceBlock])
+    }
+    if (rowKey) {
+      const block = item.block ?? Number(rowKey.match(/#(\d+)$/)?.[1] ?? 0)
+      return JSON.stringify([item.turn, item.step, block])
+    }
   }
   return rowKey
 }

@@ -184,13 +184,18 @@ export function install(rt) {
   // What a subscriber is told when it opens: `hello`, then every attempt still being
   // written. The attempts are read before the first callback runs, so a chunk that arrives
   // while `hello` is delivered is not both part of this snapshot and a live event.
-  const snapshot = () => [...writing].map(([attemptId, { text, updatedAt: _updatedAt, ...target }]) => ({ attemptId, target, text }))
+  const snapshot = () => [...writing].map(([attemptId, { runs, updatedAt: _updatedAt, ...target }]) => ({
+    attemptId, target, runs: runs.map(run => ({ ...run })),
+  }))
+  function* streamFrames(attempts) {
+    for (const { attemptId, target, runs } of attempts) {
+      yield { ...target, attemptId, phase: 'start' }
+      for (const run of runs) if (run.text !== '') yield { ...target, attemptId, ...run }
+    }
+  }
   const replay = (listener, attempts = snapshot()) => {
     listener('hello', feedHello())
-    for (const { attemptId, target, text } of attempts) {
-      listener('stream', { ...target, attemptId, phase: 'start' })
-      if (text !== '') listener('stream', { ...target, attemptId, text })
-    }
+    for (const frame of streamFrames(attempts)) listener('stream', frame)
   }
 
   // Non-SSE listeners (the phone link) get every event through a tap; a tap is
@@ -313,7 +318,7 @@ export function install(rt) {
         target.turn = frame.turn
         target.step = frame.step
       }
-      writing.set(frame.attemptId, { ...target, text: '', updatedAt: now })
+      writing.set(frame.attemptId, { ...target, runs: [], updatedAt: now })
       publish('stream', { ...target, attemptId: frame.attemptId, phase: 'start' })
       return
     }
@@ -321,9 +326,14 @@ export function install(rt) {
     if (target === undefined) return
     if (frame.type === 'chunk') {
       target.updatedAt = Date.now()
-      if (frame.chunk?.type === 'text-delta') {
-        target.text += frame.chunk.text
-        publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, text: frame.chunk.text })
+      if (frame.chunk?.type === 'text-delta' && typeof frame.chunk.text === 'string') {
+        const { index, text } = frame.chunk
+        const fenceBlock = Number.isSafeInteger(index) && index >= 0 ? index : undefined
+        const run = { text, ...(fenceBlock === undefined ? {} : { fenceBlock }) }
+        const previous = target.runs.at(-1)
+        if (previous !== undefined && previous.fenceBlock === fenceBlock) previous.text += text
+        else target.runs.push({ ...run })
+        publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, ...run })
       }
     }
     else if (frame.type === 'end') {
@@ -440,9 +450,8 @@ export function install(rt) {
               chunk: formatSse('hello', feedHello({ resumed: false, feedSeq: baseSeq }), formatFeedId(currentBoot, baseSeq)),
               live: false,
             })
-            for (const { attemptId, target, text } of snapshot()) {
-              client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, phase: 'start' }), live: false })
-              if (text !== '') client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, text }), live: false })
+            for (const frame of streamFrames(snapshot())) {
+              client.pending.push({ chunk: formatSse('stream', frame), live: false })
             }
           }
           if (!flush(client)) return

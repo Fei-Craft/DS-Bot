@@ -15,7 +15,7 @@ import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
-import { fenceAddress } from './deep-view-fence.ts'
+import { fenceAddress, postFenceAddress } from './deep-view-fence.ts'
 import { viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
@@ -34,6 +34,7 @@ export interface ChatItem {
   turn?: number
   step?: number
   block?: number
+  fenceBlock?: number
   role?: string
   // A group round's event (mobile.js replyItem): failed, missed, approval, done…
   event?: string
@@ -297,6 +298,11 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     ) : bubble
   }
   const replyKey = item.kind === 'bot' ? fenceAddress(item, rowKey) : undefined
+  const bodyReplyKey = (index: number) => item.kind === 'post' ? postFenceAddress(rowKey, index)
+    : replyKey && (bodyTexts.length === 1 ? replyKey : JSON.stringify([replyKey, index]))
+  const renderBody = (bg: string) => bodyTexts.length === 0 ? null : item.kind === 'post'
+    ? <View style={{ gap: 8 }}>{bodyTexts.map((text, index) => <Markdown key={index} replyKey={bodyReplyKey(index)} streaming={item.live} text={text} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />)}</View>
+    : <Markdown replyKey={replyKey} streaming={item.live} text={bodyJoined} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />
   const hasImages = item.imageRefs !== undefined && item.imageRefs.length > 0 && rowSessionId !== undefined
   if (bodyTexts.length === 0 && !hasImages && chips.length === 0 && fullMessageLink === null) return null
   // In a group each reply carries its member: avatar, name in the member's color, the
@@ -316,7 +322,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
             const last = bi === bodyTexts.length - 1
             return (
               <View key={bi} style={[styles.bubble, { backgroundColor: p.bubble, alignSelf: hasBlockContent(partText) || (last && hasImages) ? 'stretch' : 'flex-start', maxWidth: '100%' }]}>
-                <Markdown replyKey={replyKey && JSON.stringify([replyKey, bi])} streaming={item.live} text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} />
+                <Markdown replyKey={bodyReplyKey(bi)} streaming={item.live} text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} />
                 {last && hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
                 {last ? chips : null}
                 {last ? fullMessageLink : null}
@@ -340,7 +346,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     return (
       <Pressable onLongPress={longPress} style={{ alignSelf: 'stretch', marginVertical: 4 }}>
         {name}
-        {bodyTexts.length > 0 ? <Markdown replyKey={replyKey} streaming={item.live} text={bodyJoined} p={p} textColor={p.ink} bg={p.main} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {renderBody(p.main)}
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}
@@ -352,7 +358,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     <Pressable onLongPress={longPress} style={{ alignSelf: 'flex-start', maxWidth, width: wide ? maxWidth : undefined }}>
       {name}
       <View style={[styles.bubble, { backgroundColor: p.bubble, maxWidth: '100%' }]}>
-        {bodyTexts.length > 0 ? <Markdown replyKey={replyKey} streaming={item.live} text={bodyJoined} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {renderBody(p.bubble)}
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}

@@ -1314,9 +1314,8 @@ function GoalBar({ goal, p }: { goal: Goal; p: ReturnType<typeof useTheme>['p'] 
 // whole accumulated text back. It renders at the seam between the newest message
 // and the pending cards, so nothing jumps when the stream becomes the saved item.
 function StreamingRow({ store, p, flat, maxWidth, inRoom, sessionId }: { store: ReturnType<typeof streamingStoreFor>; p: ReturnType<typeof useTheme>['p']; flat: boolean; maxWidth: number; inRoom: boolean; sessionId: string }) {
-  const text = useSyncExternalStore(store.subscribeText, store.getSnapshot)
-  if (text === '') return null
-  return <Item item={{ kind: 'bot', text, live: true, ...store.getAddress() }} p={p} flat={flat} maxWidth={maxWidth} inRoom={inRoom} sessionId={sessionId} />
+  const blocks = useSyncExternalStore(store.subscribeText, store.getBlocks)
+  return blocks.map(({ key, ...block }) => <Item key={key} item={{ kind: 'bot', live: true, ...block }} p={p} flat={flat} maxWidth={maxWidth} inRoom={inRoom} sessionId={sessionId} />)
 }
 
 // A recoverable failure in a conversation — a file that would not download, a page

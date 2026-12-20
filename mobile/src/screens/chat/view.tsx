@@ -10,7 +10,7 @@ import { t } from '../../ui/i18n.ts'
 import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
-import { fenceInputs, type FenceEdits } from './deep-view-fence.ts'
+import { fenceDraftKey, fenceInputs, type FenceEdits } from './deep-view-fence.ts'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
@@ -745,6 +745,6 @@ function LocalFence({ title, root, p, draftKey }: { title?: string; root: unknow
 }
 
 registerDeepViewFenceRenderer(({ title, root, p, sessionId, fenceKey }) => {
-  const key = fenceKey === undefined ? undefined : `fence:${JSON.stringify([sessionId, fenceKey])}`
+  const key = fenceDraftKey(sessionId, fenceKey)
   return <LocalFence key={key} title={title} root={root} p={p} draftKey={key} />
 })
