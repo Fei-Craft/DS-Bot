@@ -93,6 +93,8 @@ export function createSessionControlsStore(initialSessionId = null) {
       return true
     },
     update(sessionId, next) {
+      if (!sessionId || (snapshot.sessionId !== null && snapshot.sessionId !== sessionId)) return false
+      fetchSeq += 1
       return applyUpdate(sessionId, next)
     },
     commitFetch(seq, sessionId, next) {

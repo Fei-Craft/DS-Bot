@@ -47785,6 +47785,7 @@ function ownedPopups(roots) {
 // src/client/overlay-hooks.js
 var import_react6 = require("react");
 var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react6.useLayoutEffect === "function" ? import_react6.useLayoutEffect : import_react6.useEffect;
+var scheduleMicrotask = (fn2) => typeof queueMicrotask === "function" ? queueMicrotask(fn2) : Promise.resolve().then(fn2);
 var inertLocks = /* @__PURE__ */ new WeakMap();
 function acquireInert(element) {
   if (!element || typeof element !== "object") return;
@@ -47904,7 +47905,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     const restoreAfterCommit = () => {
       restorePreviousFocus();
       if (container?.isConnected) {
-        queueMicrotask(() => {
+        scheduleMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return;
           restorePreviousFocus();
         });
@@ -47977,7 +47978,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       if (!isAllowed(doc.activeElement)) focusInside();
     };
     const onFocusIn = () => {
-      queueMicrotask(() => {
+      scheduleMicrotask(() => {
         if (!disposed) sync2();
       });
     };

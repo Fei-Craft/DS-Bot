@@ -10,6 +10,7 @@ import { measureScrollFade, useScrollFade } from './scroll-fade.js'
 
 export { HOVER_TIMING, HoverTip, TIP_EXIT_MS, createHoverGroup, measureTipPlace, useHoverIntent } from './hover.js'
 export { measureScrollFade, useScrollFade }
+export { registerPopupOwner }
 
 export const MENU_EXIT_MS = 120
 

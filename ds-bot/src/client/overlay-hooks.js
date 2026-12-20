@@ -4,6 +4,7 @@ import { ownedPopups } from './popup-ownership.js'
 const useSafeLayoutEffect = (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof useLayoutEffect === 'function')
   ? useLayoutEffect
   : useEffect
+const scheduleMicrotask = fn => (typeof queueMicrotask === 'function' ? queueMicrotask(fn) : Promise.resolve().then(fn))
 
 // Ref-counted inert locks shared across SettingsTour and foreground modals
 // (ShortcutsDialog, PresetConfigModal, etc.) so overlapping mount/unmount and
@@ -147,7 +148,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       // onto the still-connected leaving node right after cleanup; re-apply once
       // commit finishes so focus does not drop to document.body on unmount.
       if (container?.isConnected) {
-        queueMicrotask(() => {
+        scheduleMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return
           restorePreviousFocus()
         })
@@ -230,7 +231,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const onFocusIn = () => {
-      queueMicrotask(() => { if (!disposed) sync() })
+      scheduleMicrotask(() => { if (!disposed) sync() })
     }
 
     const onKeyDown = (event) => {

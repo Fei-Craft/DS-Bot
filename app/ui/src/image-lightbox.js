@@ -10,6 +10,7 @@ import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/c
 import { decodeBase64ToBytes, fileSizeText, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, revokeBlobUrl } from './image-cache.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { LAYER } from '../../../ds-bot/src/client/ui/layers.js'
+import { registerPopupOwner } from '../../../ds-bot/src/client/ui/popover.js'
 
 const MIME_TO_EXT = {
   'image/png': 'png',
@@ -200,11 +201,12 @@ export async function saveImageSource(src, filename) {
 /**
  * Portaled right-click context menu for chat images offering Copy Image and Save As.
  */
-export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
+export function ImageContextMenu({ menu, src, loadFull, filename, onClose, ownerRef = null }) {
   const open = Boolean(menu && src)
   const menuRef = useRef(null)
   const [pos, setPos] = useState(() => ({ left: menu?.x ?? 16, top: menu?.y ?? 16 }))
 
+  useLayoutEffect(() => (ownerRef ? registerPopupOwner(ownerRef, menuRef) : undefined), [ownerRef])
   useEscape(() => onClose?.(), open, { priority: ESCAPE_PRIORITY.MENU })
 
   useEffect(() => {
@@ -298,6 +300,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
   const ownedFullUrlRef = useRef(null)
   const copyTimerRef = useRef(0)
   const closeBtn = useRef(null)
+  const dialogRef = useRef(null)
   const returnFocus = useRef(null)
 
   const releaseOwnedFullUrl = useCallback(() => {
@@ -395,6 +398,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     variant: 'lightbox',
     portal: true,
     registerEscape: false,
+    dialogRef,
     label,
     onClose: () => onClose?.(),
     className: 'dsb-lightbox',
@@ -436,6 +440,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     caption ? h('figcaption', { className: 'dsb-lightbox-cap' }, caption) : null),
   h(ImageContextMenu, {
     menu: ctxMenu,
+    ownerRef: dialogRef,
     src: shown,
     filename: saveName,
     onClose: () => setCtxMenu(null),

@@ -2,6 +2,7 @@ import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client
 import { memo } from './memo.js'
 import { createElement as h, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import { NO_CONTROLS_SUBSCRIBE, sessionControlsEqual } from './session-controls-store.js'
 import { stageAttachmentItems, stageSingleAttachment } from './composer-staging.js'

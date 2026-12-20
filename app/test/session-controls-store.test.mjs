@@ -72,6 +72,39 @@ test('createSessionControlsStore rejects stale out-of-order fetches and post-res
   unsub()
 })
 
+test('createSessionControlsStore.update bumps fetchSeq so earlier in-flight polls cannot clobber user edits and drops stale sessionIds', () => {
+  const store = createSessionControlsStore('sess-a')
+  let notifications = 0
+  const unsub = store.subscribe(() => { notifications += 1 })
+
+  // Start a poll while on sess-a, then user mutates mode before the poll returns.
+  const pollSeq = store.nextFetchSeq()
+  assert.equal(store.update('sess-a', { mode: 'plan', todos: [] }), true)
+  assert.equal(notifications, 1)
+  assert.deepEqual(store.getSnapshot(), { sessionId: 'sess-a', value: { mode: 'plan', todos: [] } })
+
+  // Earlier in-flight poll resolves with old mode and MUST be discarded.
+  assert.equal(store.commitFetch(pollSeq, 'sess-a', { mode: 'auto', todos: [] }), false)
+  assert.equal(notifications, 1)
+  assert.deepEqual(store.getSnapshot(), { sessionId: 'sess-a', value: { mode: 'plan', todos: [] } })
+
+  // Even a same-value user update bumps fetchSeq so a stale poll carrying a different value is rejected.
+  const pollSeq2 = store.nextFetchSeq()
+  assert.equal(store.update('sess-a', { mode: 'plan', todos: [] }), false)
+  assert.equal(store.commitFetch(pollSeq2, 'sess-a', { mode: 'auto', todos: [] }), false)
+  assert.deepEqual(store.getSnapshot(), { sessionId: 'sess-a', value: { mode: 'plan', todos: [] } })
+
+  // Switch to sess-b: a late update() targeting sess-a must be rejected without clobbering sess-b or its fetchSeq.
+  assert.equal(store.reset('sess-b'), true)
+  const seqB = store.nextFetchSeq()
+  assert.equal(store.update('sess-a', { mode: 'stale', todos: [] }), false)
+  assert.deepEqual(store.getSnapshot(), { sessionId: 'sess-b', value: null })
+  assert.equal(store.commitFetch(seqB, 'sess-b', { mode: 'fresh-b', todos: [] }), true)
+  assert.deepEqual(store.getSnapshot(), { sessionId: 'sess-b', value: { mode: 'fresh-b', todos: [] } })
+
+  unsub()
+})
+
 test('App and ComposerArea avoid render-phase reset, use throttleTimer, and match real live/revision contracts', () => {
   const appSrc = readFileSync(resolve(UI_DIR, 'app.js'), 'utf8')
   const composerSrc = readFileSync(resolve(UI_DIR, 'composer-area.js'), 'utf8')

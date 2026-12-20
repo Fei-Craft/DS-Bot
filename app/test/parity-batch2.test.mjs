@@ -112,6 +112,13 @@ let mockFetch = async () => ({ ok: true, json: async () => ({ ok: true, result: 
 const clipboardWrites = []
 const nativeCopyCalls = []
 
+const activeMutationObservers = new Set()
+function flushMutationObservers() {
+  for (const observer of [...activeMutationObservers]) {
+    try { observer._cb([], observer) } catch {}
+  }
+}
+
 const sandbox = {
   module: { exports: {} },
   exports: {},
@@ -122,7 +129,12 @@ const sandbox = {
   clearInterval,
   queueMicrotask,
   performance,
-  MutationObserver: class { observe() {} disconnect() {} takeRecords() { return [] } },
+  MutationObserver: class {
+    constructor(cb) { this._cb = cb }
+    observe() { activeMutationObservers.add(this) }
+    disconnect() { activeMutationObservers.delete(this) }
+    takeRecords() { return [] }
+  },
   URL,
   URLSearchParams,
   AbortController,
@@ -741,6 +753,17 @@ test('ImageLightbox always enables Copy + Save, supports native and browser clip
   }
 
   // Lightbox renders Copy + Save even without explicit downloadName, and opens context menu on right-click.
+  // Verify Dialog's useModalFocusTrap marks unowned body siblings inert while keeping the owned
+  // ImageContextMenu interactive (NOT inert) so Copy image / Save image as… clicks actually work.
+  nativeCopyCalls.length = 0
+  const nativeSaveCalls = []
+  sandbox.window.dsBotApp = {
+    copyImage: async (base64, mime) => { nativeCopyCalls.push({ base64, mime }); return { ok: true } },
+    saveImage: async (base64, name) => { nativeSaveCalls.push({ base64, name }); return { ok: true } },
+  }
+  const bgSibling = dom.document.createElement('div')
+  bgSibling.className = 'dsb-test-bg-sibling'
+  dom.document.body.appendChild(bgSibling)
   const view = mountDom(h(ImageLightbox, {
     open: true,
     src: 'data:image/png;base64,iVBORw0KGgo=',
@@ -753,17 +776,44 @@ test('ImageLightbox always enables Copy + Save, supports native and browser clip
     assert.ok(copyBtn, 'ImageLightbox renders Copy Image button')
     assert.ok(saveLink, 'ImageLightbox always renders Save button with fallback filename')
     assert.equal(saveLink.getAttribute('download'), 'image.png')
+    assert.equal(bgSibling.inert, true, 'Dialog focus trap marks unowned body siblings inert')
 
     const img = dom.document.body.querySelector('.dsb-lightbox-img')
     React.act(() => {
       img.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 }))
     })
+    // Simulate MutationObserver firing after ImageContextMenu portals into document.body.
+    React.act(() => { flushMutationObservers() })
+
     const menu = dom.document.body.querySelector('.dsb-img-menu')
     assert.ok(menu, 'right-click on image opens ImageContextMenu')
-    assert.ok(menu.querySelector('[data-img-action="copy"]'))
-    assert.ok(menu.querySelector('[data-img-action="save"]'))
+    assert.notEqual(menu.inert, true, 'ImageContextMenu must not be marked inert by Dialog focus trap')
+    assert.equal(menu.closest?.('[inert]') ?? null, null, 'ImageContextMenu must not sit inside an inert subtree')
+    assert.equal(bgSibling.inert, true, 'unowned background sibling stays inert while context menu is open')
+
+    const menuCopy = menu.querySelector('[data-img-action="copy"]')
+    const menuSave = menu.querySelector('[data-img-action="save"]')
+    assert.ok(menuCopy && menuSave)
+    React.act(() => { clickEl(menuCopy) })
+    await flush(15)
+    assert.equal(nativeCopyCalls.length, 1, 'Copy image menu item remains interactive and invokes copyImage')
+    assert.equal(dom.document.body.querySelector('.dsb-img-menu'), null, 'Copy image closes context menu')
+
+    // Reopen context menu and verify Save image as… also works while focus trap is active.
+    React.act(() => {
+      img.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 84, clientY: 94 }))
+    })
+    React.act(() => { flushMutationObservers() })
+    const menu2 = dom.document.body.querySelector('.dsb-img-menu')
+    assert.ok(menu2 && menu2.inert !== true)
+    React.act(() => { clickEl(menu2.querySelector('[data-img-action="save"]')) })
+    await flush(15)
+    assert.equal(nativeSaveCalls.length, 1, 'Save image as… menu item remains interactive and invokes saveImage')
+    assert.equal(nativeSaveCalls[0].name, 'image.png')
   } finally {
+    delete sandbox.window.dsBotApp
     view.unmount()
+    bgSibling.remove()
   }
 })
 
