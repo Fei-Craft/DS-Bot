@@ -446,7 +446,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     setBusy(`restore:${entry.id}`)
     void Promise.resolve(run(actions.restoreBot(entry.id).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name
-      actions.notice?.(t('{name} restored. Re-attach secrets and group chats if needed.', { name: restoredName }), { tone: 'info' })
+      actions.notice?.(t('{name} restored. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName }), { tone: 'info' })
     }))).finally(() => setBusy(null))
   }
   const handlePurge = (entry) => {
@@ -463,6 +463,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     setBusy('empty')
     void Promise.resolve(run(actions.emptyDeletedBots())).finally(() => setBusy(null))
   }
+  if (deleted.length === 0) return null
   const headerActions = h('div', { className: 'bt-la-sec-actions bt-trash-head-actions' },
     h(SelectMenu, {
       'aria-label': t('Retention period'),
@@ -482,11 +483,9 @@ function RecentlyDeletedSection({ roster, actions, run }) {
       disabled: readOnly || deleted.length === 0 || busy !== null,
       onClick: handleEmpty,
     }, confirmEmpty ? t('Confirm empty?') : t('Empty bin')))
-  const title = deleted.length > 0 ? t('Recently deleted · {count}', { count: deleted.length }) : t('Recently deleted')
+  const title = t('Recently deleted · {count}', { count: deleted.length })
   return h(SetSection, { title, action: headerActions, settingId: 'recently-deleted-bots' },
-    deleted.length === 0
-      ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No recently deleted Bots.')))
-      : deleted.map((entry) => {
+    deleted.map((entry) => {
           const isPrivate = entry.private === true
           const detail = [
             deletedAgoText(entry.deletedAt, now),

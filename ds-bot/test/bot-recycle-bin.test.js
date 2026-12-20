@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { teamActions } from '../src/client/team-core/actions.js'
+import { KeptPrivateSection } from '../src/client/kept-private.js'
 
 function startHost(initialState, { home: existingHome } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-recycle-bin-'))
@@ -284,9 +285,9 @@ test('expired recycle bin entries purge automatically on startup and retention t
   }, { home })
   t.after(() => host.stop())
 
-  // Wait for startup cleanup in memory recovery effect to settle.
+  // Wait deterministically for startup cleanup in the memory recovery effect to settle.
   await host.rt.load()
-  await new Promise(resolve => setTimeout(resolve, 60))
+  await host.rt.whenMemoryReady()
 
   assert.equal(host.rt.state.deletedBots.length, 1, '31-day-old entry should be purged on startup under default 30-day retention')
   assert.equal(host.rt.state.deletedBots[0].id, 'freshBot')
@@ -567,3 +568,303 @@ test('restoreBot rejects while deleteBot is still archiving sessions', async (t)
   assert.equal(bot.id, 'worker')
   assert.equal(host.unarchived.includes('worker'), true)
 })
+
+test('restoreBot rejects when workDir or extraDirs now overlaps a private Bot (P0 privacy invariant)', async (t) => {
+  const sharedDir = mkdtempSync(join(tmpdir(), 'ds-bot-rb-shared-'))
+  const secretDir = mkdtempSync(join(tmpdir(), 'ds-bot-rb-secret-'))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      pubBot: { id: 'pubBot', name: 'Public Bot', role: '', instructions: '', workDir: sharedDir, capabilities: [], packs: [] },
+      privBot: { id: 'privBot', name: 'Private Bot', role: '', instructions: '', workDir: secretDir, private: true, capabilities: [], packs: [] },
+    },
+  })
+  t.after(async () => {
+    await host.stop()
+    rmSync(sharedDir, { recursive: true, force: true })
+    rmSync(secretDir, { recursive: true, force: true })
+  })
+
+  await host.rt.load()
+  const pubMemDir = join(host.home, 'memory', 'bots', 'pubBot')
+  mkdirSync(pubMemDir, { recursive: true })
+  writeFileSync(join(pubMemDir, 'MEMORY.md'), '# pub memory\n')
+
+  // Case 1: Delete public Bot, then create a new private Bot on its former workDir.
+  await host.rt.deleteBot('pubBot')
+  const pubArchive = host.rt.state.deletedBots.find(e => e.id === 'pubBot')?.archivePath
+  assert.ok(pubArchive && existsSync(pubArchive))
+
+  host.rt.state.bots.newPriv = {
+    id: 'newPriv', name: 'New Private', role: '', instructions: '', workDir: sharedDir, private: true, capabilities: [], packs: [],
+  }
+  await host.rt.save()
+
+  await assert.rejects(() => host.rt.restoreBot('pubBot'), /private Bot/)
+  assert.equal(host.rt.state.bots.pubBot, undefined, 'conflicting public Bot must not be restored')
+  assert.ok(host.rt.state.deletedBots.some(e => e.id === 'pubBot'), 'conflicting public Bot must remain in Recently deleted')
+  assert.equal(existsSync(pubArchive), true, 'archived memory must remain untouched on privacy rejection')
+
+  // Case 2: Delete private Bot, release its protection, let another Bot take its folder, then attempt restore.
+  await host.rt.deleteBot('privBot')
+  const rel = await host.call('private-release', { id: 'privBot' })
+  assert.equal(rel.ok, true)
+  host.rt.state.bots.taker = {
+    id: 'taker', name: 'Taker', role: '', instructions: '', workDir: secretDir, capabilities: [], packs: [],
+  }
+  await host.rt.save()
+
+  await assert.rejects(() => host.rt.restoreBot('privBot'), /cannot be private there/)
+  assert.equal(host.rt.state.bots.privBot, undefined, 'conflicting private Bot must not be restored')
+  assert.ok(host.rt.state.deletedBots.some(e => e.id === 'privBot'), 'conflicting private Bot must remain in Recently deleted')
+})
+
+test('restoring a private Bot writes restore journal to bots/<id>/journal.jsonl and leaves no orphan archive directory', async (t) => {
+  const secretDir = mkdtempSync(join(tmpdir(), 'ds-bot-rb-priv-journal-'))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Security', instructions: 'Secret', workDir: secretDir, private: true, capabilities: [], packs: [] },
+    },
+  })
+  t.after(async () => {
+    await host.stop()
+    rmSync(secretDir, { recursive: true, force: true })
+  })
+
+  await host.rt.load()
+  const botMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# vault secret\n')
+
+  await host.rt.deleteBot('vault')
+  const archivePath = host.rt.state.deletedBots.find(e => e.id === 'vault')?.archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  await host.rt.restoreBot('vault')
+
+  assert.equal(existsSync(archivePath), false, 'old archive directory must NOT be recreated as an orphan folder')
+  assert.equal(existsSync(join(botMemDir, 'MEMORY.md')), true, 'restored memory must exist in bots/vault')
+  const ownJournal = join(botMemDir, 'journal.jsonl')
+  assert.equal(existsSync(ownJournal), true, 'restore journal row should be written to private Bot own journal.jsonl')
+  const rows = readFileSync(ownJournal, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(rows.some(row => row.op === 'restore' && row.scope === 'bot:vault'))
+})
+
+test('restoreBot rolls back state and archived memory directory when rt.save fails so a retry succeeds', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Stay intact', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const botMemDir = join(host.home, 'memory', 'bots', 'helper')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# rollback memory\n')
+
+  await host.rt.deleteBot('helper')
+  const archivePath = host.rt.state.deletedBots[0].archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  const origSave = host.rt.save
+  host.rt.save = async () => { throw new Error('ENOSPC: no space left on device') }
+
+  await assert.rejects(() => host.rt.restoreBot('helper'), /ENOSPC/)
+  assert.equal(host.rt.state.bots.helper, undefined, 'state.bots must be rolled back on save failure')
+  assert.equal(host.rt.state.deletedBots.length, 1, 'state.deletedBots must be rolled back on save failure')
+  assert.equal(existsSync(archivePath), true, 'archived memory must be rolled back to archivePath on save failure')
+  assert.equal(existsSync(botMemDir), false, 'bots/helper must not remain on disk after rollback')
+
+  // Retry succeeds once rt.save works again.
+  host.rt.save = origSave
+  const { bot } = await host.rt.restoreBot('helper')
+  assert.equal(bot.id, 'helper')
+  assert.equal(existsSync(join(botMemDir, 'MEMORY.md')), true)
+  assert.equal(existsSync(archivePath), false)
+})
+
+test('deleteBot and restoreBot preserve all Bot config fields, unarchive all segment sessionIds, and offload large avatar.image', async (t) => {
+  const largeAvatarImage = `data:image/png;base64,${'A'.repeat(6000)}`
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      veteran: {
+        id: 'veteran',
+        name: 'Veteran',
+        role: 'Ops',
+        instructions: 'Keep everything',
+        avatar: { shape: 'fox', image: largeAvatarImage },
+        agentPresetDefault: true,
+        agentPresetDefaultPending: ['preset-a'],
+        pinned: true,
+        pinOrder: 3,
+        hidden: true,
+        sessionId: 'vet-part-3',
+        segments: [
+          { sessionId: 'vet-part-1', closedAt: 1700000001000 },
+          { sessionId: 'vet-part-2', closedAt: 1700000002000 },
+        ],
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('veteran')
+
+  // Verify large avatar image was offloaded out of state.json into deleted-avatars/.
+  const deletedEntry = host.rt.state.deletedBots.find(e => e.id === 'veteran')
+  assert.ok(deletedEntry)
+  assert.equal(deletedEntry.avatar?.image, undefined, 'large base64 avatar.image must not be inlined in state.deletedBots')
+  assert.ok(deletedEntry.avatarImageFile, 'offloaded avatarImageFile reference should be stored')
+  const diskState = readFileSync(join(host.home, 'state.json'), 'utf8')
+  assert.equal(diskState.includes(largeAvatarImage), false, 'state.json must not contain the large base64 avatar string')
+  const avatarFilePath = join(host.home, 'deleted-avatars', deletedEntry.avatarImageFile)
+  assert.equal(existsSync(avatarFilePath), true, 'offloaded avatar sidecar file should exist on disk')
+
+  // Restore and verify all fields, avatar image, and all segment sessions are restored.
+  const { bot } = await host.rt.restoreBot('veteran')
+  assert.equal(bot.agentPresetDefault, true)
+  assert.deepEqual(bot.agentPresetDefaultPending, ['preset-a'])
+  assert.equal(bot.pinned, true)
+  assert.equal(bot.pinOrder, 3)
+  assert.equal(bot.hidden, true)
+  assert.equal(bot.avatar?.image, largeAvatarImage, 'offloaded avatar.image must be restored onto the Bot')
+  assert.equal(bot.avatar?.shape, 'fox')
+  for (const sid of ['veteran', 'vet-part-1', 'vet-part-2', 'vet-part-3']) {
+    assert.equal(host.unarchived.includes(sid), true, `segment session ${sid} should be unarchived on restore`)
+  }
+})
+
+test('purgeBotMemory returns false on EACCES instead of treating unreadable archive as absent', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      locked: { id: 'locked', name: 'Locked', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  const archiveRoot = join(host.home, 'memory', 'archive')
+  t.after(async () => {
+    try { chmodSync(archiveRoot, 0o700) } catch { /* ignore */ }
+    await host.stop()
+  })
+
+  await host.rt.load()
+  const botMemDir = join(host.home, 'memory', 'bots', 'locked')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# locked\n')
+  await host.rt.deleteBot('locked')
+
+  const archivePath = host.rt.state.deletedBots[0].archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  // Remove traverse/read permissions on archive root so stat(archivePath) fails with EACCES.
+  chmodSync(archiveRoot, 0o000)
+  const purged = await host.rt.purgeBotMemory(archivePath)
+  assert.equal(purged, false, 'EACCES must return false, not true')
+  await assert.rejects(() => host.rt.purgeDeletedBot('locked'), /Could not permanently delete archived memory/)
+  assert.equal(host.rt.state.deletedBots.length, 1, 'entry must remain in deletedBots when purge fails with EACCES')
+
+  // Restore permissions and verify purge now succeeds.
+  chmodSync(archiveRoot, 0o700)
+  await host.rt.purgeDeletedBot('locked')
+  assert.equal(host.rt.state.deletedBots.length, 0)
+  assert.equal(existsSync(archivePath), false)
+})
+
+test('restoreBot with name collision does not wake cold sessions via resolveAgent', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      scout: { id: 'scout', name: 'Scout', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('scout')
+  host.rt.state.bots.scoutNew = { id: 'scoutNew', name: 'Scout', role: '', instructions: '', capabilities: [], packs: [] }
+  await host.rt.save()
+
+  let resolveAgentCalls = 0
+  host.rt.resolveAgent = async (id) => {
+    resolveAgentCalls += 1
+    return { session: { id } }
+  }
+
+  const { bot, renamed } = await host.rt.restoreBot('scout')
+  assert.equal(renamed, true)
+  assert.equal(bot.name, 'Scout 2')
+  assert.equal(resolveAgentCalls, 0, 'restoreBot must not call resolveAgent to wake cold/CLI sessions')
+})
+
+test('KeptPrivateSection excludes private Bots still in Recently deleted and shows them once purged', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createElement: h } = await import('react')
+  const Section = ({ title, children }) => h('section', { 'data-title': title }, children)
+  const Row = ({ label, hint, children }) => h('div', { 'data-row': label, 'data-hint': hint }, children)
+  const actions = { releasePrivate: async () => {} }
+  const run = promise => promise
+
+  // While 'vault' is still in deletedBots, it must NOT appear in KeptPrivateSection.
+  const htmlWhileInBin = renderToStaticMarkup(h(KeptPrivateSection, {
+    roster: {
+      deletedBots: [{ id: 'vault', name: 'Vault', private: true }],
+      privateArchives: [
+        { id: 'vault', name: 'Vault', workDir: '/work/vault' },
+        { id: 'purged-priv', name: 'Legacy Vault', workDir: '/work/legacy' },
+      ],
+    },
+    actions,
+    run,
+    Section,
+    Row,
+  }))
+  assert.equal(htmlWhileInBin.includes('Legacy Vault'), true, 'purged private Bot should appear in KeptPrivateSection')
+  assert.equal(htmlWhileInBin.includes('data-row="Vault"'), false, 'private Bot still in Recently deleted must be excluded from KeptPrivateSection')
+
+  // When the only privateArchive is in deletedBots, KeptPrivateSection renders nothing at all.
+  const htmlOnlyInBin = renderToStaticMarkup(h(KeptPrivateSection, {
+    roster: {
+      deletedBots: [{ id: 'vault', name: 'Vault', private: true }],
+      privateArchives: [{ id: 'vault', name: 'Vault', workDir: '/work/vault' }],
+    },
+    actions,
+    run,
+    Section,
+    Row,
+  }))
+  assert.equal(htmlOnlyInBin, '', 'KeptPrivateSection should return null when all privateArchives are still in Recently deleted')
+
+  // Once purged from deletedBots, 'vault' appears in KeptPrivateSection.
+  const htmlAfterPurge = renderToStaticMarkup(h(KeptPrivateSection, {
+    roster: {
+      deletedBots: [],
+      privateArchives: [{ id: 'vault', name: 'Vault', workDir: '/work/vault' }],
+    },
+    actions,
+    run,
+    Section,
+    Row,
+  }))
+  assert.equal(htmlAfterPurge.includes('data-row="Vault"'), true, 'purged private Bot must appear in KeptPrivateSection')
+})
+

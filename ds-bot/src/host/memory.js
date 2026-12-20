@@ -129,6 +129,10 @@ export function install(rt) {
       renewMemory: () => {},
       freshMemoryView: () => undefined,
       archiveBotMemory: async () => {},
+      restoreBotMemory: async () => false,
+      rollbackBotMemoryRestore: async () => false,
+      purgeBotMemory: async () => false,
+      whenMemoryReady: () => Promise.resolve(),
       archiveGroupMemory: async () => {},
       memoryEndpoint: async () => { throw new Error('Memory is turned off on this host') },
       memoryEdit: async () => { throw new Error('Memory is turned off on this host') },
@@ -161,7 +165,11 @@ export function install(rt) {
     const botId = scope?.startsWith('bot:') ? scope.slice(4) : undefined
     const archived = (state.privateArchives ?? []).find(entry => entry.id === botId)
     if (op === 'archive' || (botId === undefined || (!rt.isPrivate(botId) && archived === undefined))) return { path: journalPath, torn: tornPath }
-    const dir = archived?.archivePath ?? dirOf(ownScope(botId))
+    // When restoring a private Bot's archived memory, `rename(targetArchive, dir)` has already
+    // moved the folder back to `dirOf(ownScope(botId))` while `state.privateArchives` is still
+    // cleared only when state commits; writing to `archived.archivePath` would recreate an empty
+    // orphan folder under `archive/`.
+    const dir = op === 'restore' ? dirOf(ownScope(botId)) : (archived?.archivePath ?? dirOf(ownScope(botId)))
     return { path: join(dir, 'journal.jsonl'), torn: join(dir, 'journal.torn') }
   }
   // The group a Session speaks in, an earlier part of it included: none for a Bot's
@@ -1295,8 +1303,9 @@ export function install(rt) {
   const pruneInBackground = () => pruneSnapshotsAsync().catch(error => rt.warn('ds-bot: memory snapshot cleanup failed: %s', error))
   const RECYCLE_BIN_SWEEP_MS = 24 * 60 * 60 * 1000
   const sweepRecycleBin = () => rt.purgeExpiredDeletedBots?.().catch(error => rt.warn('ds-bot: recycle bin cleanup failed: %s', error?.message ?? error))
+  let startupRecovery = Promise.resolve()
   ctx.effect(() => {
-    void rt.load().then(async () => {
+    startupRecovery = rt.load().then(async () => {
       if (snapshotPruneStopped) return
       await recover()
       if (snapshotPruneStopped) return
@@ -1796,6 +1805,40 @@ export function install(rt) {
     })
   }
 
+  // Moves a restored Bot's memory folder back to its archive location when `rt.save()` fails,
+  // keeping disk and `state.deletedBots` consistent so a retry can succeed.
+  function rollbackBotMemoryRestore(botId, archivePath) {
+    const targetArchive = archivedPathInside(archivePath)
+    if (targetArchive === undefined) return Promise.resolve(false)
+    const dir = dirOf(ownScope(botId))
+    summaries.delete(botId)
+    summaryFailures.delete(botId)
+    news.delete(botId)
+    windows.delete(botId)
+    contextRuntime.clearWindowCache()
+    mainCache.delete(dir)
+    recallCache.delete(dir)
+    tailsRead.delete(join(dir, 'journal.jsonl'))
+    return queued(async () => {
+      if (!canWriteNow()) return false
+      const lease = captureWriteLease('memory/restore-rollback')
+      await recoverPending()
+      assertWriteLease(lease, 'memory/restore-rollback')
+      if (!await existsAsync(dir)) return false
+      if (await existsAsync(targetArchive)) return false
+      await mkdir(dirname(targetArchive), { recursive: true })
+      assertWriteLease(lease, 'memory/restore-rollback')
+      await rename(dir, targetArchive)
+      mainCache.delete(dir)
+      recallCache.delete(dir)
+      tailsRead.delete(join(dir, 'journal.jsonl'))
+      return true
+    }).catch((error) => {
+      rt.warn('ds-bot: rollback of restored memory for %s failed: %s', botId, error)
+      return false
+    })
+  }
+
   // Permanently deletes an archived Bot memory directory when purged from the recycle bin.
   function purgeBotMemory(archivePath) {
     const targetArchive = archivedPathInside(archivePath)
@@ -1805,8 +1848,14 @@ export function install(rt) {
       const lease = captureWriteLease('memory/purge')
       await recoverPending()
       assertWriteLease(lease, 'memory/purge')
-      // Already absent on disk: purge postcondition is satisfied so recycle bin cleanup can finish.
-      if (!await existsAsync(targetArchive)) return true
+      try {
+        await stat(targetArchive)
+      } catch (error) {
+        // Only ENOENT means the directory is already gone; EACCES/EPERM/EIO must fail purge
+        // so the recycle bin entry stays intact for retry.
+        if (error?.code === 'ENOENT') return true
+        throw error
+      }
       await rm(targetArchive, { recursive: true, force: true })
       return true
     }).catch((error) => {
@@ -4168,7 +4217,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, restoreBotMemory, purgeBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, restoreBotMemory, rollbackBotMemoryRestore, purgeBotMemory, whenMemoryReady: () => startupRecovery, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
     memoryAdd: body => withMemoryProjection(body, () => memoryAdd(body)),
     hasGroupMemory: roomId => existsSync(dirOf(groupScope(roomId))) || existsSync(summaryPath(roomId)),

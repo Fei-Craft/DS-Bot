@@ -464,7 +464,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
                 ui.set(cur => ({
                   ...cur,
                   toast: {
-                    text: t('{name} restored. Re-attach secrets and group chats if needed.', { name: restoredName }),
+                    text: t('{name} restored. Re-attach secrets, schedules, and group chats if needed.', { name: restoredName }),
                     tone: 'info',
                     token: Date.now(),
                   },

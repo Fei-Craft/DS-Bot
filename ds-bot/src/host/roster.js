@@ -1,10 +1,12 @@
 // Roster: creating, changing, and deleting Bots and group chats, the Main Bot role, and
 // the first Main Bot of a new team.
 import { foregroundAddress, isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
-import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
+import { replaceFile } from './files.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
@@ -2252,7 +2254,12 @@ export function install(rt) {
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
       try {
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
+        const snapshot = structuredClone(bot)
+        const { avatar: deletedAvatar, avatarImageFile } = await offloadDeletedAvatar(bot.id, snapshot.avatar)
+        if (deletedAvatar === undefined) delete snapshot.avatar
+        else snapshot.avatar = deletedAvatar
         const deletedRecord = {
+          ...snapshot,
           id: bot.id,
           name: bot.name,
           role: bot.role ?? '',
@@ -2260,24 +2267,7 @@ export function install(rt) {
           deletedAt: Date.now(),
           sessionId: current,
           sessionIds: [...parts].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''),
-          ...(bot.avatar === undefined ? {} : { avatar: structuredClone(bot.avatar) }),
-          ...(bot.color === undefined ? {} : { color: bot.color }),
-          ...(bot.model === undefined ? {} : { model: bot.model }),
-          ...(bot.appliedModel === undefined ? {} : { appliedModel: bot.appliedModel }),
-          ...(bot.effort === undefined ? {} : { effort: bot.effort }),
-          ...(bot.agentPreset === undefined ? {} : { agentPreset: bot.agentPreset }),
-          ...(bot.codeMode === undefined ? {} : { codeMode: bot.codeMode }),
-          ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
-          ...(Array.isArray(bot.extraDirs) && bot.extraDirs.length > 0 ? { extraDirs: [...bot.extraDirs] } : {}),
-          ...(bot.private === true ? { private: true } : {}),
-          ...(bot.permission === undefined ? {} : { permission: bot.permission }),
-          ...(Array.isArray(bot.capabilities) && bot.capabilities.length > 0 ? { capabilities: structuredClone(bot.capabilities) } : {}),
-          ...(Array.isArray(bot.packs) && bot.packs.length > 0 ? { packs: structuredClone(bot.packs) } : {}),
-          ...(bot.browserGrants === undefined ? {} : { browserGrants: structuredClone(bot.browserGrants) }),
-          ...(bot.sectionId === undefined ? {} : { sectionId: bot.sectionId }),
-          ...(Array.isArray(bot.segments) && bot.segments.length > 0 ? { segments: structuredClone(bot.segments) } : {}),
-          ...(bot.createdAt === undefined ? {} : { createdAt: bot.createdAt }),
-          ...(bot.createdBy === undefined ? {} : { createdBy: bot.createdBy }),
+          ...(avatarImageFile === undefined ? {} : { avatarImageFile }),
         }
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
@@ -2387,6 +2377,58 @@ export function install(rt) {
 
   const DEFAULT_RECYCLE_BIN_DAYS = 30
   const DAY_MS = 24 * 60 * 60 * 1000
+  const MAX_INLINE_DELETED_AVATAR = 4096
+  const DELETED_AVATAR_FILE_RE = /^[0-9a-f]{32}\.txt$/
+
+  const deletedAvatarsDir = () => (typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'deleted-avatars') : undefined)
+  const deletedAvatarFileName = id => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 32)}.txt`
+
+  // Keep large base64 avatar data URLs out of `state.json` while a Bot sits in the recycle bin.
+  async function offloadDeletedAvatar(botId, avatar) {
+    if (avatar === undefined || avatar === null || typeof avatar !== 'object') {
+      return { avatar: undefined, avatarImageFile: undefined }
+    }
+    const copy = structuredClone(avatar)
+    if (typeof copy.image !== 'string' || copy.image === '' || copy.image.length <= MAX_INLINE_DELETED_AVATAR) {
+      return { avatar: copy, avatarImageFile: undefined }
+    }
+    const image = copy.image
+    delete copy.image
+    const dir = deletedAvatarsDir()
+    if (dir === undefined) {
+      return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: undefined }
+    }
+    const fileName = deletedAvatarFileName(botId)
+    try {
+      await mkdir(dir, { recursive: true })
+      const target = join(dir, fileName)
+      const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
+      await writeFile(temp, image, 'utf8')
+      await replaceFile(temp, target)
+      return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: fileName }
+    } catch (error) {
+      rt.warn('ds-bot: could not offload deleted avatar for %s: %s', botId, error)
+      return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: undefined }
+    }
+  }
+
+  async function loadDeletedAvatarImage(fileName) {
+    if (typeof fileName !== 'string' || fileName === '') return undefined
+    const dir = deletedAvatarsDir()
+    if (dir === undefined) return undefined
+    const safe = basename(fileName)
+    if (safe !== fileName || !DELETED_AVATAR_FILE_RE.test(safe)) return undefined
+    return readFile(join(dir, safe), 'utf8').catch(() => undefined)
+  }
+
+  async function removeDeletedAvatarImage(fileName) {
+    if (typeof fileName !== 'string' || fileName === '') return
+    const dir = deletedAvatarsDir()
+    if (dir === undefined) return
+    const safe = basename(fileName)
+    if (safe !== fileName || !DELETED_AVATAR_FILE_RE.test(safe)) return
+    await rm(join(dir, safe), { force: true }).catch(() => {})
+  }
 
   const retentionDays = () => {
     const raw = state.prefs?.deletedBotRetentionDays
@@ -2426,54 +2468,92 @@ export function install(rt) {
         if (stillThere === undefined) throw new Error('Deleted Bot not found')
         if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
         const sectionExists = stillThere.sectionId !== undefined && (state.sections ?? []).some(sec => sec.id === stillThere.sectionId)
+        const {
+          deletedAt: _deletedAt,
+          archivePath: _archivePath,
+          sessionIds: _sessionIds,
+          avatarImageFile,
+          ...restoredFields
+        } = structuredClone(stillThere)
+        const restoredAvatarImage = await loadDeletedAvatarImage(avatarImageFile)
+        if (restoredAvatarImage !== undefined) {
+          restoredFields.avatar = { ...restoredFields.avatar, image: restoredAvatarImage }
+        }
         const bot = {
+          ...restoredFields,
           id: stillThere.id,
           name: restoredName,
           role: stillThere.role ?? '',
           instructions: stillThere.instructions ?? '',
           createdAt: stillThere.createdAt ?? Date.now(),
           createdBy: stillThere.createdBy ?? null,
-          capabilities: Array.isArray(stillThere.capabilities) ? structuredClone(stillThere.capabilities) : [],
-          packs: Array.isArray(stillThere.packs) ? structuredClone(stillThere.packs) : [],
-          ...(stillThere.avatar === undefined ? {} : { avatar: structuredClone(stillThere.avatar) }),
-          ...(stillThere.color === undefined ? {} : { color: stillThere.color }),
-          ...(stillThere.model === undefined ? {} : { model: stillThere.model }),
-          ...(stillThere.appliedModel === undefined ? {} : { appliedModel: stillThere.appliedModel }),
-          ...(stillThere.effort === undefined ? {} : { effort: stillThere.effort }),
-          ...(stillThere.agentPreset === undefined ? {} : { agentPreset: stillThere.agentPreset }),
-          ...(stillThere.codeMode === undefined ? {} : { codeMode: stillThere.codeMode }),
-          ...(stillThere.workDir === undefined ? {} : { workDir: stillThere.workDir }),
-          ...(Array.isArray(stillThere.extraDirs) && stillThere.extraDirs.length > 0 ? { extraDirs: [...stillThere.extraDirs] } : {}),
-          ...(stillThere.private === true ? { private: true } : {}),
-          ...(stillThere.permission === undefined ? {} : { permission: stillThere.permission }),
-          ...(stillThere.browserGrants === undefined ? {} : { browserGrants: structuredClone(stillThere.browserGrants) }),
-          ...(sectionExists ? { sectionId: stillThere.sectionId } : {}),
-          ...(Array.isArray(stillThere.segments) && stillThere.segments.length > 0 ? { segments: structuredClone(stillThere.segments) } : {}),
-          ...(typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' && stillThere.sessionId !== stillThere.id ? { sessionId: stillThere.sessionId } : {}),
+          capabilities: Array.isArray(restoredFields.capabilities) ? restoredFields.capabilities : [],
+          packs: Array.isArray(restoredFields.packs) ? restoredFields.packs : [],
         }
+        if (!sectionExists) delete bot.sectionId
+        if (stillThere.private === true) bot.private = true
+        else delete bot.private
+        if (typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' && stillThere.sessionId !== stillThere.id) {
+          bot.sessionId = stillThere.sessionId
+        } else {
+          delete bot.sessionId
+        }
+        // Enforce folder-overlap privacy invariants before touching archived memory or state.
+        if (typeof rt.checkPrivacyChange === 'function') {
+          await rt.checkPrivacyChange(bot, {
+            flag: bot.private === true,
+            moving: true,
+            workDir: bot.workDir,
+            extraDirs: bot.extraDirs,
+          })
+        }
+        let memoryRestored = false
         if (stillThere.archivePath !== undefined && typeof rt.restoreBotMemory === 'function') {
           const restoredMemory = await rt.restoreBotMemory(targetId, stillThere.archivePath)
           if (!restoredMemory) {
             throw new Error(`Could not restore archived memory for ${stillThere.name || targetId}. The Bot remains in Recently deleted.`)
           }
+          memoryRestored = true
         }
+        const prevDeletedBots = state.deletedBots
+        const prevPrivateArchives = state.privateArchives
         state.bots[targetId] = bot
         state.deletedBots = (state.deletedBots ?? []).filter(item => item.id !== targetId)
         state.privateArchives = (state.privateArchives ?? []).filter(item => item.id !== targetId)
-        const primarySessionId = typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' ? stillThere.sessionId : targetId
-        if (typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
-          await ctx.workspaceRegistry.unarchiveSession(primarySessionId)
-            .catch(error => rt.warn('ds-bot: session %s for restored Bot %s could not be unarchived: %s', primarySessionId, restoredName, error))
+        try {
+          await rt.save()
+        } catch (saveError) {
+          delete state.bots[targetId]
+          state.deletedBots = prevDeletedBots
+          state.privateArchives = prevPrivateArchives
+          if (memoryRestored && typeof rt.rollbackBotMemoryRestore === 'function') {
+            await rt.rollbackBotMemoryRestore(targetId, stillThere.archivePath)
+              .catch(rbError => rt.warn('ds-bot: rollback of restored memory for %s failed: %s', restoredName, rbError))
+          }
+          throw saveError
         }
+        if (avatarImageFile !== undefined) void removeDeletedAvatarImage(avatarImageFile)
+        const primarySessionId = typeof stillThere.sessionId === 'string' && stillThere.sessionId !== '' ? stillThere.sessionId : targetId
+        const sessionIdsToRestore = [...new Set([
+          primarySessionId,
+          ...(Array.isArray(stillThere.sessionIds) ? stillThere.sessionIds : []),
+          ...(Array.isArray(stillThere.segments) ? stillThere.segments.map(seg => seg?.sessionId) : []),
+        ].filter(sid => typeof sid === 'string' && sid !== ''))]
+        if (typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+          for (const sid of sessionIdsToRestore) {
+            await ctx.workspaceRegistry.unarchiveSession(sid)
+              .catch(error => rt.warn('ds-bot: session %s for restored Bot %s could not be unarchived: %s', sid, restoredName, error))
+          }
+        }
+        // Only rename an already-live session so restoring never wakes a cold or local CLI agent.
         if (restoredName !== stillThere.name && typeof ctx.sessionTitle?.rename === 'function') {
           try {
-            const agent = await rt.resolveAgent?.(primarySessionId)
-            if (agent?.session !== undefined) await ctx.sessionTitle.rename(agent.session, restoredName)
+            const liveSession = ctx.sessions?.get?.(primarySessionId) ?? rt.liveAgent?.(primarySessionId)?.session
+            if (liveSession !== undefined) await ctx.sessionTitle.rename(liveSession, restoredName)
           } catch (error) {
             rt.warn('ds-bot: title for restored Bot %s not updated: %s', restoredName, error)
           }
         }
-        await rt.save()
         return { bot, renamed: restoredName !== stillThere.name }
       })
     } finally {
@@ -2497,6 +2577,7 @@ export function install(rt) {
     state.deletedBots = (state.deletedBots ?? []).filter(item => item.id !== targetId)
     clearPurgedPrivateArchivePaths(new Set([targetId]))
     await rt.save()
+    if (entry.avatarImageFile !== undefined) await removeDeletedAvatarImage(entry.avatarImageFile)
     return { id: targetId }
   }
 
@@ -2524,6 +2605,11 @@ export function install(rt) {
       state.deletedBots = (state.deletedBots ?? []).filter(item => !purgedIds.has(item.id))
       clearPurgedPrivateArchivePaths(purgedIds)
       await rt.save()
+      for (const entry of entries) {
+        if (purgedIds.has(entry.id) && entry.avatarImageFile !== undefined) {
+          await removeDeletedAvatarImage(entry.avatarImageFile)
+        }
+      }
     }
     if (failedNames.length > 0) {
       throw new Error(`Could not permanently delete archived memory for ${failedNames.join(', ')}. Kept in Recently deleted to retry.`)
@@ -2551,6 +2637,11 @@ export function install(rt) {
     state.deletedBots = (state.deletedBots ?? []).filter(item => !purgedIds.has(item.id))
     clearPurgedPrivateArchivePaths(purgedIds)
     await rt.save()
+    for (const entry of expired) {
+      if (purgedIds.has(entry.id) && entry.avatarImageFile !== undefined) {
+        await removeDeletedAvatarImage(entry.avatarImageFile)
+      }
+    }
     return { purged: purgedIds.size }
   }
 

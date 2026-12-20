@@ -1536,6 +1536,8 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/memory.js */
+  rollbackBotMemoryRestore: any
   /** @owner src/host/groups.js */
   roomActive: any
   /** @owner src/host/groups.js */
@@ -1952,6 +1954,8 @@ export interface HostRuntime {
   wasFallbackYielded: any
   /** @owner src/host/delivery.js */
   wasReplyDelivered: any
+  /** @owner src/host/memory.js */
+  whenMemoryReady: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/turns.js */
