@@ -6993,6 +6993,12 @@ export function install(rt) {
     return { stopped: Boolean(settledResult?.settled || sessionId), work: settledResult?.work, cancelledTurns }
   }
 
+  // Single-flight coalescing for cold `sessionQuery.observeSession` reads. DSH's
+  // `SessionObservationReader` has a small LRU cache (5 entries) and does not coalesce
+  // concurrent cold misses; sharing an in-flight read avoids parallel full-log parses of
+  // the same cold `.jsonl` file while still honoring each caller's independent AbortSignal.
+  const inFlightColdObservations = new Map() // sessionId -> { query, controller, waiters, done, promise }
+
   ctx.effect?.(() => () => {
     disposed = true
     offAdopted?.()
@@ -7031,7 +7037,51 @@ export function install(rt) {
     }
     dispatchErrorListeners.clear()
     workSettledListeners.clear()
+    for (const flight of inFlightColdObservations.values()) {
+      flight.done = true
+      try { flight.controller.abort() } catch {}
+    }
+    inFlightColdObservations.clear()
   }, 'ds-bot: dsh adapter')
+
+  function abortedObservationResult(signal) {
+    return {
+      status: 'error',
+      error: Object.assign(new Error('session observation was aborted'), {
+        code: 'SESSION_QUERY_ABORTED',
+        cause: signal?.reason,
+      }),
+    }
+  }
+
+  function awaitColdObservationFlight(sessionId, flight, signal) {
+    if (signal?.aborted) return Promise.resolve(abortedObservationResult(signal))
+    flight.waiters += 1
+    return new Promise((resolve) => {
+      let settled = false
+      const release = () => {
+        if (settled) return
+        settled = true
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+        flight.waiters -= 1
+        if (flight.waiters <= 0 && !flight.done) {
+          flight.done = true
+          if (inFlightColdObservations.get(sessionId) === flight) inFlightColdObservations.delete(sessionId)
+          try { flight.controller.abort(signal?.reason) } catch {}
+        }
+      }
+      const onAbort = signal ? () => {
+        release()
+        resolve(abortedObservationResult(signal))
+      } : null
+      if (signal && onAbort) signal.addEventListener('abort', onAbort, { once: true })
+      flight.promise.then((result) => {
+        if (settled) return
+        release()
+        resolve(result)
+      })
+    })
+  }
 
   // Shared durable session evidence reader used by `bot-tasks.js` and `channel.js`.
   // Works on official DSH (`sessionQuery.observeSession` / `inspectSession` / `readSession`,
@@ -7069,6 +7119,44 @@ export function install(rt) {
     // `obs.source` ('prepared' vs 'live') so durability callers never mistake a mid-read
     // live-preferred switch for persisted disk evidence.
     if (typeof query?.observeSession === 'function') {
+      if (getLiveSession() === undefined && !signal?.aborted) {
+        let flight = inFlightColdObservations.get(sessionId)
+        if (flight === undefined || flight.query !== query || flight.done) {
+          const controller = new AbortController()
+          flight = { query, controller, waiters: 0, done: false, promise: null }
+          inFlightColdObservations.set(sessionId, flight)
+          const currentFlight = flight
+          currentFlight.promise = (async () => {
+            let obs
+            try {
+              obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: controller.signal })
+              const events = Array.isArray(obs?.events) ? [...obs.events] : []
+              const isPrepared = obs?.source === 'prepared'
+              const source = isPrepared ? 'persisted' : (obs?.source === 'live' ? 'live' : 'unknown')
+              return { status: 'ok', events, persisted: isPrepared, source }
+            } catch (error) {
+              if (isMissingSessionError(error) || isNotFoundSessionError(error)) {
+                return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+              }
+              return { status: 'error', error }
+            } finally {
+              currentFlight.done = true
+              if (inFlightColdObservations.get(sessionId) === currentFlight) {
+                inFlightColdObservations.delete(sessionId)
+              }
+              try { obs?.[Symbol.dispose]?.() } catch {}
+            }
+          })()
+        }
+        const shared = await awaitColdObservationFlight(sessionId, flight, signal)
+        if (shared.status === 'ok') {
+          return preferLiveIfNewer({ ...shared, events: [...shared.events] })
+        }
+        if (shared.status === 'not_found') {
+          return preferLiveIfNewer({ ...shared, events: [] })
+        }
+        return shared
+      }
       let obs
       try {
         obs = await query.observeSession(sessionId, { projectionMode: 'none', signal })
