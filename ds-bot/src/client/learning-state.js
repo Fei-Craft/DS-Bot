@@ -1,8 +1,8 @@
 // Lightweight pending-learning hook & failed-answer memory shared by learning-card.js
 // and the desktop lazy wrapper without pulling the full card renderer eagerly.
 import { useEffect } from 'react'
-import { answerKeepsCard } from './learning-card-model.js'
-import { lruGet, lruSet } from './lru.js'
+import { answerKeepsCard } from '../shared/learning-card-model.js'
+import { lruGet, lruSet } from '../shared/lru.js'
 import { currentPart } from './text.js'
 
 export const failedAnswers = new Map()
