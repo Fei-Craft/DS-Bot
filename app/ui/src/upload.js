@@ -1,5 +1,5 @@
 import { call } from '../../../ds-bot/src/client/api.js'
-import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
+import { fileSizeText } from './image-cache.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 
