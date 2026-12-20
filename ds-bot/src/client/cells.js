@@ -1403,7 +1403,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
-      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId },
+      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? 'center' : 'start' },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
@@ -1921,7 +1921,7 @@ function toolActivity(name, arg, findBot, self) {
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
     case 'update_bot': {
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? findBot(arg('id')) ?? (!arg('bot') && !arg('id') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
     }
     case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
@@ -2090,7 +2090,7 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       if (call.isError || !result.startsWith('Updated ')) {
         return h('div', { className: 'bt-event', title: result }, t("Couldn't update the Bot"))
       }
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? findBot(arg('id')) ?? (!arg('bot') && !arg('id') ? self : undefined)
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':

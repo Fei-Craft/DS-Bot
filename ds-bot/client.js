@@ -1464,6 +1464,13 @@ var init_zh = __esm({
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
       "{count} activity updates": "{count} 条动态",
+      "Updated {count} Bots": "已更新 {count} 个 Bot",
+      "Created {count} Bots": "已创建 {count} 个 Bot",
+      "Messaged {count} Bots": "已向 {count} 个 Bot 发消息",
+      "Delegated to {count} Bots": "已派活给 {count} 个 Bot",
+      "Left notes for {count} Bots": "已给 {count} 个 Bot 留言",
+      "Stopped {count} Bots": "已停止 {count} 个 Bot",
+      "Cancelled work for {count} Bots": "已取消 {count} 个 Bot 的任务",
       "Repeated {count} times": "连续出现 {count} 次",
       "Couldn't leave a note for {name}": "没能给 {name} 留言",
       "Left a note for": "已静默留言给",
@@ -5653,6 +5660,13 @@ var init_ja = __esm({
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
       "{count} activity updates": "{count}件のアクティビティ",
+      "Updated {count} Bots": "{count}体のBotを更新しました",
+      "Created {count} Bots": "{count}体のBotを作成しました",
+      "Messaged {count} Bots": "{count}体のBotに送信しました",
+      "Delegated to {count} Bots": "{count}体のBotに依頼しました",
+      "Left notes for {count} Bots": "{count}体のBotにメモを残しました",
+      "Stopped {count} Bots": "{count}体のBotを停止しました",
+      "Cancelled work for {count} Bots": "{count}体のBotの作業をキャンセルしました",
       "Repeated {count} times": "{count}回連続で発生",
       "Couldn't leave a note for {name}": "{name} にメモを残せませんでした",
       "Left a note for": "メモを残しました：",
@@ -10360,6 +10374,13 @@ var init_ko = __esm({
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
       "{count} activity updates": "활동 업데이트 {count}개",
+      "Updated {count} Bots": "Bot {count}개 업데이트됨",
+      "Created {count} Bots": "Bot {count}개 생성됨",
+      "Messaged {count} Bots": "Bot {count}개에 메시지 전송",
+      "Delegated to {count} Bots": "Bot {count}개에 작업 위임함",
+      "Left notes for {count} Bots": "Bot {count}개에 메모 남김",
+      "Stopped {count} Bots": "Bot {count}개 중지됨",
+      "Cancelled work for {count} Bots": "Bot {count}개의 작업 취소됨",
       "Repeated {count} times": "{count}회 연속 발생",
       "Couldn't leave a note for {name}": "{name}에게 메모를 남기지 못했습니다",
       "Left a note for": "메모 남김:",
@@ -15085,6 +15106,13 @@ var init_es = __esm({
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
       "{count} activity updates": "{count} actualizaciones de actividad",
+      "Updated {count} Bots": "{count} Bots actualizados",
+      "Created {count} Bots": "{count} Bots creados",
+      "Messaged {count} Bots": "Mensaje enviado a {count} Bots",
+      "Delegated to {count} Bots": "Delegado a {count} Bots",
+      "Left notes for {count} Bots": "Notas dejadas para {count} Bots",
+      "Stopped {count} Bots": "{count} Bots detenidos",
+      "Cancelled work for {count} Bots": "Trabajo cancelado para {count} Bots",
       "Repeated {count} times": "Repetido {count} veces",
       "Couldn't leave a note for {name}": "No se pudo dejar nota a {name}",
       "Left a note for": "Nota dejada para",
@@ -19783,6 +19811,13 @@ var init_fr = __esm({
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
       "{count} activity updates": "{count} mises à jour d’activité",
+      "Updated {count} Bots": "{count} Bots mis à jour",
+      "Created {count} Bots": "{count} Bots créés",
+      "Messaged {count} Bots": "Message envoyé à {count} Bots",
+      "Delegated to {count} Bots": "Délégué à {count} Bots",
+      "Left notes for {count} Bots": "Notes laissées à {count} Bots",
+      "Stopped {count} Bots": "{count} Bots arrêtés",
+      "Cancelled work for {count} Bots": "Travail annulé pour {count} Bots",
       "Repeated {count} times": "Répété {count} fois",
       "Couldn't leave a note for {name}": "Impossible de laisser une note à {name}",
       "Left a note for": "Note laissée pour",
@@ -24490,6 +24525,13 @@ var init_de = __esm({
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
       "{count} activity updates": "{count} Aktivitätsmeldungen",
+      "Updated {count} Bots": "{count} Bots aktualisiert",
+      "Created {count} Bots": "{count} Bots erstellt",
+      "Messaged {count} Bots": "{count} Bots geschrieben",
+      "Delegated to {count} Bots": "An {count} Bots übergeben",
+      "Left notes for {count} Bots": "Notizen für {count} Bots hinterlassen",
+      "Stopped {count} Bots": "{count} Bots gestoppt",
+      "Cancelled work for {count} Bots": "Arbeit für {count} Bots abgebrochen",
       "Repeated {count} times": "{count}-mal wiederholt",
       "Couldn't leave a note for {name}": "Konnte keine Notiz für {name} hinterlassen",
       "Left a note for": "Notiz hinterlassen für",
@@ -46400,22 +46442,44 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-whole>span:first-child{margin-right:2px}
 /* One button cannot wrap like separate parts, so a long name is cut to fit the chat. */
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-event-group{display:flex;flex-direction:column;align-items:center;gap:4px;margin:4px 0;min-width:0;max-width:100%}
-.bt-event-group-toggle{display:inline-flex;align-items:center;gap:6px;max-width:min(520px,100%);min-height:26px;padding:3px 9px 3px 8px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
-.bt-event-group-toggle:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-ink)}
+.bt-event-group{display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
+.bt-event-group[data-align=start]{align-self:flex-start;margin:4px 0}
+.bt-event-group:not([data-open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-event-group[data-open]{background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-event-group[data-open][data-mode=chips]{width:min(520px,100%)}
+.bt-event-group[data-open][data-mode=list]{min-width:min(280px,100%)}
+.bt-event-group-toggle{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:4px 10px 4px 9px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
+.bt-event-group[data-open]>.bt-event-group-toggle{border-radius:12px 12px 0 0;color:var(--bt-ink)}
+.bt-event-group-toggle:hover{color:var(--bt-ink)}
+.bt-event-group[data-open]>.bt-event-group-toggle:hover{background:var(--bt-hover)}
 .bt-event-group-toggle:active{background:var(--bt-active)}
-.bt-event-group-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-event-group-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-event-group-marks{flex:none;display:inline-flex;align-items:center}
-.bt-event-group-mark{display:inline-flex;border-radius:50%;box-shadow:0 0 0 1.5px var(--bt-pane,var(--bt-main))}
+.bt-event-group-mark{display:inline-flex;border-radius:50%;corner-shape:round;box-shadow:0 0 0 1.5px var(--bt-pane,var(--bt-main))}
 .bt-event-group-mark+.bt-event-group-mark{margin-left:-4px}
 .bt-event-group-label{flex:none;font-weight:500;color:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-event-group-sep{flex:none;color:var(--bt-ink-3);opacity:.7}
 .bt-event-group-preview{flex:0 1 auto;min-width:0;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-event-group-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .14s ease}
+.bt-event-group-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease,color .14s ease}
 .bt-event-group-chev svg{width:12px;height:12px}
-.bt-event-group[data-open] .bt-event-group-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
-.bt-event-group-list{display:flex;flex-direction:column;align-items:center;gap:2px;width:fit-content;max-width:min(540px,100%);padding:6px 10px;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box}
-.bt-event-group-list>.bt-event,.bt-event-group-list>.dsb-tool-wrap>.bt-event{margin:0}
+.bt-event-group[data-open] .bt-event-group-chev{margin-left:auto;transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-event-group-collapse{display:grid;grid-template-rows:0fr;opacity:0;transition:${spring(SPRING_SHAPE, "grid-template-rows")},opacity .16s ease}
+.bt-event-group-collapse[data-open]{grid-template-rows:1fr;opacity:1}
+.bt-event-group-collapse:not([data-open]){pointer-events:none}
+.bt-event-group-collapse-in{min-height:0;overflow:hidden}
+.bt-event-group-list{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:6px 8px 8px;border-top:.5px solid var(--bt-line);max-height:min(240px,38vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;box-sizing:border-box}
+.bt-event-group-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+.bt-event-group-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+.bt-event-group-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event{justify-content:flex-start;min-height:26px;margin:0;padding:1px 2px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event :is(button:not(.bt-soft),button.bt-event-whole){border-radius:8px;height:26px;padding:3px 8px 3px 6px}
+.bt-event-group-list.bt-event-group-chips{flex-direction:row;flex-wrap:wrap;align-items:center;align-content:flex-start;gap:6px;padding:8px 10px 10px}
+.bt-event-chip{display:inline-flex;align-items:center;gap:5px;height:28px;max-width:100%;padding:0 9px 0 6px;border:0;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,box-shadow .12s ease,color .12s ease}
+.bt-event-chip:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-event-chip:active{background:var(--bt-active)}
+.bt-event-chip:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-event-chip>*{flex:none}
+.bt-event-chip>.bt-event-chip-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Keep message tools outside paint containment; keep newest tail rows laid out at true height. */
 .bt-bubble,.bt-ububble{content-visibility:auto;contain-intrinsic-size:auto 160px}
 [data-bt-flow]>:nth-last-child(-n+12):not(.bt-earlier) :is(.bt-bubble,.bt-ububble){content-visibility:visible}
@@ -46586,7 +46650,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-news-x::after{content:"";position:absolute;inset:-4px}
 .bt-news-x svg{width:12px;height:12px}
 .bt-news-x:hover{opacity:1;background:color-mix(in srgb,currentColor 18%,transparent)}
-@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom{animation:none}.bt-event-group-collapse,.bt-event-group-chev{transition:none}}
 /* The pill over a long reply whose start has scrolled away (reading.js). */
 .bt-reading{position:fixed;z-index:24;display:inline-flex;align-items:center;--bt-reading-max-w:min(360px,calc(100vw - 32px));max-width:var(--bt-reading-max-w);height:28px;padding:0 2px;box-sizing:border-box;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 .5px var(--bt-glass-rim),var(--bt-glass-shadow);font-family:var(--bt-font);transform-origin:top left;animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
 .bt-reading[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
@@ -46638,7 +46702,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-btw-answer{font-size:14px;line-height:20px}
 .bt-btw-answer p{margin:0}
 .bt-btw-fail{margin:0 0 6px;color:var(--bt-danger);font-size:13px;line-height:18px}
-body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task){transition:none!important}
+body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-collapse,.bt-event-group-chev){transition:none!important}
 body[data-bt-effects=off] :is(.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-bg:hover:not(:disabled) .bt-typing-bg-ico){transform:none!important}
 body[data-bt-effects=off] .bt-typing-bg:active:not(:disabled){scale:none!important}
 body[data-bt-effects=off] .bt-typing-task:active:not(:disabled){scale:none!important}
@@ -79338,7 +79402,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
       if (findBot(roster, arg("name"))) vis += 1;
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
-      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || findBot(roster, arg("id")) || !arg("bot") && !arg("id") && roster?.byId?.[sid]) vis += 1;
     } else if (n === "read_group_chat") {
       if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
     } else if (n.endsWith("_group") || n === "post_to_group") {
@@ -80166,11 +80230,29 @@ var MEMORY_TEAM = /^(team|团队|共享)$/i;
 var MEMORY_OWN = /^(own|me|mine|self|yours?|自己|我)$/i;
 var MEMORY_GROUP = /^(group|this group|群|本群|群聊)$/i;
 var joinLabel = (p, n) => !n ? p : /[:：]$/.test(p) ? `${p}${n}` : `${p} ${n}`;
+var UPDATE_BOT_FIELDS = ["instructions", "model", "role", "name", "effort", "work_dir", "extra_dirs", "color", "avatar", "section"];
+var BATCH_ACTIONS = {
+  update_bot: { headline: "Updated {count} Bots", prefix: "Updated", openKind: "session" },
+  create_bot: { headline: "Created {count} Bots", prefix: "Created", openKind: "session" },
+  message_bot: { headline: "Messaged {count} Bots", prefix: "Messaged", openKind: "exchange" },
+  delegate_work: { headline: "Delegated to {count} Bots", prefix: "Delegated to", openKind: "exchange" },
+  note_bot: { headline: "Left notes for {count} Bots", prefix: "Left a note for", openKind: "exchange" },
+  stop_bot: { headline: "Stopped {count} Bots", prefix: "Stopped", openKind: "exchange" },
+  cancel_work: { headline: "Cancelled work for {count} Bots", prefix: "Cancelled work for", openKind: "exchange" }
+};
 function findRosterBot(roster, ref) {
   if (!ref || !roster) return void 0;
   if (roster.byId?.[ref]) return roster.byId[ref];
   const low = String(ref).toLowerCase();
   return Array.isArray(roster.bots) ? roster.bots.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === low) : void 0;
+}
+function changedBotFields(argValue) {
+  if (typeof argValue !== "function") return "";
+  const fields = [];
+  for (const field of UPDATE_BOT_FIELDS) {
+    if (argValue(field) !== void 0) fields.push(field);
+  }
+  return fields.join(", ");
 }
 function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
   const bots = [];
@@ -80182,10 +80264,42 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
     bots.push(bot);
   };
   let preview = "";
+  let batchTool = null;
+  let homogeneous = true;
+  const batchEntries = [];
+  const batchBotKeys = /* @__PURE__ */ new Set();
+  const recordBatch = (tool, target, key, detail = "") => {
+    const botKey = target?.id || target?.name;
+    if (!homogeneous || !BATCH_ACTIONS[tool] || !botKey) {
+      homogeneous = false;
+      return;
+    }
+    if (batchTool === null) batchTool = tool;
+    else if (batchTool !== tool) {
+      homogeneous = false;
+      return;
+    }
+    if (batchBotKeys.has(botKey)) {
+      homogeneous = false;
+      return;
+    }
+    batchBotKeys.add(botKey);
+    const spec = BATCH_ACTIONS[tool];
+    const base = joinLabel(t(spec.prefix), target.name);
+    batchEntries.push({
+      key,
+      bot: target,
+      openKind: spec.openKind,
+      title: detail ? `${base} · ${detail}` : base
+    });
+  };
   const self = roster?.byId?.[sessionId];
+  let idx = 0;
   for (const item of Array.isArray(items) ? items : []) {
+    idx += 1;
     if (!item) continue;
     if (item.kind === "event") {
+      homogeneous = false;
       const evKind = item.eventKind ?? item.role;
       switch (evKind) {
         case "update":
@@ -80216,30 +80330,41 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
       continue;
     }
     if (item.kind === "tool" && item.block) {
+      let itemCalls = 0;
       for (const call2 of walkCalls(item.block)) {
         const tool = toolName(call2);
-        const { text: arg } = toolArgs(call2);
+        const { text: arg, value: argValue } = toolArgs(call2);
         const res = contentText(call2.content);
+        const entryKey2 = `${call2.callId ?? item.key ?? idx}:${itemCalls}`;
         switch (tool) {
           case "wait_for_script":
+            homogeneous = false;
             preview = arg("action") === "kill" ? t("Stopped script") : arg("action") === "status" ? t("Checked script status") : t("Script finished");
             break;
           case "message_bot": {
             const target = findRosterBot(roster, arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
             addBot(target);
             preview = joinLabel(t("Messaged"), target.name);
+            recordBatch(tool, target, entryKey2);
+            itemCalls += 1;
             break;
           }
           case "delegate_work": {
             const target = findRosterBot(roster, arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
+            const paused = /^Paused work\b/.test(res);
             addBot(target);
-            preview = joinLabel(/^Paused work\b/.test(res) ? t("Paused delegation to") : t("Delegated to"), target.name);
+            preview = joinLabel(paused ? t("Paused delegation to") : t("Delegated to"), target.name);
+            if (paused) homogeneous = false;
+            else recordBatch(tool, target, entryKey2);
+            itemCalls += 1;
             break;
           }
           case "note_bot": {
             const target = findRosterBot(roster, arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
             addBot(target);
             preview = joinLabel(t("Left a note for"), target.name);
+            recordBatch(tool, target, entryKey2);
+            itemCalls += 1;
             break;
           }
           case "cancel_work": {
@@ -80248,19 +80373,28 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             if (target) {
               addBot(target);
               preview = joinLabel(t("Cancelled work for"), target.name);
-            } else preview = raw ? t("Cancelled work {ref}", { ref: raw }) : t("Cancelled work");
+              recordBatch(tool, target, entryKey2);
+            } else {
+              homogeneous = false;
+              preview = raw ? t("Cancelled work {ref}", { ref: raw }) : t("Cancelled work");
+            }
+            itemCalls += 1;
             break;
           }
           case "ask_back":
+            homogeneous = false;
             preview = t("Asked caller for input");
             break;
           case "answer_work":
+            homogeneous = false;
             preview = t("Answered teammate");
             break;
           case "stop_bot": {
             const target = findRosterBot(roster, arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
             addBot(target);
             preview = joinLabel(t("Stopped"), target.name);
+            recordBatch(tool, target, entryKey2);
+            itemCalls += 1;
             break;
           }
           case "create_bot": {
@@ -80268,27 +80402,33 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             if (created) {
               addBot(created);
               preview = joinLabel(t("Created"), created.name);
-            }
+              recordBatch(tool, created, entryKey2);
+            } else homogeneous = false;
+            itemCalls += 1;
             break;
           }
           case "update_bot": {
-            const target = findRosterBot(roster, arg("name")) ?? findRosterBot(roster, arg("bot")) ?? (!arg("bot") ? self : void 0);
+            const target = findRosterBot(roster, arg("name")) ?? findRosterBot(roster, arg("bot")) ?? findRosterBot(roster, arg("id")) ?? (!arg("bot") && !arg("id") ? self : void 0);
             if (target) {
               addBot(target);
               preview = joinLabel(t("Updated"), target.name);
-            }
+              recordBatch(tool, target, entryKey2, changedBotFields(argValue));
+            } else homogeneous = false;
+            itemCalls += 1;
             break;
           }
           case "create_group":
           case "update_group":
           case "delete_group":
           case "post_to_group": {
+            homogeneous = false;
             const m = GROUP_ACTION_RE.exec(res);
             const verb = { create_group: "Created group", update_group: "Updated group", delete_group: "Deleted group", post_to_group: "Posted in" }[tool];
             if (m) preview = joinLabel(t(verb), m[2]);
             break;
           }
           case "read_group_chat": {
+            homogeneous = false;
             const room2 = (roster?.rooms ?? []).find((r) => r?.name === arg("group"));
             if (room2) preview = joinLabel(t("Read"), room2.name);
             break;
@@ -80297,6 +80437,7 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
           case "remember":
           case "bot_forget":
           case "forget": {
+            homogeneous = false;
             if (MEMORY_ALREADY.test(res)) {
               preview = t("Already saved");
               break;
@@ -80318,6 +80459,7 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
       continue;
     }
     if (item.reply) {
+      homogeneous = false;
       const r = item.reply;
       const bot = roster?.byId?.[r.botId] ?? (r.name ? { id: r.botId, name: r.name, color: r.color ?? "gray" } : null);
       if (r.kind === "goal" || r.kind === "folder") preview = r.text ? String(r.text) : t("Goal updated");
@@ -80325,19 +80467,110 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
       addBot(bot);
     }
   }
-  return { bots: bots.slice(0, 3), preview };
+  const hasBatch = homogeneous && batchTool !== null && batchEntries.length >= 2;
+  const headline = hasBatch ? t(BATCH_ACTIONS[batchTool].headline, { count: batchEntries.length }) : null;
+  const batchPreview = hasBatch ? batchEntries.length <= 3 ? batchEntries.map((e) => e.bot.name).join(", ") : "" : null;
+  return {
+    bots: bots.slice(0, 3),
+    preview,
+    headline,
+    batchPreview,
+    batchChips: hasBatch ? batchEntries : null
+  };
 }
 var MAX_EXPANDED_GROUPS = 200;
 var expandedEventGroups = /* @__PURE__ */ new Set();
-function EventGroup({ groupKey, items, roster = null, sessionId = "", count, bots, preview, className = "", children }) {
+function revealExpandedGroup(root) {
+  if (!root || typeof root.closest !== "function" || typeof root.getBoundingClientRect !== "function") return () => {
+  };
+  const scroller = root.closest("[data-bt-scroll]");
+  if (!scroller || typeof scroller.getBoundingClientRect !== "function") return () => {
+  };
+  const readPx = (value, fallback) => {
+    const n = Number.parseFloat(value);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  const adjust = () => {
+    const sRect = scroller.getBoundingClientRect();
+    const cRect = root.getBoundingClientRect();
+    if (!sRect || !cRect || sRect.height <= 0) return;
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : null;
+    const topSafe = sRect.top + readPx(cs?.scrollPaddingTop, 68);
+    const composerInset = readPx(cs?.getPropertyValue("--bt-composer-inset") || cs?.getPropertyValue("--bt-composer-h"), 88);
+    const bottomSafe = sRect.bottom - composerInset - 14;
+    const overflow = cRect.bottom - bottomSafe;
+    if (overflow <= 1) return;
+    const maxShift = Math.max(0, cRect.top - topSafe);
+    const shift = Math.min(overflow, maxShift);
+    if (shift > 0.5) scroller.scrollTop += shift;
+  };
+  let stopped = false;
+  let ro = null;
+  let raf = 0;
+  let timer3 = 0;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    ro?.disconnect();
+    if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+    clearTimeout(timer3);
+    scroller.removeEventListener?.("wheel", stop);
+    scroller.removeEventListener?.("pointerdown", stop);
+    scroller.removeEventListener?.("touchstart", stop);
+    scroller.removeEventListener?.("keydown", stop);
+  };
+  scroller.addEventListener?.("wheel", stop, { passive: true });
+  scroller.addEventListener?.("pointerdown", stop, { passive: true });
+  scroller.addEventListener?.("touchstart", stop, { passive: true });
+  scroller.addEventListener?.("keydown", stop, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(() => {
+      if (!stopped) adjust();
+    });
+    ro.observe(root);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    raf = requestAnimationFrame(() => {
+      if (!stopped) adjust();
+    });
+  }
+  const settleMs = reducedMotion() ? 60 : SPRING_SHAPE.duration + 120;
+  timer3 = setTimeout(() => {
+    if (!stopped) adjust();
+    stop();
+  }, settleMs);
+  return stop;
+}
+function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", children }) {
   const [open, setOpen] = (0, import_react64.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
+  const [shownBody] = useLinger(open, SPRING_SHAPE.duration);
+  const [expanded, setExpanded] = (0, import_react64.useState)(open);
+  const rootRef = (0, import_react64.useRef)(null);
+  const collapseRef = (0, import_react64.useRef)(null);
+  const scrollRef = (0, import_react64.useRef)(null);
+  const justOpenedRef = (0, import_react64.useRef)(false);
   const list = Array.isArray(items) ? items : null;
   const derived = list !== null && bots === void 0 && preview === void 0 ? summarizeEventGroup(list, { roster, sessionId }) : null;
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : [];
-  const labelPreview = derived ? derived.preview : preview ?? "";
   const total = count ?? list?.length ?? 0;
+  const headline = derived?.headline ?? t("{count} activity updates", { count: total });
+  const labelPreview = derived ? derived.headline ? derived.batchPreview : derived.preview : preview ?? "";
+  const batchChips = derived?.batchChips ?? null;
+  const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === "function" || typeof actions?.openExchange === "function"));
+  const selfId = roster?.byId?.[sessionId]?.id ?? sessionId;
+  (0, import_react64.useLayoutEffect)(() => {
+    if (open) void collapseRef.current?.offsetHeight;
+    setExpanded(open);
+  }, [open]);
+  (0, import_react64.useEffect)(() => {
+    if (!open || !justOpenedRef.current) return void 0;
+    justOpenedRef.current = false;
+    return revealExpandedGroup(rootRef.current);
+  }, [open]);
+  useScrollFade(scrollRef, { axis: "y", active: open, syncKey: `${total}:${isChips}` });
   const toggle = () => setOpen((prev) => {
     const next = !prev;
+    if (next) justOpenedRef.current = true;
     if (groupKey) {
       if (next) {
         expandedEventGroups.delete(groupKey);
@@ -80351,19 +80584,63 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", count, bot
     }
     return next;
   });
+  const openChip = (chip) => {
+    const bot = chip?.bot;
+    if (!bot?.id || !actions) return;
+    if (chip.openKind === "exchange" && typeof actions.openExchange === "function") {
+      actions.openExchange(selfId, bot.id);
+    } else if (typeof actions.openSession === "function") {
+      actions.openSession(bot.id);
+    }
+  };
   return (0, import_react64.createElement)(
     "div",
-    { className: className ? `bt-event-group ${className}` : "bt-event-group", "data-open": open ? "" : void 0, "data-event-count": String(total) },
+    {
+      ref: rootRef,
+      className: className ? `bt-event-group ${className}` : "bt-event-group",
+      "data-align": align === "start" ? "start" : void 0,
+      "data-open": open ? "" : void 0,
+      "data-mode": isChips ? "chips" : "list",
+      "data-event-count": String(total)
+    },
     (0, import_react64.createElement)(
       "button",
       { type: "button", className: "bt-event-group-toggle", "aria-expanded": open, onClick: toggle },
       shown.length > 0 ? (0, import_react64.createElement)("span", { className: "bt-event-group-marks", "aria-hidden": true }, shown.map((bot, i) => (0, import_react64.createElement)("span", { key: bot.id ?? bot.name ?? i, className: "bt-event-group-mark" }, (0, import_react64.createElement)(BotMark, { bot, size: 15 })))) : null,
-      (0, import_react64.createElement)("span", { className: "bt-event-group-label" }, t("{count} activity updates", { count: total })),
+      (0, import_react64.createElement)("span", { className: "bt-event-group-label" }, headline),
       labelPreview ? (0, import_react64.createElement)("span", { className: "bt-event-group-sep", "aria-hidden": true }, "·") : null,
       labelPreview ? (0, import_react64.createElement)("span", { className: "bt-event-group-preview" }, labelPreview) : null,
       (0, import_react64.createElement)("span", { className: "bt-event-group-chev", "aria-hidden": true }, (0, import_react64.createElement)(ChevronDownIcon))
     ),
-    open ? (0, import_react64.createElement)("div", { className: "bt-event-group-list" }, children) : null
+    shownBody ? (0, import_react64.createElement)(
+      "div",
+      { ref: collapseRef, className: "bt-event-group-collapse", "data-open": expanded ? "" : void 0 },
+      (0, import_react64.createElement)(
+        "div",
+        { className: "bt-event-group-collapse-in" },
+        (0, import_react64.createElement)(
+          "div",
+          {
+            ref: scrollRef,
+            className: isChips ? "bt-event-group-list bt-event-group-chips" : "bt-event-group-list",
+            role: "region",
+            "aria-label": headline
+          },
+          isChips ? batchChips.map((chip) => (0, import_react64.createElement)(
+            "button",
+            {
+              key: chip.key,
+              type: "button",
+              className: "bt-event-chip",
+              title: chip.title,
+              onClick: () => openChip(chip)
+            },
+            (0, import_react64.createElement)(BotMark, { bot: chip.bot, size: 15 }),
+            (0, import_react64.createElement)("span", { className: "bt-event-chip-name" }, chip.bot.name)
+          )) : children
+        )
+      )
+    ) : null
   );
 }
 function memoryFailure(code) {
@@ -80666,7 +80943,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         const gKey = `${sessionId}:${callId ?? ""}:event-group:${entry.index}`;
         return (0, import_react64.createElement)(
           EventGroup,
-          { key: `event-group-${entry.index}`, groupKey: gKey, items: entry.items, roster, sessionId },
+          { key: `event-group-${entry.index}`, groupKey: gKey, items: entry.items, roster, sessionId, actions, align: "center" },
           entry.items.map((sub2) => renderRelayEntry(sub2, -1))
         );
       }
@@ -82989,7 +83266,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale };
       return (0, import_react67.createElement)(
         EventGroup,
-        { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId },
+        { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? "center" : "start" },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps))
       );
     }
@@ -83445,7 +83722,7 @@ function toolActivity(name, arg, findBot2, self) {
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
     case "update_bot": {
-      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (arg("bot") ? void 0 : self);
+      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? findBot2(arg("id")) ?? (!arg("bot") && !arg("id") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
     case "list_bots":
@@ -83606,7 +83883,7 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       if (call2.isError || !result.startsWith("Updated ")) {
         return (0, import_react67.createElement)("div", { className: "bt-event", title: result }, t("Couldn't update the Bot"));
       }
-      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (arg("bot") ? void 0 : self);
+      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? findBot2(arg("id")) ?? (!arg("bot") && !arg("id") ? self : void 0);
       return target ? (0, import_react67.createElement)(EventLine, { prefix: t("Updated"), bots: [target], onOpen: (bot) => actions.openSession(bot.id) }) : (0, import_react67.createElement)(CellEmpty);
     }
     case "group_relay":

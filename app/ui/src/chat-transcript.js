@@ -761,6 +761,7 @@ export const Transcript = memo(function Transcript({
   const userBrokeFollowRef = useRef(false)
   const localInteractUntilRef = useRef(0)
   const localDisclosureUntilRef = useRef(0)
+  const compactRevealRef = useRef(null)
   const suppressColumnPinRef = useRef(false)
   const tailActivityRef = useRef(null)
   const lastScrollTopRef = useRef(0)
@@ -818,6 +819,7 @@ export const Transcript = memo(function Transcript({
     if (!node || (node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     if (target && isInsideNestedScrollable(target, node)) return
     smoothScrollRef.current = null
+    compactRevealRef.current = null
     userBrokeFollowRef.current = true
     lastScrollTopRef.current = node.scrollTop ?? 0
     if (deferHeadRef.current && keep.current === null) {
@@ -837,6 +839,7 @@ export const Transcript = memo(function Transcript({
     smoothScrollRef.current = null
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
+    compactRevealRef.current = null
     suppressColumnPinRef.current = false
     const cached = !messageJumpRef.current && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
@@ -871,6 +874,7 @@ export const Transcript = memo(function Transcript({
         pendingRestoreRef.current = null
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
+        compactRevealRef.current = null
         suppressColumnPinRef.current = false
         follow.current = true
         userBrokeFollowRef.current = false
@@ -882,6 +886,7 @@ export const Transcript = memo(function Transcript({
         pendingRestoreRef.current = null
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
+        compactRevealRef.current = null
         suppressColumnPinRef.current = false
         follow.current = true
         userBrokeFollowRef.current = false
@@ -1033,6 +1038,22 @@ export const Transcript = memo(function Transcript({
       if (follow.current) {
         if (!scrollerResized && (localActive || suppressColumnPinRef.current)) {
           if (end !== prevEnd) {
+            const reveal = compactRevealRef.current
+            if (reveal && now < reveal.until && end > prevEnd && dist > 1 && node.contains?.(reveal.el)
+              && typeof node.getBoundingClientRect === 'function' && typeof reveal.el.getBoundingClientRect === 'function') {
+              const sRect = node.getBoundingClientRect()
+              const cRect = reveal.el.getBoundingClientRect()
+              const padTop = typeof getComputedStyle === 'function' ? Number.parseFloat(getComputedStyle(node).scrollPaddingTop) : NaN
+              const topSafe = sRect.top + (Number.isFinite(padTop) && padTop > 0 ? padTop : 68)
+              const maxShift = Math.max(0, cRect.top - topSafe)
+              const shift = Math.min(dist, maxShift)
+              if (shift > 0.5) {
+                node.scrollTop = Math.min(end, top + shift)
+                noteScrollTop(node)
+                top = node.scrollTop ?? 0
+                dist = end - top
+              }
+            }
             lastScrollEndRef.current = end
             lastScrollTopRef.current = top
             if (dist > 1) {
@@ -1132,6 +1153,13 @@ export const Transcript = memo(function Transcript({
     const el = target?.nodeType === 1 ? target : target?.parentElement
     if (!el || typeof el.closest !== 'function') return
     if (!el.closest(INTERACTIVE_FLOW_SELECTOR)) return
+    const compactGroup = el.closest('.bt-event-group-toggle')?.closest?.('.bt-event-group') ?? null
+    if (compactGroup && follow.current) {
+      const until = Date.now() + LOCAL_INTERACT_MS
+      compactRevealRef.current = { el: compactGroup, until }
+      localInteractUntilRef.current = until
+      return
+    }
     if (running) {
       if (committed && el.closest(DISCLOSURE_TARGET_SELECTOR)) {
         const until = Date.now() + LOCAL_INTERACT_MS
@@ -1182,6 +1210,7 @@ export const Transcript = memo(function Transcript({
     pendingRestoreRef.current = null
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
+    compactRevealRef.current = null
     suppressColumnPinRef.current = false
     follow.current = true
     userBrokeFollowRef.current = false
