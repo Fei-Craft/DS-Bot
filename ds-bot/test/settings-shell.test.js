@@ -695,17 +695,19 @@ function dialog({ page = 'general', id = null, sections, items = [], actions = {
 }
 const navLabels = tree => walk(walk(tree, node => node.type === 'nav')[0], node => node.type === 'button').map(textOf)
 
-test('one Settings: DS Bot\'s grouped pages (with Account promoted), then consolidated Engine, then About DS Bot; no Harness settings', () => {
-  const labels = navLabels(dialog().tree)
+test('one Settings: DS Bot\'s grouped pages (with Account promoted), then single DSH section with its own label, then About DS Bot; no Harness settings', () => {
+  const nav = dialog()
+  const labels = navLabels(nav.tree)
   assert.ok(!labels.includes('Harness settings'))
   assert.deepEqual(labels.slice(0, 3), ['Overview', 'Account', 'General'])
-  assert.deepEqual(labels.slice(-2), ['Engine', 'About DS Bot'])
+  assert.deepEqual(labels.slice(-2), ['Agent presets', 'About DS Bot'])
   assert.equal(labels.filter(label => label === 'Account').length, 1)
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
   assert.equal(labels.filter(label => label === 'Extensions').length, 1)
   assert.ok(!labels.includes('Plugins') && !labels.includes('Connectors'), 'both are parts of Extensions')
-  assert.equal(labels.filter(label => label === 'Engine').length, 1)
+  assert.ok(!labels.includes('Engine'), 'single unmerged DSH section keeps its own rail label')
+  assert.ok(nav.drawn.some(([name, only]) => name === 'settings.section.icon' && only === 'agent-presets'), 'single unmerged DSH section renders settings.section.icon slot')
   assert.equal(labels[0], 'Overview')
 })
 
@@ -721,12 +723,13 @@ test('Account opens directly from the top-level rail and via legacy dsh/account 
   assert.equal(textOf(walk(legacy.tree, node => node.type === 'h2')[0]), 'Account')
 })
 
-test('a DSH page opens from the Engine rail item and draws that section', () => {
+test('a single DSH page opens from its rail item and draws that section', () => {
   const nav = dialog()
-  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'Engine')[0].props.onClick()
+  walk(nav.tree, node => node.type === 'button' && textOf(node) === 'Agent presets')[0].props.onClick()
   assert.deepEqual(nav.calls, [['dsh', 'agent-presets']])
   const page = dialog({ page: 'dsh', id: 'agent-presets' })
   assert.ok(page.drawn.some(([name, only]) => name === 'settings.section' && only === 'agent-presets'))
+  assert.ok(page.drawn.some(([name, only]) => name === 'settings.section.icon' && only === 'agent-presets'))
   assert.equal(textOf(walk(page.tree, node => node.type === 'h2')[0]), 'Agent presets')
   // Single unmerged DSH section does not need a redundant tab bar.
   assert.equal(walk(page.tree, node => node.props?.role === 'tablist').length, 0)
@@ -754,6 +757,8 @@ test('multiple unmerged DSH sections consolidate into one Engine rail item with 
   assert.ok(tablist, 'multi-section Engine renders a tablist')
   const tabs = walk(tablist, node => node.type === 'button' && node.props?.role === 'tab')
   assert.deepEqual(tabs.map(textOf), ['Agent presets', 'Sandbox'])
+  assert.ok(page.drawn.some(([name, only]) => name === 'settings.section.icon' && only === 'agent-presets'), 'Engine tab renders settings.section.icon for first section')
+  assert.ok(page.drawn.some(([name, only]) => name === 'settings.section.icon' && only === 'sandbox-engine'), 'Engine tab renders settings.section.icon for second section')
   assert.equal(tabs[0].props['aria-selected'], true)
   assert.equal(tabs[1].props['aria-selected'], false)
   const tabpanel = walk(page.tree, node => node.props?.role === 'tabpanel')[0]

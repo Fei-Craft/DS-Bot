@@ -633,7 +633,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       n => n.props?.className === 'bt-settings-label',
     ).map(textOf)
     assert.deepEqual(accountNavLabels.slice(0, 3), ['Overview', 'Account', 'General'])
-    assert.deepEqual(accountNavLabels.slice(-2), ['Engine', 'About DS Bot'])
+    assert.deepEqual(accountNavLabels.slice(-2), ['Agent presets', 'About DS Bot'])
     assert.equal(textOf(findAll(accountTree, n => n.type === 'h2')[0]), 'Account')
     const accountCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'account')
     assert.ok(accountCall, 'Account renders its settings.section slot')

@@ -45143,6 +45143,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-anchors::-webkit-scrollbar{display:none}
 .bt-settings-anchors>.bt-thumb{top:auto;bottom:0;height:2px;border-radius:999px;background:var(--bt-ink)}
 .bt-anchor{position:relative;z-index:1;flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 6px;margin:0 4px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
+.bt-anchor-icon{display:inline-flex;align-items:center;flex:none}
 .bt-anchor:hover,.bt-anchor[aria-selected=true]{color:var(--bt-ink)}
 .bt-anchor[aria-selected=true]{font-weight:500}
 .bt-anchor:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-4px;border-radius:8px}
@@ -107570,12 +107571,9 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
-.bt-intent .bt-set-part{gap:24px}
-.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
-.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
 /* A page is as tall as what it holds, so the window can be too. A plugin's own page may
    count on the height it is given instead (a list that scrolls by itself), so it gets it. */
 .bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
@@ -107633,6 +107631,7 @@ var NAV_GROUPS = [
     section: "last"
   }
 ];
+var DSH_ICONS = { account: import_dsh_client_ui_primitives.IconUserOutlineMedium, "agent-presets": import_dsh_client_ui_primitives.IconAgentPresetOutlineMedium, plugins: PuzzleIcon, "archived-sessions": import_dsh_client_ui_primitives.IconArchiveOutlineMedium };
 var PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, "bot-models": LayersIcon, "local-agents": TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, "deepseek-services": WaveIcon, browser: GlobeIcon, "web-search": SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon };
 function useFit(frameRef, mainRef, onFit, pageKey) {
   (0, import_react109.useLayoutEffect)(() => {
@@ -107841,7 +107840,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   }, [arrival]);
   const domainPages = !section && depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages : null;
   const engineTabs = section && extra.length > 1 ? extra : null;
-  const tabItems = domainPages ? domainPages.map(([key, partLabel2]) => ({ key, label: t(partLabel2), route: [key] })) : engineTabs ? engineTabs.map((row) => ({ key: `dsh-${row.id}`, label: row.label, route: ["dsh", row.id] })) : null;
+  const tabItems = domainPages ? domainPages.map(([key, partLabel2]) => ({ key, label: t(partLabel2), route: [key] })) : engineTabs ? engineTabs.map((row) => ({ key: `dsh-${row.id}`, label: row.label, route: ["dsh", row.id], sectionRow: row })) : null;
   const tabbed = Boolean(tabItems);
   const partKeys = tabItems ? tabItems.map((item) => item.key) : [];
   const activePart = domainPages ? shown : engineTabs ? `dsh-${section.id}` : null;
@@ -108247,11 +108246,22 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       groupStatus(group.id)
     );
   };
+  const dshIcon = (row, size, active, fallback = (0, import_react109.createElement)(DSH_ICONS[row.id] ?? import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size })) => dsh.renderSlot("settings.section.icon", { size, active }, {
+    only: row.id,
+    fallback
+  });
+  const singleExtra = extra.length === 1 ? extra[0] : null;
   const guideKey = activePart ?? shown;
   const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey);
   const homeGroups = railGroups.slice(1).map((items) => ({
     key: items[0].key,
-    items: items.map(({ key, group, engine }) => engine ? { key: "engine", label: t("Engine"), icon: (0, import_react109.createElement)("span", { className: "bt-settings-icon" }, (0, import_react109.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })), page: "dsh", id: extra[0].id } : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })
+    items: items.map(({ key, group, engine }) => engine ? {
+      key: "engine",
+      label: singleExtra ? singleExtra.label : t("Engine"),
+      icon: (0, import_react109.createElement)("span", { className: "bt-settings-icon" }, singleExtra ? dshIcon(singleExtra, 16, false) : (0, import_react109.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })),
+      page: "dsh",
+      id: extra[0].id
+    } : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })
   }));
   const env = {
     roster,
@@ -108329,13 +108339,18 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           import_react109.Fragment,
           { key: items[0].key },
           index > 0 ? (0, import_react109.createElement)("span", { className: "bt-settings-gap", "aria-hidden": true }) : null,
-          items.map(({ key, group, engine }) => group ? groupButton(group) : engine ? (0, import_react109.createElement)("button", {
-            key,
-            type: "button",
-            className: "bt-settings-item",
-            "aria-current": section ? "page" : void 0,
-            onClick: () => goUser("dsh", extra[0].id)
-          }, (0, import_react109.createElement)("span", { className: "bt-settings-icon", "aria-hidden": true }, (0, import_react109.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })), (0, import_react109.createElement)("span", { className: "bt-settings-label" }, t("Engine"))) : null)
+          items.map(({ key, group, engine }) => group ? groupButton(group) : engine ? (0, import_react109.createElement)(
+            "button",
+            {
+              key,
+              type: "button",
+              className: "bt-settings-item",
+              "aria-current": section ? "page" : void 0,
+              onClick: () => goUser("dsh", extra[0].id)
+            },
+            (0, import_react109.createElement)("span", { className: "bt-settings-icon", "aria-hidden": true }, singleExtra ? dshIcon(singleExtra, 16, Boolean(section)) : (0, import_react109.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })),
+            (0, import_react109.createElement)("span", { className: "bt-settings-label" }, singleExtra ? singleExtra.label : t("Engine"))
+          ) : null)
         ))
       )
     ),
@@ -108373,21 +108388,24 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
             onKeyDown: onAnchorKeyDown
           },
           (0, import_react109.createElement)("span", { ref: anchors.thumb, className: "bt-thumb", "aria-hidden": true }),
-          tabItems.map((item) => (0, import_react109.createElement)("button", {
-            key: item.key,
-            ref: (el) => {
-              if (el) tabRefs.current.set(item.key, el);
-              else tabRefs.current.delete(item.key);
-            },
-            id: `bt-anchor-${item.key}`,
-            type: "button",
-            role: "tab",
-            tabIndex: activePart === item.key ? 0 : -1,
-            className: "bt-anchor",
-            "aria-selected": activePart === item.key,
-            "aria-controls": activePart === item.key ? `bt-tabpanel-${item.key}` : void 0,
-            onClick: () => goPart(item)
-          }, item.label, beta(item.key)))
+          tabItems.map((item) => {
+            const tabIcon = item.sectionRow ? dshIcon(item.sectionRow, 14, activePart === item.key, null) : null;
+            return (0, import_react109.createElement)("button", {
+              key: item.key,
+              ref: (el) => {
+                if (el) tabRefs.current.set(item.key, el);
+                else tabRefs.current.delete(item.key);
+              },
+              id: `bt-anchor-${item.key}`,
+              type: "button",
+              role: "tab",
+              tabIndex: activePart === item.key ? 0 : -1,
+              className: "bt-anchor",
+              "aria-selected": activePart === item.key,
+              "aria-controls": activePart === item.key ? `bt-tabpanel-${item.key}` : void 0,
+              onClick: () => goPart(item)
+            }, tabIcon ? (0, import_react109.createElement)("span", { className: "bt-anchor-icon", "aria-hidden": true }, tabIcon) : null, item.label, beta(item.key));
+          })
         )
       ) : null,
       body(),

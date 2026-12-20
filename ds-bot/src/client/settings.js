@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ApiIcon, BlocksIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
-import { IconSettingsOutlineMedium } from './dsh-primitives.js'
+import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 export { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { useGlide } from './motion.js'
@@ -58,6 +58,7 @@ const NAV_GROUPS = [
   },
 ]
 
+const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
 const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // How tall the window would be with all of the page in view, or the rail when that is longer.
@@ -296,7 +297,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const tabItems = domainPages
     ? domainPages.map(([key, partLabel]) => ({ key, label: t(partLabel), route: [key] }))
     : engineTabs
-      ? engineTabs.map(row => ({ key: `dsh-${row.id}`, label: row.label, route: ['dsh', row.id] }))
+      ? engineTabs.map(row => ({ key: `dsh-${row.id}`, label: row.label, route: ['dsh', row.id], sectionRow: row }))
       : null
   const tabbed = Boolean(tabItems)
   const partKeys = tabItems ? tabItems.map(item => item.key) : []
@@ -709,6 +710,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     h('span', { className: 'bt-settings-label' }, t(group.label)),
     groupStatus(group.id))
   }
+  const dshIcon = (row, size, active, fallback = h(DSH_ICONS[row.id] ?? IconSettingsOutlineMedium, { size })) => dsh.renderSlot('settings.section.icon', { size, active }, {
+    only: row.id, fallback,
+  })
+  const singleExtra = extra.length === 1 ? extra[0] : null
   const guideKey = activePart ?? shown
   const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey)
 
@@ -716,7 +721,13 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const homeGroups = railGroups.slice(1).map(items => ({
     key: items[0].key,
     items: items.map(({ key, group, engine }) => (engine
-      ? { key: 'engine', label: t('Engine'), icon: h('span', { className: 'bt-settings-icon' }, h(IconSettingsOutlineMedium, { size: 16 })), page: 'dsh', id: extra[0].id }
+      ? {
+        key: 'engine',
+        label: singleExtra ? singleExtra.label : t('Engine'),
+        icon: h('span', { className: 'bt-settings-icon' }, singleExtra ? dshIcon(singleExtra, 16, false) : h(IconSettingsOutlineMedium, { size: 16 })),
+        page: 'dsh',
+        id: extra[0].id,
+      }
       : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })),
   }))
 
@@ -767,7 +778,9 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
             items.map(({ key, group, engine }) => (group ? groupButton(group) : engine ? h('button', {
               key, type: 'button', className: 'bt-settings-item', 'aria-current': section ? 'page' : undefined,
               onClick: () => goUser('dsh', extra[0].id),
-            }, h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, h(IconSettingsOutlineMedium, { size: 16 })), h('span', { className: 'bt-settings-label' }, t('Engine'))) : null)))))),
+            },
+            h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, singleExtra ? dshIcon(singleExtra, 16, Boolean(section)) : h(IconSettingsOutlineMedium, { size: 16 })),
+            h('span', { className: 'bt-settings-label' }, singleExtra ? singleExtra.label : t('Engine'))) : null)))))),
       h('div', { ref: mainRef, className: 'bt-settings-main', inert: covered },
         h('div', { className: 'bt-settings-head', 'data-parts': tabbed ? '' : undefined },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
@@ -790,21 +803,24 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
             onKeyDown: onAnchorKeyDown,
           },
             h('span', { ref: anchors.thumb, className: 'bt-thumb', 'aria-hidden': true }),
-            tabItems.map(item => h('button', {
-              key: item.key,
-              ref: (el) => {
-                if (el) tabRefs.current.set(item.key, el)
-                else tabRefs.current.delete(item.key)
-              },
-              id: `bt-anchor-${item.key}`,
-              type: 'button',
-              role: 'tab',
-              tabIndex: activePart === item.key ? 0 : -1,
-              className: 'bt-anchor',
-              'aria-selected': activePart === item.key,
-              'aria-controls': activePart === item.key ? `bt-tabpanel-${item.key}` : undefined,
-              onClick: () => goPart(item),
-            }, item.label, beta(item.key))))) : null,
+            tabItems.map((item) => {
+              const tabIcon = item.sectionRow ? dshIcon(item.sectionRow, 14, activePart === item.key, null) : null
+              return h('button', {
+                key: item.key,
+                ref: (el) => {
+                  if (el) tabRefs.current.set(item.key, el)
+                  else tabRefs.current.delete(item.key)
+                },
+                id: `bt-anchor-${item.key}`,
+                type: 'button',
+                role: 'tab',
+                tabIndex: activePart === item.key ? 0 : -1,
+                className: 'bt-anchor',
+                'aria-selected': activePart === item.key,
+                'aria-controls': activePart === item.key ? `bt-tabpanel-${item.key}` : undefined,
+                onClick: () => goPart(item),
+              }, tabIcon ? h('span', { className: 'bt-anchor-icon', 'aria-hidden': true }, tabIcon) : null, item.label, beta(item.key))
+            }))) : null,
         body(),
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
           shown === 'usage' ? errorLine : null,
