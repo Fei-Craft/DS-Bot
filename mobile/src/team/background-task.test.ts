@@ -202,6 +202,12 @@ function resetMocks() {
   mocks.liveUpdateImpl = undefined
 }
 
+async function flushAsync(turns = 8): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+}
+
 test('push wakeup delivers host-authenticated E2E notices and drops forged envelopes', async () => {
   resetMocks()
   const valid = sealPushEnvelope(
@@ -299,11 +305,7 @@ test('keepalive handles early socket close and stopHeadlessKeepalive during hand
     return { boot: 'boot-1', seq: 1, reset: false, notices: [] }
   }
 
-  const finished = await Promise.race([
-    bgMod.runBackgroundTask({ kind: 'keepalive' }).then(() => 'exited'),
-    new Promise(resolve => setTimeout(() => resolve('hung'), 300)),
-  ])
-  assert.equal(finished, 'exited', 'keepalive must not hang when closed/aborted during handshake')
+  await bgMod.runBackgroundTask({ kind: 'keepalive' })
   assert.ok(closeCalls >= 1)
 })
 
@@ -311,12 +313,7 @@ test('keepalive delivers entire fetched catch-up batch and reconnects when socke
   resetMocks()
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
   mocks.savedCursor = { boot: 'boot-1', seq: 1 }
-
-  // Compress the 5s reconnect backoff so retry happens quickly in tests.
-  const origSetTimeout = globalThis.setTimeout
-  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
-    origSetTimeout(fn, ms === 5_000 ? 5 : ms, ...args)
-  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let openCount = 0
   let closeHandler: (() => void) | undefined
@@ -356,11 +353,11 @@ test('keepalive delivers entire fetched catch-up batch and reconnects when socke
     return true
   }
 
-  const finished = await Promise.race([
-    bgMod.runBackgroundTask({ kind: 'keepalive' }).then(() => 'exited'),
-    new Promise(resolve => origSetTimeout(() => resolve('hung'), 500)),
-  ])
-  assert.equal(finished, 'exited')
+  const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
+  await flushAsync()
+  assert.equal(openCount, 1)
+  t.mock.timers.tick(5_000)
+  await runPromise
   assert.deepEqual(mocks.delivered.map(d => d.notice.seq), [2, 3], 'both catch-up notices must be delivered before cursor advances')
   assert.equal(mocks.savedCursor?.seq, 3)
   assert.equal(openCount, 2, 'keepalive must reconnect after socket close mid-batch')
@@ -407,11 +404,7 @@ test('keepalive retries after transient socket closure during Connected status u
   resetMocks()
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
   mocks.savedCursor = { boot: 'boot-1', seq: 1 }
-
-  const origSetTimeout = globalThis.setTimeout
-  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
-    origSetTimeout(fn, ms === 5_000 ? 5 : ms, ...args)
-  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let openCount = 0
   let closeHandler: (() => void) | undefined
@@ -438,11 +431,11 @@ test('keepalive retries after transient socket closure during Connected status u
     }
   }
 
-  const finished = await Promise.race([
-    bgMod.runBackgroundTask({ kind: 'keepalive' }).then(() => 'exited'),
-    new Promise(resolve => origSetTimeout(() => resolve('hung'), 500)),
-  ])
-  assert.equal(finished, 'exited')
+  const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
+  await flushAsync()
+  assert.equal(openCount, 1)
+  t.mock.timers.tick(5_000)
+  await runPromise
   assert.equal(openCount, 2, 'socket closure during subtitle update must retry instead of exiting keepalive')
   assert.ok(mocks.statusTexts.includes('Reconnecting…'))
 })
@@ -451,11 +444,7 @@ test('keepalive does not drain buffered live notices past a failed notices catch
   resetMocks()
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
   mocks.savedCursor = { boot: 'boot-1', seq: 1 }
-
-  const origSetTimeout = globalThis.setTimeout
-  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
-    origSetTimeout(fn, ms === 5_000 ? 5 : ms, ...args)
-  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let openCount = 0
   let eventHandler: ((ev: { event: string; data: unknown }) => void) | undefined
@@ -496,11 +485,11 @@ test('keepalive does not drain buffered live notices past a failed notices catch
     return true
   }
 
-  const finished = await Promise.race([
-    bgMod.runBackgroundTask({ kind: 'keepalive' }).then(() => 'exited'),
-    new Promise(resolve => origSetTimeout(() => resolve('hung'), 500)),
-  ])
-  assert.equal(finished, 'exited')
+  const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
+  await flushAsync()
+  assert.equal(openCount, 1)
+  t.mock.timers.tick(5_000)
+  await runPromise
   assert.equal(openCount, 2)
   assert.deepEqual(mocks.delivered.map(d => d.notice.seq), [2, 3, 4])
   assert.equal(mocks.savedCursor?.seq, 4)
@@ -511,8 +500,11 @@ test('periodic sync yields and closes its socket when stopBackgroundSync runs or
   let opened = 0
   let closed = 0
   let resolveOpen!: () => void
+  let openEntered!: () => void
+  const openEnteredPromise = new Promise<void>(resolve => { openEntered = resolve })
   mocks.openImpl = async () => {
     opened += 1
+    openEntered()
     await new Promise<void>(resolve => { resolveOpen = resolve })
     return {
       onClose: () => () => {},
@@ -527,7 +519,7 @@ test('periodic sync yields and closes its socket when stopBackgroundSync runs or
   }
 
   const syncPromise = bgMod.runBackgroundTask({ kind: 'sync' })
-  await new Promise(resolve => setTimeout(resolve, 15))
+  await openEnteredPromise
   assert.equal(opened, 1)
 
   // User brings app back to foreground while sync's openLink is still in flight.
@@ -588,11 +580,7 @@ test('keepalive debounces live/revision events, polls state, updates Live Activi
   resetMocks()
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant', notifyLiveActivity: 'on' }
   mocks.savedCursor = { boot: 'boot-1', seq: 1 }
-
-  const origSetTimeout = globalThis.setTimeout
-  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
-    origSetTimeout(fn, ms === 800 ? 10 : ms === 5_000 ? 5 : ms, ...args)
-  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let eventHandler: ((ev: { event: string; data: unknown }) => void) | undefined
   let stateCalls = 0
@@ -634,7 +622,7 @@ test('keepalive debounces live/revision events, polls state, updates Live Activi
 
   const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
   // Wait for initial state hydration
-  await new Promise(resolve => origSetTimeout(resolve, 40))
+  await flushAsync()
   assert.equal(stateCalls, 1)
   assert.equal(mocks.liveUpdates.length, 1)
   assert.equal(mocks.liveUpdates[0].kind, 'running')
@@ -643,7 +631,8 @@ test('keepalive debounces live/revision events, polls state, updates Live Activi
   // Burst of live + revision events coalesces into a single debounced state poll
   eventHandler?.({ event: 'live', data: {} })
   eventHandler?.({ event: 'revision', data: { revision: 3 } })
-  await new Promise(resolve => origSetTimeout(resolve, 40))
+  t.mock.timers.tick(800)
+  await flushAsync()
   assert.equal(stateCalls, 2)
   assert.equal(mocks.liveUpdates.length, 2)
   assert.equal(mocks.liveUpdates[1].kind, 'waiting')
@@ -658,17 +647,7 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
   resetMocks()
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant', notifyLiveActivity: 'on' }
   mocks.savedCursor = { boot: 'boot-1', seq: 1 }
-
-  const origSetTimeout = globalThis.setTimeout
-  const origDateNow = Date.now
-  let fakeNow = 1_700_000_000_000
-  Date.now = () => fakeNow
-  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
-    origSetTimeout(fn, ms === 800 ? 5 : ms && ms >= 15_000 ? 15 : ms === 5_000 ? 5 : ms, ...args)
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    Date.now = origDateNow
-  })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 })
 
   let eventHandler: ((ev: { event: string; data: unknown }) => void) | undefined
   let stateCalls = 0
@@ -697,7 +676,7 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
           revision: 2,
           liveKey: 'k1',
           bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
-          work: { bots: { b1: { tool: 'read_file' } }, turns: { s1: fakeNow } },
+          work: { bots: { b1: { tool: 'read_file' } }, turns: { s1: Date.now() } },
         }
       }
       if (stateCalls === 2) {
@@ -712,7 +691,7 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
         revision: 4,
         liveKey: 'k3',
         bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
-        work: { bots: { b1: { tool: 'web_search', target: 'next' } }, turns: { s1: fakeNow } },
+        work: { bots: { b1: { tool: 'web_search', target: 'next' } }, turns: { s1: Date.now() } },
       }
     }
     return {}
@@ -733,18 +712,19 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
 
   const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
   // 1) Initial running state
-  await new Promise(resolve => origSetTimeout(resolve, 25))
+  await flushAsync()
   assert.equal(stateCalls, 1)
 
   // 2) Transition to idle -> enters 'done' settle push and pauses inside updateNativeLiveActivity
-  fakeNow += 2_000
+  t.mock.timers.tick(2_000)
   eventHandler?.({ event: 'live', data: {} })
+  t.mock.timers.tick(800)
   await doneEnteredPromise
 
   // 3) While 'done' push is still in flight, both the settle timer fires AND a new 'running' state arrives
-  fakeNow += 20_000
   eventHandler?.({ event: 'revision', data: { revision: 4 } })
-  await new Promise(resolve => origSetTimeout(resolve, 35))
+  t.mock.timers.tick(20_000)
+  await flushAsync()
   assert.equal(maxConcurrent, 1, 'overlapping Live Activity pushes must stay strictly serialized')
   assert.equal(events.includes('enter:running'), true)
   // Second running push must NOT have entered updateNativeLiveActivity yet while done push is blocked
@@ -752,7 +732,7 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
 
   // 4) Release blocked 'done' push -> queued updates drain sequentially and settle on latest 'running' state
   releaseDonePush?.()
-  await new Promise(resolve => origSetTimeout(resolve, 35))
+  await flushAsync()
   assert.equal(maxConcurrent, 1)
   assert.equal(events[events.length - 1], 'exit:running')
   assert.equal(mocks.liveUpdates[mocks.liveUpdates.length - 1].kind, 'running')
@@ -773,11 +753,7 @@ test('keepalive exits immediately on ANDROID_RELAY_TLS_REQUIRED without looping 
     throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
   }
 
-  const finished = await Promise.race([
-    bgMod.runBackgroundTask({ kind: 'keepalive' }).then(() => 'exited'),
-    new Promise(resolve => setTimeout(() => resolve('hung'), 500)),
-  ])
-  assert.equal(finished, 'exited')
+  await bgMod.runBackgroundTask({ kind: 'keepalive' })
   assert.equal(openCount, 1, 'keepalive must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'keepalive must not cycle notification to Reconnecting…')
 })

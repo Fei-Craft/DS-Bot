@@ -16,7 +16,7 @@ export const DEMO_HELLO = { api: 1, min: 1, capabilities: ['state', 'state-avata
 
 const presetsOf = (state: TeamState) => state.permissions?.options?.map(option => option.value)
 
-export function demoLink() {
+export function useDemoLink() {
   const data = useMemo(demoData, [])
   const [, setTick] = useState(0)
   const stateRef = useRef(data.state)

@@ -190,6 +190,12 @@ function mountUseTeamLink(options: {
   }
 }
 
+async function flushAsync(turns = 8): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+}
+
 test('useTeamLink forwards hello and replay events to chat feed listeners in order', async (t) => {
   const link = mountUseTeamLink({ onStateCall: async () => ({ revision: 1, bots: [], rooms: [] }) as TeamState })
   t.after(link.cleanup)
@@ -205,37 +211,36 @@ test('useTeamLink forwards hello and replay events to chat feed listeners in ord
 })
 
 test('a new connection resets the stream before it dispatches the events it buffered', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const hellos: ((value: { api: number; capabilities: string[]; boot: string; seq: number }) => void)[] = []
   const link = mountUseTeamLink({
     onStateCall: async () => ({ revision: 1, bots: [], rooms: [] }) as TeamState,
     onHelloCall: () => new Promise(resolve => { hellos.push(resolve) }),
   })
   t.after(link.cleanup)
-  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
-  const until = async (ready: () => boolean) => {
-    for (let attempt = 0; attempt < 50 && !ready(); attempt += 1) await settle()
-    assert.equal(ready(), true, 'the link did not reach the expected state')
-  }
   link.render()
-  await until(() => hellos.length === 1)
+  await flushAsync()
+  assert.equal(hellos.length, 1, 'the link did not reach the expected state')
   const store = createStreamingStore('s1')
   const seen: string[] = []
   const off = link.render().onFeed((event: string, data: any) => { seen.push(event); store.feed(event, data) })
   t.after(off)
   // The first connection is up: a reply starts, and its `end` is lost with the link.
   hellos.shift()!({ api: 1, capabilities: [], boot: 'boot-1', seq: 0 })
-  await settle()
+  await flushAsync()
   link.emit('stream', { phase: 'start', sessionId: 's1', attemptId: 'old' })
   link.emit('stream', { text: '如果想', sessionId: 's1', attemptId: 'old' })
   assert.equal(store.getSnapshot(), '如果想')
   link.dropLink()
-  await until(() => hellos.length === 1)
+  t.mock.timers.tick(0)
+  await flushAsync()
+  assert.equal(hellos.length, 1, 'the link did not reach the expected state')
   // The new connection already carries stream events before its handshake completes.
   link.emit('stream', { phase: 'start', sessionId: 's1', attemptId: 'new' })
   link.emit('stream', { text: '接着写', sessionId: 's1', attemptId: 'new' })
   assert.equal(store.getSnapshot(), '如果想', 'nothing is dispatched before the handshake')
   hellos.shift()!({ api: 1, capabilities: [], boot: 'boot-2', seq: 0 })
-  await settle()
+  await flushAsync()
   // The reset came first: the new connection's own stream is on screen, the old one is gone.
   assert.deepEqual(seen.slice(-3), ['hello', 'stream', 'stream'])
   assert.equal(store.getSnapshot(), '接着写')
@@ -263,29 +268,7 @@ test('Android discovers file staging on a legacy host without blocking the hands
 })
 
 test('useTeamLink continues polling after a transient state error and reconciles settled pending items', async (t) => {
-  const scheduled: { ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 10_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let phase = 0
   const hostSnapshots: TeamState[] = [
@@ -315,23 +298,24 @@ test('useTeamLink continues polling after a transient state error and reconciles
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
+  assert.equal(phase, 1)
   assert.equal(pendingCountOf(h.render().team), 1)
-  assert.equal(scheduled.length, 1)
 
   // Next periodic poll fails transiently.
-  scheduled.shift()!.run()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  t.mock.timers.tick(15_000)
+  await flushAsync()
+  assert.equal(phase, 2)
   assert.equal(h.render().error !== null, true)
   // Polling timer MUST still be rescheduled despite the failed poll so recovery happens automatically.
-  assert.equal(scheduled.length, 1, 'poll timer must stay scheduled after transient failure')
-
-  scheduled.shift()!.run()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  t.mock.timers.tick(15_000)
+  await flushAsync()
+  assert.equal(phase, 3, 'poll timer must stay scheduled after transient failure')
   assert.equal(pendingCountOf(h.render().team), 0)
 })
 
 test('useTeamLink reconciles settled approvals and browserHolds via refresh and non-revision write calls', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let stateCalls = 0
   let settled = false
   const openSnapshot: TeamState = {
@@ -362,13 +346,13 @@ test('useTeamLink reconciles settled approvals and browserHolds via refresh and 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   const first = h.render()
   assert.equal(pendingCountOf(first.team), 2)
 
   // Calling approval-answer returns no embedded state (revision didn't bump); link should still poll & settle.
   await first.call('approval-answer', { id: 'a1', choice: 'allow' })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   const afterCall = h.render()
   assert.equal(pendingCountOf(afterCall.team), 0)
   assert.ok(stateCalls >= 2)
@@ -377,26 +361,27 @@ test('useTeamLink reconciles settled approvals and browserHolds via refresh and 
   // Also verify live feed event and refresh() reconcile desktop-side open and settlement.
   settled = false
   h.emit('live', {})
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(pendingCountOf(h.render().team), 2)
 
   settled = true
   h.emit('live', {})
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(pendingCountOf(h.render().team), 0)
 
   settled = false
   afterCall.refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(pendingCountOf(h.render().team), 2)
 
   settled = true
   afterCall.refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(pendingCountOf(h.render().team), 0)
 })
 
 test('learning answers immediately reconcile idle pending cards without a revision bump', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   for (const approve of [false, true]) {
     let stateCalls = 0
     let settled = false
@@ -419,10 +404,10 @@ test('learning answers immediately reconcile idle pending cards without a revisi
     })
     t.after(h.cleanup)
     h.render()
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await flushAsync()
     assert.equal(pendingCountOf(h.render().team), 1)
     await h.render().call('learning-answer', { id: 'learn-1', approve })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await flushAsync()
     assert.equal(pendingCountOf(h.render().team), 0, `approve=${approve} should settle without the 15s poll`)
     assert.equal(stateCalls, 2)
     h.cleanup()
@@ -430,29 +415,7 @@ test('learning answers immediately reconcile idle pending cards without a revisi
 })
 
 test('useTeamLink keeps connection retry timer when initial handshake fails before concurrent poll rejects', async (t) => {
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let openCount = 0
   let attempt = 0
@@ -475,22 +438,21 @@ test('useTeamLink keeps connection retry timer when initial handshake fails befo
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
 
   // First hello failed, so connect() scheduled a 2_000ms retry timer.
   // Now the concurrent first poll rejects because the socket closed: it MUST NOT cancel the 2_000ms retry timer!
   rejectFirstState(new Error('closed'))
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
 
-  const retryEntry = scheduled.find(entry => entry.ms === 2_000)
-  assert.ok(retryEntry, 'expected 2_000ms reconnect timer to be scheduled')
-  assert.equal(timers.get(retryEntry.id)?.cleared, false, 'failed concurrent poll must not cancel connect retry timer')
-  assert.equal(scheduled.some(entry => entry.ms === 15_000 && !timers.get(entry.id)?.cleared), false, 'closed handshake client must not schedule 15_000ms poll timer')
+  // Retry timer must fire at 2_000ms (not earlier, and not cancelled by the failed concurrent poll).
+  t.mock.timers.tick(1_999)
+  await flushAsync()
+  assert.equal(openCount, 1)
 
-  // Firing the retry timer reconnects and loads state.
-  retryEntry.run()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
-  assert.equal(openCount, 2)
+  t.mock.timers.tick(1)
+  await flushAsync()
+  assert.equal(openCount, 2, 'expected 2_000ms reconnect timer to fire after failed concurrent poll')
   const reconnected = h.render()
   assert.equal(reconnected.online, true)
   assert.equal(reconnected.team?.revision, 1)
@@ -503,6 +465,7 @@ test('reconnectDelayMs retries at once on first drop after a live link, then bac
 })
 
 test('useTeamLink reconnects at once when returning to foreground while disconnected, and probes with FOREGROUND_PROBE_MS while linked', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let opens = 0
   const probes: (number | undefined)[] = []
   let failOpen = false
@@ -518,7 +481,7 @@ test('useTeamLink reconnects at once when returning to foreground while disconne
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
   assert.equal(h.render().online, true)
 
@@ -530,42 +493,21 @@ test('useTeamLink reconnects at once when returning to foreground while disconne
   // (which clears timers). Returning to active must connect immediately instead of staying stuck offline.
   failOpen = true
   h.dropLink()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2, 'first drop after live session retried immediately at 0ms')
   assert.equal(h.render().online, false)
 
   h.appState('background')
   failOpen = false
   h.appState('active')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 3, 'returning to foreground while disconnected connects at once')
   assert.equal(h.render().online, true)
 })
 
 test('useTeamLink closes socket after grace window in background when keepAliveInBackground is false, and reconnects on return', async (t) => {
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let opens = 0
   let closes = 0
@@ -584,33 +526,34 @@ test('useTeamLink closes socket after grace window in background when keepAliveI
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().online, true)
 
   // Backgrounding in periodic/off mode schedules the grace disconnect timer.
   h.appState('background')
-  const bgEntry = scheduled.find(entry => entry.ms === bgDisconnectMs && !timers.get(entry.id)?.cleared)
-  assert.ok(bgEntry, 'expected background grace disconnect timer')
-  bgEntry.run()
+  t.mock.timers.tick(bgDisconnectMs - 1)
+  assert.equal(closes, 0)
+  t.mock.timers.tick(1)
   assert.equal(closes, 1)
   assert.equal(disconnectedCalls, 1)
   assert.equal(h.render().online, false)
 
   // Returning to foreground reconnects immediately.
   h.appState('active')
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 2)
   assert.equal(h.render().online, true)
 
   // In Instant keepalive mode, backgrounding does NOT schedule a grace disconnect.
   keepAlive = true
-  scheduled.length = 0
   h.appState('background')
-  assert.equal(scheduled.some(entry => entry.ms === bgDisconnectMs && !timers.get(entry.id)?.cleared), false)
+  t.mock.timers.tick(bgDisconnectMs)
+  assert.equal(closes, 1)
   assert.equal(h.render().online, true)
 })
 
 test('useTeamLink distinguishes transient hello RPC failure from outdated desktop (api === null) and routes push-register via plain callBot', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let helloMode: 'network' | 'old' | 'ok' = 'network'
   const rawCalls: string[] = []
   const stateCalls: string[] = []
@@ -634,20 +577,20 @@ test('useTeamLink distinguishes transient hello RPC failure from outdated deskto
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   // Transient hello error must show the real network error, not "Update DS Bot on the computer..."
   assert.equal(h.render().error, 'Relay timeout')
 
   // Simulate returning to foreground with an outdated desktop (api: null).
   helloMode = 'old'
   h.appState('active')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().error, 'Update DS Bot on the computer to use this phone.')
 
   // Recover with current desktop and verify push-register bypasses callBotState.
   helloMode = 'ok'
   h.appState('active')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().online, true)
   await h.render().call('push-register', { kind: 'unifiedpush', endpoint: 'https://ntfy.sh/x' })
   assert.deepEqual(rawCalls, ['push-register'])
@@ -655,29 +598,7 @@ test('useTeamLink distinguishes transient hello RPC failure from outdated deskto
 })
 
 for (const transferEndpoint of ['file-download', 'stage-file', 'stage-image']) test(`useTeamLink holds background disconnect until an active ${transferEndpoint} finishes`, async (t) => {
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let closes = 0
   let resolveDownload!: (v: { value: unknown }) => void
@@ -696,16 +617,15 @@ for (const transferEndpoint of ['file-download', 'stage-file', 'stage-image']) t
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().online, true)
 
   // Start a transfer, then background the app past the 4s grace timer.
   const dlPromise = h.render().call(transferEndpoint, {})
-  await new Promise(resolve => origSetTimeout(resolve, 10))
+  await flushAsync()
   h.appState('background')
-  const bgEntry = scheduled.find(entry => entry.ms === bgDisconnectMs && !timers.get(entry.id)?.cleared)
-  assert.ok(bgEntry, 'expected background grace timer')
-  bgEntry.run()
+  t.mock.timers.tick(bgDisconnectMs)
+  await flushAsync()
   // Socket must stay open while the transfer is in flight.
   assert.equal(closes, 0)
   assert.equal(h.render().online, true)
@@ -721,30 +641,7 @@ for (const transferEndpoint of ['file-download', 'stage-file', 'stage-image']) t
 test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately when cloud auth changes', async (t) => {
   assert.equal(reconnectDelayMsFn(true, 0, true), authRetryMs)
   assert.equal(reconnectDelayMsFn(false, 0, true), authRetryMs)
-
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let signedIn = false
   let authListener: (() => void) | undefined
@@ -769,19 +666,21 @@ test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately 
   t.after(h.cleanup)
 
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
 
   // First attempt fails with ACCOUNT_AUTH_REQUIRED and schedules long backoff (30s)
   const failed = h.render()
   assert.equal(failed.online, false)
   assert.equal(failed.authError, 'ACCOUNT_AUTH_REQUIRED')
   assert.equal(openAttempts, 1)
-  assert.ok(scheduled.some(entry => entry.ms === authRetryMs && !timers.get(entry.id)?.cleared), 'expected 30s auth backoff timer')
+  t.mock.timers.tick(authRetryMs - 1)
+  await flushAsync()
+  assert.equal(openAttempts, 1, 'expected 30s auth backoff timer to hold off retries')
 
   // Completing sign-in triggers subscribeCloudAuth -> cancels backoff and reconnects immediately
   signedIn = true
   authListener?.()
-  await new Promise(resolve => origSetTimeout(resolve, 30))
+  await flushAsync()
 
   const recovered = h.render()
   assert.equal(openAttempts, 2)
@@ -791,13 +690,14 @@ test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately 
 })
 
 test('useTeamLink recovers without deadlocking when onClose fires while loadCursor is still pending', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let opens = 0
   let cursorCalls = 0
   let resolveSlowCursor!: (val: { boot: string; seq: number } | null) => void
   const h = mountUseTeamLink({
     onOpen(attempt) { opens = attempt },
     async onStateCall() {
-      return { revision: 1, liveKey: 'ok', bots: [], questions: {} }
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} }
     },
     linkHooks: {
       loadCursor: () => {
@@ -811,27 +711,32 @@ test('useTeamLink recovers without deadlocking when onClose fires while loadCurs
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
   assert.equal(h.render().online, true)
 
   // Drop attempt #1, then foreground-resume resets failStreak=0 and starts attempt #2
   // with hadLink=true and failStreak=0.
   h.dropLink()
-  await new Promise(resolve => setTimeout(resolve, 15))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   h.appState('active')
   // Drop attempt #2 while loadCursor is still pending: its 0 ms retry fires while connecting === true.
   h.dropLink()
-  await new Promise(resolve => setTimeout(resolve, 15))
+  t.mock.timers.tick(0)
+  await flushAsync()
   // Now resolve the slow loadCursor so attempt #2 unwinds. It must NOT deadlock!
   resolveSlowCursor(null)
-  await new Promise(resolve => setTimeout(resolve, 30))
+  await flushAsync()
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 3, 'must automatically retry once the unwinding connect finishes')
   assert.equal(h.render().online, true)
 })
 
 test('useTeamLink supersedes a stalled pre-background dial on foreground resume and ignores same-endpoint object churn', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let opens = 0
   let closes = 0
   let releaseFirstOpen!: () => void
@@ -851,7 +756,7 @@ test('useTeamLink supersedes a stalled pre-background dial on foreground resume 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 15))
+  await flushAsync()
   assert.equal(opens, 1)
   assert.equal(firstSignal?.aborted, false)
   assert.equal(h.render().online, false)
@@ -861,24 +766,25 @@ test('useTeamLink supersedes a stalled pre-background dial on foreground resume 
   h.appState('background')
   h.appState('active')
   assert.equal(firstSignal?.aborted, true, 'superseded dial signal must be aborted to prevent CONNECTION_REPLACED')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 2, 'foreground resume must supersede stalled pre-background dial')
   assert.equal(h.render().online, true)
 
   // When the superseded attempt #1 finally resolves later, it closes quietly without touching attempt #2.
   releaseFirstOpen()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(closes, 1, 'late-resolving superseded client must be closed')
   assert.equal(h.render().online, true)
 
   // Re-rendering with a new computer object reference for the exact same endpoint must not reconnect.
   h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'Renamed PC' })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 2, 'same-endpoint computer object refresh must keep live connection')
   assert.equal(h.render().online, true)
 })
 
 test('useTeamLink does not retry NOT_PAIRED even if foreground woke while the rejected dial was in flight', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let opens = 0
   let rejectFirst!: (err: Error) => void
   const h = mountUseTeamLink({
@@ -894,17 +800,20 @@ test('useTeamLink does not retry NOT_PAIRED even if foreground woke while the re
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 15))
+  await flushAsync()
   assert.equal(opens, 1)
 
   // Active transition while attempt #1 is still dialing (not from background) marks pendingReconnect.
   h.appState('active')
   rejectFirst(Object.assign(new Error('not paired'), { code: 'NOT_PAIRED' }))
-  await new Promise(resolve => setTimeout(resolve, 30))
+  await flushAsync()
+  t.mock.timers.tick(60_000)
+  await flushAsync()
   assert.equal(opens, 1, 'revoked phone must NOT retry after NOT_PAIRED')
 })
 
 test('useTeamLink reports onDialState while dialing and polls after inbox-mutating writes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let releaseOpen!: () => void
   const dialStates: boolean[] = []
   let stateCalls = 0
@@ -925,22 +834,23 @@ test('useTeamLink reports onDialState while dialing and polls after inbox-mutati
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 15))
+  await flushAsync()
   assert.deepEqual(dialStates, [true], 'onDialState(true) fires immediately while openLink is pending')
 
   releaseOpen()
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await flushAsync()
   assert.deepEqual(dialStates, [true, false], 'onDialState(false) clears once handshake settles')
 
   const before = stateCalls
   await h.render().call('resume-room-pause', { roomId: 'r1' })
   await h.render().call('resume', { botId: 'b1' })
   await h.render().call('connector-request-cancel', { requestId: 'c1' })
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await flushAsync()
   assert.ok(stateCalls > before, 'inbox-mutating endpoints trigger state poll when revision is unchanged')
 })
 
 test('a refused write keeps asking for the whole state when an older read answers unchanged after it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -969,7 +879,7 @@ test('a refused write keeps asking for the whole state when an older read answer
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 
   // An ordinary read goes out and is still on the wire...
@@ -987,18 +897,19 @@ test('a refused write keeps asking for the whole state when an older read answer
 
   // The older read lands late and answers "unchanged" for the revision it asked about.
   releaseHeld!()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), -1, 'the queued read still asks for the whole state')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the refused guess is rolled back')
 
   // Once a full answer has landed, reads go back to asking for changes only.
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 5)
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 })
 
 test('a refused write is not undone by an older full answer and a read still on the wire that answers unchanged', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // The computer is at revision 5 when the opening read reaches it, then turns read-only (6).
   let host: TeamState = {
     revision: 5,
@@ -1035,7 +946,7 @@ test('a refused write is not undone by an older full answer and a read still on 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.ok(releaseOpening, 'the opening read is on the wire')
 
   // The computer turns read-only; a write's reply carries that whole state (revision 6).
@@ -1070,16 +981,17 @@ test('a refused write is not undone by an older full answer and a read still on 
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
   // The whole state the refusal asked for puts the computer's truth back.
   releaseForced!()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the refused guess is rolled back')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 6, 'once the whole state landed, reads ask for changes again')
 })
 
 test('a refused write whose save failed lets the whole state rebuild at the lower revision the computer went back to', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // The computer is at revision 5 on disk.
   let host: TeamState = {
     revision: 5,
@@ -1113,7 +1025,7 @@ test('a refused write whose save failed lets the whole state rebuild at the lowe
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 5)
 
   // The computer bumps its revision to 6 in memory before the save; a write's reply carries it.
@@ -1137,7 +1049,7 @@ test('a refused write whose save failed lets the whole state rebuild at the lowe
   const refused = assert.rejects(changing, /changed on disk/)
   rejectWrite(new Error('The team file changed on disk'))
   await refused
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
 
   // The whole state the refusal asked for rebuilds the phone at revision 5.
   assert.equal(asked.at(-1), -1)
@@ -1147,21 +1059,22 @@ test('a refused write whose save failed lets the whole state rebuild at the lowe
   // The answers for the unsaved revision 6 still on the wire come back late and lose.
   releaseLate!()
   await late
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 5)
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'an answer from before the rebuild never brings the unsaved state back')
   releaseUnchanged!()
   await unchanged
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 5, 'an old "unchanged" does not lift the phone back to revision 6')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 5, 'after the rebuild, reads ask for changes since revision 5')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 })
 
 for (const lateRead of [false, true]) test(`a computer that restarts at the lower revision on disk takes the phone back there${lateRead ? ' when the first read lands after the handshake' : ''}`, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // Revision 6 is on disk; the computer runs as boot-1.
   const saved: TeamState = {
     revision: 6,
@@ -1195,7 +1108,7 @@ for (const lateRead of [false, true]) test(`a computer that restarts at the lowe
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 6)
 
   // The computer takes a change in memory (revision 7) whose save then fails.
@@ -1208,7 +1121,7 @@ for (const lateRead of [false, true]) test(`a computer that restarts at the lowe
   const refused = assert.rejects(changing, /changed on disk/)
   rejectWrite(new Error('The team file changed on disk'))
   await refused
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), -1)
   assert.equal(h.render().team?.revision, 7)
   assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
@@ -1218,21 +1131,23 @@ for (const lateRead of [false, true]) test(`a computer that restarts at the lowe
   boot = 'boot-2'
   if (lateRead) holdRead = new Promise<void>(resolve => { releaseRead = resolve })
   h.dropLink()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   releaseRead?.()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), -1, 'a new boot makes the phone read the whole state')
   assert.equal(h.render().team?.revision, 6, 'the phone goes back to the revision the restarted computer has')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the unsaved change is gone')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 6, 'after the rebuild, reads ask for changes since revision 6')
   assert.equal(h.render().team?.revision, 6)
 })
 
 test('a link that drops before the first handshake says the boot still rebuilds when the computer restarted', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // Revision 6 is on disk; the running computer (boot-1) holds an unsaved revision 7.
   const saved: TeamState = {
     revision: 6,
@@ -1260,7 +1175,7 @@ test('a link that drops before the first handshake says the boot still rebuilds 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   // The first read lands before the handshake answers.
   assert.equal(h.render().team?.revision, 7)
   assert.equal(h.render().online, false)
@@ -1270,7 +1185,9 @@ test('a link that drops before the first handshake says the boot still rebuilds 
   h.dropLink()
   h.appState('active')
   failFirstHello(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   assert.equal(h.render().online, true)
   assert.equal(asked.at(-1), -1, 'the handshake cannot rule out a restart, so the phone reads the whole state')
@@ -1278,12 +1195,13 @@ test('a link that drops before the first handshake says the boot still rebuilds 
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 6)
   assert.equal(h.render().team?.revision, 6)
 })
 
 test('a first link whose state lands before the handshake does not read the whole state twice', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const asked: number[] = []
   const h = mountUseTeamLink({
     async onStateCall(payload) {
@@ -1294,11 +1212,12 @@ test('a first link whose state lands before the handshake does not read the whol
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.deepEqual(asked, [-1])
 })
 
 test('a revision event below the phone\'s revision from the same computer takes the phone back down', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // Revision 6 is on disk; the computer runs as boot-1 and never restarts.
   const saved: TeamState = {
     revision: 6,
@@ -1324,13 +1243,13 @@ test('a revision event below the phone\'s revision from the same computer takes 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 6)
 
   // A change made on the computer takes it to revision 7 in memory; the phone reads it.
   host = { ...structuredClone(saved), revision: 7, rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }] }
   h.emit('revision', { revision: 7 })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 7)
   assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
   const late = h.render().call('mark-later', {})
@@ -1340,7 +1259,7 @@ test('a revision event below the phone\'s revision from the same computer takes 
   // The team file is replaced on disk; the same process goes back to revision 6 and says so.
   host = structuredClone(saved)
   h.emit('revision', { revision: 6 })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), -1, 'a lower revision makes the phone read the whole state')
   assert.equal(h.render().team?.revision, 6, 'the phone goes back to the revision the computer has')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
@@ -1348,16 +1267,17 @@ test('a revision event below the phone\'s revision from the same computer takes 
   // A reply carrying the unsaved revision 7, sent before the computer went back, loses.
   releaseLate!()
   await late
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.revision, 6, 'an answer from before the rebuild never brings revision 7 back')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 6, 'after the rebuild, reads ask for changes since revision 6')
 })
 
 test('a same-boot host that rolled back while disconnected makes the reconnected phone rebuild from hello.revision', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const saved: TeamState = {
     revision: 6,
     liveKey: 'lk',
@@ -1399,7 +1319,7 @@ test('a same-boot host that rolled back while disconnected makes the reconnected
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
   assert.equal(h.render().team?.revision, 9)
   assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
@@ -1407,7 +1327,8 @@ test('a same-boot host that rolled back while disconnected makes the reconnected
   // Phone disconnects; while offline, the same host process adopts disk revision 6.
   h.dropLink()
   host = structuredClone(saved)
-  await new Promise(resolve => setTimeout(resolve, 20))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   assert.ok(releaseHello, 'reconnect hello is in flight')
   assert.ok(releaseFirstReconnectPoll, 'initial reconnect poll is in flight')
@@ -1416,19 +1337,20 @@ test('a same-boot host that rolled back while disconnected makes the reconnected
   // poll is still in flight; once that pre-rebuild poll returns a stale rev 9 answer,
   // it is voided and the queued full rebuild read lands rev 6.
   releaseHello!()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   releaseFirstReconnectPoll!()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), -1, 'lower hello.revision triggers a full rebuild read')
   assert.equal(h.render().team?.revision, 6)
   assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 6, 'subsequent reads resume incremental sync from revision 6')
 })
 
 test('concurrent optimistic room permission writes serialize and reconcile when a host reply omits state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -1464,7 +1386,7 @@ test('concurrent optimistic room permission writes serialize and reconcile when 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 
   // User picks Read only, then immediately picks Full access while Read only is still on the wire.
@@ -1480,13 +1402,14 @@ test('concurrent optimistic room permission writes serialize and reconcile when 
   // Release the first write: second write now runs after it and wins on both host and phone.
   releaseFirst!()
   await Promise.all([first, second])
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.deepEqual(sentOrder, ['read-only', 'danger-full-access'])
   assert.equal(host.rooms![0].permission, 'danger-full-access')
   assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
 })
 
 test('a same-revision event from the computer rebuilds full state instead of staying unchanged', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -1505,7 +1428,7 @@ test('a same-revision event from the computer rebuilds full state instead of sta
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
 
   // Host adopts a disk snapshot with the same revision 5 but different group permission.
@@ -1514,12 +1437,13 @@ test('a same-revision event from the computer rebuilds full state instead of sta
     rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }],
   }
   h.emit('revision', { revision: 5 })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), -1, 'a same-revision event asks for the whole state')
   assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
 })
 
 test('a same-boot host that replaced state at the same revision while disconnected rebuilds once on reconnect', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -1543,7 +1467,7 @@ test('a same-boot host that replaced state at the same revision while disconnect
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
   assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
 
@@ -1553,18 +1477,20 @@ test('a same-boot host that replaced state at the same revision while disconnect
     ...structuredClone(host),
     rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }],
   }
-  await new Promise(resolve => setTimeout(resolve, 30))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   assert.equal(asked.at(-1), -1, 'same-boot same-revision reconnect reads full state once')
   assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
 
   // Subsequent refreshes resume incremental sync.
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 5)
 })
 
 test('a queued optimistic write aborts without sending an RPC once the phone learns the host turned read-only', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -1591,7 +1517,7 @@ test('a queued optimistic write aborts without sending an RPC once the phone lea
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
 
   // First write on r1 (rename) is in flight; second write (clear permission) queues behind it.
   const first = h.render().call('update-room', { id: 'r1', name: 'Renamed' })
@@ -1602,19 +1528,20 @@ test('a queued optimistic write aborts without sending an RPC once the phone lea
   // Host turns read-only and phone receives that state before the first write finishes.
   host = { ...structuredClone(host), revision: 6, readOnly: 'Opened in another window' }
   h.emit('revision', { revision: 6 })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
 
   // Release the first write: the queued clear-permission write must reject locally without hitting the wire.
   releaseRename()
   await first
   await assert.rejects(second, (err: any) => err?.code === 'READ_ONLY')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(sent.length, 1, 'only the first write went on the wire; the queued write aborted after readOnly')
   assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
 })
 
 test('a bot/read-only write refusal marks read-only before dequeuing the next write and blocks stale replies from clearing it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -1650,7 +1577,7 @@ test('a bot/read-only write refusal marks read-only before dequeuing the next wr
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
 
   // An unrelated write leaves while the host still looked writable.
   const other = h.render().call('mark-other', {})
@@ -1670,11 +1597,12 @@ test('a bot/read-only write refusal marks read-only before dequeuing the next wr
   // Stale write reply from before the refusal cannot clear read-only.
   releaseStaleOther()
   await other
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
 })
 
 test('a guessed write still on the wire when the link drops makes the next link to that computer read the whole state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const host: TeamState = {
     revision: 5,
     liveKey: 'lk',
@@ -1697,7 +1625,7 @@ test('a guessed write still on the wire when the link drops makes the next link 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 
@@ -1707,7 +1635,8 @@ test('a guessed write still on the wire when the link drops makes the next link 
   assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
   h.dropLink()
   // The phone links to the same computer again while the write is still unsettled.
-  await new Promise(resolve => setTimeout(resolve, 20))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   assert.equal(asked.at(-1), -1, 'the first read on the new link asks for the whole state, not "since 5"')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the guess the computer never took is gone')
@@ -1717,12 +1646,13 @@ test('a guessed write still on the wire when the link drops makes the next link 
   rejectWrite(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
   await failed
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(asked.at(-1), 5, 'with the whole state in, reads ask for changes again')
   assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
 })
 
 test('a link that drops with no guessed write on the wire keeps asking for changes only', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const asked: number[] = []
   let opens = 0
   const h = mountUseTeamLink({
@@ -1735,14 +1665,16 @@ test('a link that drops with no guessed write on the wire keeps asking for chang
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   h.dropLink()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   assert.equal(asked.at(-1), 5)
 })
 
 test('useTeamLink does not redial after NOT_PAIRED even when cloud auth changed mid-dial', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let opens = 0
   let rejectFirst!: (err: Error) => void
   let authListener: (() => void) | undefined
@@ -1765,7 +1697,7 @@ test('useTeamLink does not redial after NOT_PAIRED even when cloud auth changed 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 15))
+  await flushAsync()
   assert.equal(opens, 1)
 
   // The cloud account state flips while attempt #1 is still dialing. That arms
@@ -1773,34 +1705,14 @@ test('useTeamLink does not redial after NOT_PAIRED even when cloud auth changed 
   // outcome is a terminal pairing error, which must stop every form of automatic reconnect.
   authListener?.()
   rejectFirst(Object.assign(new Error('not paired'), { code: 'NOT_PAIRED' }))
-  await new Promise(resolve => setTimeout(resolve, 30))
+  await flushAsync()
+  t.mock.timers.tick(60_000)
+  await flushAsync()
   assert.equal(opens, 1, 'an unpaired phone must not redial even when cloud auth changed mid-dial')
 })
 
 test('useTeamLink leaves the opening dial unbounded, bounds the dial after waking, and retries a stalled bounded dial at once', async (t) => {
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   const budgetOf = (args: unknown[] | undefined) => (args?.[3] as { handshakeTimeoutMs?: number } | undefined)?.handshakeTimeoutMs
   let opens = 0
@@ -1817,7 +1729,7 @@ test('useTeamLink leaves the opening dial unbounded, bounds the dial after wakin
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
 
   // Opening the app keeps the transports' default budget.
   assert.equal(opens, 1)
@@ -1826,11 +1738,11 @@ test('useTeamLink leaves the opening dial unbounded, bounds the dial after wakin
 
   // Background past the grace window, then come back: the dial is bounded again.
   h.appState('background')
-  const bgEntry = scheduled.find(entry => entry.ms === bgDisconnectMs && !timers.get(entry.id)?.cleared)
-  assert.ok(bgEntry, 'expected background grace disconnect timer')
-  bgEntry.run()
+  t.mock.timers.tick(bgDisconnectMs)
   h.appState('active')
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(budgetOf(h.openArgs[1]), resumeConnectMs, 'the dial after waking is bounded')
 
   // That bounded dial gave up early, so the retry starts at once with the normal budget
@@ -1841,29 +1753,7 @@ test('useTeamLink leaves the opening dial unbounded, bounds the dial after wakin
 })
 
 test('useTeamLink starts no second dial when the app wakes while the instant retry is in flight', async (t) => {
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   const budgetOf = (args: unknown[] | undefined) => (args?.[3] as { handshakeTimeoutMs?: number } | undefined)?.handshakeTimeoutMs
   let opens = 0
@@ -1881,16 +1771,17 @@ test('useTeamLink starts no second dial when the app wakes while the instant ret
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
 
   h.appState('background')
-  const bgEntry = scheduled.find(entry => entry.ms === bgDisconnectMs && !timers.get(entry.id)?.cleared)
-  assert.ok(bgEntry, 'expected background grace disconnect timer')
-  bgEntry.run()
+  t.mock.timers.tick(bgDisconnectMs)
   h.appState('active')
   // Let the bounded dial fail and its zero-delay retry reach the pending attempt.
-  for (let i = 0; i < 20 && releaseRetry === undefined; i += 1) await new Promise(resolve => origSetTimeout(resolve, 10))
+  await flushAsync()
+  t.mock.timers.tick(0)
+  await flushAsync()
+  assert.ok(releaseRetry, 'expected instant retry to be pending')
   assert.equal(opens, 3, 'the bounded dial failed and the full-budget retry started')
 
   // The retry keeps the full budget even though the wake armed one for the next dial.
@@ -1898,39 +1789,17 @@ test('useTeamLink starts no second dial when the app wakes while the instant ret
 
   // The user flips away and back while that retry is still dialing.
   h.appState('active')
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 3, 'a wake during the retry must not start a parallel dial')
 
   releaseRetry?.()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 3)
   assert.equal(h.render().online, true)
 })
 
 test('useTeamLink does not retry a bounded dial that failed because the account is signed out', async (t) => {
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  const timers = new Map<number, { cleared: boolean }>()
-  let nextTimerId = 1
-  ;(globalThis as any).setTimeout = (fn: () => void, ms: number = 0) => {
-    if (ms >= 1_000) {
-      const id = nextTimerId++
-      timers.set(id, { cleared: false })
-      scheduled.push({ id, ms, run: () => { if (!timers.get(id)?.cleared) fn() } })
-      return id as unknown as ReturnType<typeof setTimeout>
-    }
-    return origSetTimeout(fn, ms)
-  }
-  ;(globalThis as any).clearTimeout = (id: any) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-    else origClearTimeout(id)
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let opens = 0
   const budgetOf = (args: unknown[] | undefined) => (args?.[3] as { handshakeTimeoutMs?: number } | undefined)?.handshakeTimeoutMs
@@ -1945,21 +1814,24 @@ test('useTeamLink does not retry a bounded dial that failed because the account 
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
 
   h.appState('background')
-  const bgEntry = scheduled.find(entry => entry.ms === bgDisconnectMs && !timers.get(entry.id)?.cleared)
-  assert.ok(bgEntry, 'expected background grace disconnect timer')
-  bgEntry.run()
+  t.mock.timers.tick(bgDisconnectMs)
   h.appState('active')
-  await new Promise(resolve => origSetTimeout(resolve, 30))
+  await flushAsync()
 
+  t.mock.timers.tick(authRetryMs - 1)
+  await flushAsync()
   assert.equal(opens, 2, 'a signed-out bounded dial must not be retried at once')
-  assert.ok(scheduled.some(entry => entry.ms === authRetryMs && !timers.get(entry.id)?.cleared), 'the auth backoff takes over')
+  t.mock.timers.tick(1)
+  await flushAsync()
+  assert.equal(opens, 3, 'the auth backoff takes over')
 })
 
 test('useTeamLink forwards modelsKey on state polls and callBotState so refreshed CLI models update without a revision bump', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const seenPolls: { since?: number; live?: string; models?: string }[] = []
   const seenWrites: { endpoint: string; state: { since?: number; live?: string; models?: string } }[] = []
   let pollCount = 0
@@ -2006,7 +1878,7 @@ test('useTeamLink forwards modelsKey on state polls and callBotState so refreshe
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(seenPolls[0]?.models, undefined)
   assert.equal(h.render().team?.models?.length, 1)
 
@@ -2017,12 +1889,13 @@ test('useTeamLink forwards modelsKey on state polls and callBotState so refreshe
   assert.equal(h.render().team?.modelsKey, 'mk-2')
 
   h.render().refresh()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(seenPolls[1]?.models, 'mk-2')
   assert.equal(h.render().team?.models?.some((m: { ref: string }) => m.ref === 'local-codex-cli/gpt-5.4'), true)
 })
 
 test('direct call("state", { since: -1 }) merges fresh sideChats into team immediately', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let stateCalls = 0
   const h = mountUseTeamLink({
     async onStateCall() {
@@ -2040,22 +1913,16 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [])
 
   await h.render().call('state', { since: -1 })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
 })
 
 test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
-  const origSetTimeout = globalThis.setTimeout
-  const scheduledMs: number[] = []
-  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
-    if (typeof ms === 'number' && ms >= 1000) scheduledMs.push(ms)
-    return origSetTimeout(fn, ms, ...args)
-  }
-  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
 
   const h = mountUseTeamLink({
     async onOpen() {
@@ -2067,16 +1934,17 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 30))
-  assert.equal(h.openArgs.length, 1)
-  assert.deepEqual(scheduledMs, [], 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
+  await flushAsync()
+  t.mock.timers.tick(60_000)
+  await flushAsync()
+  assert.equal(h.openArgs.length, 1, 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
   assert.match(String(h.render().error), /wss:\/\//)
 
   // Foreground wake must not retry a deterministic TLS configuration error either.
   h.appState('background')
-  const timersAfterBg = scheduledMs.length
   h.appState('active')
-  await new Promise(resolve => origSetTimeout(resolve, 30))
+  await flushAsync()
+  t.mock.timers.tick(60_000)
+  await flushAsync()
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
-  assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })

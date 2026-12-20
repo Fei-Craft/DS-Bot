@@ -597,6 +597,20 @@ jobs:
         run: npm ci --no-fund --no-audit --prefix ../link
       - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
+      - name: Restore DSH test harness for mobile hook lint
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness for mobile hook lint
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        working-directory: ds-bot
+        run: npm run harness
+      - name: Lint mobile React hooks
+        run: npm run lint
+      - name: Export Expo web bundle
+        run: npm run export:web
       - run: npm test
 
   link:

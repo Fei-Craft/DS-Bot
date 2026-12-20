@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test'
 let hooks: ReturnType<typeof registerHooks> | undefined
 let demoLinkFn: () => { team: { bots: { id: string; name: string; workDir?: string; instructions?: string; permission?: string }[] }; call: (endpoint: string, payload?: unknown) => Promise<unknown> }
 
-// demoLink() is a hook; React never runs here, so each hook keeps one slot.
+// useDemoLink() is a hook; React never runs here, so each hook keeps one slot.
 before(async () => {
   hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -32,7 +32,7 @@ before(async () => {
       return nextLoad(url, context)
     },
   })
-  demoLinkFn = (await import('./demo.ts')).demoLink as unknown as typeof demoLinkFn
+  demoLinkFn = (await import('./demo.ts')).useDemoLink as unknown as typeof demoLinkFn
 })
 
 after(() => {
