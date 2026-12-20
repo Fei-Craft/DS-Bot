@@ -42,6 +42,10 @@ export function createProviderRegistry(drivers = [], options = {}) {
   return {
     register,
     get: kind => byKind.get(kind)?.driver,
+    metadataOf: kind => {
+      const metadata = byKind.get(kind)?.metadata
+      return metadata ? structuredClone(metadata) : undefined
+    },
     has: kind => byKind.has(kind),
     kinds: () => [...byKind.keys()],
     drivers: () => [...byKind.values()].map(entry => entry.driver),

@@ -14,9 +14,10 @@ import { secretWaitTargetOf, TERMINAL_WORK_STATUSES } from './coordination-db.js
 import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
+import { validateSecretProviderConfig } from './secret-providers/contract.js'
 import { withDriverTimeout } from './secret-providers/driver-timeout.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
-import { createSecretResolver } from './secret-providers/resolver.js'
+import { createSecretResolver, secretResolutionKey } from './secret-providers/resolver.js'
 import { own } from './store.js'
 import { serviceOf } from './services.js'
 import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
@@ -1734,12 +1735,13 @@ export function install(rt) {
         if (hadBefore[i] === undefined) changedAny = true
         continue
       }
-      let res = results.get(item.reference)
+      const resultKey = secretResolutionKey(item.providerId, item.reference)
+      let res = results.get(resultKey)
       if (res === undefined) res = hadBefore[i]
       if (res?.ok) {
         resolved += 1
         if (isTransientExternal(item.providerId, item.reference)) {
-          if (results.has(item.reference)) {
+          if (results.has(resultKey)) {
             rememberTransientRedaction(item.name, res.value)
             storeTransientValue(item.name, item.providerId, item.reference, res.value)
           }
@@ -1836,7 +1838,8 @@ export function install(rt) {
       }
       let cleaned
       try {
-        cleaned = typeof driver.validateConfig === 'function' ? driver.validateConfig(raw) : raw
+        const validated = validateSecretProviderConfig(kind, providerRegistry.metadataOf(kind)?.configFields, raw)
+        cleaned = typeof driver.validateConfig === 'function' ? driver.validateConfig(validated) : validated
       } catch (error) {
         throw new Error(error?.message ?? `Invalid configuration for secret provider "${kind}".`)
       }
@@ -1941,14 +1944,24 @@ export function install(rt) {
       ? body.secret
       : typeof body.masterPassword === 'string' ? body.masterPassword : ''
     const epoch = sessionEpochOf(providerId)
+    const cleanupAbandonedUnlock = () => {
+      try { driver.clearSession?.() } catch { /* ignore */ }
+      if (providerRegistry.get(providerId) === driver) {
+        bumpSessionEpoch(providerId)
+        try { invalidateExternal(providerId) } catch { /* ignore */ }
+      }
+    }
     const view = await withDriverTimeout(
       () => driver.unlock(providerConfigOf(providerId), secret, { signal: options.signal }),
-      { providerId, signal: options.signal },
+      { providerId, signal: options.signal, onLateResolve: cleanupAbandonedUnlock },
     )
     // A lock, config switch or uninstall while the CLI call was in flight wins: the late
     // session must not survive or be reported as ready.
     if (providerRegistry.get(providerId) !== driver || sessionEpochOf(providerId) !== epoch) {
       try { driver.clearSession?.() } catch { /* ignore */ }
+      if (providerRegistry.get(providerId) === driver) {
+        invalidateExternal(providerId)
+      }
       throw refusedProviderError('Secret provider session changed during unlock.')
     }
     invalidateExternal(providerId)

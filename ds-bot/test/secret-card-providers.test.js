@@ -602,3 +602,57 @@ test('builtin provider config copy is translated while external plugin copy stay
     off()
   }
 })
+
+test('SecretCard Replace falls back to Direct value when the saved external provider is unavailable', async () => {
+  const { SecretCard, render, findAll, textOf, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const actions = {
+    holdCard: () => () => {},
+    secretSet: payload => { calls.set = [...(calls.set ?? []), payload]; return Promise.resolve(true) },
+    secretCancel: () => Promise.resolve(true),
+    secretAllow: () => Promise.resolve(true),
+  }
+  const bot = { id: 'b1', name: 'Chief' }
+  const roster = {
+    bots: [bot],
+    byId: { b1: bot },
+    secrets: [{
+      name: 'STALE_EXT',
+      kind: 'external',
+      providerId: 'fakevault',
+      reference: 'fakevault://item/old',
+      providerAvailable: false,
+      externalStatus: 'unavailable',
+      scope: 'all',
+      createdAt: 1,
+      updatedAt: 1,
+    }],
+    secretStore: { providers: [builtinProvider] },
+  }
+  const props = { sessionId: 'b1', bot, request: { id: 'r-unavail', kind: 'allow', name: 'STALE_EXT' }, roster, actions }
+  let tree = render(SecretCard, props)
+  buttonWithText(tree, 'Replace value').props.onClick()
+  tree = render(SecretCard, props)
+
+  assert.equal(buttonWithText(tree, 'Direct value').props['aria-pressed'], true)
+  assert.equal(findAll(tree, n => n.type === 'textarea').length, 1)
+  assert.equal(textOf(tree).includes('Only a  reference is saved'), false)
+
+  // Switching to an available external provider must not prefill the unavailable provider's reference.
+  buttonWithText(tree, '1Password').props.onClick()
+  tree = render(SecretCard, props)
+  const opInput = findAll(tree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0]
+  assert.ok(opInput)
+  assert.equal(opInput.props.value, '')
+
+  // Switching back to Direct value allows submitting a replacement cleanly.
+  buttonWithText(tree, 'Direct value').props.onClick()
+  tree = render(SecretCard, props)
+  findAll(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'fresh-direct-secret' } })
+  tree = render(SecretCard, props)
+  const submit = findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0]
+  assert.equal(submit.props.disabled, false)
+  submit.props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.set), [{ requestId: 'r-unavail', value: 'fresh-direct-secret', scope: 'all' }])
+})

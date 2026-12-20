@@ -32,6 +32,14 @@ function optionalString(value, name, max) {
   return value
 }
 
+function hasControlChar(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
 function normalizeConfigField(field, index) {
   if (!field || typeof field !== 'object' || Array.isArray(field)) {
     fail(`Secret provider configFields[${index}] must be an object.`)
@@ -159,4 +167,68 @@ export function secretProviderMetadataOf(driver, { builtin = false } = {}) {
     supportsTransient: typeof driver.isTransientReference === 'function',
     builtin: builtin === true,
   }
+}
+
+export function validateSecretProviderConfig(kind, configFields, raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Secret provider "${kind}" configuration must be an object.`)
+  }
+  const fields = Array.isArray(configFields) ? configFields : []
+  const fieldsByKey = new Map(fields.map(field => [field.key, field]))
+  for (const key of Object.keys(raw)) {
+    if (RESERVED_KEYS.has(key)) {
+      throw new Error('Invalid secret provider configuration key.')
+    }
+    if (!fieldsByKey.has(key)) {
+      throw new Error(`Unknown configuration field "${key}" for secret provider "${kind}".`)
+    }
+  }
+  const normalized = {}
+  for (const field of fields) {
+    const hasKey = Object.prototype.hasOwnProperty.call(raw, field.key) && raw[field.key] !== undefined
+    if (!hasKey) {
+      if (field.required === true) {
+        throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" is required.`)
+      }
+      continue
+    }
+    const rawValue = raw[field.key]
+    if (typeof rawValue !== 'string') {
+      throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" must be a string.`)
+    }
+    if (rawValue.includes('\0')) {
+      throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" cannot contain null bytes.`)
+    }
+    if (field.type === 'enum') {
+      const allowed = new Set((field.options ?? []).map(option => (typeof option === 'string' ? option : option.value)))
+      if (!allowed.has(rawValue)) {
+        throw new Error(`Invalid value for configuration field "${field.key}" on secret provider "${kind}".`)
+      }
+      normalized[field.key] = rawValue
+      continue
+    }
+    const trimmed = rawValue.trim()
+    if (trimmed === '') {
+      if (field.required === true) {
+        throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" is required.`)
+      }
+      continue
+    }
+    if (field.type === 'https-url') {
+      if (hasControlChar(trimmed)) {
+        throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" must be a valid https URL.`)
+      }
+      let url
+      try {
+        url = new URL(trimmed)
+      } catch {
+        throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" must be a valid https URL.`)
+      }
+      if (url.protocol !== 'https:' || url.hostname === '') {
+        throw new Error(`Configuration field "${field.key}" for secret provider "${kind}" must use https.`)
+      }
+    }
+    normalized[field.key] = trimmed
+  }
+  return normalized
 }

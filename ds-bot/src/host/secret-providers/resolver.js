@@ -16,6 +16,41 @@ function configKeyOf(config) {
   return JSON.stringify(keys.map(key => [key, config[key]]))
 }
 
+export function secretResolutionKey(providerId, reference) {
+  return `${providerId}\0${reference}`
+}
+
+class SecretResolutionMap extends Map {
+  #byReference = new Map()
+
+  setResult(providerId, reference, outcome) {
+    const key = secretResolutionKey(providerId, reference)
+    super.set(key, outcome)
+    let keys = this.#byReference.get(reference)
+    if (keys === undefined) {
+      keys = new Set()
+      this.#byReference.set(reference, keys)
+    }
+    keys.add(key)
+    return this
+  }
+
+  get(key) {
+    if (super.has(key)) return super.get(key)
+    const keys = this.#byReference.get(key)
+    if (keys !== undefined && keys.size === 1) {
+      return super.get(keys.values().next().value)
+    }
+    return undefined
+  }
+
+  has(key) {
+    if (super.has(key)) return true
+    const keys = this.#byReference.get(key)
+    return keys !== undefined && keys.size === 1
+  }
+}
+
 export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS }) {
   /** @type {Map<string, { ok: true, value: string } | { ok: false, error: Error }>} */
   const cache = new Map()
@@ -116,7 +151,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
   async function resolve(items, { signal } = {}) {
     if (signal?.aborted) throw abortError()
     const list = Array.isArray(items) ? items : []
-    const results = new Map()
+    const results = new SecretResolutionMap()
     if (list.length === 0) return results
 
     // Lock-free fast path: when every requested item is cached, return immediately.
@@ -127,7 +162,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       const volatile = isTransient(item.providerId, item.reference, item)
       const hit = volatile ? undefined : cache.get(key)
       if (hit !== undefined) {
-        results.set(item.reference, hit)
+        results.setResult(item.providerId, item.reference, hit)
       } else {
         missed.push({ ...item, configKey, key, volatile })
       }
@@ -152,7 +187,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       const existing = inflight.get(item.key)
       if (existing !== undefined) {
         attachBatch(existing.batch)
-        waits.push(existing.promise.then(res => results.set(item.reference, res)))
+        waits.push(existing.promise.then(res => results.setResult(item.providerId, item.reference, res)))
         continue
       }
       const groupKey = `${item.providerId}\0${item.configKey}`
@@ -184,7 +219,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
         entry,
         resolve: done,
       })
-      waits.push(promise.then(res => results.set(item.reference, res)))
+      waits.push(promise.then(res => results.setResult(item.providerId, item.reference, res)))
     }
 
     for (const [groupKey, group] of freshGroups.entries()) {

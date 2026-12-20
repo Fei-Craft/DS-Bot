@@ -123,8 +123,9 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const shellFileMode = roster?.prefs?.secretShellMode === 'file'
   const secret = (roster.secrets ?? []).find(entry => entry.name === request.name)
   const providers = providersOf(roster)
-  const activeProvider = source === 'value' ? null : providers.find(provider => provider?.kind === source)
-  const sourceLabel = providerNameOf(activeProvider) || source
+  const activeProvider = source === 'value' ? null : providers.find(provider => provider?.kind === source) ?? null
+  const effectiveSource = activeProvider ? activeProvider.kind : 'value'
+  const sourceLabel = providerNameOf(activeProvider) || effectiveSource
   const secretUnavailable = secret?.kind === 'external' && (secret.providerAvailable === false || secret.externalStatus === 'unavailable')
   const { busy, error, run } = useCardAction(
     (make) => {
@@ -138,7 +139,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   )
   const cancel = () => { void run(() => actions.secretCancel(request.id)) }
   const filling = request.kind === 'fill' || replacing
-  const usingExternal = isVault && filling && source !== 'value'
+  const usingExternal = isVault && filling && effectiveSource !== 'value'
   const long = value.trim().length >= MIN_VALUE
   const refReady = usingExternal && validProviderReference(activeProvider, reference)
   const ready = usingExternal ? refReady : long
@@ -184,11 +185,13 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     : isRef ? t('Provide once') : isFile ? t('Save to file') : t('Save')
   const startReplace = () => {
     hold()
-    if (secret?.kind === 'external') {
-      setSource(secret.providerId ?? '')
+    if (secret?.kind === 'external' && providers.some(provider => provider?.kind === secret.providerId)) {
+      setSource(secret.providerId)
       if (typeof secret.reference === 'string' && secret.reference !== '') {
         setReference(prev => (prev === '' ? secret.reference : prev))
       }
+    } else {
+      setSource('value')
     }
     setReplacing(true)
   }
@@ -230,7 +233,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h('span', { className: 'bt-secret-note-ico', 'aria-hidden': true }, h(LockIcon)),
     h('span', { className: 'bt-secret-note-text' }, ...note))
   const fieldHeaderRight = isVault
-    ? h(SourceSwitch, { value: source, onChange: next => { hold(); setSource(next) }, providers, className: 'bt-secret-seg-compact' })
+    ? h(SourceSwitch, { value: effectiveSource, onChange: next => { hold(); setSource(next) }, providers, className: 'bt-secret-seg-compact' })
     : null
   const fields = filling
     ? [

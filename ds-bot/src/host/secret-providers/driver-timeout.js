@@ -13,14 +13,19 @@ export function secretProviderTimeoutError(providerId, timeoutMs = SECRET_PROVID
 
 // Races one driver call against the host timeout and an optional AbortSignal. The driver
 // promise always keeps a handler, so a late answer neither writes back nor escapes as an
-// unhandled rejection.
-export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS } = {}) {
+// unhandled rejection; callers with side effects (such as unlock) can pass onLateResolve
+// to undo a session that finished after abort or timeout.
+export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS, onLateResolve } = {}) {
   return new Promise((resolve, reject) => {
     let timer
+    let settled = false
     const finish = (settle, value) => {
+      if (settled) return false
+      settled = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       settle(value)
+      return true
     }
     const onAbort = () => finish(reject, secretResolutionAbortError())
     timer = setTimeout(() => finish(reject, secretProviderTimeoutError(providerId, timeoutMs)), timeoutMs)
@@ -36,6 +41,13 @@ export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRE
     } catch (error) {
       call = Promise.reject(error)
     }
-    call.then(value => finish(resolve, value), error => finish(reject, error))
+    call.then(
+      (value) => {
+        if (!finish(resolve, value) && typeof onLateResolve === 'function') {
+          try { onLateResolve(value) } catch { /* ignore late cleanup error */ }
+        }
+      },
+      (error) => { finish(reject, error) },
+    )
   })
 }

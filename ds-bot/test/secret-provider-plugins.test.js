@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineSecretProvider } from '../index.js'
 import { createDefaultProviderRegistry, createProviderRegistry } from '../src/host/secret-providers/registry.js'
-import { createSecretResolver } from '../src/host/secret-providers/resolver.js'
+import { createSecretResolver, secretResolutionKey } from '../src/host/secret-providers/resolver.js'
 import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS } from '../src/host/secret-providers/driver-timeout.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 import { fakeContext } from './fake-ctx.js'
@@ -819,4 +819,220 @@ test('a hanging driver cannot pin status, unlock or lock', async (t) => {
   } finally {
     t.mock.timers.reset()
   }
+})
+
+test('prefixless providers sharing the same transient reference do not collide in resolver or resolveExternalForBot', async (t) => {
+  const alphaGate = Promise.withResolvers()
+  const betaGate = Promise.withResolvers()
+  let alphaCalls = 0
+  let betaCalls = 0
+  const alphaDriver = {
+    kind: 'alpha',
+    label: 'Alpha',
+    isReference: value => typeof value === 'string' && value.startsWith('prod/'),
+    isTransientReference: () => true,
+    readBatch: async (_config, refs) => {
+      alphaCalls += 1
+      if (alphaCalls === 1) await alphaGate.promise
+      return new Map(refs.map(ref => [ref, `alpha-secret-${alphaCalls}-${ref}`]))
+    },
+  }
+  const betaDriver = {
+    kind: 'beta',
+    label: 'Beta',
+    isReference: value => typeof value === 'string' && value.startsWith('prod/'),
+    isTransientReference: () => true,
+    readBatch: async (_config, refs) => {
+      betaCalls += 1
+      if (betaCalls === 1) await betaGate.promise
+      if (refs.includes('prod/fail-beta')) {
+        throw new Error('beta provider failed')
+      }
+      return new Map(refs.map(ref => [ref, `beta-secret-${betaCalls}-${ref}`]))
+    },
+  }
+
+  // Direct SecretResolver verification: composite keys stay distinct regardless of finish order,
+  // while ambiguous bare-reference lookups fail closed.
+  const resolver = createSecretResolver({ registry: createProviderRegistry([alphaDriver, betaDriver]) })
+  const pending = resolver.resolve([
+    { providerId: 'alpha', config: {}, reference: 'prod/token' },
+    { providerId: 'beta', config: {}, reference: 'prod/token' },
+  ])
+  alphaGate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  betaGate.resolve()
+  const resolvedDirect = await pending
+  assert.equal(resolvedDirect.get(secretResolutionKey('alpha', 'prod/token'))?.value, 'alpha-secret-1-prod/token')
+  assert.equal(resolvedDirect.get(secretResolutionKey('beta', 'prod/token'))?.value, 'beta-secret-1-prod/token')
+  assert.equal(resolvedDirect.get('prod/token'), undefined, 'ambiguous bare reference lookup must fail closed')
+  assert.equal(resolvedDirect.has('prod/token'), false)
+
+  // Full runtime verification: transient values, redactions, cached-vs-pending separation,
+  // and per-provider error attribution stay isolated per (providerId, reference).
+  const { rt } = makeRuntime(t, {
+    secrets: [
+      { name: 'SECRET_A', kind: 'external', providerId: 'alpha', reference: 'prod/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+      { name: 'SECRET_B', kind: 'external', providerId: 'beta', reference: 'prod/token', scope: 'all', createdAt: 2, updatedAt: 2 },
+      { name: 'PARTIAL_A', kind: 'external', providerId: 'alpha', reference: 'prod/fail-beta', scope: 'all', createdAt: 3, updatedAt: 3 },
+      { name: 'PARTIAL_B', kind: 'external', providerId: 'beta', reference: 'prod/fail-beta', scope: 'all', createdAt: 4, updatedAt: 4 },
+    ],
+  })
+  await rt.load()
+  const disposeAlpha = rt.secrets.registerProvider(alphaDriver)
+  const disposeBeta = rt.secrets.registerProvider(betaDriver)
+  t.after(() => { disposeAlpha(); disposeBeta() })
+
+  const outcome = await rt.resolveExternalForBot('m1', { names: ['SECRET_A', 'SECRET_B'] })
+  assert.deepEqual(outcome, { resolved: 2, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('SECRET_A'), 'alpha-secret-2-prod/token')
+  assert.equal(rt.secretValue('SECRET_B'), 'beta-secret-2-prod/token')
+  assert.equal(rt.redactSecrets('alpha-secret-2-prod/token'), '[secret:SECRET_A]')
+  assert.equal(rt.redactSecrets('beta-secret-2-prod/token'), '[secret:SECRET_B]')
+
+  // Invalidate only beta while alpha keeps its valid transient value: resolving again must
+  // refresh SECRET_B without overwriting SECRET_A with beta's value.
+  rt.secrets.onPrefsChanged({ providersChanged: true, changedProviderKinds: ['beta'] })
+  assert.equal(rt.secretValue('SECRET_A'), 'alpha-secret-2-prod/token')
+  assert.equal(rt.secretValue('SECRET_B'), undefined)
+  const afterBetaRefresh = await rt.resolveExternalForBot('m1', { names: ['SECRET_A', 'SECRET_B'] })
+  assert.deepEqual(afterBetaRefresh, { resolved: 2, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('SECRET_A'), 'alpha-secret-2-prod/token')
+  assert.equal(rt.secretValue('SECRET_B'), 'beta-secret-3-prod/token')
+
+  // Partial failure on identical reference must attribute success and error to the right secrets.
+  const partial = await rt.resolveExternalForBot('m1', { names: ['PARTIAL_A', 'PARTIAL_B'] })
+  assert.equal(partial.resolved, 1)
+  assert.equal(partial.failed, 1)
+  assert.equal(rt.secretValue('PARTIAL_A'), 'alpha-secret-3-prod/fail-beta')
+  assert.equal(rt.secretValue('PARTIAL_B'), undefined)
+  assert.match(partial.errors.PARTIAL_B, /beta provider failed/)
+  assert.equal('PARTIAL_A' in partial.errors, false)
+})
+
+test('aborted or timed-out secretProviderUnlock cleans up a late-resolving driver.unlock() session', async (t) => {
+  const { rt } = makeRuntime(t, {
+    secrets: [
+      { name: 'FAKE_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  let unlockGate = Promise.withResolvers()
+  let session = false
+  let clearCalls = 0
+  const driver = {
+    kind: 'fakevault',
+    label: 'Fake Vault',
+    referencePrefix: 'fv://',
+    isReference: value => typeof value === 'string' && value.startsWith('fv://'),
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `val:${ref}`])),
+    status: async () => ({ providerId: 'fakevault', state: session ? 'ready' : 'locked' }),
+    // Ignores AbortSignal so it resolves after abort or host timeout.
+    unlock: async () => {
+      await unlockGate.promise
+      session = true
+      return { providerId: 'fakevault', state: 'ready', canUnlock: false }
+    },
+    clearSession: () => {
+      clearCalls += 1
+      session = false
+    },
+  }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+
+  // 1. Aborted unlock: late-resolving driver.unlock() must immediately clearSession and invalidate cache.
+  await rt.resolveExternalForBot('m1')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  const ac = new AbortController()
+  const abortedUnlock = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true, signal: ac.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  ac.abort()
+  await assert.rejects(() => abortedUnlock, error => error.code === 'ABORT_ERR')
+  unlockGate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session, false, 'late unlock after abort must not leave the driver unlocked')
+  assert.equal(clearCalls, 1)
+  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined, 'late unlock cleanup must invalidate cached provider values')
+
+  // 2. Timed-out unlock: late-resolving driver.unlock() must immediately clearSession and invalidate cache.
+  await rt.resolveExternalForBot('m1')
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'val:fv://item/token')
+  unlockGate = Promise.withResolvers()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const timedOutUnlock = rt.secrets.secretProviderUnlock({ providerId: 'fakevault', secret: 'good' }, { trusted: true })
+    t.mock.timers.tick(SECRET_PROVIDER_DRIVER_TIMEOUT_MS)
+    await assert.rejects(() => timedOutUnlock, error => error.code === 'SECRET_PROVIDER_TIMEOUT')
+  } finally {
+    t.mock.timers.reset()
+  }
+  unlockGate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session, false, 'late unlock after timeout must not leave the driver unlocked')
+  assert.equal(clearCalls, 2)
+  assert.equal(rt.secretValue('FAKE_TOKEN'), undefined, 'late unlock cleanup after timeout must invalidate cached provider values')
+})
+
+test('applySecretProvidersPrefs enforces declared configFields even when driver.validateConfig is omitted', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  const declarative = {
+    kind: 'declarative',
+    label: 'Declarative',
+    referencePrefix: 'decl://',
+    configFields: [
+      { key: 'endpoint', label: 'Endpoint', type: 'https-url', required: true },
+      { key: 'mode', label: 'Mode', type: 'enum', options: ['auto', { value: 'local', label: 'Local' }] },
+      { key: 'note', label: 'Note', type: 'text' },
+    ],
+    isReference: value => typeof value === 'string' && value.startsWith('decl://'),
+    readBatch: async () => new Map(),
+  }
+  const minimal = {
+    kind: 'minimal',
+    label: 'Minimal',
+    referencePrefix: 'min://',
+    isReference: value => typeof value === 'string' && value.startsWith('min://'),
+    readBatch: async () => new Map(),
+  }
+  const disposeDecl = rt.secrets.registerProvider(declarative)
+  const disposeMin = rt.secrets.registerProvider(minimal)
+  t.after(() => { disposeDecl(); disposeMin() })
+
+  const invalidCases = [
+    { declarative: { endpoint: 'http://insecure.local' } },
+    { declarative: { endpoint: 'not-a-url' } },
+    { declarative: { endpoint: 'https://vault.example.com/\nfoo' } },
+    { declarative: { endpoint: 'https://vault.example.com', mode: 'invalid' } },
+    { declarative: { endpoint: 'https://vault.example.com', mode: '' } },
+    { declarative: { mode: 'auto' } },
+    { declarative: { endpoint: '   ' } },
+    { declarative: { endpoint: 'https://vault.example.com', extra: { nested: 1 } } },
+    { declarative: { endpoint: 123 } },
+    { declarative: { endpoint: 'https://vault.example.com', note: { nested: 1 } } },
+    { declarative: { endpoint: 'https://vault.example.com', note: null } },
+    { declarative: JSON.parse('{"endpoint":"https://vault.example.com","__proto__":{"polluted":1}}') },
+    { minimal: { extra: 'unexpected' } },
+  ]
+  for (const secretProviders of invalidCases) {
+    const res = await call('set-prefs', { theme: 'dark', secretProviders })
+    assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(secretProviders)}`)
+    assert.equal(res.error.code, 'bot/invalid')
+    assert.equal(rt.state.prefs.theme, undefined)
+    assert.equal(rt.state.prefs.secretProviders, undefined)
+  }
+
+  const saved = await call('set-prefs', {
+    secretProviders: { declarative: { endpoint: ' https://vault.example.com ', mode: 'local', note: '' } },
+  })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.deepEqual(rt.state.prefs.secretProviders.declarative, {
+    endpoint: 'https://vault.example.com',
+    mode: 'local',
+  })
+
+  const cleared = await call('set-prefs', { secretProviders: { declarative: null } })
+  assert.equal(cleared.ok, true)
+  assert.equal(rt.state.prefs.secretProviders, undefined)
 })

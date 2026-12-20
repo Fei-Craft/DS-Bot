@@ -69224,8 +69224,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const shellFileMode = roster?.prefs?.secretShellMode === "file";
   const secret = (roster.secrets ?? []).find((entry) => entry.name === request2.name);
   const providers = providersOf(roster);
-  const activeProvider = source === "value" ? null : providers.find((provider) => provider?.kind === source);
-  const sourceLabel = providerNameOf(activeProvider) || source;
+  const activeProvider = source === "value" ? null : providers.find((provider) => provider?.kind === source) ?? null;
+  const effectiveSource = activeProvider ? activeProvider.kind : "value";
+  const sourceLabel = providerNameOf(activeProvider) || effectiveSource;
   const secretUnavailable = secret?.kind === "external" && (secret.providerAvailable === false || secret.externalStatus === "unavailable");
   const { busy, error, run: run2 } = useCardAction(
     (make) => {
@@ -69244,7 +69245,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     void run2(() => actions.secretCancel(request2.id));
   };
   const filling = request2.kind === "fill" || replacing;
-  const usingExternal = isVault && filling && source !== "value";
+  const usingExternal = isVault && filling && effectiveSource !== "value";
   const long = value.trim().length >= MIN_VALUE;
   const refReady = usingExternal && validProviderReference(activeProvider, reference);
   const ready = usingExternal ? refReady : long;
@@ -69282,11 +69283,13 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const submitLabel = busy ? t("Saving…") : isRef ? t("Provide once") : isFile ? t("Save to file") : t("Save");
   const startReplace = () => {
     hold();
-    if (secret?.kind === "external") {
-      setSource(secret.providerId ?? "");
+    if (secret?.kind === "external" && providers.some((provider) => provider?.kind === secret.providerId)) {
+      setSource(secret.providerId);
       if (typeof secret.reference === "string" && secret.reference !== "") {
         setReference((prev) => prev === "" ? secret.reference : prev);
       }
+    } else {
+      setSource("value");
     }
     setReplacing(true);
   };
@@ -69333,7 +69336,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     (0, import_react43.createElement)("span", { className: "bt-secret-note-ico", "aria-hidden": true }, (0, import_react43.createElement)(LockIcon)),
     (0, import_react43.createElement)("span", { className: "bt-secret-note-text" }, ...note)
   );
-  const fieldHeaderRight = isVault ? (0, import_react43.createElement)(SourceSwitch, { value: source, onChange: (next) => {
+  const fieldHeaderRight = isVault ? (0, import_react43.createElement)(SourceSwitch, { value: effectiveSource, onChange: (next) => {
     hold();
     setSource(next);
   }, providers, className: "bt-secret-seg-compact" }) : null;
