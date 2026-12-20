@@ -414,6 +414,11 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const bundleErrorDetail = (bundle) => {
     const err = bundle?.error
     if (!err) return ''
+    if (err.code === 'unsupported-platform') {
+      return typeof err.diagnostic === 'string' && err.diagnostic.trim() && err.diagnostic.trim() !== 'unsupported-platform'
+        ? err.diagnostic
+        : t('Not supported on this platform.')
+    }
     if (err.code === 'incompatible-version' && Array.isArray(err.incompatible) && err.incompatible.length > 0) {
       const item = err.incompatible[0]
       const reqs = Object.entries(item.requirements ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')
@@ -453,7 +458,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
           hasDesktopUi ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'active' }, t('Desktop UI')) : null,
           dshWebOnly ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'warn' }, t('DSH Web UI only')) : null,
           incompatible ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Incompatible')) : null,
-          !incompatible && bundle.error ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Failed to load')) : null),
+          !incompatible && unsupported ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Not supported')) : null,
+          !incompatible && !unsupported && bundle.error ? h('span', { className: 'dsb-ui-plug-status', 'data-status': 'error' }, t('Failed to load')) : null),
         description ? h('span', { className: 'dsb-plug-desc' }, description) : null,
         dshWebOnly ? h('span', { className: 'dsb-plug-note', 'data-tone': 'warn' }, t('Host tools still run; DSH Web UI and skins are not loaded in Desktop.')) : null,
         errorText ? h('span', { className: 'dsb-plug-note', 'data-tone': 'error', role: 'alert' }, errorText) : null),
@@ -511,7 +517,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
             h(Switch, {
               label: title,
               on: bundle.enabled,
-              disabled: Boolean(busyKey) || readOnly || Boolean(bundle.readOnlyReason) || unsupported,
+              disabled: Boolean(busyKey) || readOnly || Boolean(bundle.readOnlyReason) || (unsupported && !bundle.enabled),
               onChange: next => { void toggleBundle(bundle, next) },
             }))))
   }

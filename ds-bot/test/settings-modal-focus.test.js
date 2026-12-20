@@ -15,7 +15,8 @@ const { JSDOM } = harnessReq('jsdom')
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      export { SettingsDialog, settingsOwnsKeyboard } from './src/client/settings.js'
+      export { SettingsDialog } from './src/client/settings-home.js'
+      export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { Dialog, DIALOG_VARIANTS } from './src/client/ui/dialog.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
@@ -91,7 +92,7 @@ test('covered surfaces release only their own inert lock on close', async () => 
   }
 })
 
-test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a foreground modal dialog', async () => {
+test('⌘K goes to the Settings input, ignores repeat holds and never steals focus from a foreground modal dialog', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
   const prev = {
     window: globalThis.window,
@@ -190,27 +191,33 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
   }
 
   try {
-    // 1. SettingsDialog alone: ⌘K opens SettingsPalette and focuses its search input.
+    // 1. Settings alone: ⌘K goes to the input from anywhere in the window.
     renderTree(false)
     const settingsEl = dom.window.document.querySelector('.bt-settings')
-    assert.ok(settingsEl, 'SettingsDialog must be mounted')
+    assert.ok(settingsEl, 'the settings pages must be mounted')
     assert.equal(settingsOwnsKeyboard(settingsEl, dom.window.document), true)
-
+    const input = dom.window.document.querySelector('.bt-intent-input')
+    const elsewhere = dom.window.document.querySelector('.bt-settings-item')
+    act(() => { elsewhere.focus() })
+    assert.notEqual(dom.window.document.activeElement, input)
     pressCmdK()
-    const input = dom.window.document.querySelector('.bt-set-search-input')
-    assert.ok(input, '⌘K opens SettingsPalette when Settings owns the top modal layer')
+    assert.equal(dom.window.document.activeElement, input, '⌘K goes to the input when Settings owns the top modal layer')
+
+    // 2. Holding ⌘K (repeat: true) and pressing it again leave the keyboard there.
+    pressCmdK({ repeat: true })
+    pressCmdK()
     assert.equal(dom.window.document.activeElement, input)
 
-    // 2. Holding ⌘K (repeat: true) must NOT flicker or close SettingsPalette.
-    pressCmdK({ repeat: true })
-    assert.ok(dom.window.document.querySelector('.bt-set-search-input'), 'repeat ⌘K must not toggle search closed')
-
-    // 3. Releasing and pressing ⌘K closes SettingsPalette.
-    pressCmdK()
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null)
+    // 3. Without the modifier, with the other platform's, or with one more key held, it is a
+    //    key like any other.
+    act(() => { elsewhere.focus() })
+    for (const extra of [{ metaKey: false }, { metaKey: false, ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      assert.equal(pressCmdK(extra).defaultPrevented, false)
+      assert.notEqual(dom.window.document.activeElement, input)
+    }
 
     // 4. Mount a foreground modal (ShortcutsDialog) on top of Settings:
-    //    ⌘K must NOT open SettingsPalette or steal focus from the foreground modal.
+    //    ⌘K must NOT steal focus from the foreground modal.
     renderTree(true)
     const closeBtn = dom.window.document.querySelector('.dsb-shortcuts-close')
     assert.ok(closeBtn)
@@ -219,12 +226,10 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
 
     const blocked = pressCmdK()
     assert.equal(blocked.defaultPrevented, false, 'SettingsDialog must not swallow ⌘K when covered by a foreground modal')
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null, 'SettingsPalette must stay closed under ShortcutsDialog')
     assert.equal(dom.window.document.activeElement, closeBtn, 'focus must stay on foreground ShortcutsDialog')
 
     // 5. Repeat ⌘K while covered also stays a no-op.
     pressCmdK({ repeat: true })
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null)
     assert.equal(dom.window.document.activeElement, closeBtn)
 
     // 6. A fading-out modal (data-leaving) does NOT block SettingsDialog once dismissed.
@@ -238,7 +243,7 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
     renderTree(false)
     assert.equal(settingsOwnsKeyboard(settingsEl, dom.window.document), true, 'fading-out modal must not block Settings')
     pressCmdK()
-    assert.ok(dom.window.document.querySelector('.bt-set-search-input'), '⌘K works again after foreground modal closes')
+    assert.equal(dom.window.document.activeElement, input, '⌘K works again after foreground modal closes')
     leavingLayer.remove()
 
     // 7. An open alertdialog (e.g. sign-out confirmation) also blocks Settings ⌘K.
@@ -389,8 +394,10 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // First open without TOUR_SEEN_KEY starts SettingsTour automatically.
+    // Going on to the pages for the first time starts SettingsTour; the input alone does not.
     renderTour(false)
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null)
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'SettingsTour auto-starts on first open')
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour marks non-settings body siblings inert')
@@ -513,8 +520,9 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open Settings -> SettingsTour auto-starts at step 1 and marks background inert.
+    // 1. Open the settings pages -> SettingsTour auto-starts at step 1 and marks background inert.
     renderAll()
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     const initialStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(initialStep && initialStep.startsWith('1 /'), `tour starts at step 1 (got ${initialStep})`)
@@ -727,127 +735,117 @@ test('Dialog enables focus trapping by default for masked and aria-modal dialogs
   }
 })
 
-test('Nested SettingsPalette inside SettingsDialog yields inert and Tab cleanly and restores focus to Settings on close', async () => {
-  const dom = new JSDOM('<!doctype html><html><body><div id="app-bg"><button id="open-settings" type="button">Settings</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+test('Nested local aria-modal Dialog inside a parent Dialog yields inert and Tab cleanly and restores focus on close', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app-bg"><button id="open-parent" type="button">Open</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
   const prev = {
     window: globalThis.window,
     document: globalThis.document,
-    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
     HTMLElement: globalThis.HTMLElement,
     Element: globalThis.Element,
     Node: globalThis.Node,
     MutationObserver: globalThis.MutationObserver,
-    ResizeObserver: globalThis.ResizeObserver,
     KeyboardEvent: globalThis.KeyboardEvent,
     Event: globalThis.Event,
-    localStorage: globalThis.localStorage,
     getComputedStyle: globalThis.getComputedStyle,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
     IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
   }
 
   globalThis.window = dom.window
   globalThis.document = dom.window.document
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' },
-  })
   globalThis.HTMLElement = dom.window.HTMLElement
   globalThis.Element = dom.window.Element
   globalThis.Node = dom.window.Node
   globalThis.MutationObserver = dom.window.MutationObserver
-  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   globalThis.KeyboardEvent = dom.window.KeyboardEvent
   globalThis.Event = dom.window.Event
-  globalThis.localStorage = dom.window.localStorage
   globalThis.getComputedStyle = dom.window.getComputedStyle
-  globalThis.requestAnimationFrame = cb => setTimeout(cb, 0)
-  globalThis.cancelAnimationFrame = id => clearTimeout(id)
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  dom.window.localStorage.setItem('ds-bot:settings-tour-v1', '1')
 
   const { createRoot } = await import('react-dom/client')
-  const { SettingsDialog } = loadSettingsModule()
+  const { Dialog } = loadSettingsModule()
   const appBg = dom.window.document.getElementById('app-bg')
-  const openBtn = dom.window.document.getElementById('open-settings')
+  const openBtn = dom.window.document.getElementById('open-parent')
   const root = createRoot(dom.window.document.getElementById('root'))
 
-  const actions = {
-    openSettings() {},
-    closeSettings() {},
-    providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
-    folders: () => Promise.resolve({ team: '/work' }),
-    setPrefs: () => Promise.resolve(),
+  function NestedHarness({ parentOpen, childOpen, onOpenChild, onCloseChild }) {
+    const childInputRef = React.useRef(null)
+    if (!parentOpen) return null
+    return React.createElement(Dialog, { variant: 'console', label: 'Parent console', className: 'parent-console' },
+      React.createElement('div', { id: 'parent-body' },
+        React.createElement('button', { id: 'open-child', type: 'button', onClick: onOpenChild }, 'Open child')),
+      childOpen ? React.createElement(Dialog, {
+        variant: 'palette',
+        local: true,
+        label: 'Nested palette',
+        initialFocusRef: childInputRef,
+        onClose: onCloseChild,
+        className: 'nested-palette',
+      },
+      React.createElement('input', { ref: childInputRef, id: 'child-input', type: 'text' }),
+      React.createElement('button', { id: 'child-done', type: 'button' }, 'Done')) : null)
   }
 
-  const renderSettings = (open) => act(() => {
-    root.render(open
-      ? React.createElement(SettingsDialog, {
-          page: 'general',
-          id: null,
-          roster: baseRoster,
-          actions,
-          useUpdate: sel => sel({}),
-        })
-      : null)
+  let parentOpen = true
+  let childOpen = false
+  const renderHarness = () => act(() => {
+    root.render(React.createElement(NestedHarness, {
+      parentOpen,
+      childOpen,
+      onOpenChild: () => { childOpen = true; renderHarness() },
+      onCloseChild: () => { childOpen = false; renderHarness() },
+    }))
   })
+
+  const pressTab = (shiftKey = false) => {
+    const evt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    act(() => {
+      (dom.window.document.activeElement || dom.window.document.body).dispatchEvent(evt)
+    })
+    return evt
+  }
 
   try {
     openBtn.focus()
-    renderSettings(true)
-    const settingsEl = dom.window.document.querySelector('.bt-settings')
-    const searchBtn = dom.window.document.querySelector('.bt-set-search')
-    assert.ok(settingsEl && searchBtn)
-    assert.equal(Boolean(appBg.inert), true, 'SettingsDialog isolates background shell')
-    assert.equal(settingsEl.contains(dom.window.document.activeElement), true, 'focus enters SettingsDialog on open')
+    renderHarness()
+    const parentEl = dom.window.document.querySelector('.parent-console')
+    const parentBody = dom.window.document.getElementById('parent-body')
+    const openChildBtn = dom.window.document.getElementById('open-child')
+    assert.ok(parentEl && parentBody && openChildBtn)
+    assert.equal(Boolean(appBg.inert), true, 'parent Dialog isolates background shell')
+    assert.equal(dom.window.document.activeElement, openChildBtn, 'focus enters parent Dialog on open')
 
-    searchBtn.focus()
-    assert.equal(dom.window.document.activeElement, searchBtn)
+    // Open nested local palette Dialog inside parent Dialog.
+    act(() => { openChildBtn.click() })
+    const childInput = dom.window.document.getElementById('child-input')
+    const childDone = dom.window.document.getElementById('child-done')
+    assert.ok(childInput && childDone)
+    assert.equal(dom.window.document.activeElement, childInput, 'nested palette focuses initialFocusRef input')
+    assert.equal(Boolean(appBg.inert), true, 'background stays inert while nested palette is open')
+    assert.equal(Boolean(parentBody.inert), true, 'parent sibling content is inert while nested palette is open')
 
-    // Open nested SettingsPalette via search button click.
-    act(() => { searchBtn.click() })
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
-    const paletteInput = dom.window.document.querySelector('.bt-set-search-input')
-    const paletteEl = dom.window.document.querySelector('.bt-set-palette')
-    const settingsRail = dom.window.document.querySelector('.bt-settings-rail')
-    assert.ok(paletteInput && paletteEl && settingsRail)
-    assert.equal(dom.window.document.activeElement, paletteInput, 'nested SettingsPalette focuses search input')
-    assert.equal(Boolean(appBg.inert), true, 'background stays inert while SettingsPalette is open')
-    assert.equal(Boolean(settingsRail.inert), true, 'Settings rail behind SettingsPalette is inert while palette is open')
+    // Tab cycles inside nested palette without escaping to parent.
+    assert.equal(pressTab(false).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, childDone)
+    assert.equal(pressTab(false).defaultPrevented, true)
+    assert.equal(dom.window.document.activeElement, childInput)
 
-    // Close SettingsPalette with Escape -> focus returns to searchBtn inside SettingsDialog.
+    // Close nested palette with Escape -> focus returns to trigger inside parent Dialog.
     act(() => {
-      paletteInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      childInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
-    assert.equal(dom.window.document.querySelector('.bt-set-palette'), null)
-    assert.equal(Boolean(settingsRail.inert), false, 'Settings rail is interactive again after SettingsPalette closes')
-    assert.equal(Boolean(appBg.inert), true, 'background stays inert while SettingsDialog remains open')
-    assert.equal(dom.window.document.activeElement, searchBtn, 'closing SettingsPalette returns focus to Settings trigger')
+    assert.equal(dom.window.document.querySelector('.nested-palette'), null)
+    assert.equal(Boolean(parentBody.inert), false, 'parent content is interactive again after nested palette closes')
+    assert.equal(Boolean(appBg.inert), true, 'background stays inert while parent Dialog remains open')
+    assert.equal(dom.window.document.activeElement, openChildBtn, 'closing nested palette returns focus to trigger')
 
-    // Close SettingsDialog -> focus returns to background trigger and background inert clears.
-    renderSettings(false)
-    assert.equal(Boolean(appBg.inert), false, 'closing SettingsDialog clears background inert')
-    assert.equal(dom.window.document.activeElement, openBtn, 'closing SettingsDialog returns focus to trigger')
+    // Close parent Dialog -> focus returns to background trigger and background inert clears.
+    parentOpen = false
+    renderHarness()
+    assert.equal(Boolean(appBg.inert), false, 'closing parent Dialog clears background inert')
+    assert.equal(dom.window.document.activeElement, openBtn, 'closing parent Dialog returns focus to trigger')
   } finally {
     act(() => { root.unmount() })
     dom.window.close()
-    globalThis.window = prev.window
-    globalThis.document = prev.document
-    if (prev.navigator) Object.defineProperty(globalThis, 'navigator', prev.navigator)
-    else delete globalThis.navigator
-    globalThis.HTMLElement = prev.HTMLElement
-    globalThis.Element = prev.Element
-    globalThis.Node = prev.Node
-    globalThis.MutationObserver = prev.MutationObserver
-    globalThis.ResizeObserver = prev.ResizeObserver
-    globalThis.KeyboardEvent = prev.KeyboardEvent
-    globalThis.Event = prev.Event
-    globalThis.localStorage = prev.localStorage
-    globalThis.getComputedStyle = prev.getComputedStyle
-    globalThis.requestAnimationFrame = prev.requestAnimationFrame
-    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
-    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+    Object.assign(globalThis, prev)
   }
 })
