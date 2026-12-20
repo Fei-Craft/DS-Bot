@@ -1247,6 +1247,82 @@ test('PR #3859 R9: EarlierParts multi-page cross-part anchor pages past page 1 i
     `multi-page EarlierParts restore must match exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })
 
+test('PR #3859 R11: virtualized DM with inline part-start captures inner EarlierParts message and mounts it on >overscan restore', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const base = historyOf(60, 'text')
+  const partStartRec = { type: 'event', event: { type: 'part/start', data: { part: 1 }, seq: 0, time: 1700000000000 } }
+  const current = [partStartRec, ...base]
+  const earlierPage = {
+    items: Array.from({ length: 24 }, (_, idx) => ({
+      kind: 'user',
+      sessionId: 'part-0',
+      seq: idx + 1,
+      turn: idx + 1,
+      time: 1699990000000 + idx * 1000,
+      text: `Inline earlier message ${idx + 1}: ` + 'Detailed earlier context spanning multiple lines. '.repeat(10),
+    })),
+    btw: [],
+    cursor: null,
+    startedAt: 1699990000000,
+  }
+  await page.evaluate((payload) => {
+    window.__earlierLoader = () => payload
+    window.openChat('A', false, { parts: ['part-0'], earlier: payload })
+  }, earlierPage)
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  // Scroll to top so the virtualized inline part-start row mounts EarlierParts.
+  await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = 0
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+  })
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:18"]', { timeout: 10000 })
+  await position(page)
+  const before = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:18"]')
+    node.scrollTop = Math.max(0, node.scrollTop + (el.getBoundingClientRect().top - node.getBoundingClientRect().top) + 12)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    return {
+      top: node.scrollTop,
+      y: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
+      cached: window.cached('A'),
+    }
+  })
+  assert.ok(before.top > 1800, `expected scrollTop > 1650px overscan inside inline EarlierParts, got ${JSON.stringify(before)}`)
+  assert.equal(before.cached?.anchor?.kind, 'msg', `must capture inner msg anchor instead of outer part-start vrow: ${JSON.stringify(before)}`)
+  assert.equal(before.cached?.anchor?.session, 'part-0', JSON.stringify(before))
+  assert.equal(before.cached?.anchor?.key, 'event:18', JSON.stringify(before))
+
+  // Cold-return with a viewport width change so cached row heights miss and part-start falls back to estimate.
+  await openChat(page, 'B')
+  await page.waitForTimeout(80)
+  await page.setViewportSize({ width: 1020, height: 600 })
+  await page.evaluate(() => {
+    window.openChat('A', true, { parts: ['part-0'], earlier: true })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:18"]', { timeout: 10000 })
+  await page.waitForTimeout(250)
+  const after = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:18"]')
+    return {
+      top: node.scrollTop,
+      following: node.dataset.btFollowingTail === 'true',
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+    }
+  })
+  assert.ok(!after.following && after.y !== null && Math.abs(after.y - before.y) <= 4,
+    `inline part-start cross-part restore must mount EarlierParts and match inner msg offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
 test('PR #3859 R8: Classic, Room, and non-virtualized DM preserve scroll position across same-session hide/reveal', async t => {
   const modes = [
     { name: 'classic', opts: { isClassic: true } },

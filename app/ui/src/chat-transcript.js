@@ -93,7 +93,14 @@ function captureScrollAnchor(node) {
   let firstBelow = null
   let last = null
   for (const el of flow.querySelectorAll('[data-bt-vrow], [data-bt-message-id]')) {
-    if (el.getAttribute('data-bt-vrow') === null && el.closest?.('[data-bt-vrow]') !== null) continue
+    const isVrow = el.getAttribute('data-bt-vrow') !== null
+    // An inline virtualized `part-start` row wraps the entire `EarlierParts` feed;
+    // step inside it so we anchor on the visible earlier message instead of the wrapper.
+    if (isVrow && el.querySelector?.('.bt-earlier')) continue
+    if (!isVrow) {
+      const parentVrow = el.closest?.('[data-bt-vrow]')
+      if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')) continue
+    }
     const rect = el.getBoundingClientRect()
     if (!(rect.height > 0)) continue
     const entry = { el, rect }

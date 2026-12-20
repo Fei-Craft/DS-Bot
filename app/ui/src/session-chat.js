@@ -2443,6 +2443,22 @@ export function SessionTranscript({
         }
       }
       end = Math.min(n, Math.max(minEnd, findOffsetEndIndex(offsets, bottom) + 1))
+      if (forceEarlierParts) {
+        const partStartIdx = rows.findIndex(row => row.kind === 'part-start')
+        if (partStartIdx >= 0 && (start > partStartIdx || end <= partStartIdx)) {
+          start = partStartIdx
+          let partEnd = start
+          let partVisible = 0
+          for (let i = start; i < n; i += 1) {
+            partEnd = i + 1
+            if (offsets[i + 1] > offsets[i]) {
+              partVisible += 1
+              if (partVisible >= VIRTUAL_MIN_ROWS) break
+            }
+          }
+          end = Math.min(n, partEnd)
+        }
+      }
     }
     return {
       start,
@@ -2453,7 +2469,7 @@ export function SessionTranscript({
       livePrependDelta,
       offsets,
     }
-  }, [sessionId, virtualActive, displayCommitted, classic, showThinking, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
+  }, [sessionId, virtualActive, displayCommitted, classic, showThinking, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick, forceEarlierParts])
   // Resolve a persisted scroll anchor to a scrollTop inside the current virtual row
   // list. The anchor row may be in `displayCommitted` while far outside the mounted
   // window, so callers cannot rely on finding it in the DOM until we position there.
