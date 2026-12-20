@@ -271,17 +271,9 @@ export function filesFromClipboard(clipboardData) {
   return extractDroppedFiles(clipboardData)
 }
 
-export function useComposerAttachments(
-  rt,
-  sessionId,
-  chatId,
-  chatKey,
-  disabled,
-  actions,
-  field,
-  addFilesRef,
-  setError,
-) {
+export function useComposerAttachments(rt, chat, io, addFilesRef) {
+  const [sessionId, chatId, , chatKey, disabled] = chat
+  const [actions, field, setError] = io
   const [attachments, setAttachments] = useState([])
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
 

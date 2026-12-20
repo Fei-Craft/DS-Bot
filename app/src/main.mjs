@@ -1309,54 +1309,108 @@ async function importElsewhere(signal) {
   }
 }
 
+const mainWindowState = {
+  get window() { return mainWindow },
+  get ready() { return mainReady },
+  get readySince() { return mainReadySince },
+  get hadRenderer() { return mainHadRenderer },
+  get hostReady() { return hostReady },
+  get trayReloadAsk() { return trayReloadAsk },
+  get origin() { return origin },
+  get cookieIsolationBound() { return cookieIsolationBound },
+  set cookieIsolationBound(value) { cookieIsolationBound = value },
+  get downloadsBound() { return downloadsBound },
+  set downloadsBound(value) { downloadsBound = value },
+  isRecoveryAllowed: () => (hostReady || bootstrap !== undefined) && !failed && !stopping && !relaunching && copying === undefined,
+  bind(win) {
+    mainWindow = win
+    mainReady = false
+    mainReadySince = undefined
+    mainHadRenderer = false
+    clearTimeout(mainRecoveryTimer)
+  },
+  clear(win) {
+    if (mainWindow !== win) return false
+    mainWindow = undefined
+    mainReady = false
+    mainReadySince = undefined
+    mainHadRenderer = false
+    clearTimeout(mainRecoveryTimer)
+    showPendingRecoveryFailure = undefined
+    clearRecoveryState = undefined
+    stopReloadWatch?.()
+    return true
+  },
+  markReady(report) {
+    if (!mainReady) mainReadySince = performance.now()
+    mainReady = true
+    mainHadRenderer = true
+    clearRecoveryState?.()
+    startWindow.ready(report)
+  },
+  markNavigating() {
+    mainReady = false
+    mainReadySince = undefined
+  },
+  markRendererGone() {
+    mainReady = false
+    mainReadySince = undefined
+    clearTimeout(mainRecoveryTimer)
+    stopReloadWatch?.()
+  },
+  setRecoveryTimer(timer) { mainRecoveryTimer = timer },
+  clearRecoveryTimer() { clearTimeout(mainRecoveryTimer) },
+  setRecoveryHooks({ showPendingFailure, clearState, reload }) {
+    showPendingRecoveryFailure = showPendingFailure
+    clearRecoveryState = clearState
+    reloadFromTray = reload
+  },
+  clearTrayReloadAsk() { trayReloadAsk = undefined },
+}
+
 function handleIpc() {
   // A throwaway run (DS_BOT_HOME) keeps its folders where it was told.
   const fixed = Boolean(process.env.DS_BOT_HOME)
 
   registerShellIpc({
-    IPC,
-    app,
-    BrowserWindow,
-    ipcMain,
-    nativeTheme,
-    Notification,
-    powerMonitor,
-    screen,
-    systemPreferences,
-    here,
-    frameFile,
-    fixed,
-    shell,
-    cards,
-    pendingCloseActions,
-    pendingReloadActions,
-    fromWindow,
-    assertWindow,
-    sendToMainFrame,
-    deliverToMain,
-    toFront,
-    flushPendingMainAction,
-    settleMenuAction,
-    preferredSystemLanguage,
-    moveData,
-    getMainWindow: () => mainWindow,
-    getStartWindow: () => startWindow,
-    getBotViews: () => botViews,
-    getLogs: () => logs,
-    getPlaces: () => places,
-    setPlaces: (next) => { places = next },
-    saveLocations: (next) => { saveLocations(next) },
-    getTrayReloadAsk: () => trayReloadAsk,
-    clearTrayReloadAsk: () => { trayReloadAsk = undefined },
-    setActiveShortcuts: (next) => { activeShortcuts = next },
-    onMainReady: (report) => {
-      if (!mainReady) mainReadySince = performance.now()
-      mainReady = true
-      mainHadRenderer = true
-      clearRecoveryState?.()
-      startWindow.ready(report)
+    electron: {
+      app,
+      BrowserWindow,
+      ipcMain,
+      nativeTheme,
+      Notification,
+      powerMonitor,
+      screen,
+      systemPreferences,
     },
-    clearPendingMainAction: () => { pendingMainAction = undefined },
+    config: { IPC, here, frameFile, fixed, preferredSystemLanguage },
+    window: {
+      state: mainWindowState,
+      fromWindow,
+      assertWindow,
+      sendToMainFrame,
+      deliverToMain,
+      toFront,
+      getStartWindow: () => startWindow,
+      flushPendingMainAction,
+      clearPendingMainAction: () => { pendingMainAction = undefined },
+    },
+    appShell: {
+      shell,
+      cards,
+      pendingCloseActions,
+      pendingReloadActions,
+      settleMenuAction,
+      setActiveShortcuts: (next) => { activeShortcuts = next },
+      getBotViews: () => botViews,
+      getLogs: () => logs,
+    },
+    storage: {
+      moveData,
+      getPlaces: () => places,
+      setPlaces: (next) => { places = next },
+      saveLocations: (next) => { saveLocations(next) },
+    },
   })
 
   registerBrowserViewsIpc({
@@ -1879,80 +1933,46 @@ function hideWindowSafely(win, shouldStillHide) {
   win.hide()
 }
 
-function safeUrlPath(rawUrl) {
-  if (typeof rawUrl !== 'string' || rawUrl === '') return 'unknown'
-  try {
-    const parsed = new URL(rawUrl)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.pathname : parsed.protocol
-  } catch {
-    return 'unknown'
-  }
-}
-
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
 function createWindow() {
   return createMainWindow({
-    IPC,
-    app,
-    BrowserWindow,
-    Menu,
-    clipboard,
-    electronShell,
-    nativeTheme,
-    screen,
-    here,
-    windowIcon,
-    material,
-    windowBoundsFile,
-    startWindow,
-    shell,
-    cards,
-    origin,
-    MAIN_RENDERER_STABLE_MS,
-    MAIN_RENDERER_READY_MS,
-    savedMainBounds,
-    setCachedSavedBounds: (next) => { cachedSavedBounds = next },
-    preferredSystemLanguage,
-    sendToMainFrame,
-    clearPendingMenuActions,
-    dropTrayReloadAsk,
-    askPageToReload,
-    reloadTeamView,
-    windowShown,
-    hideWindowSafely,
-    safeUrlPath,
-    openOutside,
-    pickOn,
-    flushDeferredUpdate,
-    getBrowserGuests: () => browserGuests,
-    getBotViews: () => botViews,
-    getCrashDumps: () => crashDumps,
-    getDownloadSaver: () => downloadSaver,
-    getPickerCount: () => pickerCount,
-    tx: (...args) => tx(...args),
-    isRecoveryAllowed: () => (hostReady || bootstrap !== undefined) && !failed && !stopping && !relaunching && copying === undefined,
-    state: {
-      getMainWindow: () => mainWindow,
-      setMainWindow: (win) => { mainWindow = win },
-      getMainReady: () => mainReady,
-      setMainReady: (value) => { mainReady = value },
-      getMainReadySince: () => mainReadySince,
-      setMainReadySince: (value) => { mainReadySince = value },
-      getMainHadRenderer: () => mainHadRenderer,
-      setMainHadRenderer: (value) => { mainHadRenderer = value },
-      clearMainRecoveryTimer: () => { clearTimeout(mainRecoveryTimer) },
-      setMainRecoveryTimer: (timer) => { mainRecoveryTimer = timer },
-      setShowPendingRecoveryFailure: (fn) => { showPendingRecoveryFailure = fn },
-      setClearRecoveryState: (fn) => { clearRecoveryState = fn },
-      setReloadFromTray: (fn) => { reloadFromTray = fn },
-      stopReloadWatch: () => { stopReloadWatch?.() },
-      getHostReady: () => hostReady,
-      getTrayReloadAsk: () => trayReloadAsk,
-      getCookieIsolationBound: () => cookieIsolationBound,
-      setCookieIsolationBound: (value) => { cookieIsolationBound = value },
-      getDownloadsBound: () => downloadsBound,
-      setDownloadsBound: (value) => { downloadsBound = value },
-      getOrigin: () => origin,
+    electron: { app, BrowserWindow, Menu, clipboard, shell: electronShell, nativeTheme, screen },
+    config: {
+      IPC,
+      here,
+      windowIcon,
+      material,
+      windowBoundsFile,
+      origin,
+      stableMs: MAIN_RENDERER_STABLE_MS,
+      readyMs: MAIN_RENDERER_READY_MS,
+    },
+    windowState: mainWindowState,
+    services: {
+      startWindow,
+      shell,
+      cards,
+      getBrowserGuests: () => browserGuests,
+      getBotViews: () => botViews,
+      getCrashDumps: () => crashDumps,
+      getDownloadSaver: () => downloadSaver,
+      getPickerCount: () => pickerCount,
+      tx: (...args) => tx(...args),
+    },
+    actions: {
+      savedMainBounds,
+      setCachedSavedBounds: (next) => { cachedSavedBounds = next },
+      preferredSystemLanguage,
+      sendToMainFrame,
+      clearPendingMenuActions,
+      dropTrayReloadAsk,
+      askPageToReload,
+      reloadTeamView,
+      windowShown,
+      hideWindowSafely,
+      openOutside,
+      pickOn,
+      flushDeferredUpdate,
     },
   })
 }

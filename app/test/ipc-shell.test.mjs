@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { test } from 'node:test'
+import { registerShellIpc } from '../src/ipc-shell.mjs'
+
+const IPC = {
+  computer: 'ds-bot:computer',
+  computerAction: 'ds-bot:computer-action',
+  idleSeconds: 'ds-bot:idle-seconds',
+  notifyStatus: 'ds-bot:notify-status',
+  notify: 'ds-bot:notify',
+  openSession: 'ds-bot:open-session',
+  badge: 'ds-bot:badge',
+  trayBots: 'ds-bot:tray-bots',
+  computerCursor: 'ds-bot:computer-cursor',
+  systemLanguage: 'ds-bot:system-language',
+  ready: 'ds-bot:ready',
+  handoffReady: 'ds-bot:handoff-ready',
+  cardShown: 'ds-bot:card-shown',
+  cardAnswer: 'ds-bot:card-answer',
+  nativeTheme: 'ds-bot:native-theme',
+  motion: 'ds-bot:motion',
+  effects: 'ds-bot:effects',
+  syncShortcuts: 'ds-bot:sync-shortcuts',
+  closeActiveReply: 'ds-bot:close-active-reply',
+  reloadTeamReply: 'ds-bot:reload-team-reply',
+  reloadActiveReply: 'ds-bot:reload-active-reply',
+  dataLocation: 'ds-bot:data-location',
+  moveData: 'ds-bot:move-data',
+  teamWorkspace: 'ds-bot:team-workspace',
+  caption: 'ds-bot:caption',
+}
+
+function createHarness({ platform = process.platform, window = undefined } = {}) {
+  const app = new EventEmitter()
+  app.setBadgeCount = () => {}
+  const ipcListeners = new Map()
+  const ipcHandlers = new Map()
+  const ipcMain = {
+    on(channel, fn) { ipcListeners.set(channel, fn) },
+    handle(channel, fn) { ipcHandlers.set(channel, fn) },
+    off(channel) { ipcListeners.delete(channel) },
+  }
+  const powerMonitor = new EventEmitter()
+  powerMonitor.getSystemIdleTime = () => 12
+  const nativeTheme = { themeSource: 'system' }
+  const screen = new EventEmitter()
+  screen.getPrimaryDisplay = () => ({ bounds: { x: 0, y: 0, width: 1280, height: 800 }, workArea: { x: 0, y: 0, width: 1280, height: 800 } })
+  screen.getAllDisplays = () => [screen.getPrimaryDisplay()]
+  screen.getCursorScreenPoint = () => ({ x: 0, y: 0 })
+
+  class FakeBrowserWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new EventEmitter()
+      this.webContents.isDestroyed = () => false
+      this.webContents.send = () => {}
+      this.webContents.loadURL = () => Promise.resolve()
+    }
+    isDestroyed() { return false }
+    destroy() {}
+    close() {}
+    hide() {}
+    showInactive() {}
+    setBounds() {}
+    setIgnoreMouseEvents() {}
+    setAlwaysOnTop() {}
+  }
+
+  let currentWindow = window
+  let pendingCleared = 0
+  const windowState = {
+    get window() { return currentWindow },
+    set window(next) { currentWindow = next },
+    trayReloadAsk: undefined,
+    markReady() {},
+    clearTrayReloadAsk() { this.trayReloadAsk = undefined },
+  }
+
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+  try {
+    registerShellIpc({
+      electron: {
+        app,
+        BrowserWindow: FakeBrowserWindow,
+        ipcMain,
+        nativeTheme,
+        Notification: { isSupported: () => false },
+        powerMonitor,
+        screen,
+        systemPreferences: {},
+      },
+      config: {
+        IPC,
+        here: '/tmp',
+        frameFile: '/tmp/nonexistent-start-frame.json',
+        fixed: true,
+        preferredSystemLanguage: () => 'en-US',
+      },
+      window: {
+        state: windowState,
+        fromWindow: () => true,
+        assertWindow: () => {},
+        sendToMainFrame: () => {},
+        deliverToMain: () => {},
+        toFront: () => {},
+        getStartWindow: () => ({ teamReady() {} }),
+        flushPendingMainAction: () => {},
+        clearPendingMainAction: () => { pendingCleared += 1 },
+      },
+      appShell: {
+        shell: { setComputer() {}, setBadge() {}, setBots() {} },
+        cards: new Map(),
+        pendingCloseActions: new Map(),
+        pendingReloadActions: new Map(),
+        settleMenuAction: () => {},
+        setActiveShortcuts: () => {},
+        getBotViews: () => undefined,
+        getLogs: () => ({ log() {}, warn() {}, error() {} }),
+      },
+      storage: {
+        moveData: () => false,
+        getPlaces: () => ({ dataDir: '/tmp/data', workspace: '/tmp/ws' }),
+        setPlaces: () => {},
+        saveLocations: () => {},
+      },
+    })
+  } finally {
+    Object.defineProperty(process, 'platform', origPlatform)
+  }
+
+  return { app, ipcListeners, ipcHandlers, powerMonitor, windowState, getPendingCleared: () => pendingCleared }
+}
+
+test('registerShellIpc IPC.caption guards missing or destroyed mainWindow and forwards valid colors when alive', () => {
+  const overlayCalls = []
+  let destroyed = false
+  const win = {
+    isDestroyed: () => destroyed,
+    setTitleBarOverlay: (opts) => { overlayCalls.push(opts) },
+  }
+  const { ipcListeners, windowState } = createHarness({ platform: 'win32', window: undefined })
+  const onCaption = ipcListeners.get(IPC.caption)
+  assert.equal(typeof onCaption, 'function')
+
+  // Undefined window must not throw.
+  assert.doesNotThrow(() => onCaption({}, '#ffffff', '#000000'))
+  assert.equal(overlayCalls.length, 0)
+
+  // Destroyed window must not throw or call setTitleBarOverlay.
+  windowState.window = win
+  destroyed = true
+  assert.doesNotThrow(() => onCaption({}, '#ffffff', '#000000'))
+  assert.equal(overlayCalls.length, 0)
+
+  // Live window receives valid colors, ignores invalid colors.
+  destroyed = false
+  onCaption({}, 'not-a-color', '#000000')
+  assert.equal(overlayCalls.length, 0)
+  onCaption({}, '#ffffff', '#000000')
+  assert.deepEqual(overlayCalls, [{ color: '#ffffff', symbolColor: '#000000' }])
+})
+
+test('registerShellIpc removes powerMonitor listeners and clears pending actions on before-quit', () => {
+  const { app, powerMonitor, getPendingCleared } = createHarness({ platform: 'linux' })
+  assert.equal(powerMonitor.listenerCount('suspend'), 1)
+  assert.equal(powerMonitor.listenerCount('lock-screen'), 1)
+  assert.equal(powerMonitor.listenerCount('resume'), 1)
+  assert.equal(powerMonitor.listenerCount('unlock-screen'), 1)
+
+  app.emit('before-quit')
+  assert.equal(getPendingCleared(), 1)
+  assert.equal(powerMonitor.listenerCount('suspend'), 0)
+  assert.equal(powerMonitor.listenerCount('lock-screen'), 0)
+  assert.equal(powerMonitor.listenerCount('resume'), 0)
+  assert.equal(powerMonitor.listenerCount('unlock-screen'), 0)
+})

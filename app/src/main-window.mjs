@@ -114,24 +114,22 @@ function attachNavigationGuards(win, contents, { origin, openOutside }) {
   })
 }
 
-function attachRendererRecovery(win, contents, {
-  app,
-  shell,
-  startWindow,
-  MAIN_RENDERER_STABLE_MS,
-  MAIN_RENDERER_READY_MS,
-  state,
-  windowShown,
-  hideWindowSafely,
-  safeUrlPath,
-  clearPendingMenuActions,
-  dropTrayReloadAsk,
-  askPageToReload,
-  reloadTeamView,
-  getCrashDumps,
-  getBotViews,
-  isRecoveryAllowed,
-}) {
+function safeUrlPath(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl === '') return 'unknown'
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.pathname : parsed.protocol
+  } catch {
+    return 'unknown'
+  }
+}
+
+function attachRendererRecovery(win, contents, { electron, config, windowState, services, actions }) {
+  const { app } = electron
+  const { stableMs, readyMs } = config
+  const { shell, startWindow, getCrashDumps, getBotViews } = services
+  const { windowShown, hideWindowSafely, clearPendingMenuActions, dropTrayReloadAsk, askPageToReload, reloadTeamView } = actions
+
   let mainFrameLoaded = false
   let mainNavigation = 0
   let triedRendererRecovery = false
@@ -139,13 +137,13 @@ function attachRendererRecovery(win, contents, {
   let recoveringInStart = false
 
   // The first load of the Host's page counts too: a page can hang before it comes through.
-  const canRecover = () => state.getMainWindow() === win && !win.isDestroyed() && !contents.isDestroyed()
-    && isRecoveryAllowed() && !shell.isQuitting() && !shell.isSessionEnding()
-  const stableRenderer = () => state.getMainReadySince() !== undefined
-    && performance.now() - state.getMainReadySince() >= MAIN_RENDERER_STABLE_MS
+  const canRecover = () => windowState.window === win && !win.isDestroyed() && !contents.isDestroyed()
+    && windowState.isRecoveryAllowed() && !shell.isQuitting() && !shell.isSessionEnding()
+  const stableRenderer = () => windowState.readySince !== undefined
+    && performance.now() - windowState.readySince >= stableMs
 
   const showRecoveryFailure = ({ force = false } = {}) => {
-    if (recoveryFailure === undefined || state.getMainReady() || !canRecover()) return false
+    if (recoveryFailure === undefined || windowState.ready || !canRecover()) return false
     if (recoveringInStart) {
       const error = recoveryFailure
       recoveryFailure = undefined
@@ -153,7 +151,7 @@ function attachRendererRecovery(win, contents, {
       return true
     }
     if (!startWindow.revealed) {
-      if (!state.getMainHadRenderer()) return false
+      if (!windowState.hadRenderer) return false
       // If a recovery hand-off is still pre-reveal (even while minimized), abort it
       // directly into viewFailed instead of revealing a dead blank window.
       if (startWindow.teamViewFailed(recoveryFailure)) {
@@ -163,10 +161,10 @@ function attachRendererRecovery(win, contents, {
         return true
       }
       if (!force && !windowShown()) return false
-      state.clearMainRecoveryTimer()
+      windowState.clearRecoveryTimer()
       const timer = setTimeout(() => { showRecoveryFailure({ force }) }, 250)
       timer.unref?.()
-      state.setMainRecoveryTimer(timer)
+      windowState.setRecoveryTimer(timer)
       return true
     }
     if (!force && !windowShown()) return false
@@ -174,10 +172,10 @@ function attachRendererRecovery(win, contents, {
     startWindow.open('later')
     // The original start window may still be fading out after the first hand-off.
     if (startWindow.revealed) {
-      state.clearMainRecoveryTimer()
+      windowState.clearRecoveryTimer()
       const timer = setTimeout(() => { showRecoveryFailure({ force }) }, 250)
       timer.unref?.()
-      state.setMainRecoveryTimer(timer)
+      windowState.setRecoveryTimer(timer)
       return true
     }
     recoveryFailure = undefined
@@ -185,44 +183,36 @@ function attachRendererRecovery(win, contents, {
     startWindow.done('data')
     startWindow.done('engine')
     startWindow.teamViewFailed(error)
-    hideWindowSafely(win, () => state.getMainWindow() === win && !state.getMainReady())
+    hideWindowSafely(win, () => windowState.window === win && !windowState.ready)
     if (force && process.platform === 'darwin') app.show()
     return true
   }
 
-  state.setShowPendingRecoveryFailure(target => (target === win ? showRecoveryFailure({ force: true }) : false))
-  state.setClearRecoveryState(() => {
-    state.clearMainRecoveryTimer()
-    recoveryFailure = undefined
-    recoveringInStart = false
-  })
-
   const recoveryFailed = (reason) => {
-    state.clearMainRecoveryTimer()
-    if (!canRecover() || state.getMainReady()) return
+    windowState.clearRecoveryTimer()
+    if (!canRecover() || windowState.ready) return
     console.warn(`DS Bot: main renderer recovery stopped (${reason})`)
     recoveryFailure = new Error(`The team window could not recover (${reason}).`)
     showRecoveryFailure()
   }
 
   contents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
-    if (state.getMainWindow() !== win || !(event.isMainFrame ?? isMainFrame) || (event.isSameDocument ?? isInPlace)) return
-    if (state.getMainReady()) recoveryFailure = undefined
+    if (windowState.window !== win || !(event.isMainFrame ?? isMainFrame) || (event.isSameDocument ?? isInPlace)) return
+    if (windowState.ready) recoveryFailure = undefined
     if (stableRenderer()) triedRendererRecovery = false
     mainNavigation += 1
     mainFrameLoaded = false
-    state.setMainReady(false)
-    state.setMainReadySince(undefined)
+    windowState.markNavigating()
     clearPendingMenuActions(win)
     dropTrayReloadAsk()
-    if (state.getMainHadRenderer()) {
+    if (windowState.hadRenderer) {
       getBotViews()?.setWindowHidden(true)
       console.log('DS Bot: main renderer navigation started')
     }
   })
 
   contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
-    if (state.getMainWindow() === win && isMainFrame && code !== -3) console.warn(`DS Bot: main renderer load failed (code=${String(code)})`)
+    if (windowState.window === win && isMainFrame && code !== -3) console.warn(`DS Bot: main renderer load failed (code=${String(code)})`)
   })
 
   let unresponsive = false
@@ -236,64 +226,69 @@ function attachRendererRecovery(win, contents, {
   }
   for (const event of ['did-start-loading', 'dom-ready', 'did-finish-load']) contents.on(event, notePid)
   contents.on('unresponsive', () => {
-    if (state.getMainWindow() !== win) return
+    if (windowState.window !== win) return
     notePid()
     unresponsive = true
-    console.warn(`DS Bot: main renderer became unresponsive (ready=${String(state.getMainReady())} path=${safeUrlPath(contents.getURL())})`)
+    console.warn(`DS Bot: main renderer became unresponsive (ready=${String(windowState.ready)} path=${safeUrlPath(contents.getURL())})`)
   })
   contents.on('responsive', () => { unresponsive = false })
 
   // The Host, its sessions and running work stay; only the page loads again.
-  state.setReloadFromTray(() => {
-    // A renderer the tray already stopped reloads once it is gone.
-    if (state.getMainWindow() !== win || stoppedHung || !canRecover()) return
-    console.log('DS Bot: reloading the team view from the tray')
-    recoveryFailure = undefined
-    triedRendererRecovery = false
-    state.clearMainRecoveryTimer()
-    const reload = () => {
-      if (state.getMainWindow() !== win || !canRecover()) return
-      const timer = setTimeout(() => recoveryFailed('the team view did not become ready'), MAIN_RENDERER_READY_MS)
-      timer.unref?.()
-      state.setMainRecoveryTimer(timer)
-      reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
-    }
-    // A hung page never finishes a reload; its renderer goes and the exit below reloads it
-    // (through the recovery card when that is up).
-    const stopHung = () => {
-      if (contents.isCrashed()) return false
-      stoppedHung = true
-      try {
-        contents.forcefullyCrashRenderer()
-        return true
-      } catch (error) {
-        stoppedHung = false
-        console.warn(`DS Bot: the hung renderer was not stopped (${error instanceof Error ? error.message : String(error)})`)
-        return false
+  windowState.setRecoveryHooks({
+    showPendingFailure: target => (target === win ? showRecoveryFailure({ force: true }) : false),
+    clearState: () => {
+      windowState.clearRecoveryTimer()
+      recoveryFailure = undefined
+      recoveringInStart = false
+    },
+    reload: () => {
+      // A renderer the tray already stopped reloads once it is gone.
+      if (windowState.window !== win || stoppedHung || !canRecover()) return
+      console.log('DS Bot: reloading the team view from the tray')
+      recoveryFailure = undefined
+      triedRendererRecovery = false
+      windowState.clearRecoveryTimer()
+      const reload = () => {
+        if (windowState.window !== win || !canRecover()) return
+        const timer = setTimeout(() => recoveryFailed('the team view did not become ready'), readyMs)
+        timer.unref?.()
+        windowState.setRecoveryTimer(timer)
+        reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
       }
-    }
-    // A first load that never came through holds nothing unsent and may never end on its own.
-    if ((unresponsive || (!state.getHostReady() && !state.getMainHadRenderer())) && stopHung()) return
-    if (startWindow.reloadView()) return
-    // The page is still deciding on the last click, its confirmation maybe on the screen.
-    if (state.getTrayReloadAsk() !== undefined) return
-    // Staged attachments, images and long pastes live only in the page, which asks before they go.
-    // A preview's iframe still loading leaves the page able to ask.
-    if (state.getMainReady() && !contents.isLoadingMainFrame() && askPageToReload(contents, reload, () => { if (!stopHung()) reload() })) return
-    reload()
+      // A hung page never finishes a reload; its renderer goes and the exit below reloads it
+      // (through the recovery card when that is up).
+      const stopHung = () => {
+        if (contents.isCrashed()) return false
+        stoppedHung = true
+        try {
+          contents.forcefullyCrashRenderer()
+          return true
+        } catch (error) {
+          stoppedHung = false
+          console.warn(`DS Bot: the hung renderer was not stopped (${error instanceof Error ? error.message : String(error)})`)
+          return false
+        }
+      }
+      // A first load that never came through holds nothing unsent and may never end on its own.
+      if ((unresponsive || (!windowState.hostReady && !windowState.hadRenderer)) && stopHung()) return
+      if (startWindow.reloadView()) return
+      // The page is still deciding on the last click, its confirmation maybe on the screen.
+      if (windowState.trayReloadAsk !== undefined) return
+      // Staged attachments, images and long pastes live only in the page, which asks before they go.
+      // A preview's iframe still loading leaves the page able to ask.
+      if (windowState.ready && !contents.isLoadingMainFrame() && askPageToReload(contents, reload, () => { if (!stopHung()) reload() })) return
+      reload()
+    },
   })
 
   contents.on('render-process-gone', (_event, details) => {
-    if (state.getMainWindow() !== win) return
-    const wasReady = state.getMainReady()
+    if (windowState.window !== win) return
+    const wasReady = windowState.ready
     const stable = stableRenderer()
-    if (state.getMainReady()) recoveryFailure = undefined
+    if (windowState.ready) recoveryFailure = undefined
     mainFrameLoaded = false
-    state.setMainReady(false)
-    state.setMainReadySince(undefined)
-    state.clearMainRecoveryTimer()
+    windowState.markRendererGone()
     clearPendingMenuActions(win)
-    state.stopReloadWatch()
     dropTrayReloadAsk()
     unresponsive = false
     const asked = stoppedHung
@@ -314,7 +309,7 @@ function attachRendererRecovery(win, contents, {
     }
     rendererPid = 0
     // A page that hung on its first load never became ready, yet the tray stopped it to reload it.
-    if ((!state.getMainHadRenderer() && !asked) || !canRecover()) return
+    if ((!windowState.hadRenderer && !asked) || !canRecover()) return
     if (!asked && (recoveringInStart || (triedRendererRecovery && !stable))) { recoveryFailed('another renderer exit'); return }
     if (!asked) triedRendererRecovery = true
     const navigation = mainNavigation
@@ -322,9 +317,9 @@ function attachRendererRecovery(win, contents, {
       if (!canRecover() || mainNavigation !== navigation || recoveryFailure !== undefined) return
       if (asked && startWindow.reloadView()) return
       console.log('DS Bot: reloading the main renderer')
-      const timer = setTimeout(() => recoveryFailed('the team view did not become ready'), MAIN_RENDERER_READY_MS)
+      const timer = setTimeout(() => recoveryFailed('the team view did not become ready'), readyMs)
       timer.unref?.()
-      state.setMainRecoveryTimer(timer)
+      windowState.setRecoveryTimer(timer)
       reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
     })
   })
@@ -336,27 +331,15 @@ function attachRendererRecovery(win, contents, {
   }
 }
 
-function attachWindowLifecycle(win, contents, {
-  IPC,
-  app,
-  screen,
-  frameless,
-  material,
-  here,
-  cards,
-  state,
-  preferredSystemLanguage,
-  sendToMainFrame,
-  clearPendingMenuActions,
-  getBotViews,
-  getPickerCount,
-  flushDeferredUpdate,
-  getMainFrameLoaded,
-  setMainFrameLoaded,
-  showRecoveryFailure,
-}) {
+function attachWindowLifecycle(win, contents, { electron, config, windowState, services, actions, frameless, recovery }) {
+  const { app, screen } = electron
+  const { IPC, material, here } = config
+  const { cards, getBotViews, getPickerCount } = services
+  const { preferredSystemLanguage, sendToMainFrame, clearPendingMenuActions, flushDeferredUpdate } = actions
+  const { getMainFrameLoaded, setMainFrameLoaded, showRecoveryFailure } = recovery
+
   const sendSystemLanguage = () => {
-    if (win !== state.getMainWindow() || win.isDestroyed() || (!getMainFrameLoaded() && !state.getMainReady())) return
+    if (win !== windowState.window || win.isDestroyed() || (!getMainFrameLoaded() && !windowState.ready)) return
     const tag = preferredSystemLanguage()
     if (tag) sendToMainFrame(contents, IPC.systemLanguage, tag)
   }
@@ -369,7 +352,7 @@ function attachWindowLifecycle(win, contents, {
   if (frameless) {
     // Fullscreen hides the window controls, and the page drops its band meanwhile. A reload
     // registers the page's listener again, so the state goes out after every load too.
-    const sendFullscreen = () => { if (state.getMainWindow() === win) sendToMainFrame(contents, IPC.fullscreen, win.isFullScreen()) }
+    const sendFullscreen = () => { if (windowState.window === win) sendToMainFrame(contents, IPC.fullscreen, win.isFullScreen()) }
     win.on('enter-full-screen', sendFullscreen)
     win.on('leave-full-screen', sendFullscreen)
     contents.on('did-finish-load', sendFullscreen)
@@ -406,7 +389,7 @@ function attachWindowLifecycle(win, contents, {
   win.on('app-command', (event, command) => {
     const direction = appCommandHistoryDirection(command)
     if (direction === null) return
-    if (state.getMainWindow() !== win || !state.getMainReady() || win.isDestroyed() || contents.isDestroyed()) return
+    if (windowState.window !== win || !windowState.ready || win.isDestroyed() || contents.isDestroyed()) return
     event.preventDefault?.()
     if (cards.size > 0 || getPickerCount() > 0) return
     let localPoint = null
@@ -427,61 +410,23 @@ function attachWindowLifecycle(win, contents, {
   // The window that is shown again asks for the update that waited for it. A window that was
   // minimized asks for it when it comes back.
   win.on('show', () => {
-    if (state.getMainReady()) getBotViews()?.setWindowHidden(false)
+    if (windowState.ready) getBotViews()?.setWindowHidden(false)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })
   })
   win.on('restore', () => {
-    if (state.getMainReady()) getBotViews()?.setWindowHidden(false)
+    if (windowState.ready) getBotViews()?.setWindowHidden(false)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })
   })
 }
 
 // Hidden, on the rect the start window grows into; the start window shows it at the hand-off.
-export function createMainWindow(deps) {
-  const {
-    IPC,
-    app,
-    BrowserWindow,
-    Menu,
-    clipboard,
-    electronShell,
-    nativeTheme,
-    screen,
-    here,
-    windowIcon,
-    material,
-    windowBoundsFile,
-    startWindow,
-    shell,
-    cards,
-    origin,
-    MAIN_RENDERER_STABLE_MS,
-    MAIN_RENDERER_READY_MS,
-    savedMainBounds,
-    setCachedSavedBounds,
-    preferredSystemLanguage,
-    sendToMainFrame,
-    clearPendingMenuActions,
-    dropTrayReloadAsk,
-    askPageToReload,
-    reloadTeamView,
-    windowShown,
-    hideWindowSafely,
-    safeUrlPath,
-    openOutside,
-    pickOn,
-    flushDeferredUpdate,
-    getBrowserGuests,
-    getBotViews,
-    getCrashDumps,
-    getDownloadSaver,
-    getPickerCount,
-    tx,
-    isRecoveryAllowed,
-    state,
-  } = deps
+export function createMainWindow({ electron, config, windowState, services, actions }) {
+  const { app, BrowserWindow, Menu, clipboard, shell: electronShell, nativeTheme } = electron
+  const { here, windowIcon, material, windowBoundsFile, origin } = config
+  const { startWindow, shell, getBrowserGuests, getBotViews, getDownloadSaver, tx } = services
+  const { savedMainBounds, setCachedSavedBounds, preferredSystemLanguage, clearPendingMenuActions, openOutside, pickOn } = actions
 
   const rebuilt = startWindow.revealed
   const savedBounds = savedMainBounds({ refresh: rebuilt })
@@ -509,11 +454,7 @@ export function createMainWindow(deps) {
   })
 
   if (material === 'vibrancy') keepVibrancy(win, sidebarFill)
-  state.setMainWindow(win)
-  state.setMainReady(false)
-  state.setMainReadySince(undefined)
-  state.setMainHadRenderer(false)
-  state.clearMainRecoveryTimer()
+  windowState.bind(win)
 
   if (!rebuilt) startWindow.placeMain(win)
   else win.setBounds(initialBounds)
@@ -545,15 +486,7 @@ export function createMainWindow(deps) {
     clearPendingMenuActions(win)
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
-    if (state.getMainWindow() !== win) return
-    state.setMainWindow(undefined)
-    state.setMainReady(false)
-    state.setMainReadySince(undefined)
-    state.setMainHadRenderer(false)
-    state.clearMainRecoveryTimer()
-    state.setShowPendingRecoveryFailure(undefined)
-    state.setClearRecoveryState(undefined)
-    state.stopReloadWatch()
+    if (!windowState.clear(win)) return
     // The Bot browsers' tabs belonged to this window; they wait for the next one.
     getBotViews().release()
   })
@@ -573,59 +506,24 @@ export function createMainWindow(deps) {
     isPackaged: app.isPackaged,
   })
 
-  const { getMainFrameLoaded, setMainFrameLoaded, showRecoveryFailure } = attachRendererRecovery(win, contents, {
-    app,
-    shell,
-    startWindow,
-    MAIN_RENDERER_STABLE_MS,
-    MAIN_RENDERER_READY_MS,
-    state,
-    windowShown,
-    hideWindowSafely,
-    safeUrlPath,
-    clearPendingMenuActions,
-    dropTrayReloadAsk,
-    askPageToReload,
-    reloadTeamView,
-    getCrashDumps,
-    getBotViews,
-    isRecoveryAllowed,
-  })
+  const recovery = attachRendererRecovery(win, contents, { electron, config, windowState, services, actions })
 
   // The session is the same for every window of the app, so the handlers are bound once.
-  if (!state.getCookieIsolationBound()) {
-    state.setCookieIsolationBound(installHostCookieIsolation(contents.session, () => state.getOrigin()))
+  if (!windowState.cookieIsolationBound) {
+    windowState.cookieIsolationBound = installHostCookieIsolation(contents.session, () => windowState.origin)
   }
-  if (!state.getDownloadsBound()) {
-    state.setDownloadsBound(true)
+  if (!windowState.downloadsBound) {
+    windowState.downloadsBound = true
     contents.session.on('will-download', getDownloadSaver()({
-      window: () => state.getMainWindow(),
-      ask: (name, folder) => pickOn(state.getMainWindow(), { mode: 'save', title: tx('dialog.saveAs'), start: folder, name }),
+      window: () => windowState.window,
+      ask: (name, folder) => pickOn(windowState.window, { mode: 'save', title: tx('dialog.saveAs'), start: folder, name }),
       staging: () => join(app.getPath('userData'), 'downloading'),
       getPath: name => app.getPath(name),
     }))
   }
 
   attachNavigationGuards(win, contents, { origin, openOutside })
-  attachWindowLifecycle(win, contents, {
-    IPC,
-    app,
-    screen,
-    frameless,
-    material,
-    here,
-    cards,
-    state,
-    preferredSystemLanguage,
-    sendToMainFrame,
-    clearPendingMenuActions,
-    getBotViews,
-    getPickerCount,
-    flushDeferredUpdate,
-    getMainFrameLoaded,
-    setMainFrameLoaded,
-    showRecoveryFailure,
-  })
+  attachWindowLifecycle(win, contents, { electron, config, windowState, services, actions, frameless, recovery })
 
   return win
 }

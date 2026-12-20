@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
@@ -136,10 +136,6 @@ export const Composer = memo(function Composer({
     }
   }
   const rt = runtimeRef.current
-  rt.scopeId = draftScopeId
-  rt.chatKey = chatKey
-  rt.sessionId = sessionId
-  rt.roster = roster
 
   useEffect(() => {
     rt.mounted = true
@@ -158,15 +154,12 @@ export const Composer = memo(function Composer({
     if (!running) setStopping(false)
   }, [running, sessionId])
 
-  const att = useComposerAttachments(rt, sessionId, chatId, chatKey, disabled, actions, field, addFilesRef, setError)
-  const dr = useComposerDrafts(rt, sessionId, chatId, draftScopeId, chatKey, disabled, rescued, actions, field, insertQuoteRef, insertTextRef, withdrawRef, att, setError)
-  rt.drafts = dr
-
-  const fs = useComposerFailedSends(rt, chatKey, disabled, onSend, field, dr, att, setError)
-  rt.onSyncFailed = fs[4]
-
-  const cl = useComposerClassicControls(rt, sessionId, chatKey, disabled, isAgentChat, isBotDm, roster, sessions, actions, feed, externalControls, onExternalControlsChange, field, fileInput, dr, setError)
-  rt.onSwitch = cl[20]
+  const chat = [sessionId, chatId, draftScopeId, chatKey, disabled]
+  const io = [actions, field, setError]
+  const att = useComposerAttachments(rt, chat, io, addFilesRef)
+  const dr = useComposerDrafts(rt, chat, io, rescued, [insertQuoteRef, insertTextRef, withdrawRef], att)
+  const fs = useComposerFailedSends(rt, chat, io, onSend, dr, att)
+  const cl = useComposerClassicControls(rt, chat, io, [isAgentChat, isBotDm, roster, sessions, feed, externalControls, onExternalControlsChange, fileInput], dr)
 
   const [text, setText, textRef, setCaret, quotes, quotesRef, noteTextEdit, removeQuote, updateQuoteNote, inputActions] = dr
   const [attachments, attachmentsRef, zoomedAttachment, setZoomedAttachment, removeAttachment, retryAttachment, putBackPaste, onFilePick, onPaste] = att
@@ -197,8 +190,6 @@ export const Composer = memo(function Composer({
   ] = cl
 
   const submitCtx = [rt, sessionId, chatId, draftScopeId, chatKey, disabled, isAgentChat, actions, onSend, setError, dr, att, fs, cl]
-  rt.execNewPart = line => executeNewPartStage(submitCtx, line)
-
   const submit = (options = {}) => runComposerSubmit(submitCtx, options)
 
   useEffect(() => {
@@ -248,10 +239,23 @@ export const Composer = memo(function Composer({
     }
   }, [running, stopping, onStop])
 
+  // Synchronize live runtime references after commit so concurrent / StrictMode renders never
+  // mutate shared refs during render while keeping effects, event handlers, and async stages fresh.
+  useLayoutEffect(() => {
+    rt.scopeId = draftScopeId
+    rt.chatKey = chatKey
+    rt.sessionId = sessionId
+    rt.roster = roster
+    rt.drafts = dr
+    rt.onSyncFailed = fs[4]
+    rt.onSwitch = cl[20]
+    rt.execNewPart = line => executeNewPartStage(submitCtx, line)
+    rt.stop = stop
+    rt.isComposing = isComposing
+  })
+
   // Global window-level double-Esc within 500ms stops the running turn scoped to the active
   // conversation, ignoring modals, dialogs, menus, open trigger menus, terminal, and other inputs.
-  rt.stop = stop
-  rt.isComposing = isComposing
   useEffect(() => {
     if (!running || stopping || typeof onStop !== 'function' || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       return undefined

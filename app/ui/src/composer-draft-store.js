@@ -17,7 +17,7 @@ import {
   setDraftPendingSend,
   takeDraft,
 } from '../../../ds-bot/src/client/draft-keep.js'
-import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { mergeRescuedDraft } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
@@ -367,22 +367,10 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
   }), [field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft])
 }
 
-export function useComposerDrafts(
-  rt,
-  sessionId,
-  chatId,
-  draftScopeId,
-  chatKey,
-  disabled,
-  rescued,
-  actions,
-  field,
-  insertQuoteRef,
-  insertTextRef,
-  withdrawRef,
-  att,
-  setError,
-) {
+export function useComposerDrafts(rt, chat, io, rescued, draftRefs, att) {
+  const [sessionId, chatId, draftScopeId, chatKey, disabled] = chat
+  const [actions, field, setError] = io
+  const [insertQuoteRef, insertTextRef, withdrawRef] = draftRefs
   const [
     attachments,
     attachmentsRef,

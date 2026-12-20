@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { readDraftLocalEditId } from '../../../ds-bot/src/client/draft-keep.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { mergeRescuedDraft } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import {
@@ -69,16 +69,9 @@ function validateRestoreLimits(currentItems, incomingItems, limits) {
   return null
 }
 
-export function useComposerFailedSends(
-  rt,
-  chatKey,
-  disabled,
-  onSend,
-  field,
-  dr,
-  att,
-  setError,
-) {
+export function useComposerFailedSends(rt, chat, io, onSend, dr, att) {
+  const [, , , chatKey, disabled] = chat
+  const [, field, setError] = io
   const [
     ,
     setText,

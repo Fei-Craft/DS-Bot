@@ -6,52 +6,48 @@ import { badgeCount, createNotifications } from './notifications.mjs'
 import { writeStartFrame } from './start-frame.mjs'
 import { cssColor, nativeThemeSource } from './window-frame.mjs'
 
-export function registerShellIpc({
-  IPC,
-  app,
-  BrowserWindow,
-  ipcMain,
-  nativeTheme,
-  Notification,
-  powerMonitor,
-  screen,
-  systemPreferences,
-  here,
-  frameFile,
-  fixed,
-  shell,
-  cards,
-  pendingCloseActions,
-  pendingReloadActions,
-  fromWindow,
-  assertWindow,
-  sendToMainFrame,
-  deliverToMain,
-  toFront,
-  flushPendingMainAction,
-  settleMenuAction,
-  preferredSystemLanguage,
-  moveData,
-  getMainWindow,
-  getStartWindow,
-  getBotViews,
-  getLogs,
-  getPlaces,
-  setPlaces,
-  saveLocations,
-  getTrayReloadAsk,
-  clearTrayReloadAsk,
-  setActiveShortcuts,
-  onMainReady,
-  clearPendingMainAction,
-}) {
+export function registerShellIpc({ electron, config, window, appShell, storage }) {
+  const {
+    app,
+    BrowserWindow,
+    ipcMain,
+    nativeTheme,
+    Notification,
+    powerMonitor,
+    screen,
+    systemPreferences,
+  } = electron
+  const { IPC, here, frameFile, fixed, preferredSystemLanguage } = config
+  const {
+    state: windowState,
+    fromWindow,
+    assertWindow,
+    sendToMainFrame,
+    deliverToMain,
+    toFront,
+    getStartWindow,
+    flushPendingMainAction,
+    clearPendingMainAction,
+  } = window
+  const {
+    shell,
+    cards,
+    pendingCloseActions,
+    pendingReloadActions,
+    settleMenuAction,
+    setActiveShortcuts,
+    getBotViews,
+    getLogs,
+  } = appShell
+  const { moveData, getPlaces, setPlaces, saveLocations } = storage
+
   const computerIndicator = createComputerIndicator({
     BrowserWindow,
     screen,
     html: indicatorHtml,
     ipcMain,
     preload: join(here, 'computer-indicator-preload.cjs'),
-    onAction: (kind, botId) => { sendToMainFrame(getMainWindow()?.webContents, IPC.computerAction, { kind, botId }) },
+    onAction: (kind, botId) => { sendToMainFrame(windowState.window?.webContents, IPC.computerAction, { kind, botId }) },
     log: getLogs(),
   })
 
@@ -74,7 +70,7 @@ export function registerShellIpc({
     const sessionId = typeof notice?.sessionId === 'string' ? notice.sessionId : undefined
     return notifications.show({ title: String(notice?.title ?? ''), body: String(notice?.body ?? '') }, {
       open: () => {
-        toFront(getMainWindow())
+        toFront(windowState.window)
         if (sessionId) deliverToMain(IPC.openSession, sessionId)
       },
     })
@@ -130,8 +126,8 @@ export function registerShellIpc({
 
   ipcMain.on(IPC.ready, (event, report) => {
     if (!fromWindow(event)) return
-    onMainReady(report)
-    const mainWindow = getMainWindow()
+    windowState.markReady(report)
+    const mainWindow = windowState.window
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       getBotViews()?.setWindowHidden(false)
     }
@@ -175,12 +171,12 @@ export function registerShellIpc({
 
   ipcMain.on(IPC.reloadTeamReply, (event, payload) => {
     if (!fromWindow(event)) return
-    const ask = getTrayReloadAsk()
+    const ask = windowState.trayReloadAsk
     if (ask === undefined || payload?.id !== ask.id) return
     clearTimeout(ask.timer)
     // The page shows its confirmation and answers with the same id, however long that takes.
     if (payload.verdict === 'asking') { ask.asking = true; return }
-    clearTrayReloadAsk()
+    windowState.clearTrayReloadAsk()
     if (payload.verdict === 'go') ask.go()
   })
 
@@ -212,7 +208,9 @@ export function registerShellIpc({
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color
     // of the surface under them, which the page measures.
     ipcMain.on(IPC.caption, (event, color, symbolColor) => {
-      if (fromWindow(event) && cssColor(color) && cssColor(symbolColor)) getMainWindow().setTitleBarOverlay({ color, symbolColor })
+      if (!fromWindow(event) || !cssColor(color) || !cssColor(symbolColor)) return
+      const win = windowState.window
+      if (win && !win.isDestroyed()) win.setTitleBarOverlay({ color, symbolColor })
     })
   }
 }

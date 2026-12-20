@@ -6,24 +6,10 @@ import { stageAttachmentItems } from './composer-attachments.js'
 
 const EMPTY_LIST = Object.freeze([])
 
-export function useComposerClassicControls(
-  rt,
-  sessionId,
-  chatKey,
-  disabled,
-  isAgentChat,
-  isBotDm,
-  roster,
-  sessions,
-  actions,
-  feed,
-  externalControls,
-  onExternalControlsChange,
-  field,
-  fileInput,
-  dr,
-  setError,
-) {
+export function useComposerClassicControls(rt, chat, io, classic, dr) {
+  const [sessionId, , , chatKey, disabled] = chat
+  const [actions, field, setError] = io
+  const [isAgentChat, isBotDm, roster, sessions, feed, externalControls, onExternalControlsChange, fileInput] = classic
   const [text, setText, textRef, setCaret, , , noteTextEdit, , , inputActions, caret] = dr
 
   const [localControls, setLocalControls] = useState(null)
