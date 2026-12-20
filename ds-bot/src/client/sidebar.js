@@ -2056,8 +2056,8 @@ function glideOnto(mark, from) {
   document.body.append(outer)
   mark.style.opacity = '0'
   const timing = { delay: Math.max(0, Number(from.hold) || 0), duration: GLIDE_MS, fill: 'both' }
-  outer.animate([{ transform: `translateX(${from.x - box.left}px)` }, { transform: 'none' }], { ...timing, easing: SPRING_SLIDE.easing })
-  const glide = inner.animate([{ transform: `translateY(${from.y - box.top}px) scale(${from.size / box.width})` }, { transform: 'none' }], { ...timing, easing: SPRING_SHAPE.easing })
+  outer.animate([{ transform: `translateX(${from.x - box.left}px)` }, { transform: 'none' }], { ...timing, easing: 'ease-in-out' })
+  const glide = inner.animate([{ transform: `translateY(${from.y - box.top}px) scale(${from.size / box.width})` }, { transform: 'none' }], { ...timing, easing: 'ease-out' })
   let landed = false
   const land = () => {
     if (landed) return

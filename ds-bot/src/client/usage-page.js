@@ -4,7 +4,7 @@ import { GRADIENTS, INKS, isHex, paintCss } from './inks.js'
 import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
-import { SPRING_SHAPE, reducedMotion, useGlide } from './motion.js'
+import { reducedMotion, useGlide } from './motion.js'
 import { dateLocale, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
@@ -907,7 +907,7 @@ export function UsagePage({ roster, actions, focusId }) {
 }
 
 export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
-.bt-us{--bt-us-ease:${SPRING_SHAPE.easing};--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
+.bt-us{--bt-us-ease:ease-out;--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
 .bt-us-top{position:relative;z-index:4;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 /* Scrolls instead of running past the page when the column is narrower than the tabs. */
 .bt-us-tabs{position:relative;display:inline-flex;flex:none;max-width:100%;overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:var(--bt-hover)}
@@ -1040,6 +1040,7 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-glyph{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-us-glyph.bt-us-agent{color:var(--bt-ink)}
 .bt-us-model{display:inline-flex;align-items:center;justify-content:center;border-radius:10px;font-weight:600;line-height:1}
+.bt-us-ring-face .bt-us-model{border-radius:20px}
 .bt-us-profile{display:flex;align-items:center;gap:20px;padding:6px 4px 2px;animation:bt-us-in .45s var(--bt-us-ease) backwards}
 .bt-us-ring{position:relative;flex:none;width:96px;height:96px}
 .bt-us-ring>svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
