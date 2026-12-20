@@ -10,7 +10,7 @@ import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
   FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, mediaSignal, readCappedBytes, readJson,
 } from './media.js'
-import { retryDelay, retryWait } from './retry.js'
+import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const GATEWAY = 'https://api.dingtalk.com'
@@ -421,7 +421,10 @@ export default {
             if ([40014, 42001].includes(Number(upJson.errcode))) { token = undefined; tokenExpiresAt = 0 }
             const error = new Error(String(upJson.errmsg ?? `DingTalk image upload answered ${upResp.status}`))
             error.status = upResp.status
-            if (upResp.status === 429) error.retryAfter = Number(upResp.headers.get('retry-after'))
+            if (upResp.status === 429) {
+              const retryAfter = parseRetryAfter(upResp.headers)
+              if (retryAfter !== undefined) error.retryAfter = retryAfter
+            }
             error.permanent = upResp.status >= 400 && upResp.status < 500 && upResp.status !== 429
             throw error
           }

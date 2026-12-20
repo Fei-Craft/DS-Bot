@@ -16,7 +16,7 @@ import {
   detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
   FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, MEDIA_TIMEOUT_MS, readCappedBytes,
 } from './media.js'
-import { retryDelay } from './retry.js'
+import { parseRetryAfter, retryDelay } from './retry.js'
 
 const QR_BASE = 'https://ilinkai.weixin.qq.com/'
 const CDN_BASE = 'https://novac2c.cdn.weixin.qq.com/c2c'
@@ -933,13 +933,6 @@ export default {
       },
     }
   },
-}
-
-const parseRetryAfter = (headers) => {
-  const raw = headers?.get?.('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
 }
 
 const sleep = (ms, signal) => new Promise((resolve) => {
