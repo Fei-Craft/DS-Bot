@@ -440,17 +440,21 @@ async function connectProxySocket(candidate, proxyAddresses, timeoutMs, cancelTo
 }
 
 const DNS_NOT_FOUND_CODES = new Set(['ENOTFOUND', 'EAI_NONAME', 'ENODATA'])
+const DNS_TIMEOUT_FALLBACK_CODES = new Set(['ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'])
 
 // Validate target host before opening any connection to an upstream proxy:
 // - Rejects literal or locally DNS-resolved metadata targets (and loopback targets when
 //   `blockLoopback` is set) with 403 before dialing the proxy.
 // - Returns verified pinned IP(s) when local DNS succeeds so non-remote-DNS proxy hops
 //   (HTTP/HTTPS CONNECT, `socks5:`, `socks4:`) pin the IP and eliminate rebinding TOCTOU.
-// - Explicit remote-DNS schemes (`socks5h:`/`socks4a:`/`socks:`, PAC SOCKS) fall back to
-//   remote resolution on local ENOTFOUND/ENODATA or timeout (after still blocking any local
-//   metadata/loopback hit). Non-remote-DNS schemes (HTTP/HTTPS, `socks5:`, `socks4:`) fail
-//   closed on DNS errors (including empty/NXDOMAIN/ENODATA/timeout) so attacker-controlled
-//   DNS cannot force unpinned hostname forwarding to an upstream proxy (matches
+// - Explicit remote-DNS schemes (`socks5h:`/`socks4a:`/`socks:`, PAC SOCKS) cap the local
+//   pre-check at `PROXY_LOCAL_DNS_TIMEOUT_MS` and fall back to remote resolution only on
+//   explicit DNS timeout/transient (`ETIMEDOUT`/`EAI_AGAIN`/`EAI_FAIL`) or not-found
+//   (`ENOTFOUND`/`EAI_NONAME`/`ENODATA`) errors (after still blocking any local
+//   metadata/loopback hit). Non-remote-DNS schemes (HTTP/HTTPS, `socks5:`, `socks4:`) use
+//   the full `timeoutMs` budget and fail closed on DNS errors (including empty/NXDOMAIN/
+//   ENODATA/timeout) so attacker-controlled DNS cannot force unpinned hostname forwarding
+//   to an upstream proxy and slow (>1s) legitimate DNS does not spuriously 502 (matches
 //   `ds-bot/src/host/browser/proxy.js`).
 async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   blockLoopback = false,
@@ -466,7 +470,9 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   if (family !== 0) {
     return { pinnedAddresses: [{ address: bare, family }], pinnedHost: bare, isLiteralIp: true }
   }
-  const dnsBudgetMs = Math.min(Math.max(1, Math.floor(timeoutMs / 2)), PROXY_LOCAL_DNS_TIMEOUT_MS)
+  const dnsBudgetMs = allowTimeoutFallback
+    ? Math.min(Math.max(1, Math.floor(timeoutMs / 2)), PROXY_LOCAL_DNS_TIMEOUT_MS)
+    : Math.max(1, timeoutMs)
   try {
     const addresses = await resolvePinnedAddressesWithTimeout(rawTargetHost, dnsLookup, dnsBudgetMs, { blockLoopback, cancelToken })
     return { pinnedAddresses: addresses, pinnedHost: addresses[0].address, isLiteralIp: false }
@@ -474,7 +480,9 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
     if (isSecurityBlockedError(error) || isCanceledError(error) || cancelToken?.isCanceled()) {
       throw isSecurityBlockedError(error) ? error : requestCanceledError()
     }
-    if (allowTimeoutFallback) return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false }
+    if (allowTimeoutFallback && DNS_TIMEOUT_FALLBACK_CODES.has(error?.code)) {
+      return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false }
+    }
     if (allowNotFoundFallback && DNS_NOT_FOUND_CODES.has(error?.code)) {
       return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false }
     }

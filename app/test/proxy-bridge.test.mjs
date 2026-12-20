@@ -154,7 +154,7 @@ async function createMockSocks5Proxy({ username = '', password = '', coalesceRep
         stage = 'tunneled'
         client.off('data', onData)
         seen.push({ host, port, atyp })
-        const up = net.connect(port, host === 'remote.test' ? '127.0.0.1' : host, () => {
+        const up = net.connect(port, (host === 'remote.test' || host.endsWith('.remote.test')) ? '127.0.0.1' : host, () => {
           const reply = Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
           if (leftover.length) up.write(leftover)
           if (!coalesceReply) {
@@ -4179,5 +4179,103 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       closeServer(origin),
       closeServer(echoServer),
     ])
+  }
+})
+
+test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and restricts remote-DNS timeout fallback to explicit DNS error codes', async () => {
+  const origin = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  const httpProxy = await createMockHttpProxy()
+  const socks5Proxy = await createMockSocks5Proxy()
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 3000,
+    dnsLookup: async (host) => {
+      if (host === 'slow-valid.example') {
+        await new Promise(resolve => setTimeout(resolve, 1150))
+        return [{ address: '127.0.0.1', family: 4 }]
+      }
+      if (host === 'remote.test') {
+        // Stall far past timeoutMs so remote-DNS socks5h:// must cap local check at 1s and fall back promptly.
+        return new Promise(() => {})
+      }
+      if (host === 'eai-again.remote.test') throw Object.assign(new Error('EAI_AGAIN'), { code: 'EAI_AGAIN' })
+      if (host === 'eai-fail.remote.test') throw Object.assign(new Error('EAI_FAIL'), { code: 'EAI_FAIL' })
+      if (host === 'unexpected-dns-bug.example') throw new TypeError('unexpected dns bug')
+      if (host === 'unexpected-code.example') throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' })
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+    },
+  })
+  const auth = `Basic ${Buffer.from(`${new URL(bridge.proxyUrl).username}:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+  const sendHttp = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. P1: Fail-closed HTTP and socks5:// proxies allow >1s legitimate DNS within timeoutMs (3000ms).
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+    const slowHttpRes = await sendHttp(`http://slow-valid.example:${String(originPort)}/slow-http`, `slow-valid.example:${String(originPort)}`)
+    assert.deepEqual(slowHttpRes, { status: 200, body: `ok:slow-valid.example:${String(originPort)}:/slow-http` })
+    assert.equal(httpProxy.seen.connect.at(-1), `127.0.0.1:${String(originPort)}`)
+
+    prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
+    const slowSocks5Res = await sendHttp(`http://slow-valid.example:${String(originPort)}/slow-s5`, `slow-valid.example:${String(originPort)}`)
+    assert.deepEqual(slowSocks5Res, { status: 200, body: `ok:slow-valid.example:${String(originPort)}:/slow-s5` })
+    assert.deepEqual(socks5Proxy.seen.at(-1), { host: '127.0.0.1', port: originPort, atyp: 0x01 })
+
+    // 2. P1 parity: remote-DNS socks5h:// still caps local DNS pre-check at ~1s before falling back to ATYP 0x03.
+    prefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
+    const t0 = Date.now()
+    const stallFallbackRes = await sendHttp(`http://remote.test:${String(originPort)}/cap-1s`, `remote.test:${String(originPort)}`)
+    const elapsedMs = Date.now() - t0
+    assert.deepEqual(stallFallbackRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/cap-1s` })
+    assert.ok(elapsedMs < 2200, `socks5h:// local DNS cap must fall back around 1s, took ${String(elapsedMs)}ms`)
+    assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
+
+    // 3. P2: allowTimeoutFallback falls back only on explicit timeout/transient DNS codes (ETIMEDOUT/EAI_AGAIN/EAI_FAIL),
+    //    and does NOT swallow unexpected runtime errors or unrelated error codes into unpinned remote DNS.
+    const hitsBeforeErrors = socks5Proxy.stats.connections
+    assert.equal((await sendHttp(`http://unexpected-dns-bug.example:${String(originPort)}/bug`, `unexpected-dns-bug.example:${String(originPort)}`)).status, 502)
+    assert.equal((await sendHttp(`http://unexpected-code.example:${String(originPort)}/einval`, `unexpected-code.example:${String(originPort)}`)).status, 502)
+    assert.equal(socks5Proxy.stats.connections, hitsBeforeErrors, 'unexpected DNS errors must fail closed without dialing socks5h proxy')
+
+    // Explicit transient DNS codes (EAI_AGAIN, EAI_FAIL) still trigger ATYP 0x03 remote-DNS fallback for socks5h://.
+    const seenBeforeTransient = socks5Proxy.seen.length
+    const transient1 = await sendHttp(`http://eai-again.remote.test:${String(originPort)}/transient1`, `eai-again.remote.test:${String(originPort)}`)
+    const transient2 = await sendHttp(`http://eai-fail.remote.test:${String(originPort)}/transient2`, `eai-fail.remote.test:${String(originPort)}`)
+    assert.deepEqual(transient1, { status: 200, body: `ok:eai-again.remote.test:${String(originPort)}:/transient1` })
+    assert.deepEqual(transient2, { status: 200, body: `ok:eai-fail.remote.test:${String(originPort)}:/transient2` })
+    assert.deepEqual(
+      socks5Proxy.seen.slice(seenBeforeTransient),
+      [
+        { host: 'eai-again.remote.test', port: originPort, atyp: 0x03 },
+        { host: 'eai-fail.remote.test', port: originPort, atyp: 0x03 },
+      ],
+    )
+  } finally {
+    await bridge.close()
+    await Promise.all([httpProxy.close(), socks5Proxy.close(), closeServer(origin)])
   }
 })
