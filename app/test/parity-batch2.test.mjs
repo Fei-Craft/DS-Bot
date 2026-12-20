@@ -1193,16 +1193,29 @@ test('Transcript does not let viewingSubagent scroll or unmount pollute parent s
     })
     assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360)
 
-    // Enter subagent view, scroll to a different offset, then switch directly to p2 (clearing subagent).
-    view.rerender(h(Transcript, makeProps('p1', { parentSessionId: 'p1', childSessionId: 'sub-1', mode: 'read-only' })))
+    // Simulate Chat.openSubagent calling resetFollow({ preserveCache: true }) before prop update.
+    const transcriptRef = { current: null }
+    view.rerender(h(Transcript, { ...makeProps('p1', null), transcriptRef }))
+    await flush(5)
+    transcriptRef.current.resetFollow({ preserveCache: true })
+    assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360, 'resetFollow({ preserveCache: true }) must keep parent cache')
+
+    // Enter subagent view, scroll to a different offset, click Back-to-bottom, then switch directly to p2 (clearing subagent).
+    view.rerender(h(Transcript, { ...makeProps('p1', { parentSessionId: 'p1', childSessionId: 'sub-1', mode: 'read-only' }), transcriptRef }))
     await flush(10)
     node.scrollTop = 1234
     React.act(() => {
       node.dispatchEvent(makeEvent('scroll', { bubbles: false }))
     })
     assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360, 'subagent onScroll must not overwrite parent cache')
+    const toBottomBtn = view.host.querySelector('[data-bt-to-bottom]')
+    assert.ok(toBottomBtn, 'subagent shows Back to bottom when scrolled up')
+    React.act(() => {
+      toBottomBtn.dispatchEvent(makeEvent('click', { bubbles: true }))
+    })
+    assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360, 'subagent scrollToBottom must not overwrite parent cache')
 
-    view.rerender(h(Transcript, makeProps('p2', null)))
+    view.rerender(h(Transcript, { ...makeProps('p2', null), transcriptRef }))
     await flush(10)
     assert.equal(getCachedScrollPosition('p1')?.scrollTop, 360, 'leaving subagent directly to another chat must not overwrite parent cache')
   } finally {

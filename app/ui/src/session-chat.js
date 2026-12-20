@@ -107,20 +107,20 @@ const MAX_ROW_HEIGHT_SESSIONS = 100
 const MAX_ROW_HEIGHT_ENTRIES = 500
 const sessionRowHeights = new Map()
 
-function readCachedRowHeights(sessionId, width) {
+function readCachedRowHeights(sessionId, width, modeKey = '') {
   if (!sessionId || !(width > 0)) return null
   const entry = sessionRowHeights.get(sessionId)
-  if (!entry || Math.abs(entry.width - width) > 1) return null
+  if (!entry || Math.abs(entry.width - width) > 1 || entry.modeKey !== modeKey) return null
   sessionRowHeights.delete(sessionId)
   sessionRowHeights.set(sessionId, entry)
   return new Map(entry.map)
 }
 
-function writeCachedRowHeights(sessionId, width, measuredMap) {
+function writeCachedRowHeights(sessionId, width, measuredMap, modeKey = '') {
   if (!sessionId || !(width > 0) || !measuredMap) return
   let entry = sessionRowHeights.get(sessionId)
-  if (!entry || Math.abs(entry.width - width) > 1) {
-    entry = { width, map: new Map() }
+  if (!entry || Math.abs(entry.width - width) > 1 || entry.modeKey !== modeKey) {
+    entry = { width, modeKey, map: new Map() }
   } else {
     entry.width = width
     sessionRowHeights.delete(sessionId)
@@ -2083,7 +2083,8 @@ export function SessionTranscript({
   // measures real rendered DOM heights (via commit + ResizeObserver) into `measuredHeightsRef`,
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
-  const measuredHeightsRef = useRef({ sessionId: null, width: 0, map: new Map() })
+  const rowModeKey = `${classic ? 1 : 0}:${showThinking ? 1 : 0}`
+  const measuredHeightsRef = useRef({ sessionId: null, width: 0, modeKey: '', map: new Map() })
   const pendingShrinkKeysRef = useRef(new Set())
   const heightsDirtyRef = useRef(false)
   const anchorRef = useRef(null)
@@ -2094,7 +2095,7 @@ export function SessionTranscript({
   const mountedSessionRef = useRef(null)
   const sessionVisitRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
-    measuredHeightsRef.current = { sessionId, width: 0, map: new Map() }
+    measuredHeightsRef.current = { sessionId, width: 0, modeKey: rowModeKey, map: new Map() }
     pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = false
     anchorRef.current = null
@@ -2104,6 +2105,10 @@ export function SessionTranscript({
     lastVisibleTopRef.current = { sessionId, top: 0 }
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
+  } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
+    measuredHeightsRef.current = { sessionId, width: measuredHeightsRef.current.width, modeKey: rowModeKey, map: new Map() }
+    pendingShrinkKeysRef.current = new Set()
+    heightsDirtyRef.current = true
   }
   const sessionVisit = sessionVisitRef.current
   const [heightTick, setHeightTick] = useState(0)
@@ -2129,11 +2134,12 @@ export function SessionTranscript({
     const height = node?.clientHeight || 0
     if (!height) return false
     const width = node.clientWidth || 0
-    const cached = readCachedRowHeights(sessionId, width)
+    const cached = readCachedRowHeights(sessionId, width, rowModeKey)
     if (cached) {
-      measuredHeightsRef.current = { sessionId, width, map: cached }
+      measuredHeightsRef.current = { sessionId, width, modeKey: rowModeKey, map: cached }
     } else if (width > 0) {
       measuredHeightsRef.current.width = width
+      measuredHeightsRef.current.modeKey = rowModeKey
     }
     const flow = node.querySelector('[data-bt-flow]')
     const flowTop = flow ? computeVirtualOriginTop(node, flow) : 0
@@ -2142,7 +2148,7 @@ export function SessionTranscript({
       : (node.scrollTop || 0)
     setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop, height, flowTop })
     return true
-  }, [sessionId])
+  }, [sessionId, rowModeKey])
   useLayoutEffect(() => {
     if (!preparing) return
     const node = scrollerRef?.current
@@ -2355,7 +2361,8 @@ export function SessionTranscript({
       offsets[i] = acc
       const est = estimateCommittedRowHeight(rows[i], { classic, showThinking })
       const real = measured.get(rows[i].key)
-      acc += real !== undefined ? real : est
+      // Structurally hidden rows (`est === 0`) must never retain stale non-zero cached heights.
+      acc += est === 0 ? 0 : (real !== undefined ? real : est)
     }
     offsets[n] = acc
     const vh = activeMetrics.height
@@ -2436,8 +2443,10 @@ export function SessionTranscript({
     if (!anchor || !virtualActive || !virtualLayout?.offsets) return null
     let index = -1
     if (anchor.kind === 'vrow') {
+      if (anchor.msgSession && anchor.msgSession !== sessionId) return null
       index = displayCommitted.findIndex(row => row.key === anchor.key)
     } else if (anchor.kind === 'msg') {
+      if (anchor.session && anchor.session !== sessionId) return null
       index = displayCommitted.findIndex(row => (
         sessionEventMessageId(row.seq) === anchor.key
         || (Array.isArray(row.seqs) && row.seqs.some(s => sessionEventMessageId(s) === anchor.key))
@@ -2457,7 +2466,7 @@ export function SessionTranscript({
     // unmeasured tall row always mounts inside the virtual window before exact DOM positioning.
     const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
     return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - seekOffset }
-  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef])
+  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId])
   if (resolveAnchorRef) resolveAnchorRef.current = resolveRestoreAnchor
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
@@ -2524,13 +2533,13 @@ export function SessionTranscript({
       map.delete(oldest)
     }
     if (width > 0 && (changed || widthChanged || !sessionRowHeights.has(sessionId))) {
-      writeCachedRowHeights(sessionId, width, map)
+      writeCachedRowHeights(sessionId, width, map, rowModeKey)
     }
     if (changed) {
       heightsDirtyRef.current = true
       scheduleSyncRef.current?.()
     }
-  }, [virtualActive, scrollerRef, sessionId])
+  }, [virtualActive, scrollerRef, sessionId, rowModeKey])
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
     // A restored slice starts at the saved offset, not a scroll-away from the tail.

@@ -69,15 +69,19 @@ function normalizeScrollAnchor(value) {
   if (value.kind !== 'vrow' && value.kind !== 'msg') return null
   if (typeof value.key !== 'string' || value.key === '') return null
   if (!Number.isFinite(value.offset)) return null
-  const msgKey = value.kind === 'vrow' && typeof value.msgKey === 'string' && value.msgKey !== '' ? value.msgKey : undefined
-  return msgKey
-    ? { kind: value.kind, key: value.key, msgKey, offset: value.offset }
-    : { kind: value.kind, key: value.key, offset: value.offset }
+  const out = { kind: value.kind, key: value.key, offset: value.offset }
+  if (value.kind === 'vrow') {
+    if (typeof value.msgKey === 'string' && value.msgKey !== '') out.msgKey = value.msgKey
+    if (typeof value.msgSession === 'string' && value.msgSession !== '') out.msgSession = value.msgSession
+  } else if (typeof value.session === 'string' && value.session !== '') {
+    out.session = value.session
+  }
+  return out
 }
 
 // Capture the first readable row/element at the viewport top as a compact, pageable
 // anchor. Virtual rows use their stable row key; non-virtual rows fall back to the
-// message anchor when no virtual wrapper is present.
+// message anchor (with its session id to prevent cross-part event:N collisions).
 function captureScrollAnchor(node) {
   if (!node || typeof node.getBoundingClientRect !== 'function') return null
   const flow = node.querySelector?.('[data-bt-flow]')
@@ -110,11 +114,16 @@ function captureScrollAnchor(node) {
       ? picked.el
       : picked.el.querySelector?.('[data-bt-message-id]')
     const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
-    return msgKey
-      ? { kind: 'vrow', key, msgKey, offset: picked.rect.top - top }
-      : { kind: 'vrow', key, offset: picked.rect.top - top }
+    const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
+    const out = { kind: 'vrow', key, offset: picked.rect.top - top }
+    if (msgKey) out.msgKey = msgKey
+    if (msgSession) out.msgSession = msgSession
+    return out
   }
-  return { kind: 'msg', key, offset: picked.rect.top - top }
+  const session = picked.el.getAttribute?.('data-bt-message-session') || undefined
+  return session
+    ? { kind: 'msg', key, session, offset: picked.rect.top - top }
+    : { kind: 'msg', key, offset: picked.rect.top - top }
 }
 
 function findAnchorElement(root, anchor) {
@@ -124,15 +133,22 @@ function findAnchorElement(root, anchor) {
   for (let i = 0; i < elements.length; i += 1) {
     const el = elements[i]
     if (el.getAttribute(attr) !== anchor.key) continue
+    if (anchor.kind === 'msg' && anchor.session && el.getAttribute('data-bt-message-session') !== anchor.session) continue
+    if (anchor.kind === 'vrow' && anchor.msgSession) {
+      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
+      const curSession = msgEl?.getAttribute?.('data-bt-message-session')
+      if (curSession && curSession !== anchor.msgSession) continue
+    }
     if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
   }
   // When an evicted >250-event DM reloads a <=48-row opening tail, data-bt-vrow wrappers
-  // are omitted; fall back to the captured message id so already-loaded rows match directly.
+  // are omitted; fall back to the captured message id + session so already-loaded rows match directly.
   if (anchor.kind === 'vrow' && anchor.msgKey && elements.length === 0) {
     const msgElements = root.querySelectorAll('[data-bt-message-id]')
     for (let i = 0; i < msgElements.length; i += 1) {
       const el = msgElements[i]
       if (el.getAttribute('data-bt-message-id') !== anchor.msgKey) continue
+      if (anchor.msgSession && el.getAttribute('data-bt-message-session') !== anchor.msgSession) continue
       if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
     }
   }
@@ -973,7 +989,7 @@ export const Transcript = memo(function Transcript({
         setFollowing(true)
         if (activeSessionId && !viewingSubagentRef.current) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
       },
-      resetFollow() {
+      resetFollow({ preserveCache = false } = {}) {
         stopJumpCentering.current?.()
         pendingRestoreRef.current = null
         localInteractUntilRef.current = 0
@@ -983,7 +999,9 @@ export const Transcript = memo(function Transcript({
         userBrokeFollowRef.current = false
         setFollowing(true)
         keep.current = null
-        if (activeSessionId && !viewingSubagentRef.current) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
+        if (!preserveCache && activeSessionId && !viewingSubagentRef.current) {
+          rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
+        }
       },
     }
   }
@@ -1293,7 +1311,7 @@ export const Transcript = memo(function Transcript({
     const atBottom = (end === 0 && keep.current === null && !pendingForActive) || (userBrokeFollowRef.current
       ? (dist <= 1 && delta > 0)
       : dist < FOLLOW_PX)
-    if (visible && pendingForActive && atBottom && delta > 0.5 && end > 0) {
+    if (visible && pendingForActive && delta > 0.5 && end > 0) {
       pendingRestoreRef.current = null
     }
     if (atBottom) {
@@ -1356,8 +1374,16 @@ export const Transcript = memo(function Transcript({
 
   const onTouchMove = (event) => {
     const y = event.touches?.[0]?.clientY
-    if (touchStartYRef.current !== null && typeof y === 'number' && y - touchStartYRef.current > 4) {
+    if (touchStartYRef.current === null || typeof y !== 'number') return
+    const dy = y - touchStartYRef.current
+    if (dy > 4) {
       breakFollow(event.target)
+    } else if (
+      dy < -4
+      && pendingRestoreRef.current?.sessionId === activeSessionId
+      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+    ) {
+      pendingRestoreRef.current = null
     }
   }
 
@@ -1368,10 +1394,17 @@ export const Transcript = memo(function Transcript({
   const onTranscriptKeyDown = (event) => {
     // A focused control that handles the key itself (menus, radio groups, lists) does not scroll the transcript.
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
-    if (event.key !== 'PageUp' && event.key !== 'Home' && event.key !== 'ArrowUp') return
     const tag = String(event.target?.tagName ?? '').toUpperCase()
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return
-    breakFollow(event.target)
+    if (event.key === 'PageUp' || event.key === 'Home' || event.key === 'ArrowUp') {
+      breakFollow(event.target)
+    } else if (
+      (event.key === 'PageDown' || event.key === 'End' || event.key === 'ArrowDown')
+      && pendingRestoreRef.current?.sessionId === activeSessionId
+      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+    ) {
+      pendingRestoreRef.current = null
+    }
   }
 
   const scrollToBottom = () => {
@@ -1383,7 +1416,7 @@ export const Transcript = memo(function Transcript({
     follow.current = true
     userBrokeFollowRef.current = false
     setFollowing(true)
-    if (activeSessionId) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
+    if (activeSessionId && !viewingSubagentRef.current) rememberScrollPosition(activeSessionId, { atBottom: true, scrollTop: 0 })
     const node = scrollerRef.current
     if (!node) return
     const end = scrollEnd(node)
@@ -1677,7 +1710,7 @@ export const Transcript = memo(function Transcript({
       })
     }
   }, [])
-  const cachedRestoreEntry = !messageJump && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
+  const cachedRestoreEntry = !messageJump && !viewingSubagent && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
   const cachedInitialScrollTop = cachedRestoreEntry && cachedRestoreEntry.atBottom === false && Number.isFinite(cachedRestoreEntry.scrollTop)
     ? cachedRestoreEntry.scrollTop
     : undefined

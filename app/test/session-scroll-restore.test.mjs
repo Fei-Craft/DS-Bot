@@ -1033,3 +1033,52 @@ test('PR #3859 R6: deep negative anchor.offset on an unmeasured tall row clamps 
   assert.ok(!restored.following && restored.y !== null && Math.abs(restored.y - saved.cached.anchor.offset) <= 4,
     `expected clamped seek to mount tall row and restore offset=${saved.cached.anchor.offset}, got ${JSON.stringify(restored)}`)
 })
+
+test('PR #3859 R7: non-wheel downward scroll during anchor paging cancels restore and stops issuing pages', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const mixed = historyOf(70, 'text', turn => turn > 60 ? 'tall-code' : 'text')
+  await leaveChat(page, mixed, end => Math.round(end * 0.1), 'event:197', 'A', { sweep: true })
+
+  await openChat(page, 'A')
+  await page.evaluate(() => window.setHoldPages(true))
+  await page.evaluate(data => window.deliverPaged(data, { tail: 40, pageSize: 40 }), mixed)
+  await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = 200
+    node.dispatchEvent(new Event('scroll'))
+  })
+  await page.waitForTimeout(100)
+  // Drag scrollbar thumb downward without reaching bottom.
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.min(node.scrollHeight - node.clientHeight - 200, node.scrollTop + 400)
+    node.dispatchEvent(new Event('scroll'))
+  })
+  await page.waitForTimeout(100)
+  await page.evaluate(() => window.setHoldPages(false))
+  await page.waitForTimeout(400)
+  const calls = await page.evaluate(() => window.pageCalls.length)
+  assert.equal(calls, 1, `downward scrollbar drag must stop further anchor paging, got ${calls} requests`)
+})
+
+test('PR #3859 R7: cross-part event:N anchor requires matching data-bt-message-session', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const full = historyOf(70, 'text')
+  await leaveChat(page, full, 0, 'event:1', 'A')
+  const savedAnchor = await page.evaluate(() => window.cached('A')?.anchor)
+  assert.equal(savedAnchor?.msgSession, 'A', `vrow anchor should capture msgSession, got ${JSON.stringify(savedAnchor)}`)
+
+  // Returning to a different session part that reuses seq=1 must NOT treat part-2's event:1 as found;
+  // it must keep paging instead of short-circuiting on the wrong part's seq.
+  await openChat(page, 'A')
+  await page.evaluate(() => window.setHoldPages(true))
+  await page.evaluate((data) => {
+    window.deliverPaged(data.slice(-40).map((r, i) => ({ ...r, event: { ...r.event, seq: 1 + i } })), { tail: 40, pageSize: 40, extra: { header: { id: 'part-2' }, hasMore: true } })
+  }, full)
+  await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.heldPageCount()), 1, 'part-2 event:1 must not falsely match session A anchor')
+  await page.evaluate(() => window.setHoldPages(false))
+})
