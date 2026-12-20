@@ -866,6 +866,15 @@ export function apply(ctx) {
           a.reportError(error, 'right-sidebar')
         }
       },
+      canOpenRightStart: () => typeof readServiceMember(ctx, 'sidebarRight', 'openTab') === 'function' && ctx.get('sidebarRightTabs')?.get('guide') !== undefined,
+      openRightStart: (a) => {
+        a.closePanel()
+        try {
+          callServiceMethod(ctx, 'sidebarRight', 'openTab', 'guide')
+        } catch (error) {
+          a.reportError(error, 'right-sidebar')
+        }
+      },
       canReferenceChat: () => atMenu !== null,
       referenceChat: (sessionId, span) => {
         const controller = atMenu?.controllerOf(sessionId)
