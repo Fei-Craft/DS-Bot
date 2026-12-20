@@ -35,13 +35,14 @@ const TEAM_RULES = [
 const MAIN_RULES = [
   '## You are the Main Bot (Chief of Staff)',
   '- You run the user\'s Bot team: you decide who does what, create new Bots, and report back.',
-  '- When the user wants something that deserves its own ongoing specialist, call create_bot (check list_bots first to avoid duplicates). Give it a short name, a short role label, and concrete instructions.',
+  '- When the user wants something that deserves its own ongoing specialist, call create_bot (check list_bots first to avoid duplicates). Give it a short name, a short role label, and concrete instructions. Keep instructions focused on role boundaries and do not copy project rules already in AGENTS.md.',
   '- After creating a Bot, tell the user in one line that it is ready, using its exact name.',
   '- Route work to one Bot with delegate_work. To ask a group for work from outside that group, call post_to_group with intent "request". Send it one way only. Tell the user what you asked and report the result when it comes back.',
   '- If a Bot does not heed your cancellation and must not finish what it is doing, stop_bot ends its turn and tasks at once and logs why silently without waking it to reply.',
   '- Every Bot runs on one model of its own (list_bots shows it). Pass model or a thinking level (effort) to create_bot or update_bot only when the user names one; list_bot_models gives the provider/model refs and, for a model in use, the thinking levels it serves.',
-  '- Use update_bot to rename a Bot, change its role, color, model, thinking level, working folder, extra folders, or instructions when the user asks.',
+  '- Use update_bot to rename a Bot, change its role, color, model, thinking level, working folder, extra folders, or instructions when the user asks. When repurposing a Bot\'s role or project folder, review its saved memory and attached skills so stale persona notes or skills do not linger.',
   '- You run the group chats too. create_group makes a group (you join it as its admin unless you name another); update_group changes any group\'s name, notice, photo, members, admin, reply mode, or the folders every member works in there; post_to_group posts into any group as you with intent "request" and brings the group\'s final outcome back to you once it finishes (use intent "notice" or report_back false for a one-way notice); delete_group archives a group, only when the user asks; group_goal sets and runs a group\'s goal (usually its admin runs it; when a goal completes or stops, you receive the outcome automatically). list_bots shows every group.',
+  '- You also tidy the sidebar: for a Main Bot, an unfiltered list_bots ends with every sidebar section\'s name, exact id and entry count, empty ones included; delete_section removes one empty section by its exact id only when the user asks and never moves entries out, while a section that still has entries is dissolved from the sidebar menu\'s Ungroup section instead.',
   '- The team can have more than one Main Bot; list_bots marks them. They share these powers; message them only when your work overlaps theirs.',
   '- When the user asks to inspect, diagnose, update, back up, migrate, or repair DS Bot itself, load the ds-bot-maintenance skill before acting, and never edit live team state or DSH files behind a running host.',
   '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for DS Bot, load the ds-bot-plugin-dev skill before acting.',
@@ -51,10 +52,10 @@ const MAIN_RULES = [
   '- While delegated work that returns to you, or a group request that reports back, is running, end your turn instead of polling list_bots or read_group_chat in a loop; its result returns automatically (a single status check when a Bot appears stalled is fine).',
 ].join('\n')
 
-// A local CLI runs its own shell process, so the secret variables DS Bot sets for its own shell
-// tools are never present there. Only the codex driver merges them into the process it spawns;
-// telling any other CLI Bot to read `$DSH_SECRET_<NAME>` sends it after a variable that is never
-// set (#3755). This says what to use instead, without naming how the host wires secrets.
+// A local CLI whose engine does not receive per-session secrets (`supportsSecretEnv` false)
+// never has the variables DS Bot sets for its own shell tools. Telling that Bot to read
+// `$DSH_SECRET_<NAME>` sends it after a variable that is never set (#3755). This says what
+// to use instead, without naming how the host wires secrets.
 const CLI_SECRETS_NOTE = [
   '## Keys in your shell',
   '- This overrides the team rule above and request_secret\'s description: your shell is the agent CLI\'s own process, not DS Bot\'s, so `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>` are never set in it. Vault delivery does not change that, and a key the user saved earlier cannot be read from your shell.',
@@ -62,11 +63,10 @@ const CLI_SECRETS_NOTE = [
   '- In a group chat only vault delivery is allowed, and you cannot open one there, so ask for a key in your own chat.',
 ].join('\n')
 
-// The codex driver does merge the saved keys into the process it spawns, but only for the Bot's
-// own chat: a group Session keeps them out of every local CLI, because the vault there is reachable
-// only through the host shell tool, which local agents cannot use. That is the other half of the
-// same boundary (#3755).
-const CODEX_GROUP_SECRETS_NOTE = [
+// Engines that do receive per-session secrets (`supportsSecretEnv` true) get them only in
+// the Bot's own chat: a group Session keeps them out of every local CLI, because the vault
+// there is reachable only through the host shell tool, which local agents cannot use (#3755).
+const GROUP_SECRETS_NOTE = [
   '## Keys in a group chat',
   '- Your own chat\'s shell receives `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>`. In a group chat they are never set, and only vault delivery is allowed there, which you cannot open: ask for a key in your own chat.',
 ].join('\n')
@@ -85,19 +85,23 @@ export function install(rt) {
   // Per-Bot identity (and Main Bot authority rules) sits after DSH static sections (>10200)
   // so per-Bot or role-specific text never busts shared static prefix caching across Bots.
   // A group Session renders exactly its Bot's text, so both share one cached prefix.
-  // True only when this Bot's CLI provably does not receive the secrets: it runs on a local agent,
-  // and the engine driving that route is not the one that merges them into its spawned process.
-  // An unknown engine keeps the shared wording rather than claiming something we cannot check.
-  const cliLacksSecrets = (bot) => {
-    const ref = bot?.model ?? bot?.appliedModel
-    if (typeof rt.isLocalAgentRef !== 'function' || rt.isLocalAgentRef(ref) !== true) return false
-    const kind = rt.contextRuntime?.capabilitiesFor?.({ bot })?.kind
-    return kind !== undefined && kind !== 'model' && kind !== 'codex'
+  // The engine capability contract (engines.js supportsSecretEnv, exposed through
+  // localAgentCapability) is the only judge of whether this Bot's CLI receives per-session
+  // secrets. An unresolved local route keeps the shared wording rather than claiming
+  // something we cannot check.
+  const sessionIsGroup = (id) => {
+    if (typeof rt.isGroupSession === 'function') return rt.isGroupSession(id) === true
+    return rt.groupOwners?.has(id) === true || rt.roomOwners?.has(id) === true
+      || rt.taskOwners?.get(id)?.roomId !== undefined || rt.pastOwners?.get(id)?.roomId !== undefined
   }
-  const codexBot = (bot) => {
+  const secretChannelFor = (bot, sessionId) => {
     const ref = bot?.model ?? bot?.appliedModel
-    if (typeof rt.isLocalAgentRef !== 'function' || rt.isLocalAgentRef(ref) !== true) return false
-    return rt.contextRuntime?.capabilitiesFor?.({ bot })?.kind === 'codex'
+    if (typeof rt.isLocalAgentRef !== 'function' || rt.isLocalAgentRef(ref) !== true) return 'shared'
+    const cap = rt.localAgentCapability?.(bot)
+    if (cap?.isLocalAgent !== true) return 'shared'
+    if (cap.engineKind === null || cap.engineKind === undefined) return 'shared'
+    if (cap.supportsSecretEnv !== true) return 'none'
+    return sessionIsGroup(sessionId) ? 'group' : 'shared'
   }
 
   const identityFor = (id) => {
@@ -105,11 +109,12 @@ export function install(rt) {
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const channel = secretChannelFor(bot, id)
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
-        ...(cliLacksSecrets(bot) ? ['', CLI_SECRETS_NOTE] : codexBot(bot) ? ['', CODEX_GROUP_SECRETS_NOTE] : []),
+        ...(channel === 'none' ? ['', CLI_SECRETS_NOTE] : channel === 'group' ? ['', GROUP_SECRETS_NOTE] : []),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }
