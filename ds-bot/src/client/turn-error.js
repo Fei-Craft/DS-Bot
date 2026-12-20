@@ -10,7 +10,7 @@ import { StatusAlert } from './ui/controls.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 
-export { isConsecutiveRecoverableCode }
+export { isConsecutiveRecoverableCode, runDesktopAction }
 
 // -------------------------------------------------------------------------
 // A failed turn in a Bot's chat: what went wrong and what the user can do about it,

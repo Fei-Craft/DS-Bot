@@ -16,7 +16,6 @@ import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
 import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
-import { runDesktopAction } from './action-feedback.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
@@ -1716,7 +1715,6 @@ function UpdateButton({ useUpdate, actions }) {
   const [box, setBox] = useState(null)
   const [error, setError] = useState('')
   const [dshError, setDshError] = useState('')
-  const [openUpdatesError, setOpenUpdatesError] = useState('')
   const [openingUpdates, setOpeningUpdates] = useState(false)
   const button = useRef(null)
   useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
@@ -1744,33 +1742,27 @@ function UpdateButton({ useUpdate, actions }) {
   if (!update?.available && !dshRow && phase === 'idle' && dshPhase === 'idle') return null
   const cloudPhase = phase === 'installing' || dshPhase === 'installing' ? 'installing' : phase !== 'idle' ? phase : dshPhase
   const toggle = () => setOpen(value => !value)
+  const errText = failure => hostText(failure?.message ?? String(failure))
   const start = () => {
     setError('')
-    void actions.installUpdate().catch(failure => setError(hostText(failure?.message ?? String(failure))))
+    void actions.installUpdate().catch(failure => setError(errText(failure)))
   }
+  const failDsh = reason => t('The update did not finish: {reason}', { reason })
   const startDsh = () => {
     setDshError('')
-    setOpenUpdatesError('')
-    void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
+    void actions.installDshUpdate().catch(failure => setDshError(failDsh(errText(failure))))
   }
-  const openUpdates = async () => {
+  const openUpdates = () => {
     if (openingUpdates) return
     setOpeningUpdates(true)
     setDshError('')
-    setOpenUpdatesError('')
-    try {
-      await runDesktopAction(
-        () => actions.openAppUpdates(dsh.verified),
-        {
-          actions,
-          where: 'open-app-updates',
-          fallback: t('Something went wrong. Please check your network connection and try again.'),
-          onError: text => setOpenUpdatesError(text),
-        },
-      )
-    } finally {
-      setOpeningUpdates(false)
-    }
+    void import('./action-feedback.js')
+      .then(({ runDesktopAction }) => runDesktopAction(() => actions.openAppUpdates(dsh.verified), {
+        actions,
+        where: 'open-app-updates',
+        onError: setDshError,
+      }))
+      .finally(() => setOpeningUpdates(false))
   }
   const label = phase === 'installing' ? t('Updating DS Bot…')
     : dshPhase === 'installing' ? t('Updating DSH…')
@@ -1780,8 +1772,7 @@ function UpdateButton({ useUpdate, actions }) {
           : update?.available ? t('DS Bot {version} is available', { version: update.latest })
             : t('DSH {version} is available', { version: dsh?.verified })
   const message = error || (phase === 'failed' ? update.error : '')
-  const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
-  const dshErrorText = openUpdatesError || (dshMessage ? t('The update did not finish: {reason}', { reason: dshMessage }) : '')
+  const dshErrorText = dshError || (dshPhase === 'failed' && dsh?.error ? failDsh(dsh.error) : '')
   const dshText = dshPhase === 'installed'
     ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
     : dsh?.available === false && dsh?.blockedBy
@@ -1811,7 +1802,7 @@ function UpdateButton({ useUpdate, actions }) {
         dshErrorText ? h('div', { className: 'bt-update-error', role: 'alert' }, dshErrorText) : null,
         h('div', { className: 'bt-update-actions' },
           dsh.kind === 'app' ? (dsh.available
-            ? h('button', { type: 'button', className: 'bt-update-go', disabled: openingUpdates, onClick: () => { void openUpdates() } }, t('Open updates'))
+            ? h('button', { type: 'button', className: 'bt-update-go', disabled: openingUpdates, onClick: openUpdates }, t('Open updates'))
             : null)
             : !dsh.available && dshPhase === 'idle' ? null
               : dshPhase === 'installed' ? null

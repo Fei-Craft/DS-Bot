@@ -29,9 +29,8 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
         {
           actions,
           where: 'side-cancel',
-          fallback: t('Something went wrong. Please check your network connection and try again.'),
           falseAsError: false,
-          onError: text => setCancelError(text),
+          onError: setCancelError,
         },
       )
     } finally {
