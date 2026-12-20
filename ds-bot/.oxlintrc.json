@@ -14,6 +14,17 @@
       }
     },
     {
+      "files": [
+        "src/host/dsh-adapter.js",
+        "src/host/groups.js",
+        "src/host/store.js",
+        "src/host/memory.js"
+      ],
+      "rules": {
+        "no-empty": "error"
+      }
+    },
+    {
       "files": ["scripts/composer-slot-guard.mjs"],
       "rules": {
         "unicorn/prefer-string-starts-ends-with": "off"

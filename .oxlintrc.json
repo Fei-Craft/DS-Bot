@@ -95,6 +95,17 @@
       "env": { "node": true, "es2024": true }
     },
     {
+      "files": [
+        "ds-bot/src/host/dsh-adapter.js",
+        "ds-bot/src/host/groups.js",
+        "ds-bot/src/host/store.js",
+        "ds-bot/src/host/memory.js"
+      ],
+      "rules": {
+        "no-empty": "error"
+      }
+    },
+    {
       "files": ["ds-bot/scripts/composer-slot-guard.mjs"],
       "rules": {
         "unicorn/prefer-string-starts-ends-with": "off"
@@ -104,6 +115,12 @@
       "files": ["scripts/check-release-milestone.mjs"],
       "rules": {
         "no-unused-vars": ["error", { "ignoreRestSiblings": true, "varsIgnorePattern": "^gitRevertedShas$" }]
+      }
+    },
+    {
+      "files": ["mobile/src/ui/architecture-guard.test.ts"],
+      "rules": {
+        "no-unused-vars": ["error", { "ignoreRestSiblings": true, "argsIgnorePattern": "^_", "varsIgnorePattern": "^middle$" }]
       }
     }
   ]
