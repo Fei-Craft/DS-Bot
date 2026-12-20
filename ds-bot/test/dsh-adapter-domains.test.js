@@ -24,7 +24,6 @@ describe('dsh-adapter domain factories (direct unit isolation)', () => {
   test('createClaimTracker tracks active claims, turn delivery evidence, and work-settled listeners', () => {
     const state = createDshAdapterState()
     const rt = mockRt()
-    const retried = []
     const claims = createClaimTracker({
       rt,
       state,
@@ -57,7 +56,6 @@ describe('dsh-adapter domain factories (direct unit isolation)', () => {
     assert.equal(claims.releaseClaimRecord('sess-1', record), true)
     assert.equal(state.activeClaims.has('sess-1'), false)
     assert.equal(state.activeWorkClaims.has('w-1'), false)
-    assert.deepEqual(retried, [])
   })
 
   test('createWorkScheduler runs prompt gates in registration order and supports unregistering', async () => {
