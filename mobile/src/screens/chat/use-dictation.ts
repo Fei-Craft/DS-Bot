@@ -63,5 +63,5 @@ export function useDictation(onTranscript: (text: string) => void) {
     }
   }
 
-  return { state, toggle, cancel }
+  return { state, toggle, cancel, isActive: () => active.current !== null }
 }

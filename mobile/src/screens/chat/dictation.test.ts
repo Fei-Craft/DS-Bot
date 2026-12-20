@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { appendTranscript, runDictation } from './dictation.ts'
+
+const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
+
+test('the composer guards all send paths during dictation, including keyboard submit', () => {
+  const composer = read('./composer.tsx')
+  assert.match(composer, /const send = \(\) => \{\s*if \(voice\.isActive\(\)\) return/)
+  assert.match(composer, /accessibilityLabel=\{t\('Send'\)\} disabled=\{!ready \|\| dictating\} onPress=\{send\}/)
+  assert.match(composer, /onSubmitEditing=\{sends \? send : undefined\}/)
+})
 
 test('dictation appends to the current draft without trimming any typed text', () => {
   assert.equal(appendTranscript('  Draft edited while listening', '  hello world  '), '  Draft edited while listening hello world')

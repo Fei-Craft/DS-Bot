@@ -406,6 +406,7 @@ export function Composer({
   })
   const listening = voice.state === 'listening'
   const voiceBusy = voice.state === 'requesting' || voice.state === 'finishing'
+  const dictating = listening || voiceBusy
   const voiceStatus = listening ? t('Listening… Tap the mic to finish.')
     : voice.state === 'finishing' ? t('Transcribing…')
     : null
@@ -514,6 +515,7 @@ export function Composer({
 
   // The message shows in the chat at once; the composer is free for the next one.
   const send = () => {
+    if (voice.isActive()) return
     const currentText = textRef.current
     const currentDraft = currentText.trim()
     const sending = attachmentsRef.current
@@ -856,8 +858,8 @@ export function Composer({
                 style={[styles.send, { backgroundColor: p.accent }]}>
                 <StopIcon size={14} />
               </Pressable>
-            : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready} onPress={send} hitSlop={6}
-                style={[styles.send, { backgroundColor: p.accent, opacity: ready ? 1 : 0.35 }]}>
+            : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready || dictating} onPress={send} hitSlop={6}
+                style={[styles.send, { backgroundColor: p.accent, opacity: ready && !dictating ? 1 : 0.35 }]}>
                 <ArrowUpIcon size={18} />
               </Pressable>}
         </View>
