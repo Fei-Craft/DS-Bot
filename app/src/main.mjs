@@ -565,6 +565,7 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
         shell.open()
         if (sessionId) deliverToMain(IPC.openSession, sessionId)
       },
+      openExternal: openOutside,
       sendToFrame: sendToMainFrame,
       log: logs,
     })

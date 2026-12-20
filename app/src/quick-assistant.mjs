@@ -20,6 +20,9 @@ const MODIFIER_CODES = new Set([
   'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
   'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock',
 ])
+// Keep `ELECTRON_CODE_MAP` and `bindingToAccelerator` in sync with
+// `ds-bot/src/client/shortcuts-model.js` (`bindingToElectronAccelerator`).
+// Maintained separately to respect the `app/src/` -> `ds-bot/src/client/` package boundary.
 const ELECTRON_CODE_MAP = {
   Backquote: '`',
   Minus: '-',
@@ -332,6 +335,7 @@ export function createQuickAssistant({
   ready = () => true,
   isMainVisible = () => false,
   openMain = () => {},
+  openExternal = () => {},
   sendToFrame = (contents, channel, ...args) => {
     if (contents && !contents.isDestroyed?.()) contents.send?.(channel, ...args)
   },
@@ -346,6 +350,15 @@ export function createQuickAssistant({
   const targetUrl = () => {
     const base = currentOrigin()
     return base ? `${base}/?view=quick-assistant` : ''
+  }
+  const isSameOriginUrl = (url) => {
+    const base = currentOrigin()
+    return typeof url === 'string' && typeof base === 'string' && base !== '' && url.startsWith(`${base}/`)
+  }
+  const openExternalSafe = (url) => {
+    if (typeof url === 'string' && /^https?:\/\//iu.test(url)) {
+      try { void openExternal(url) } catch { /* ignore */ }
+    }
   }
 
   const getCursorDisplayWorkArea = () => {
@@ -414,6 +427,32 @@ export function createQuickAssistant({
         try { created.setAlwaysOnTop?.(true) } catch { /* ignore */ }
       }
     }
+
+    // Explicitly confine Quick Assistant webContents to the Host origin and route
+    // external http(s) links to the OS browser instead of opening Electron windows.
+    created.webContents?.setWindowOpenHandler?.((details) => {
+      openExternalSafe(details?.url)
+      return { action: 'deny' }
+    })
+    created.webContents?.on?.('will-navigate', (event, navUrl) => {
+      if (isSameOriginUrl(navUrl)) return
+      event?.preventDefault?.()
+      openExternalSafe(navUrl)
+    })
+    created.webContents?.on?.('will-redirect', (details, legacyUrl) => {
+      const navUrl = typeof details?.url === 'string' ? details.url : legacyUrl
+      if (details?.isMainFrame === false) {
+        details?.preventDefault?.()
+        return
+      }
+      if (isSameOriginUrl(navUrl)) return
+      details?.preventDefault?.()
+      openExternalSafe(navUrl)
+    })
+    created.webContents?.on?.('will-frame-navigate', (details) => {
+      if (details?.isMainFrame === true) return
+      details?.preventDefault?.()
+    })
 
     // Closing the floating window hides it; it never triggers the tray close notice or quits DS Bot.
     created.on('close', (event) => {

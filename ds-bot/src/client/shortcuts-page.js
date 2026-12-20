@@ -55,6 +55,16 @@ const GLOBAL_PREFIX = 'global:'
 const isGlobalRecordId = id => typeof id === 'string' && id.startsWith(GLOBAL_PREFIX)
 const stripGlobalPrefix = id => (isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id)
 
+function globalShortcutErrorMessage(reason, shortcutText) {
+  if (reason === 'os-conflict') {
+    return t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText })
+  }
+  if (reason === 'invalid') {
+    return t('Shortcut {shortcut} is not supported as a global shortcut', { shortcut: shortcutText })
+  }
+  return t('Could not update global shortcut')
+}
+
 export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, Row, store = shortcutsStore, globalShortcuts = globalThis.dsBotApp?.globalShortcuts, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store)
   const mac = isMacPlatform()
@@ -125,7 +135,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
               setNotice({
                 id: currentId,
                 kind: 'error',
-                message: t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText }),
+                message: globalShortcutErrorMessage(res.reason, shortcutText),
               })
             }
           }).catch(() => {})
@@ -362,7 +372,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
           setNotice({
             id: rowId,
             kind: 'error',
-            message: t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText }),
+            message: globalShortcutErrorMessage(res.reason, shortcutText),
           })
         }
       }).catch(() => {})
@@ -421,8 +431,8 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
           const customized = !bindingsEqual(binding, def.defaultBinding, mac)
           const isRecording = recordingId === rowId
           const rowNotice = notice?.id === rowId ? notice : null
-          const registrationError = !rowNotice && entry?.error === 'os-conflict' && binding
-            ? t('Could not register {shortcut} — already used by another app', { shortcut: caps.map(displayCap).join(' + ') })
+          const registrationError = !rowNotice && entry?.error && binding
+            ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(' + '))
             : null
           const label = labelForDef(def, classic)
           return h('div', { key: rowId, className: 'bt-sc-item', 'data-shortcut-row': rowId, 'data-setting': `shortcut:${rowId}` },

@@ -27,10 +27,12 @@ class FakeQuickWindow extends EventEmitter {
     this.alwaysOnTopCalls = []
     this.workspacesCalls = []
     this.sent = []
-    this.webContents = {
-      isDestroyed: () => this.destroyed,
-      send: (channel, ...args) => { this.sent.push({ channel, args }) },
-    }
+    this.windowOpenHandler = null
+    const wc = new EventEmitter()
+    wc.isDestroyed = () => this.destroyed
+    wc.send = (channel, ...args) => { this.sent.push({ channel, args }) }
+    wc.setWindowOpenHandler = (fn) => { this.windowOpenHandler = fn }
+    this.webContents = wc
   }
   isDestroyed() { return this.destroyed }
   isVisible() { return this.visible }
@@ -255,5 +257,97 @@ describe('floating Quick Assistant window', () => {
     assert.ok(bounds.height <= 376)
     assert.ok(bounds.x >= 100)
     assert.ok(bounds.y >= 50)
+  })
+
+  test('confines Quick Assistant webContents to Host origin and routes external links to openExternal', () => {
+    const created = []
+    const openedExternal = []
+    const qa = createQuickAssistant({
+      BrowserWindow: class extends FakeQuickWindow {
+        constructor(opts) {
+          super(opts)
+          created.push(this)
+        }
+      },
+      screen: {
+        getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+      },
+      platform: 'darwin',
+      origin: () => 'http://127.0.0.1:41234',
+      preload: '/app/preload.cjs',
+      openExternal: (url) => { openedExternal.push(url) },
+      log: { warn: () => {} },
+    })
+
+    assert.equal(qa.show(), true)
+    const win = created[0]
+    assert.equal(typeof win.windowOpenHandler, 'function')
+
+    // setWindowOpenHandler always denies popup creation and only hands http(s) URLs to openExternal.
+    assert.deepEqual(win.windowOpenHandler({ url: 'https://example.com/docs' }), { action: 'deny' })
+    assert.deepEqual(win.windowOpenHandler({ url: 'javascript:alert(1)' }), { action: 'deny' })
+    assert.deepEqual(win.windowOpenHandler({ url: 'file:///etc/passwd' }), { action: 'deny' })
+    assert.deepEqual(win.windowOpenHandler({ url: 'about:blank' }), { action: 'deny' })
+    assert.deepEqual(openedExternal, ['https://example.com/docs'])
+
+    // will-navigate allows same-origin (with trailing slash) and blocks cross-origin / prefix-spoof URLs.
+    let sameOriginPrevented = false
+    win.webContents.emit('will-navigate', { preventDefault: () => { sameOriginPrevented = true } }, 'http://127.0.0.1:41234/?view=quick-assistant')
+    assert.equal(sameOriginPrevented, false)
+
+    let extNavPrevented = false
+    win.webContents.emit('will-navigate', { preventDefault: () => { extNavPrevented = true } }, 'https://docs.example.com/')
+    assert.equal(extNavPrevented, true)
+
+    let spoofNavPrevented = false
+    win.webContents.emit('will-navigate', { preventDefault: () => { spoofNavPrevented = true } }, 'http://127.0.0.1:41234.evil.com/')
+    assert.equal(spoofNavPrevented, true)
+    assert.deepEqual(openedExternal, [
+      'https://example.com/docs',
+      'https://docs.example.com/',
+      'http://127.0.0.1:41234.evil.com/',
+    ])
+
+    // will-redirect allows same-origin main-frame redirect, blocks external main-frame redirect,
+    // and blocks subframe redirects without opening externally.
+    let sameRedirPrevented = false
+    win.webContents.emit('will-redirect', {
+      url: 'http://127.0.0.1:41234/?view=quick-assistant&ok=1',
+      isMainFrame: true,
+      preventDefault: () => { sameRedirPrevented = true },
+    })
+    assert.equal(sameRedirPrevented, false)
+
+    let extRedirPrevented = false
+    win.webContents.emit('will-redirect', {
+      url: 'https://redirect.example.com/',
+      isMainFrame: true,
+      preventDefault: () => { extRedirPrevented = true },
+    })
+    assert.equal(extRedirPrevented, true)
+    assert.equal(openedExternal.at(-1), 'https://redirect.example.com/')
+
+    const countBeforeSubframe = openedExternal.length
+    let subRedirPrevented = false
+    win.webContents.emit('will-redirect', {
+      url: 'https://subframe.example.com/',
+      isMainFrame: false,
+      preventDefault: () => { subRedirPrevented = true },
+    })
+    assert.equal(subRedirPrevented, true)
+    assert.equal(openedExternal.length, countBeforeSubframe)
+
+    // will-frame-navigate denies all subframe navigations.
+    let subNavPrevented = false
+    win.webContents.emit('will-frame-navigate', {
+      url: 'http://127.0.0.1:41234/',
+      isMainFrame: false,
+      preventDefault: () => { subNavPrevented = true },
+    })
+    assert.equal(subNavPrevented, true)
+
+    qa.destroy()
   })
 })

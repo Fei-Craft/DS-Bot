@@ -148,6 +148,21 @@ export function QuickAssistantApp({
   const threadRef = useRef(null)
   const logRef = useRef(sessionLog)
   logRef.current = sessionLog
+  const activeSessionRef = useRef('')
+  const sendSeqRef = useRef(0)
+  const copyTimerRef = useRef(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const botMenu = useAnchoredMenu(220, 'left')
 
@@ -235,10 +250,13 @@ export function QuickAssistantApp({
   }, [bots, selectedBotId, roster?.mainBotId])
 
   const activeSessionId = useMemo(() => (activeBot ? currentPart(activeBot) : ''), [activeBot])
+  activeSessionRef.current = activeSessionId
 
   // Follow the active Bot's live DSH Session stream so replies stream in real time
   // and persist in the shared conversation history.
   useEffect(() => {
+    sendSeqRef.current += 1
+    setSending(false)
     setSessionLog(emptyLog())
     setSendError('')
     if (!activeSessionId || typeof followSession !== 'function') return undefined
@@ -266,10 +284,10 @@ export function QuickAssistantApp({
     el.scrollTop = el.scrollHeight
   }, [turns.length, turns[turns.length - 1]?.text])
 
-  // Escape dismisses the floating window (unless the Bot selector menu is open).
+  // Escape dismisses the floating window (unless already handled or the Bot selector menu is open).
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.key !== 'Escape' || isImeComposing(event)) return
+      if (event.defaultPrevented || event.key !== 'Escape' || isImeComposing(event)) return
       if (botMenu.open) {
         botMenu.close()
         return
@@ -306,29 +324,38 @@ export function QuickAssistantApp({
 
   const copyReply = (id, text) => {
     Promise.resolve(writeClipboard(text)).then(() => {
+      if (!mountedRef.current) return
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
       setCopiedId(id)
-      setTimeout(() => {
-        setCopiedId(prev => (prev === id ? null : prev))
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        if (mountedRef.current) setCopiedId(prev => (prev === id ? null : prev))
       }, 1500)
     }).catch(() => {})
   }
 
   const sendPrompt = async () => {
     const text = draft.trim()
-    if (!text || !activeSessionId || sending) return
+    const targetSessionId = activeSessionId
+    if (!text || !targetSessionId || sending) return
+    const seq = ++sendSeqRef.current
     setSending(true)
     setSendError('')
     setDraft('')
     try {
       const requestId = `qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-      const ok = await rpc('send', { sessionId: activeSessionId, text, requestId, fresh: true })
+      const ok = await rpc('send', { sessionId: targetSessionId, text, requestId, fresh: true })
       if (ok !== true) throw new Error(t('Request failed'))
     } catch (error) {
-      setDraft(text)
-      setSendError(error instanceof Error ? error.message : t('Request failed'))
+      if (mountedRef.current && sendSeqRef.current === seq && activeSessionRef.current === targetSessionId) {
+        setDraft(prev => (prev === '' ? text : prev))
+        setSendError(error instanceof Error ? error.message : t('Request failed'))
+      }
     } finally {
-      setSending(false)
-      focusInput()
+      if (mountedRef.current && sendSeqRef.current === seq) {
+        setSending(false)
+        focusInput()
+      }
     }
   }
 
@@ -345,7 +372,7 @@ export function QuickAssistantApp({
     }
   }
 
-  const botName = activeBot?.name ?? 'Main Bot'
+  const botName = activeBot?.name ?? t('Main Bot')
   const hintCaps = formatHintCaps(shortcutBinding, mac)
 
   return h('main', { className: 'bt-qa-shell', 'data-quick-assistant': '' },
@@ -368,7 +395,7 @@ export function QuickAssistantApp({
           className: 'bt-qa-btn',
           'data-active': String(pinned),
           'aria-pressed': pinned,
-          title: pinned ? t('Unpin') : t('Pin on top'),
+          title: pinned ? t('Unpin') : t('Keep open when unfocused'),
           onClick: togglePin,
         },
         h(PinMarkIcon),

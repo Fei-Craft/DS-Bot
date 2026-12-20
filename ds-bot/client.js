@@ -2793,8 +2793,10 @@ var init_zh = __esm({
       "Quick Assistant": "快捷助手",
       "Use keyboard keys for global shortcuts": "全局快捷键仅支持键盘按键",
       "Could not register {shortcut} — already used by another app": "无法注册 {shortcut} — 已被其他应用占用",
+      "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} 不支持作为全局快捷键",
+      "Could not update global shortcut": "无法更新全局快捷键",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland 会话下全局快捷键受限，请通过系统托盘菜单打开快捷助手。",
-      "Pin on top": "置顶固定",
+      "Keep open when unfocused": "失焦时保持打开",
       "Open in DS Bot": "在 DS Bot 中打开",
       "Ask {name} anything…": "向 {name} 提问…",
       "to toggle": "切换",
@@ -7300,8 +7302,10 @@ var init_ja = __esm({
       "Quick Assistant": "クイックアシスタント",
       "Use keyboard keys for global shortcuts": "グローバルショートカットにはキーボードのキーを使用してください",
       "Could not register {shortcut} — already used by another app": "{shortcut} を登録できませんでした — 他のアプリで使用されています",
+      "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} はグローバルショートカットとしてサポートされていません",
+      "Could not update global shortcut": "グローバルショートカットを更新できませんでした",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland ではグローバルショートカットが制限されています。システムトレイメニューからクイックアシスタントを開いてください。",
-      "Pin on top": "常に手前に固定",
+      "Keep open when unfocused": "フォーカスが外れても開いたままにする",
       "Open in DS Bot": "DS Bot で開く",
       "Ask {name} anything…": "{name} に何でも聞く…",
       "to toggle": "切り替え",
@@ -12027,8 +12031,10 @@ var init_ko = __esm({
       "Quick Assistant": "빠른 도우미",
       "Use keyboard keys for global shortcuts": "전역 단축키에는 키보드 키를 사용하세요",
       "Could not register {shortcut} — already used by another app": "{shortcut}을(를) 등록할 수 없습니다 — 다른 앱에서 사용 중입니다",
+      "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut}은(는) 전역 단축키로 지원되지 않습니다",
+      "Could not update global shortcut": "전역 단축키를 업데이트할 수 없습니다",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland에서는 전역 단축키가 제한됩니다. 시스템 트레이 메뉴에서 빠른 도우미를 열어주세요.",
-      "Pin on top": "항상 위에 고정",
+      "Keep open when unfocused": "포커스를 잃어도 창 유지",
       "Open in DS Bot": "DS Bot에서 열기",
       "Ask {name} anything…": "{name}에게 무엇이든 물어보세요…",
       "to toggle": "전환",
@@ -16755,8 +16761,10 @@ var init_es = __esm({
       "Quick Assistant": "Asistente rápido",
       "Use keyboard keys for global shortcuts": "Usa teclas del teclado para los atajos globales",
       "Could not register {shortcut} — already used by another app": "No se pudo registrar {shortcut}: ya lo usa otra aplicación",
+      "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} no es compatible como atajo global",
+      "Could not update global shortcut": "No se pudo actualizar el atajo global",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Los atajos globales están restringidos en Wayland. Usa el menú de la bandeja del sistema para abrir el Asistente rápido.",
-      "Pin on top": "Fijar encima",
+      "Keep open when unfocused": "Mantener abierto al perder el foco",
       "Open in DS Bot": "Abrir en DS Bot",
       "Ask {name} anything…": "Pregunta lo que quieras a {name}…",
       "to toggle": "para alternar",
@@ -21439,8 +21447,10 @@ var init_fr = __esm({
       "Quick Assistant": "Assistant rapide",
       "Use keyboard keys for global shortcuts": "Utilisez des touches du clavier pour les raccourcis globaux",
       "Could not register {shortcut} — already used by another app": "Impossible d’enregistrer {shortcut} — déjà utilisé par une autre application",
+      "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} n’est pas pris en charge comme raccourci global",
+      "Could not update global shortcut": "Impossible de mettre à jour le raccourci global",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Les raccourcis globaux sont restreints sous Wayland. Utilisez le menu de la barre d’état système pour ouvrir l’Assistant rapide.",
-      "Pin on top": "Épingler au premier plan",
+      "Keep open when unfocused": "Garder ouvert sans focus",
       "Open in DS Bot": "Ouvrir dans DS Bot",
       "Ask {name} anything…": "Demandez n’importe quoi à {name}…",
       "to toggle": "pour basculer",
@@ -26166,8 +26176,10 @@ var init_de = __esm({
       "Quick Assistant": "Schnellassistent",
       "Use keyboard keys for global shortcuts": "Verwende Tastaturtasten für globale Tastenkürzel",
       "Could not register {shortcut} — already used by another app": "{shortcut} konnte nicht registriert werden — wird bereits von einer anderen App verwendet",
+      "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} wird nicht als globales Tastenkürzel unterstützt",
+      "Could not update global shortcut": "Globales Tastenkürzel konnte nicht aktualisiert werden",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Globale Tastenkürzel sind unter Wayland eingeschränkt. Nutze das Systembereich-Menü, um den Schnellassistenten zu öffnen.",
-      "Pin on top": "Im Vordergrund anheften",
+      "Keep open when unfocused": "Bei Fokusverlust geöffnet lassen",
       "Open in DS Bot": "In DS Bot öffnen",
       "Ask {name} anything…": "Frag {name} etwas…",
       "to toggle": "zum Umschalten",
@@ -104522,6 +104534,15 @@ function labelForDef(def, classic = false) {
 var GLOBAL_PREFIX = "global:";
 var isGlobalRecordId = (id) => typeof id === "string" && id.startsWith(GLOBAL_PREFIX);
 var stripGlobalPrefix = (id) => isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id;
+function globalShortcutErrorMessage(reason, shortcutText) {
+  if (reason === "os-conflict") {
+    return t("Could not register {shortcut} — already used by another app", { shortcut: shortcutText });
+  }
+  if (reason === "invalid") {
+    return t("Shortcut {shortcut} is not supported as a global shortcut", { shortcut: shortcutText });
+  }
+  return t("Could not update global shortcut");
+}
 function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore, globalShortcuts = globalThis.dsBotApp?.globalShortcuts, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store);
   const mac = isMacPlatform();
@@ -104586,7 +104607,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
               setNotice({
                 id: currentId,
                 kind: "error",
-                message: t("Could not register {shortcut} — already used by another app", { shortcut: shortcutText })
+                message: globalShortcutErrorMessage(res.reason, shortcutText)
               });
             }
           }).catch(() => {
@@ -104811,7 +104832,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
           setNotice({
             id: rowId,
             kind: "error",
-            message: t("Could not register {shortcut} — already used by another app", { shortcut: shortcutText })
+            message: globalShortcutErrorMessage(res.reason, shortcutText)
           });
         }
       }).catch(() => {
@@ -104877,7 +104898,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const customized = !bindingsEqual(binding, def.defaultBinding, mac);
         const isRecording = recordingId === rowId;
         const rowNotice = notice?.id === rowId ? notice : null;
-        const registrationError = !rowNotice && entry?.error === "os-conflict" && binding ? t("Could not register {shortcut} — already used by another app", { shortcut: caps.map(displayCap).join(" + ") }) : null;
+        const registrationError = !rowNotice && entry?.error && binding ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(" + ")) : null;
         const label = labelForDef(def, classic);
         return (0, import_react104.createElement)(
           "div",

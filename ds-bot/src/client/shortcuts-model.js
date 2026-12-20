@@ -909,6 +909,9 @@ export const GLOBAL_SHORTCUT_DEFS = [
 
 export const GLOBAL_SHORTCUT_BY_ID = Object.fromEntries(GLOBAL_SHORTCUT_DEFS.map(def => [def.id, def]))
 
+// Keep `ELECTRON_CODE_MAP` and `bindingToElectronAccelerator` in sync with
+// `app/src/quick-assistant.mjs` (`bindingToAccelerator`).
+// Maintained separately to respect the `app/src/` -> `ds-bot/src/client/` package boundary.
 const ELECTRON_CODE_MAP = {
   Backquote: '`',
   Minus: '-',
