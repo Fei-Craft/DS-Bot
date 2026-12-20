@@ -9,7 +9,6 @@ import { CheckIcon, CloseIcon, CopyIcon, PinMarkIcon, StopIcon } from '../../../
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { applyFrame, emptyLog, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import {
-  GLOBAL_SHORTCUT_BY_ID,
   formatBindingCaps,
   isMacPlatform,
 } from '../../../ds-bot/src/client/shortcuts-model.js'
@@ -20,6 +19,13 @@ import './quick-assistant.css'
 
 const LAST_BOT_KEY = 'ds-bot:quick-assistant-bot'
 const MAX_VISIBLE_TURNS = 12
+const DEFAULT_QUICK_ASSISTANT_BINDING = Object.freeze({
+  code: 'Space',
+  mod: false,
+  ctrl: false,
+  alt: true,
+  shift: true,
+})
 
 function ChevronDownSvg() {
   return h('svg', { className: 'bt-qa-chevron', viewBox: '0 0 20 20', fill: 'currentColor', 'aria-hidden': true },
@@ -137,7 +143,7 @@ export function QuickAssistantApp({
   const [roster, setRoster] = useState(null)
   const [selectedBotId, setSelectedBotId] = useState(() => readSavedBotId())
   const [pinned, setPinned] = useState(false)
-  const [shortcutBinding, setShortcutBinding] = useState(() => GLOBAL_SHORTCUT_BY_ID['quick-assistant']?.defaultBinding ?? null)
+  const [shortcutBinding, setShortcutBinding] = useState(DEFAULT_QUICK_ASSISTANT_BINDING)
   const [sessionLog, setSessionLog] = useState(() => emptyLog())
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)

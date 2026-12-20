@@ -28652,7 +28652,7 @@ function sortedBotEntries(bots) {
     const lower = name.toLowerCase();
     entries3.push({ bot, name, lower, len: name.length, first: lower.charCodeAt(0), index: i });
   }
-  entries3.sort((a, b2) => b2.len - a.len);
+  entries3.sort((a, b3) => b3.len - a.len);
   sortedBotsCache.set(bots, { sourceLen: bots.length, validCount: entries3.length, entries: entries3 });
   return entries3;
 }
@@ -28667,7 +28667,7 @@ function nameProblem(name) {
 function referenceSpans(text, labels2 = []) {
   if (!labels2 || labels2.length === 0 || text.indexOf("@") === -1) return [];
   const spans = [];
-  for (const label of [...labels2].sort((a, b2) => b2.length - a.length)) {
+  for (const label of [...labels2].sort((a, b3) => b3.length - a.length)) {
     const mention = `@${label}`;
     for (let at3 = text.indexOf(mention); at3 !== -1; at3 = text.indexOf(mention, at3 + 1)) {
       const end = at3 + mention.length;
@@ -28676,7 +28676,7 @@ function referenceSpans(text, labels2 = []) {
       break;
     }
   }
-  return spans.sort((a, b2) => a.start - b2.start);
+  return spans.sort((a, b3) => a.start - b3.start);
 }
 function mentionSpans(text, bots, { references = [] } = {}) {
   const value = String(text ?? "");
@@ -28686,7 +28686,7 @@ function mentionSpans(text, bots, { references = [] } = {}) {
   if (references.length > 0) {
     const refs = referenceSpans(value, references);
     for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
-    if (skip.length > 1) skip.sort((a, b2) => a.start - b2.start);
+    if (skip.length > 1) skip.sort((a, b3) => a.start - b3.start);
   }
   const byLength = sortedBotEntries(bots);
   const spans = [];
@@ -30711,23 +30711,23 @@ function createSource(initial) {
 var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
 var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
 var sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
-function deepEqual(a, b2) {
-  if (Object.is(a, b2)) return true;
-  if (typeof a !== "object" || a === null || typeof b2 !== "object" || b2 === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b2)) return false;
+function deepEqual(a, b3) {
+  if (Object.is(a, b3)) return true;
+  if (typeof a !== "object" || a === null || typeof b3 !== "object" || b3 === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b3)) return false;
   if (Array.isArray(a)) {
-    if (a.length !== b2.length) return false;
+    if (a.length !== b3.length) return false;
     for (let i = 0; i < a.length; i += 1) {
-      if (!deepEqual(a[i], b2[i])) return false;
+      if (!deepEqual(a[i], b3[i])) return false;
     }
     return true;
   }
   const keysA = Object.keys(a);
-  const keysB = Object.keys(b2);
+  const keysB = Object.keys(b3);
   if (keysA.length !== keysB.length) return false;
   for (let i = 0; i < keysA.length; i += 1) {
     const key = keysA[i];
-    if (!Object.hasOwn(b2, key) || !deepEqual(a[key], b2[key])) return false;
+    if (!Object.hasOwn(b3, key) || !deepEqual(a[key], b3[key])) return false;
   }
   return true;
 }
@@ -31049,7 +31049,7 @@ function attachSideAppView(id, bindings) {
   return next;
 }
 var getSideApp = (id) => typeof id === "string" ? registry.get(id) : void 0;
-var listSideApps = () => [...registry.values()].sort((a, b2) => a.order - b2.order || a.id.localeCompare(b2.id));
+var listSideApps = () => [...registry.values()].sort((a, b3) => a.order - b3.order || a.id.localeCompare(b3.id));
 var isSideApp = (id) => typeof id === "string" && registry.has(id);
 var isFileApp = (id) => getSideApp(id)?.files === true;
 var isSideAppAvailable = (app, { hasSubjectDetails = true } = {}) => Boolean(app && (!app.teamOnly || hasSubjectDetails));
@@ -31590,7 +31590,7 @@ var cleanupSidecars = (storage, chatId, { revs = [], reqIds = [], fromEmpty = fa
     }
   }
 };
-var sameDraftContent = (a, b2) => textEntry(a) && textEntry(b2) && a.part === b2.part && a.text === b2.text && draftQuotesEqual(normalizeDraftQuotes(a.quotes), normalizeDraftQuotes(b2.quotes)) && pendingSendEqual(normalizePendingSend(a.pendingSend), normalizePendingSend(b2.pendingSend));
+var sameDraftContent = (a, b3) => textEntry(a) && textEntry(b3) && a.part === b3.part && a.text === b3.text && draftQuotesEqual(normalizeDraftQuotes(a.quotes), normalizeDraftQuotes(b3.quotes)) && pendingSendEqual(normalizePendingSend(a.pendingSend), normalizePendingSend(b3.pendingSend));
 var serializeDraftEntry = (value) => textEntry(value) ? JSON.stringify(value) : null;
 var parseSingleDraftEntry = (raw) => {
   if (typeof raw !== "string" || raw === "") return null;
@@ -32026,15 +32026,15 @@ var normalizeDraftQuotes = (quotes) => {
   }
   return out;
 };
-var draftQuotesMatch = (a, b2, { byContent = false } = {}) => {
-  if (a.length !== b2.length) return false;
+var draftQuotesMatch = (a, b3, { byContent = false } = {}) => {
+  if (a.length !== b3.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i].quote !== b2[i].quote || a[i].note !== b2[i].note) return false;
-    if (!byContent && (a[i].id !== void 0 || b2[i].id !== void 0) && a[i].id !== b2[i].id) return false;
+    if (a[i].quote !== b3[i].quote || a[i].note !== b3[i].note) return false;
+    if (!byContent && (a[i].id !== void 0 || b3[i].id !== void 0) && a[i].id !== b3[i].id) return false;
   }
   return true;
 };
-var draftQuotesEqual = (a, b2) => draftQuotesMatch(a, b2);
+var draftQuotesEqual = (a, b3) => draftQuotesMatch(a, b3);
 var normalizePendingSend = (value) => {
   if (!value || typeof value !== "object") return null;
   const requestId = typeof value.requestId === "string" ? value.requestId.trim() : "";
@@ -32049,10 +32049,10 @@ var normalizePendingSend = (value) => {
     ...attachmentCount > 0 ? { attachmentCount } : {}
   };
 };
-var pendingSendEqual = (a, b2) => {
-  if (a === null && b2 === null) return true;
-  if (a === null || b2 === null) return false;
-  return a.requestId === b2.requestId && a.phase === b2.phase && a.mode === b2.mode && (a.attachmentCount ?? 0) === (b2.attachmentCount ?? 0);
+var pendingSendEqual = (a, b3) => {
+  if (a === null && b3 === null) return true;
+  if (a === null || b3 === null) return false;
+  return a.requestId === b3.requestId && a.phase === b3.phase && a.mode === b3.mode && (a.attachmentCount ?? 0) === (b3.attachmentCount ?? 0);
 };
 function flushDrafts(storage = globalThis.localStorage) {
   if (!storage || typeof storage !== "object") return;
@@ -34560,16 +34560,16 @@ var FACES = {
   dizzy: [{ kind: "stroke", curve: "cross" }, { kind: "stroke", curve: "cross" }]
 };
 var FACE_NAMES = Object.keys(FACES);
-var lerp = (a, b2, t2) => a + (b2 - a) * t2;
-function mixEye(a, b2, t2) {
+var lerp = (a, b3, t2) => a + (b3 - a) * t2;
+function mixEye(a, b3, t2) {
   if (t2 <= 0) return a;
-  if (t2 >= 1) return b2;
-  if (a.kind !== "capsule" || b2.kind !== "capsule") return t2 < 0.5 ? a : b2;
+  if (t2 >= 1) return b3;
+  if (a.kind !== "capsule" || b3.kind !== "capsule") return t2 < 0.5 ? a : b3;
   const out = { kind: "capsule" };
-  for (const key of Object.keys(CAPSULE)) if (key !== "kind") out[key] = lerp(a[key], b2[key], t2);
+  for (const key of Object.keys(CAPSULE)) if (key !== "kind") out[key] = lerp(a[key], b3[key], t2);
   return out;
 }
-var blendable = (a, b2) => a.every((shape, index) => shape.kind === "capsule" && b2[index].kind === "capsule");
+var blendable = (a, b3) => a.every((shape, index) => shape.kind === "capsule" && b3[index].kind === "capsule");
 var CAP_POINTS = 16;
 var SIDE_POINTS = 8;
 function capsule(W2, H2) {
@@ -34654,10 +34654,10 @@ function lidOf(y0, slope, bow, width) {
   };
   return { at: at3, distance: (x, y, side2) => side2 * (at3(x) - y) / Math.hypot(1, tilt(x)) };
 }
-function smoothMax(a, b2, k) {
-  if (k <= 0) return Math.max(a, b2);
-  const h130 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.max(a, b2) + h130 * h130 * k / 4;
+function smoothMax(a, b3, k) {
+  if (k <= 0) return Math.max(a, b3);
+  const h130 = Math.max(k - Math.abs(a - b3), 0) / k;
+  return Math.max(a, b3) + h130 * h130 * k / 4;
 }
 function stroke(centerline, width, out) {
   const n = centerline.length / 2;
@@ -35364,17 +35364,17 @@ var STEP_MS = 1;
 var clock2 = () => performance.now();
 
 // src/client/avatar/sdf.js
-var sub = (a, b2) => [a[0] - b2[0], a[1] - b2[1], a[2] - b2[2]];
-var dot = (a, b2) => a[0] * b2[0] + a[1] * b2[1] + a[2] * b2[2];
+var sub = (a, b3) => [a[0] - b3[0], a[1] - b3[1], a[2] - b3[2]];
+var dot = (a, b3) => a[0] * b3[0] + a[1] * b3[1] + a[2] * b3[2];
 var len = (a) => Math.hypot(a[0], a[1], a[2]);
 var norm = (a) => {
   const l = len(a);
   return [a[0] / l, a[1] / l, a[2] / l];
 };
-var cross = (a, b2) => [a[1] * b2[2] - a[2] * b2[1], a[2] * b2[0] - a[0] * b2[2], a[0] * b2[1] - a[1] * b2[0]];
+var cross = (a, b3) => [a[1] * b3[2] - a[2] * b3[1], a[2] * b3[0] - a[0] * b3[2], a[0] * b3[1] - a[1] * b3[0]];
 var rad = (deg) => deg * Math.PI / 180;
 var mul = (m, p) => [dot(m[0], p), dot(m[1], p), dot(m[2], p)];
-var mm = (a, b2) => a.map((row) => [0, 1, 2].map((j) => row[0] * b2[0][j] + row[1] * b2[1][j] + row[2] * b2[2][j]));
+var mm = (a, b3) => a.map((row) => [0, 1, 2].map((j) => row[0] * b3[0][j] + row[1] * b3[1][j] + row[2] * b3[2][j]));
 var tr = (m) => [0, 1, 2].map((i) => [m[0][i], m[1][i], m[2][i]]);
 var rx = (d) => {
   const c = Math.cos(rad(d)), s = Math.sin(rad(d));
@@ -35405,16 +35405,16 @@ function roundBox(c, half, r) {
     return len(q2.map((v) => Math.max(v, 0))) + Math.min(Math.max(...q2), 0) - r;
   };
 }
-function capsule2(a, b2, r) {
-  const ba = sub(b2, a);
+function capsule2(a, b3, r) {
+  const ba = sub(b3, a);
   return (p) => {
     const pa = sub(p, a);
     const h130 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
     return len(sub(pa, ba.map((v) => v * h130))) - r;
   };
 }
-function roundCone(a, b2, r1, r2) {
-  const ba = sub(b2, a);
+function roundCone(a, b3, r1, r2) {
+  const ba = sub(b3, a);
   const l2 = dot(ba, ba);
   const rr2 = r1 - r2;
   const a2 = l2 - rr2 * rr2;
@@ -35449,9 +35449,9 @@ var box2 = (cx, cy, hx, hy) => (x, y) => {
   return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0);
 };
 var circle2 = (cx, cy, r) => (x, y) => Math.hypot(x - cx, y - cy) - r;
-var smin = (k, ...parts) => (p) => parts.map((f) => f(p)).reduce((a, b2) => {
-  const h130 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.min(a, b2) - h130 * h130 * k / 4;
+var smin = (k, ...parts) => (p) => parts.map((f) => f(p)).reduce((a, b3) => {
+  const h130 = Math.max(k - Math.abs(a - b3), 0) / k;
+  return Math.min(a, b3) - h130 * h130 * k / 4;
 });
 var clipBelow = (f, y) => (p) => Math.max(f(p), y - p[1]);
 function flatten(d) {
@@ -35587,8 +35587,8 @@ function polygonDistance(loops, x, y) {
   let best = Infinity;
   let inside = false;
   for (const loop2 of loops) {
-    for (let a = 0, b2 = loop2.length - 1; a < loop2.length; b2 = a, a += 1) {
-      const [x1, y1] = loop2[b2];
+    for (let a = 0, b3 = loop2.length - 1; a < loop2.length; b3 = a, a += 1) {
+      const [x1, y1] = loop2[b3];
       const [x2, y2] = loop2[a];
       const dx = x2 - x1;
       const dy = y2 - y1;
@@ -35629,7 +35629,7 @@ function outline(paths, { map, unit, grow = 0, grid: G = 260 }) {
     const fi = Math.max(0, Math.min(G - 1e-9, (R - y) / (2 * R) * G));
     const [i, j] = [Math.floor(fi), Math.floor(fj)];
     const [ti, tj] = [fi - i, fj - j];
-    const at3 = (a, b2) => grid[a * (G + 1) + b2];
+    const at3 = (a, b3) => grid[a * (G + 1) + b3];
     const inner = (at3(i, j) * (1 - tj) + at3(i, j + 1) * tj) * (1 - ti) + (at3(i + 1, j) * (1 - tj) + at3(i + 1, j + 1) * tj) * ti;
     return inner + Math.max(0, Math.abs(x) - R, Math.abs(y) - R);
   };
@@ -35960,14 +35960,14 @@ function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell 
         }
         if (inside === 0 || inside === 8) continue;
         let sx = 0, sy = 0, sz = 0, count2 = 0;
-        for (const [a, b2] of EDGES) {
+        for (const [a, b3] of EDGES) {
           const va = corner[a];
-          const vb = corner[b2];
+          const vb = corner[b3];
           if (va < 0 === vb < 0) continue;
           const t2 = va / (va - vb);
-          sx += (a & 1) + ((b2 & 1) - (a & 1)) * t2;
-          sy += (a >> 1 & 1) + ((b2 >> 1 & 1) - (a >> 1 & 1)) * t2;
-          sz += (a >> 2 & 1) + ((b2 >> 2 & 1) - (a >> 2 & 1)) * t2;
+          sx += (a & 1) + ((b3 & 1) - (a & 1)) * t2;
+          sy += (a >> 1 & 1) + ((b3 >> 1 & 1) - (a >> 1 & 1)) * t2;
+          sz += (a >> 2 & 1) + ((b3 >> 2 & 1) - (a >> 2 & 1)) * t2;
           count2 += 1;
         }
         cubeVertex[cubeAt(i, j, k)] = positions.length / 3;
@@ -35976,9 +35976,9 @@ function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell 
     }
   }
   const triangles = [];
-  const quad = (a, b2, c, d, flip) => {
-    if (a < 0 || b2 < 0 || c < 0 || d < 0) return;
-    const [q0, q1, q22, q3] = flip ? [a, d, c, b2] : [a, b2, c, d];
+  const quad = (a, b3, c, d, flip) => {
+    if (a < 0 || b3 < 0 || c < 0 || d < 0) return;
+    const [q0, q1, q22, q3] = flip ? [a, d, c, b3] : [a, b3, c, d];
     const d02 = dist2(positions, q0, q22);
     const d13 = dist2(positions, q1, q3);
     if (d02 <= d13) triangles.push(q0, q1, q22, q0, q22, q3);
@@ -36084,10 +36084,10 @@ function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell 
   const tri = count < 65536 ? new Uint16Array(triangles) : new Uint32Array(triangles);
   return { pos, nrm, tri };
 }
-var dist2 = (positions, a, b2) => {
-  const dx = positions[a * 3] - positions[b2 * 3];
-  const dy = positions[a * 3 + 1] - positions[b2 * 3 + 1];
-  const dz = positions[a * 3 + 2] - positions[b2 * 3 + 2];
+var dist2 = (positions, a, b3) => {
+  const dx = positions[a * 3] - positions[b3 * 3];
+  const dy = positions[a * 3 + 1] - positions[b3 * 3 + 1];
+  const dz = positions[a * 3 + 2] - positions[b3 * 3 + 2];
   return dx * dx + dy * dy + dz * dz;
 };
 
@@ -36107,7 +36107,7 @@ function* edgeSteps(mesh) {
   const vertexCount = mesh.pos.length / 3;
   const ids = /* @__PURE__ */ new Map();
   const a = [];
-  const b2 = [];
+  const b3 = [];
   const of = new Int32Array(tri.length);
   let since = clock2();
   for (let t2 = 0; t2 < tri.length; t2 += 3) {
@@ -36124,12 +36124,12 @@ function* edgeSteps(mesh) {
         id = a.length;
         ids.set(key, id);
         a.push(p);
-        b2.push(q2);
+        b3.push(q2);
       }
       of[t2 + k] = id;
     }
   }
-  edges = { a: Int32Array.from(a), b: Int32Array.from(b2), of, count: a.length };
+  edges = { a: Int32Array.from(a), b: Int32Array.from(b3), of, count: a.length };
   EDGES2.set(mesh, edges);
   return edges;
 }
@@ -36179,12 +36179,12 @@ function silhouette(mesh, view, scratch = {}) {
     if (next[key] === -1) continue;
     const loop2 = [];
     while (next[key] !== -1) {
-      const a = edges.a[key], b2 = edges.b[key];
-      const t2 = facing[a] / (facing[a] - facing[b2]);
+      const a = edges.a[key], b3 = edges.b[key];
+      const t2 = facing[a] / (facing[a] - facing[b3]);
       loop2.push(
-        pos[a * 3] + (pos[b2 * 3] - pos[a * 3]) * t2,
-        pos[a * 3 + 1] + (pos[b2 * 3 + 1] - pos[a * 3 + 1]) * t2,
-        pos[a * 3 + 2] + (pos[b2 * 3 + 2] - pos[a * 3 + 2]) * t2
+        pos[a * 3] + (pos[b3 * 3] - pos[a * 3]) * t2,
+        pos[a * 3 + 1] + (pos[b3 * 3 + 1] - pos[a * 3 + 1]) * t2,
+        pos[a * 3 + 2] + (pos[b3 * 3 + 2] - pos[a * 3 + 2]) * t2
       );
       const to = next[key];
       next[key] = -1;
@@ -36415,11 +36415,11 @@ function* clipSteps(mesh, region) {
     const normal = norm(cross(sub3(corners2[1], corners2[0]), sub3(corners2[2], corners2[0])));
     const polygon2 = [];
     for (let k = 0; k < 3; k += 1) {
-      const a = ids[k], b2 = ids[(k + 1) % 3];
+      const a = ids[k], b3 = ids[(k + 1) % 3];
       const pa = corners2[k], pb = corners2[(k + 1) % 3];
       if (values[a] < 0) polygon2.push(pa);
-      if (values[a] < 0 !== values[b2] < 0) {
-        const s = values[a] / (values[a] - values[b2]);
+      if (values[a] < 0 !== values[b3] < 0) {
+        const s = values[a] / (values[a] - values[b3]);
         polygon2.push([pa[0] + (pb[0] - pa[0]) * s, pa[1] + (pb[1] - pa[1]) * s, pa[2] + (pb[2] - pa[2]) * s]);
       }
     }
@@ -36427,7 +36427,7 @@ function* clipSteps(mesh, region) {
   }
   return faces;
 }
-var sub3 = (a, b2) => [a[0] - b2[0], a[1] - b2[1], a[2] - b2[2]];
+var sub3 = (a, b3) => [a[0] - b3[0], a[1] - b3[1], a[2] - b3[2]];
 var rigs = /* @__PURE__ */ new Map();
 var turns = (id, def) => Object.hasOwn(models(), id) && (!def || def.body === void 0 && def.path === CHARACTERS[id]?.body);
 function rigFor(id, def) {
@@ -36559,9 +36559,9 @@ function normalAt(sdf, p) {
     q2[axis] = p[axis] + e;
     const a = sdf(q2);
     q2[axis] = p[axis] - e;
-    const b2 = sdf(q2);
+    const b3 = sdf(q2);
     q2[axis] = p[axis];
-    g[axis] = a - b2;
+    g[axis] = a - b3;
   }
   const l = Math.hypot(g[0], g[1], g[2]) || 1;
   return [g[0] / l, g[1] / l, g[2] / l];
@@ -37592,8 +37592,8 @@ function useLive(ref, { look, image, size, state, live: live2, gaze, pokeable, s
     ref.current?.__btLive?.update({ look: image ? void 0 : { shape: shapeId(look.shape), color: look.color }, def: image ? void 0 : shapeOf(look.shape), size, live: live2, state, follow: gaze });
   }, [look.color, size, live2, state, gaze]);
 }
-var sameLook = (a, b2) => a === b2 || a?.shape === b2?.shape && a?.color === b2?.color && a?.image === b2?.image;
-var sameBotLook = (a, b2) => a === b2 || a?.id === b2?.id && a?.color === b2?.color && a?.avatar?.shape === b2?.avatar?.shape && a?.avatar?.color === b2?.avatar?.color && a?.avatar?.image === b2?.avatar?.image;
+var sameLook = (a, b3) => a === b3 || a?.shape === b3?.shape && a?.color === b3?.color && a?.image === b3?.image;
+var sameBotLook = (a, b3) => a === b3 || a?.id === b3?.id && a?.color === b3?.color && a?.avatar?.shape === b3?.avatar?.shape && a?.avatar?.color === b3?.avatar?.color && a?.avatar?.image === b3?.avatar?.image;
 var BotMark = memo(function BotMark2({ bot, look: given, size = 36, state = "idle", live: live2 = false, gaze = false, pokeable = false, label }) {
   const look = given ?? lookOf(bot);
   const ref = (0, import_react.useRef)(null);
@@ -37619,7 +37619,7 @@ var BotMark = memo(function BotMark2({ bot, look: given, size = 36, state = "idl
   if (image) return (0, import_react.createElement)("span", common, (0, import_react.createElement)("img", { className: "bt-mark-img", src: image, alt: "", draggable: false, onError: () => setBroken(image) }));
   const box = shapeOf(look.shape).size;
   return (0, import_react.createElement)("span", common, (0, import_react.createElement)("svg", { viewBox: `0 0 ${box} ${box}`, dangerouslySetInnerHTML: { __html: characterMarkup(look.shape, look.color).replaceAll(MASK_ID, maskId.current) } }));
-}, (a, b2) => sameBotLook(a.bot, b2.bot) && sameLook(a.look, b2.look) && a.size === b2.size && a.state === b2.state && a.live === b2.live && a.gaze === b2.gaze && a.pokeable === b2.pokeable && a.label === b2.label, "BotMark");
+}, (a, b3) => sameBotLook(a.bot, b3.bot) && sameLook(a.look, b3.look) && a.size === b3.size && a.state === b3.state && a.live === b3.live && a.gaze === b3.gaze && a.pokeable === b3.pokeable && a.label === b3.label, "BotMark");
 function StarIcon({ size = 8 }) {
   return (0, import_react.createElement)(
     "svg",
@@ -37673,7 +37673,7 @@ var BotAvatar = memo(function BotAvatar2({ bot, size, state = "idle", main, admi
     badgeKind === "admin" ? (0, import_react.createElement)("span", { className: "bt-badge bt-badge-admin", "aria-label": t("Admin"), role: "img" }, (0, import_react.createElement)(StarIcon)) : null,
     badgeKind === "main" ? (0, import_react.createElement)("span", { className: "bt-badge bt-badge-main", "aria-label": t("Main Bot"), role: "img" }, (0, import_react.createElement)(MainStar)) : null
   );
-}, (a, b2) => sameBotLook(a.bot, b2.bot) && a.size === b2.size && a.state === b2.state && a.main === b2.main && a.admin === b2.admin && a.badge === b2.badge && a.live === b2.live && a.gaze === b2.gaze && a.pokeable === b2.pokeable, "BotAvatar");
+}, (a, b3) => sameBotLook(a.bot, b3.bot) && a.size === b3.size && a.state === b3.state && a.main === b3.main && a.admin === b3.admin && a.badge === b3.badge && a.live === b3.live && a.gaze === b3.gaze && a.pokeable === b3.pokeable, "BotAvatar");
 function clusterSeats(count, frame3) {
   if (count === 1) return [[0, 0, frame3]];
   if (count === 2) return [[0, 0, frame3 * 2 / 3], [frame3 / 3, frame3 / 3, frame3 * 2 / 3]];
@@ -37685,12 +37685,12 @@ function clusterSeats(count, frame3) {
   const half = frame3 / 2;
   return [[0, 0, half], [half, 0, half], [0, half, half], [half, half, half]];
 }
-function sameRoomAvatar(a, b2) {
-  if (a.size !== b2.size || a.room?.id !== b2.room?.id || a.room?.avatar?.image !== b2.room?.avatar?.image) return false;
+function sameRoomAvatar(a, b3) {
+  if (a.size !== b3.size || a.room?.id !== b3.room?.id || a.room?.avatar?.image !== b3.room?.avatar?.image) return false;
   const am = a.room?.members ?? [];
-  const bm = b2.room?.members ?? [];
+  const bm = b3.room?.members ?? [];
   const aById = a.roster?.byId;
-  const bById = b2.roster?.byId;
+  const bById = b3.roster?.byId;
   let ai = 0;
   let bi = 0;
   let visible = 0;
@@ -37790,7 +37790,7 @@ ${nextText2}` : nextText2;
       };
     } else {
       outline2.push({ turn, [field]: text, ...Number.isInteger(seq) ? { seq } : {} });
-      outline2.sort((a, b2) => (a.turn ?? 0) - (b2.turn ?? 0));
+      outline2.sort((a, b3) => (a.turn ?? 0) - (b3.turn ?? 0));
     }
   } else {
     const last = outline2.at(-1);
@@ -38078,7 +38078,7 @@ ${text}`, seq });
   const syncOutlineFromFacts = (sessionId, facts2) => {
     if (!facts2?.turns || facts2.turns.size === 0) return;
     const closedReplies = facts2.closingReplies;
-    const ordered = [...facts2.turns.values()].filter((entry) => Number.isInteger(entry.turn) && entry.turn >= 0).sort((a, b2) => a.turn - b2.turn);
+    const ordered = [...facts2.turns.values()].filter((entry) => Number.isInteger(entry.turn) && entry.turn >= 0).sort((a, b3) => a.turn - b3.turn);
     if (ordered.length === 0) return;
     let prunedSynthetic = false;
     let reconciledMaxTurn = ordered[ordered.length - 1].turn;
@@ -38125,7 +38125,7 @@ ${text}`, seq });
       }
       const needReplyCount = typeof row.replyCount !== "number";
       if (!changed && !needReplyCount) return list;
-      const nextOutline = [...byTurn.values()].sort((a, b2) => a.turn - b2.turn);
+      const nextOutline = [...byTurn.values()].sort((a, b3) => a.turn - b3.turn);
       if (nextOutline.length > 0) reconciledMaxTurn = nextOutline[nextOutline.length - 1].turn;
       return {
         ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
@@ -38344,10 +38344,10 @@ function activityTime(value) {
 function mergeActivityTime(previous, incoming) {
   return Math.max(activityTime(previous), activityTime(incoming)) || previous;
 }
-function comparePinOrder(a, b2) {
+function comparePinOrder(a, b3) {
   const aHas = typeof a === "number" && Number.isFinite(a);
-  const bHas = typeof b2 === "number" && Number.isFinite(b2);
-  if (aHas && bHas) return a - b2;
+  const bHas = typeof b3 === "number" && Number.isFinite(b3);
+  if (aHas && bHas) return a - b3;
   if (aHas) return -1;
   if (bHas) return 1;
   return 0;
@@ -38360,16 +38360,16 @@ function orderConversations(entries3, activityOf, options) {
     const secId = item.sectionId;
     return typeof secId === "string" && sectionIndex.has(secId) ? sectionIndex.get(secId) : -1;
   };
-  return entries3.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => {
-    const pinnedDiff = Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
+  return entries3.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b3) => {
+    const pinnedDiff = Number(Boolean(b3.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
     if (pinnedDiff !== 0) return pinnedDiff;
-    if (a.entry.item.pinned && b2.entry.item.pinned) {
-      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b2.entry.item);
+    if (a.entry.item.pinned && b3.entry.item.pinned) {
+      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b3.entry.item);
       if (bucketDiff !== 0) return bucketDiff;
-      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b2.entry.item.pinOrder);
+      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b3.entry.item.pinOrder);
       if (orderDiff !== 0) return orderDiff;
     }
-    return b2.at - a.at;
+    return b3.at - a.at;
   }).map(({ entry }) => entry);
 }
 function reorderIdList(ids, dragId, targetId, pos) {
@@ -40119,7 +40119,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     return job;
   }
   function trim() {
-    const idle = [...views.values()].filter((entry) => !entry.appView && !entry.botAttached && entry.tabId !== shown).sort((a, b2) => a.usedAt - b2.usedAt);
+    const idle = [...views.values()].filter((entry) => !entry.appView && !entry.botAttached && entry.tabId !== shown).sort((a, b3) => a.usedAt - b3.usedAt);
     while ([...views.values()].filter((entry) => !entry.appView).length > MAX_LIVE && idle.length > 0) void release2(idle.shift().tabId);
   }
   async function release2(tabId) {
@@ -40498,7 +40498,7 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
 // src/client/dsh-offer.js
 var APP_OFFER = /* @__PURE__ */ new Set(["available", "downloading", "verifying", "installing", "ready"]);
 var bare = (value) => String(value ?? "").trim().replace(/^v/i, "").split("+")[0];
-var sameVersion = (a, b2) => bare(a) !== "" && bare(a) === bare(b2);
+var sameVersion = (a, b3) => bare(a) !== "" && bare(a) === bare(b3);
 function showsDshRow(dsh, app) {
   if (!dsh?.verified || !dsh.current || sameVersion(dsh.verified, dsh.current)) return false;
   if (dsh.kind === "npm") return true;
@@ -40698,8 +40698,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => ({ ...state, groupActivity: { roomId, botId, since, switching } }));
     },
     closeGroupActivity: () => ui.set((state) => state.groupActivity ? { ...state, groupActivity: null } : state),
-    openExchange: (a, b2) => {
-      if (a && b2) ui.set((state) => ({ ...state, exchange: [a, b2] }));
+    openExchange: (a, b3) => {
+      if (a && b3) ui.set((state) => ({ ...state, exchange: [a, b3] }));
     },
     openVoice: (id) => {
       if (id) ui.set((state) => ({ ...state, voice: id, menu: null }));
@@ -41219,8 +41219,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     schedulePause: (sessionId, id, active) => call2("schedule-pause", { sessionId, id, active }),
     scheduleRun: (id, dryRun = false) => call2("schedule-run", { id, dryRun }),
     scheduleTest: (draft) => call2("schedule-test", draft),
-    exchange: (a, b2) => call2("exchange", { a, b: b2 }).catch(() => []),
-    exchangeText: (id, a, b2) => call2("exchange-text", { id, ...a !== void 0 && b2 !== void 0 ? { a, b: b2 } : {} }).catch(() => void 0),
+    exchange: (a, b3) => call2("exchange", { a, b: b3 }).catch(() => []),
+    exchangeText: (id, a, b3) => call2("exchange-text", { id, ...a !== void 0 && b3 !== void 0 ? { a, b: b3 } : {} }).catch(() => void 0),
     fileText: (file) => call2("file-text", { file }).catch(() => void 0),
     roomProgress: (roomId) => call2("room-progress", { roomId }).catch(() => []),
     groupRows: (roomId, from, to, anchor) => call2("group-rows", { roomId, from, ...to === void 0 ? {} : { to }, ...anchor === void 0 ? {} : { anchor } }).catch(() => null),
@@ -42484,8 +42484,8 @@ var channel = (value) => {
   return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
 var luminanceOf = (hex) => 0.2126 * channel(parseInt(hex.slice(1, 3), 16)) + 0.7152 * channel(parseInt(hex.slice(3, 5), 16)) + 0.0722 * channel(parseInt(hex.slice(5, 7), 16));
-function contrast(a, b2) {
-  const [hi, lo] = [luminanceOf(a), luminanceOf(b2)].sort((x, y) => y - x);
+function contrast(a, b3) {
+  const [hi, lo] = [luminanceOf(a), luminanceOf(b3)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
 var READABLE = 4.5;
@@ -42601,7 +42601,7 @@ var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
 var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
-var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
+var distance = (a, b3) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b3)[index])));
 var anchorOf = (color, mode) => {
   const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
   if (Math.min(toText, toBg) > 24) return void 0;
@@ -42636,13 +42636,13 @@ function moveBasics(colors, change) {
   return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
 }
 var hslOf = (hex) => {
-  const [r, g, b2] = channels(hex).map((value) => value / 255);
-  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
+  const [r, g, b3] = channels(hex).map((value) => value / 255);
+  const [hi, lo] = [Math.max(r, g, b3), Math.min(r, g, b3)];
   const l = (hi + lo) / 2;
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h130 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  const h130 = hi === r ? 60 * ((g - b3) / d % 6) : hi === g ? 60 * ((b3 - r) / d + 2) : 60 * ((r - g) / d + 4);
   return [h130 < 0 ? h130 + 360 : h130, s, l];
 };
 var hexOfHsl = (h130, s, l) => {
@@ -43518,7 +43518,7 @@ function parseColor(value) {
   return void 0;
 }
 var hex2 = (value) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, "0");
-var withAlpha = ({ r, g, b: b2 }, a) => `#${hex2(r)}${hex2(g)}${hex2(b2)}${hex2(a * 255)}`;
+var withAlpha = ({ r, g, b: b3 }, a) => `#${hex2(r)}${hex2(g)}${hex2(b3)}${hex2(a * 255)}`;
 var alphaOf = (value) => parseColor(value)?.a ?? 1;
 function skinSurfaceVars({ main, sidebar, colors }, { minAlpha = MIN_SKIN_ALPHA } = {}) {
   const vars = {};
@@ -43543,11 +43543,11 @@ var channel2 = (value) => {
   const c = value / 255;
   return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
-var luminance2 = ({ r, g, b: b2 }) => 0.2126 * channel2(r) + 0.7152 * channel2(g) + 0.0722 * channel2(b2);
+var luminance2 = ({ r, g, b: b3 }) => 0.2126 * channel2(r) + 0.7152 * channel2(g) + 0.0722 * channel2(b3);
 var contrastRatio = (foreground, background) => {
   const a = luminance2(foreground);
-  const b2 = luminance2(background);
-  return (Math.max(a, b2) + 0.05) / (Math.min(a, b2) + 0.05);
+  const b3 = luminance2(background);
+  return (Math.max(a, b3) + 0.05) / (Math.min(a, b3) + 0.05);
 };
 var probeCanvas = /* @__PURE__ */ new WeakMap();
 function resolveCanvasColor(doc, value) {
@@ -43563,8 +43563,8 @@ function resolveCanvasColor(doc, value) {
   paint.fillStyle = "black";
   paint.fillStyle = value;
   paint.fillRect(0, 0, 1, 1);
-  const [r, g, b2, a] = paint.getImageData(0, 0, 1, 1).data;
-  return withAlpha({ r, g, b: b2 }, a / 255);
+  const [r, g, b3, a] = paint.getImageData(0, 0, 1, 1).data;
+  return withAlpha({ r, g, b: b3 }, a / 255);
 }
 function readSkinSurfaceVars(doc, theme, { minAlpha = MIN_SKIN_ALPHA } = {}) {
   const body = doc?.body;
@@ -48323,10 +48323,10 @@ function measureSelectPlace(trigger, { variant = "default", minMenuWidth, menuWi
     "--bt-origin": `bottom ${originX}`
   };
 }
-function samePlace(a, b2) {
-  if (a === b2) return true;
-  if (!a || !b2) return false;
-  return a.left === b2.left && a.top === b2.top && a.bottom === b2.bottom && a.minWidth === b2.minWidth && a.maxWidth === b2.maxWidth && a.maxHeight === b2.maxHeight && a["--bt-origin"] === b2["--bt-origin"];
+function samePlace(a, b3) {
+  if (a === b3) return true;
+  if (!a || !b3) return false;
+  return a.left === b3.left && a.top === b3.top && a.bottom === b3.bottom && a.minWidth === b3.minWidth && a.maxWidth === b3.maxWidth && a.maxHeight === b3.maxHeight && a["--bt-origin"] === b3["--bt-origin"];
 }
 function paddingOf(box) {
   if (typeof getComputedStyle !== "function") return { top: 0, bottom: 0 };
@@ -52055,7 +52055,7 @@ function detectSecrets(text) {
     }
   }
   if (rawSpans.length === 0) return [];
-  rawSpans.sort((a, b2) => a.start - b2.start || b2.end - a.end);
+  rawSpans.sort((a, b3) => a.start - b3.start || b3.end - a.end);
   const merged = [];
   for (const span of rawSpans) {
     const prev = merged.at(-1);
@@ -54077,8 +54077,8 @@ function ComputerRunRow({ sessionId, calls, roster, actions, hooks, defaultOpen 
       if (!siteByOrigin.has(item.site.origin)) siteByOrigin.set(item.site.origin, item.site);
     }
   }
-  const rankedApps = [...appCounts.entries()].sort((a, b2) => b2[1] - a[1]).map(([name]) => name);
-  const rankedSites = [...siteCounts.entries()].sort((a, b2) => b2[1] - a[1]).map(([origin]) => siteByOrigin.get(origin));
+  const rankedApps = [...appCounts.entries()].sort((a, b3) => b3[1] - a[1]).map(([name]) => name);
+  const rankedSites = [...siteCounts.entries()].sort((a, b3) => b3[1] - a[1]).map(([origin]) => siteByOrigin.get(origin));
   const primaryApp = rankedApps[0] ?? "";
   const primarySite = rankedSites[0] ?? null;
   const headTargets = [];
@@ -56661,9 +56661,9 @@ function nn(e, n, t2) {
     if (m !== o) {
       let L = g === i, y = n.edge(h130).weight;
       a += L ? y : -y;
-      let b2 = e.edge(t2, m);
-      if (b2) {
-        let p = b2.cutvalue;
+      let b3 = e.edge(t2, m);
+      if (b3) {
+        let p = b3.cutvalue;
         a += L ? -p : p;
       }
     }
@@ -56787,9 +56787,9 @@ function cn(e, n, t2, r, o, i, s) {
   }
   let l = ae(e, "_bt"), u = ae(e, "_bb"), d = e.node(s);
   e.setParent(l, s), d.borderTop = l, e.setParent(u, s), d.borderBottom = u, a.forEach((f) => {
-    var b2;
+    var b3;
     cn(e, n, t2, r, o, i, f);
-    let h130 = e.node(f), g = h130.borderTop ? h130.borderTop : f, m = h130.borderBottom ? h130.borderBottom : f, L = h130.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
+    let h130 = e.node(f), g = h130.borderTop ? h130.borderTop : f, m = h130.borderBottom ? h130.borderBottom : f, L = h130.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b3 = i[s]) != null ? b3 : 0) + 1;
     e.setEdge(l, g, { weight: L, minlen: y, nestingEdge: true }), e.setEdge(m, u, { weight: L, minlen: y, nestingEdge: true });
   }), e.parent(s) || e.setEdge(n, l, { weight: 0, minlen: o + ((c = i[s]) != null ? c : 0) });
 }
@@ -56952,11 +56952,11 @@ function Yt(e, n) {
 function Ge(e, n, t2, r, o) {
   let i = {}, s = null, a = null, l = o;
   typeof n == "boolean" ? (l = n, i = {}) : n && (i = n, s = t2 != null ? t2 : null, a = r != null ? r : null);
-  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h130 = 0, g = 0, m = 0;
+  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b3) => b3.i - y.i), f = [], h130 = 0, g = 0, m = 0;
   d.sort(Bt(a, s, !!l));
-  for (let [y, b2] of Object.entries(i)) {
+  for (let [y, b3] of Object.entries(i)) {
     let p = d.findIndex((E) => E.vs[0] === y);
-    d.splice(p + 1, 0, b2);
+    d.splice(p + 1, 0, b3);
   }
   m = Ln(f, c, m), d.forEach((y) => {
     m += y.vs.length, f.push(y.vs), h130 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
@@ -56981,7 +56981,7 @@ function Bt(e, n, t2) {
   };
 }
 function te(e, n, t2, r, o) {
-  var y, b2, p, E, w, k, _, O, j, R, I;
+  var y, b3, p, E, w, k, _, O, j, R, I;
   let i = null, s = o;
   typeof r == "boolean" ? (s = r, i = null) : r !== void 0 && (i = r);
   let a = e.children(n), l = e.node(n), u = l ? l.borderLeft : void 0, d = l ? l.borderRight : void 0, c = {};
@@ -56996,7 +56996,7 @@ function te(e, n, t2, r, o) {
   let h130 = Ne(f, t2);
   Wt(h130, c);
   let g = {}, m = false;
-  for (let v = 0; v < h130.length; v++) for (let x = v + 1; x < h130.length; x++) if (!(!h130[v] || !h130[x] || !((y = h130[v]) != null && y.barycenter) || !((b2 = h130[x]) != null && b2.barycenter)) && ((p = h130[v]) == null ? void 0 : p.barycenter) === h130[x].barycenter) {
+  for (let v = 0; v < h130.length; v++) for (let x = v + 1; x < h130.length; x++) if (!(!h130[v] || !h130[x] || !((y = h130[v]) != null && y.barycenter) || !((b3 = h130[x]) != null && b3.barycenter)) && ((p = h130[v]) == null ? void 0 : p.barycenter) === h130[x].barycenter) {
     let G = (w = (E = h130[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h130[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
     if (C.dummy === "edge" && B.dummy === "edge" && ((O = C.edgeObj) == null ? void 0 : O.v) === ((j = B.edgeObj) == null ? void 0 : j.v) && ((R = C.edgeObj) == null ? void 0 : R.w) === ((I = B.edgeObj) == null ? void 0 : I.w)) if (C.edgeLabel.reversed) {
       g[N] = h130[v], h130.splice(v, 1), v--;
@@ -57103,8 +57103,8 @@ function qt(e, n) {
       (f || d === u) && (i.slice(a, c + 1).forEach((g) => {
         let m = e.predecessors(g);
         m && m.forEach((L) => {
-          let y = e.node(L), b2 = y.order;
-          (b2 < s || h130 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
+          let y = e.node(L), b3 = y.order;
+          (b3 < s || h130 < b3) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
         });
       }), a = c + 1, s = h130);
     }), i;
@@ -57185,8 +57185,8 @@ function Kt(e, n, t2, r, o) {
         let y = m.sort((p, E) => {
           let w = a[p], k = a[E];
           return (w !== void 0 ? w : 0) - (k !== void 0 ? k : 0);
-        }), b2 = (y.length - 1) / 2;
-        for (let p = Math.floor(b2), E = Math.ceil(b2); p <= E; ++p) {
+        }), b3 = (y.length - 1) / 2;
+        for (let p = Math.floor(b3), E = Math.ceil(b3); p <= E; ++p) {
           let w = y[p];
           if (w === void 0) continue;
           let k = a[w];
@@ -57207,7 +57207,7 @@ function Qt(e, n, t2, r, o = false) {
       if (L[y]) h130(y);
       else {
         L[y] = true, m.push(y);
-        for (let b2 of g(y)) m.push(b2);
+        for (let b3 of g(y)) m.push(b3);
       }
       y = m.pop();
     }
@@ -57216,14 +57216,14 @@ function Qt(e, n, t2, r, o = false) {
     let g = s.inEdges(h130);
     g ? i[h130] = g.reduce((m, L) => {
       var p;
-      let y = (p = i[L.v]) != null ? p : 0, b2 = s.edge(L);
-      return Math.max(m, y + (b2 !== void 0 ? b2 : 0));
+      let y = (p = i[L.v]) != null ? p : 0, b3 = s.edge(L);
+      return Math.max(m, y + (b3 !== void 0 ? b3 : 0));
     }, 0) : i[h130] = 0;
   }
   function d(h130) {
     let g = s.outEdges(h130), m = Number.POSITIVE_INFINITY;
-    g && (m = g.reduce((y, b2) => {
-      let p = i[b2.w], E = s.edge(b2);
+    g && (m = g.reduce((y, b3) => {
+      let p = i[b3.w], E = s.edge(b3);
       return Math.min(y, (p !== void 0 ? p : 0) - (E !== void 0 ? E : 0));
     }, Number.POSITIVE_INFINITY));
     let L = e.node(h130);
@@ -57373,22 +57373,22 @@ function _n(e, n, t2) {
 }
 function In(e, n, t2) {
   var y;
-  let r = e.nodes().filter((b2) => e.children(b2).length), o = {};
-  r.forEach((b2) => {
-    let p = e.node(b2);
+  let r = e.nodes().filter((b3) => e.children(b3).length), o = {};
+  r.forEach((b3) => {
+    let p = e.node(b3);
     if (p && p.rankdir) {
       let E = new T({ multigraph: true, compound: true });
       E.setGraph({ rankdir: p.rankdir });
-      let w = e.children(b2);
+      let w = e.children(b3);
       w.forEach((G) => {
         let N = { ...e.node(G) };
         E.setNode(G, N);
         let C = e.parent(G);
-        C && C !== b2 && w.includes(C) && E.setParent(G, C);
+        C && C !== b3 && w.includes(C) && E.setParent(G, C);
       });
       let k = /* @__PURE__ */ new Set();
       e.edges().forEach((G) => {
-        let N = _n(e, G.v, b2), C = _n(e, G.w, b2);
+        let N = _n(e, G.v, b3), C = _n(e, G.w, b3);
         if (N === G.v && C === G.w) E.setEdge(G, { ...e.edge(G) });
         else if (N && C && N !== C) {
           let B = `${N}\0${C}`;
@@ -57399,81 +57399,81 @@ function In(e, n, t2) {
       Cn(_, n, t2, null), Tn(E, _);
       let O = 1 / 0, j = 1 / 0, R = -1 / 0, I = -1 / 0;
       E.nodes().forEach((G) => {
-        if (G === b2) return;
+        if (G === b3) return;
         let N = E.node(G);
         N && typeof N.x == "number" && typeof N.y == "number" && typeof N.width == "number" && typeof N.height == "number" && (O = Math.min(O, N.x - N.width / 2), R = Math.max(R, N.x + N.width / 2), j = Math.min(j, N.y - N.height / 2), I = Math.max(I, N.y + N.height / 2));
       }), (!isFinite(O) || !isFinite(j) || !isFinite(R) || !isFinite(I)) && (O = j = 0, R = I = 0);
       let v = R - O, x = I - j;
-      o[b2] = { minX: O, minY: j, maxX: R, maxY: I, width: v, height: x, offsetX: O, offsetY: j }, p._dagreClusterSubgraph = E;
+      o[b3] = { minX: O, minY: j, maxX: R, maxY: I, width: v, height: x, offsetX: O, offsetY: j }, p._dagreClusterSubgraph = E;
     }
   });
-  let i = [], s = (b2) => {
-    let p = [], E = (e.children(b2) || []).filter((w) => w !== b2);
+  let i = [], s = (b3) => {
+    let p = [], E = (e.children(b3) || []).filter((w) => w !== b3);
     for (; E.length > 0; ) {
       let w = E.shift();
       p.push(w), (e.children(w) || []).filter((k) => k !== w).forEach((k) => E.push(k));
     }
     return p;
   }, a = /* @__PURE__ */ new Map();
-  r.forEach((b2) => {
-    let p = e.node(b2);
-    p && p.rankdir && o[b2] && a.set(b2, (e.children(b2) || []).filter((E) => E !== b2));
+  r.forEach((b3) => {
+    let p = e.node(b3);
+    p && p.rankdir && o[b3] && a.set(b3, (e.children(b3) || []).filter((E) => E !== b3));
   });
   let l = new Set([...a.values()].flat()), u = /* @__PURE__ */ new Map();
-  a.forEach((b2, p) => {
+  a.forEach((b3, p) => {
     l.has(p) || u.set(p, s(p));
   });
-  let d = new Set([...u.values()].flat()), c = (b2) => {
-    for (let [p, E] of u) if (E.includes(b2)) return p;
-    return b2;
+  let d = new Set([...u.values()].flat()), c = (b3) => {
+    for (let [p, E] of u) if (E.includes(b3)) return p;
+    return b3;
   }, f = [];
-  e.edges().forEach((b2) => {
-    (d.has(b2.v) || d.has(b2.w)) && f.push({ edge: b2, label: e.edge(b2) });
+  e.edges().forEach((b3) => {
+    (d.has(b3.v) || d.has(b3.w)) && f.push({ edge: b3, label: e.edge(b3) });
   });
   let h130 = /* @__PURE__ */ new Map();
-  d.forEach((b2) => {
-    let p = e.parent(b2);
-    h130.set(b2, typeof p == "string" ? p : void 0);
-  }), u.forEach((b2, p) => {
+  d.forEach((b3) => {
+    let p = e.parent(b3);
+    h130.set(b3, typeof p == "string" ? p : void 0);
+  }), u.forEach((b3, p) => {
     let E = e.node(p), w = [];
-    b2.forEach((O) => {
+    b3.forEach((O) => {
       let j = e.node(O);
       j && (w.push({ id: O, node: j, parent: h130.get(O) }), e.removeNode(O));
     });
-    let k = f.filter(({ edge: O }) => b2.includes(O.v) || b2.includes(O.w)), _ = o[p];
-    E && (i.push({ clusterId: p, subgraph: E._dagreClusterSubgraph, bounds: _, children: b2, removedNodes: w, removedEdges: k }), E.width = _.width, E.height = _.height);
+    let k = f.filter(({ edge: O }) => b3.includes(O.v) || b3.includes(O.w)), _ = o[p];
+    E && (i.push({ clusterId: p, subgraph: E._dagreClusterSubgraph, bounds: _, children: b3, removedNodes: w, removedEdges: k }), E.width = _.width, E.height = _.height);
   });
   let g = /* @__PURE__ */ new Set();
-  f.forEach(({ edge: b2, label: p }) => {
-    let E = c(b2.v), w = c(b2.w);
+  f.forEach(({ edge: b3, label: p }) => {
+    let E = c(b3.v), w = c(b3.w);
     if (E !== w && e.hasNode(E) && e.hasNode(w)) {
       let k = `${E}\0${w}`;
       g.has(k) || (g.add(k), e.setEdge(E, w, { ...p, width: 0, height: 0 }));
     }
   });
   let m = Rn(e), L = Cn(m, n, t2, (y = xn.get(e)) != null ? y : null);
-  xn.set(e, L), Tn(e, m), g.forEach((b2) => {
-    let p = b2.indexOf("\0"), E = b2.slice(0, p), w = b2.slice(p + 1);
+  xn.set(e, L), Tn(e, m), g.forEach((b3) => {
+    let p = b3.indexOf("\0"), E = b3.slice(0, p), w = b3.slice(p + 1);
     e.hasEdge(E, w) && e.removeEdge(E, w);
-  }), i.forEach(({ clusterId: b2, subgraph: p, bounds: E, removedNodes: w, removedEdges: k }) => {
+  }), i.forEach(({ clusterId: b3, subgraph: p, bounds: E, removedNodes: w, removedEdges: k }) => {
     var v, x;
-    let _ = e.node(b2), O = (v = _ == null ? void 0 : _.x) != null ? v : 0, j = (x = _ == null ? void 0 : _.y) != null ? x : 0, R = (E.minX + E.maxX) / 2, I = (E.minY + E.maxY) / 2;
+    let _ = e.node(b3), O = (v = _ == null ? void 0 : _.x) != null ? v : 0, j = (x = _ == null ? void 0 : _.y) != null ? x : 0, R = (E.minX + E.maxX) / 2, I = (E.minY + E.maxY) / 2;
     w.forEach(({ id: G, node: N, parent: C }) => {
       e.setNode(G, N), C !== void 0 && e.setParent(G, C);
     }), k.forEach(({ edge: G, label: N }) => {
       e.setEdge(G, N);
     }), p.nodes().forEach((G) => {
-      if (G === b2) return;
+      if (G === b3) return;
       let N = p.node(G), C = e.node(G);
       C && N && typeof N.x == "number" && typeof N.y == "number" && (C.x = O + (N.x - R), C.y = j + (N.y - I));
     }), On(e, p, O - R, j - I), delete _._dagreClusterSubgraph;
-  }), r.forEach((b2) => {
+  }), r.forEach((b3) => {
     var w, k;
-    let p = e.node(b2), E = o[b2];
+    let p = e.node(b3), E = o[b3];
     if (p && p.rankdir && p._dagreClusterSubgraph && E) {
       let _ = p._dagreClusterSubgraph, O = (w = p.x) != null ? w : 0, j = (k = p.y) != null ? k : 0, R = (E.minX + E.maxX) / 2, I = (E.minY + E.maxY) / 2;
       _.nodes().forEach((v) => {
-        if (v === b2) return;
+        if (v === b3) return;
         let x = _.node(v), G = e.node(v);
         if (G && x && typeof x.x == "number" && typeof x.y == "number") {
           let N = x.x - R, C = x.y - I;
@@ -62653,13 +62653,13 @@ function parseColorRgb(raw) {
     if (hex.length === 3 || hex.length === 4) {
       const r = Number.parseInt(hex[0] + hex[0], 16);
       const g = Number.parseInt(hex[1] + hex[1], 16);
-      const b2 = Number.parseInt(hex[2] + hex[2], 16);
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b2)) return [r, g, b2];
+      const b3 = Number.parseInt(hex[2] + hex[2], 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b3)) return [r, g, b3];
     } else if (hex.length === 6 || hex.length === 8) {
       const r = Number.parseInt(hex.slice(0, 2), 16);
       const g = Number.parseInt(hex.slice(2, 4), 16);
-      const b2 = Number.parseInt(hex.slice(4, 6), 16);
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b2)) return [r, g, b2];
+      const b3 = Number.parseInt(hex.slice(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b3)) return [r, g, b3];
     }
     return void 0;
   }
@@ -66310,15 +66310,15 @@ function WidgetTable({ node, lookup, Markdown, labels: labels2, ask, t: t2 }) {
     const direction = sort.desc ? -1 : 1;
     order.sort((left, right) => {
       const a = rawRows[left][sort.index];
-      const b2 = rawRows[right][sort.index];
+      const b3 = rawRows[right][sort.index];
       if (numeric2[sort.index]) {
         const leftNum = parseNumericCell(a);
-        const rightNum = parseNumericCell(b2);
+        const rightNum = parseNumericCell(b3);
         if (leftNum !== null && rightNum !== null) return (leftNum - rightNum) * direction;
         return leftNum === null && rightNum === null ? 0 : leftNum === null ? 1 : -1;
       }
-      if (typeof a === "number" && typeof b2 === "number") return (a - b2) * direction;
-      return String(cellText2(a)).localeCompare(String(cellText2(b2))) * direction;
+      if (typeof a === "number" && typeof b3 === "number") return (a - b3) * direction;
+      return String(cellText2(a)).localeCompare(String(cellText2(b3))) * direction;
     });
   }
   const renderCell = (raw, column, index) => {
@@ -70717,11 +70717,11 @@ function orderedEfforts(efforts) {
   if (efforts.length < 2) return efforts;
   const rankOf = (effort) => EFFORT_RANK.get(String(effort?.id ?? "").trim().toLowerCase());
   if (!efforts.some((effort) => rankOf(effort) !== void 0)) return efforts;
-  return efforts.map((effort, index) => ({ effort, index, rank: rankOf(effort) })).sort((a, b2) => {
-    if (a.rank !== void 0 && b2.rank !== void 0) return a.rank - b2.rank || a.index - b2.index;
+  return efforts.map((effort, index) => ({ effort, index, rank: rankOf(effort) })).sort((a, b3) => {
+    if (a.rank !== void 0 && b3.rank !== void 0) return a.rank - b3.rank || a.index - b3.index;
     if (a.rank !== void 0) return -1;
-    if (b2.rank !== void 0) return 1;
-    return a.index - b2.index;
+    if (b3.rank !== void 0) return 1;
+    return a.index - b3.index;
   }).map((entry) => entry.effort);
 }
 function effortStops(reasoning) {
@@ -70740,7 +70740,7 @@ function EffortBar({ reasoning, current: current2, onPick }) {
   const pick2 = (0, import_react45.useRef)(onPick);
   latest.current = current2;
   pick2.current = onPick;
-  const same2 = (a, b2) => (a ?? null) === (b2 ?? null);
+  const same2 = (a, b3) => (a ?? null) === (b3 ?? null);
   (0, import_react45.useEffect)(() => {
     if (dragging.current || queue2.current.busy || queue2.current.hasPending) return;
     if (chosen.current !== void 0 && !same2(current2, chosen.current)) return;
@@ -72030,7 +72030,7 @@ var normalizeSelection = (workDir, extraDirs = []) => {
   return { workDir: primary, extraDirs: extras };
 };
 var selectionKey = (sel) => JSON.stringify([sel.workDir, sel.extraDirs]);
-var sameSelection = (a, b2) => a.workDir === b2.workDir && a.extraDirs.length === b2.extraDirs.length && a.extraDirs.every((entry, idx) => entry === b2.extraDirs[idx]);
+var sameSelection = (a, b3) => a.workDir === b3.workDir && a.extraDirs.length === b3.extraDirs.length && a.extraDirs.every((entry, idx) => entry === b3.extraDirs[idx]);
 var applyFolderOp = (raw, op) => {
   const sel = normalizeSelection(raw.workDir, raw.extraDirs);
   const teamPath = op.teamPath || "";
@@ -73772,7 +73772,7 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
 }
 function CapabilitiesPage({ roster, actions, run: run2 }) {
   const readOnly = Boolean(roster?.readOnly);
-  const items = [...roster.capabilities ?? []].sort((a, b2) => a.name.localeCompare(b2.name));
+  const items = [...roster.capabilities ?? []].sort((a, b3) => a.name.localeCompare(b3.name));
   const [draft, setDraft] = (0, import_react50.useState)(null);
   const [confirming, setConfirming] = (0, import_react50.useState)("");
   (0, import_react50.useEffect)(() => {
@@ -73861,7 +73861,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
     };
     void run2(save());
   };
-  const items = [...roster.capabilities ?? []].sort((a, b2) => Number(b2.kind === "pack") - Number(a.kind === "pack") || a.name.localeCompare(b2.name));
+  const items = [...roster.capabilities ?? []].sort((a, b3) => Number(b3.kind === "pack") - Number(a.kind === "pack") || a.name.localeCompare(b3.name));
   const builtinNames = new Set(items.filter((item) => item.builtin).map((item) => item.name));
   const attached = new Set(bot.capabilities ?? []);
   const catalog = new Set(bot.packs ?? []);
@@ -74781,13 +74781,13 @@ function flattenColor(value, canvas) {
   return toHex2(channelsOf(hex).map((channel3, index) => channel3 * alpha + channelsOf(canvas)[index] * (1 - alpha)));
 }
 var hslOf2 = (hex) => {
-  const [r, g, b2] = channelsOf(hex).map((value) => value / 255);
-  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
+  const [r, g, b3] = channelsOf(hex).map((value) => value / 255);
+  const [hi, lo] = [Math.max(r, g, b3), Math.min(r, g, b3)];
   const l = (hi + lo) / 2;
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h130 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  const h130 = hi === r ? 60 * ((g - b3) / d % 6) : hi === g ? 60 * ((b3 - r) / d + 2) : 60 * ((r - g) / d + 4);
   return [h130 < 0 ? h130 + 360 : h130, s, l];
 };
 var hexOfHsl2 = (h130, s, l) => {
@@ -75324,7 +75324,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     return { ...rest, [key]: color };
   };
   const colors = theme[mode];
-  const folded = Object.keys(MORE_LABELS).filter((key) => READ_ON[key] !== void 0).map((key) => contrast(colors[key], colors[READ_ON[key]])).filter((ratio) => ratio < READABLE).sort((a, b2) => a - b2)[0];
+  const folded = Object.keys(MORE_LABELS).filter((key) => READ_ON[key] !== void 0).map((key) => contrast(colors[key], colors[READ_ON[key]])).filter((ratio) => ratio < READABLE).sort((a, b3) => a - b3)[0];
   const field = (key, label, value, change, extra) => {
     const ratio = READ_ON[key] === void 0 ? void 0 : contrast(colors[key], colors[READ_ON[key]]);
     const hint = ratio !== void 0 && ratio < READABLE ? t("Hard to read · {ratio}:1", { ratio: ratio.toFixed(1) }) : void 0;
@@ -75368,7 +75368,7 @@ function useLocalFonts() {
   const load = () => {
     if (fonts !== null || typeof window === "undefined" || typeof window.queryLocalFonts !== "function") return;
     setFonts([]);
-    window.queryLocalFonts().then((list) => setFonts([...new Set(list.map((font) => font.family))].sort((a, b2) => a.localeCompare(b2)))).catch(() => setFonts([]));
+    window.queryLocalFonts().then((list) => setFonts([...new Set(list.map((font) => font.family))].sort((a, b3) => a.localeCompare(b3)))).catch(() => setFonts([]));
   };
   return [fonts ?? [], load];
 }
@@ -77649,7 +77649,7 @@ function MailRules({ mail, bots, actions, run: run2, readOnly = false }) {
     { className: "bt-connector bt-mail-rules", "data-state": "ready" },
     (0, import_react59.createElement)("div", { className: "bt-mail-rules-title" }, t("Sending rules")),
     allowed2.map((addr) => rule(`r:${addr}`, addr, t("Allow recipient"), () => void run2(actions.mailRuleSet({ removeRecipient: addr })))),
-    direct.map((botId) => rule(`b:${botId}`, (bots ?? []).find((b2) => b2.id === botId)?.name ?? botId, t("Allow this Bot to send directly"), () => void run2(actions.mailRuleSet({ botId, noDraft: false }))))
+    direct.map((botId) => rule(`b:${botId}`, (bots ?? []).find((b3) => b3.id === botId)?.name ?? botId, t("Allow this Bot to send directly"), () => void run2(actions.mailRuleSet({ botId, noDraft: false }))))
   );
 }
 var PROVIDERS = [["qq", "QQ"], ["163", "163"], ["126", "126"], ["gmail", "Gmail"], ["icloud", "iCloud"], ["other", "Other"]];
@@ -79139,11 +79139,11 @@ function followScroll(scroller, onFrame) {
   };
 }
 var glide = (scroller, by) => scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + by), behavior: reducedMotion() ? "auto" : "smooth" });
-function sameOutline(a, b2) {
-  if (a === b2) return true;
-  if (!a || !b2 || a.length !== b2.length) return false;
+function sameOutline(a, b3) {
+  if (a === b3) return true;
+  if (!a || !b3 || a.length !== b3.length) return false;
   for (let index = 0; index < a.length; index += 1) {
-    if (a[index].text !== b2[index].text || a[index].depth !== b2[index].depth) return false;
+    if (a[index].text !== b3[index].text || a[index].depth !== b3[index].depth) return false;
   }
   return true;
 }
@@ -79370,19 +79370,19 @@ var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "(
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
 var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
-var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
+var hasGap = (a, b3, g) => Number.isFinite(a) && Number.isFinite(b3) && b3 - a >= g;
 var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
 var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
 var normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
 var hashText = (s) => {
   let a = 2166136261;
-  let b2 = 2654435761;
+  let b3 = 2654435761;
   for (let i = 0; i < s.length; i += 1) {
     const ch = s.charCodeAt(i);
     a = Math.imul(a ^ ch, 16777619) >>> 0;
-    b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
+    b3 = Math.imul(b3 ^ ch, 2246822507) >>> 0;
   }
-  return `${a.toString(36)}_${b2.toString(36)}`;
+  return `${a.toString(36)}_${b3.toString(36)}`;
 };
 function walkCalls(root) {
   if (!root || typeof root !== "object") return [];
@@ -79398,7 +79398,7 @@ function walkCalls(root) {
   }
   return out;
 }
-var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
+var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b3) => typeof b3?.name === "string" && b3.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
 function isEventOnlyTool(block, roster, sid, turn) {
   if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
   let vis = 0;
@@ -79588,14 +79588,14 @@ var compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) =>
   gap: separatorGapMs,
   isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
   isEv: isFoldableChatEventRow,
-  mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
+  mergeFail: (a, b3, repeatCount, end) => ({ ...b3, reply: { ...b3.reply, repeatCount }, time: rowTime(a) ?? rowTime(b3), end: end ?? rowTime(b3) }),
   group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
 });
 var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
   gap: separatorGapMs,
   isFail: (e) => e?.reply?.kind === "failed",
   isEv: (e) => isFoldableRelay(e?.reply),
-  mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
+  mergeFail: (_a, b3, repeatCount) => ({ ...b3, reply: { ...b3.reply, repeatCount } }),
   group: (items) => ({ kind: "event-group", index: items[0].index, items })
 });
 
@@ -80248,7 +80248,7 @@ function findRosterBot(roster, ref) {
   if (!ref || !roster) return void 0;
   if (roster.byId?.[ref]) return roster.byId[ref];
   const low = String(ref).toLowerCase();
-  return Array.isArray(roster.bots) ? roster.bots.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === low) : void 0;
+  return Array.isArray(roster.bots) ? roster.bots.find((b3) => typeof b3?.name === "string" && b3.name.toLowerCase() === low) : void 0;
 }
 function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
   const bots = [];
@@ -81809,29 +81809,29 @@ var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
 var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards"];
 var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
-var sameStringList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => item === b2[i]);
-var sameLegacyEntry = (a, b2) => {
-  if (a === b2) return true;
-  if (!a || !b2 || typeof a !== "object" || typeof b2 !== "object") return false;
-  if (a.key !== b2.key || a.offset !== b2.offset || a.count !== b2.count) return false;
-  if (a.targets === b2.targets) return true;
-  if (!Array.isArray(a.targets) || !Array.isArray(b2.targets) || a.targets.length !== b2.targets.length) return false;
-  return a.targets.every((target, i) => target.key === b2.targets[i].key && target.offset === b2.targets[i].offset && target.count === b2.targets[i].count);
+var sameStringList = (a, b3) => a === b3 || Array.isArray(a) && Array.isArray(b3) && a.length === b3.length && a.every((item, i) => item === b3[i]);
+var sameLegacyEntry = (a, b3) => {
+  if (a === b3) return true;
+  if (!a || !b3 || typeof a !== "object" || typeof b3 !== "object") return false;
+  if (a.key !== b3.key || a.offset !== b3.offset || a.count !== b3.count) return false;
+  if (a.targets === b3.targets) return true;
+  if (!Array.isArray(a.targets) || !Array.isArray(b3.targets) || a.targets.length !== b3.targets.length) return false;
+  return a.targets.every((target, i) => target.key === b3.targets[i].key && target.offset === b3.targets[i].offset && target.count === b3.targets[i].count);
 };
-var sameLegacyList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => sameLegacyEntry(item, b2[i]));
+var sameLegacyList = (a, b3) => a === b3 || Array.isArray(a) && Array.isArray(b3) && a.length === b3.length && a.every((item, i) => sameLegacyEntry(item, b3[i]));
 var countBubbleTexts = (texts2) => texts2.map(stripToolCallTags).filter((text) => text.trim() !== "").length;
-var sameMentionBots = (a, b2) => {
-  if (a === b2) return true;
-  if (!Array.isArray(a) || !Array.isArray(b2) || a.length !== b2.length) return false;
+var sameMentionBots = (a, b3) => {
+  if (a === b3) return true;
+  if (!Array.isArray(a) || !Array.isArray(b3) || a.length !== b3.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     const x = a[i];
-    const y = b2[i];
+    const y = b3[i];
     if (x === y) continue;
     if (!x || !y || x.id !== y.id || x.name !== y.name || x.sessionId !== y.sessionId || x.createdAt !== y.createdAt || x.mentionNames !== y.mentionNames) return false;
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var sameBubbles = (a, b3) => sameStringList(a.texts, b3.texts) && a.selfId === b3.selfId && a.actions === b3.actions && a.streaming === b3.streaming && a.lang === b3.lang && a.sessionId === b3.sessionId && a.anchorSessionId === b3.anchorSessionId && a.anchor === b3.anchor && a.turn === b3.turn && a.messageId === b3.messageId && a.msgKey === b3.msgKey && sameLegacyList(a.legacyMsgKeys, b3.legacyMsgKeys) && a.useUi === b3.useUi && a.lead === b3.lead && a.mentions === b3.mentions && a.fold === b3.fold && a.whole === b3.whole && a.time === b3.time && a.mentionTime === b3.mentionTime && sameStringList(a.mentionTimesByText, b3.mentionTimesByText) && a.mentionRefsByText === b3.mentionRefsByText && a.textInteractionSource === b3.textInteractionSource && sameMentionBots(a.roster?.bots, b3.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b3.roster?.byId?.[b3.selfId]?.name;
 var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
@@ -81912,7 +81912,7 @@ var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, i
   (0, import_react67.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react67.createElement)("code", null, codeHead)),
   (0, import_react67.createElement)(FoldCodeCopy, { code, actions })
 );
-var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var sameBubble = (a, b3) => a.text === b3.text && a.index === b3.index && a.first === b3.first && a.last === b3.last && a.selfId === b3.selfId && a.lang === b3.lang && a.actions === b3.actions && a.sessionId === b3.sessionId && a.imageSessionId === b3.imageSessionId && a.msgKey === b3.msgKey && sameLegacyList(a.legacyMsgKeys, b3.legacyMsgKeys) && a.mentions === b3.mentions && a.mentionTime === b3.mentionTime && a.mentionRefs === b3.mentionRefs && a.fold === b3.fold && sameStringList(a.picked, b3.picked) && a.live === b3.live && a.lead === b3.lead && a.whole === b3.whole && a.textInteractionSource === b3.textInteractionSource && sameMentionBots(a.roster?.bots, b3.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b3.roster?.byId?.[b3.selfId]?.name;
 var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, mentionTime, mentionRefs, textInteractionSource }) {
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
@@ -82614,7 +82614,7 @@ function mergeEarlierPage(pages, page, fallbackPartIndex) {
   const btw = Array.isArray(page.btw) ? page.btw : at3 >= 0 ? next[at3].btw : [];
   if (at3 >= 0) next[at3] = { partIndex: actualPartIndex, items: [...incoming, ...next[at3].items], btw };
   else next.push({ partIndex: actualPartIndex, items: incoming, btw });
-  next.sort((a, b2) => a.partIndex - b2.partIndex);
+  next.sort((a, b3) => a.partIndex - b3.partIndex);
   return next;
 }
 function earlierItems(pages, { cursor, loading } = {}) {
@@ -82877,13 +82877,13 @@ function stableChatRowBaseKey(row) {
       return `${seg}${kind}:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`;
   }
 }
-var sameLegacyKeyList = (a, b2) => {
-  if (a === b2) return true;
-  if (!Array.isArray(a) || !Array.isArray(b2) || a.length !== b2.length) return false;
-  for (let i = 0; i < a.length; i += 1) if (a[i] !== b2[i]) return false;
+var sameLegacyKeyList = (a, b3) => {
+  if (a === b3) return true;
+  if (!Array.isArray(a) || !Array.isArray(b3) || a.length !== b3.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b3[i]) return false;
   return true;
 };
-var sameGroupMessageProps = (a, b2) => a.bot === b2.bot && a.text === b2.text && a.texts === b2.texts && a.files === b2.files && a.openFile === b2.openFile && a.room === b2.room && a.sessionId === b2.sessionId && a.actions === b2.actions && a.msgKey === b2.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.time === b2.time && a.duration === b2.duration && a.claims === b2.claims && a.changes === b2.changes && a.useUi === b2.useUi && a.whole === b2.whole && a.locale === b2.locale && a.anchorSessionId === b2.anchorSessionId && a.turn === b2.turn && a.messageId === b2.messageId && a.messageIds === b2.messageIds && a.mentionRefs === b2.mentionRefs && a.mentionRefsByText === b2.mentionRefsByText && a.mentionTimesByText === b2.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b2.roster?.prefs) && sameMentionBots(a.roster?.bots, b2.roster?.bots);
+var sameGroupMessageProps = (a, b3) => a.bot === b3.bot && a.text === b3.text && a.texts === b3.texts && a.files === b3.files && a.openFile === b3.openFile && a.room === b3.room && a.sessionId === b3.sessionId && a.actions === b3.actions && a.msgKey === b3.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b3.legacyMsgKeys) && a.time === b3.time && a.duration === b3.duration && a.claims === b3.claims && a.changes === b3.changes && a.useUi === b3.useUi && a.whole === b3.whole && a.locale === b3.locale && a.anchorSessionId === b3.anchorSessionId && a.turn === b3.turn && a.messageId === b3.messageId && a.messageIds === b3.messageIds && a.mentionRefs === b3.mentionRefs && a.mentionRefsByText === b3.mentionRefsByText && a.mentionTimesByText === b3.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b3.roster?.prefs) && sameMentionBots(a.roster?.bots, b3.roster?.bots);
 var MemoEarlierUser = memo(EarlierUser, void 0, "EarlierUser");
 var MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, "GroupMessage");
 var MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
@@ -83393,7 +83393,7 @@ function turnStartIndexOf(turns2) {
     const first = turns2[key]?.first;
     if (first !== void 0) ordered.push([Number(key), first]);
   }
-  ordered.sort((a, b2) => a[0] - b2[0]);
+  ordered.sort((a, b3) => a[0] - b3[0]);
   const nextByTurn = /* @__PURE__ */ new Map();
   for (let i = 0; i < ordered.length - 1; i += 1) {
     nextByTurn.set(ordered[i][0], ordered[i + 1][1]);
@@ -84106,7 +84106,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const timer3 = setTimeout(() => setPausedKey(waitKey), STREAM_PAUSE_MS);
     return () => clearTimeout(timer3);
   }, [waitKey]);
-  const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
+  const tools = entries3.filter((entry) => !entry.text).sort((a, b3) => a.at - b3.at);
   const relaying = tools.some((entry) => entry.relay);
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
   const fgVisible = rowVisible({ running, preparing, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
@@ -84349,7 +84349,7 @@ function dropHalf(event) {
   if (!rect || rect.height <= 0 || typeof event.clientY !== "number") return "before";
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
-var sameBotRow = (a, b2) => a.bot === b2.bot && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useBotCompletions === b2.useBotCompletions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useActivity === b2.useActivity && a.useWork === b2.useWork && a.roster.mainBotId === b2.roster.mainBotId && a.roster.mainBotIds === b2.roster.mainBotIds && a.roster.byId === b2.roster.byId && a.roster.roomsById === b2.roster.roomsById && a.roster.exchangeTurns === b2.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b2.roster.botTails?.[b2.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b2.roster.secretRequests?.[b2.bot.id] && a.roster.inbox === b2.roster.inbox;
+var sameBotRow = (a, b3) => a.bot === b3.bot && a.wide === b3.wide && a.marked === b3.marked && a.actions === b3.actions && a.canDrag === b3.canDrag && a.dragging === b3.dragging && a.dropPos === b3.dropPos && a.onDragStart === b3.onDragStart && a.onDragOverRow === b3.onDragOverRow && a.onDropRow === b3.onDropRow && a.onKeyDownRow === b3.onKeyDownRow && a.useSessions === b3.useSessions && a.useBotCompletions === b3.useBotCompletions && a.useSessionStatus === b3.useSessionStatus && a.useSessionRetainInfo === b3.useSessionRetainInfo && a.useActivity === b3.useActivity && a.useWork === b3.useWork && a.roster.mainBotId === b3.roster.mainBotId && a.roster.mainBotIds === b3.roster.mainBotIds && a.roster.byId === b3.roster.byId && a.roster.roomsById === b3.roster.roomsById && a.roster.exchangeTurns === b3.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b3.roster.botTails?.[b3.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b3.roster.secretRequests?.[b3.bot.id] && a.roster.inbox === b3.roster.inbox;
 var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id;
   const part = currentPart(bot);
@@ -84465,7 +84465,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide && alert && !active ? (0, import_react71.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react71.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react71.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
 }, sameBotRow, "BotRow");
-var sameRoomRow = (a, b2) => a.room === b2.room && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useWork === b2.useWork && a.roster.byId === b2.roster.byId && a.roster.inbox === b2.roster.inbox;
+var sameRoomRow = (a, b3) => a.room === b3.room && a.wide === b3.wide && a.marked === b3.marked && a.actions === b3.actions && a.canDrag === b3.canDrag && a.dragging === b3.dragging && a.dropPos === b3.dropPos && a.onDragStart === b3.onDragStart && a.onDragOverRow === b3.onDragOverRow && a.onDropRow === b3.onDropRow && a.onKeyDownRow === b3.onKeyDownRow && a.useSessions === b3.useSessions && a.useSessionStatus === b3.useSessionStatus && a.useSessionRetainInfo === b3.useSessionRetainInfo && a.useWork === b3.useWork && a.roster.byId === b3.roster.byId && a.roster.inbox === b3.roster.inbox;
 var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = room2.id;
   const sessionId = room2.sessionId ?? id;
@@ -84587,7 +84587,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
       running: row?.running === true,
       active: (row?.retainedBy?.mainView ?? 0) > 0
     };
-  }).sort((a, b2) => b2.at - a.at)));
+  }).sort((a, b3) => b3.at - a.at)));
   const statusInfo = useSessionStatus((map) => JSON.stringify(agent.sessions.map((id) => ({
     id,
     running: map.get(id)?.running === true,
@@ -84697,7 +84697,7 @@ function pileFaces(bots, roster, parsedStatuses) {
     if (w.any) return face2(bot, 1, waitLineOf(w.deferred));
     if (running.get(currentPart(bot))) return face2(bot, 2, t("Working"));
     return face2(bot, 3);
-  }).sort((a, b2) => a.rank - b2.rank).slice(0, 3);
+  }).sort((a, b3) => a.rank - b3.rank).slice(0, 3);
 }
 var EMPTY_SECTION_ENTRIES = Object.freeze([]);
 var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onDragOverSec, onDropSec, onKeyDownSec }) {
@@ -86826,7 +86826,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   }));
   const clearLog = () => run2(actions.diagnosticsClear().then(clearClientErrors).then(load).then(() => setNote(t("Cleared the error log."))));
   const browserErrors = clientErrors().map((entry) => ({ ...entry, source: "browser" }));
-  const entries3 = [...report?.entries ?? [], ...browserErrors].sort((a, b2) => new Date(b2.time) - new Date(a.time));
+  const entries3 = [...report?.entries ?? [], ...browserErrors].sort((a, b3) => new Date(b3.time) - new Date(a.time));
   const total = (report?.total ?? 0) + browserErrors.length;
   const shown = entries3.slice(0, 8);
   return [
@@ -87041,10 +87041,10 @@ var GAP2 = 14;
 function clamp4(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
-function sameSpot(a, b2) {
-  if (a === b2) return true;
-  if (!a || !b2) return false;
-  return a.left === b2.left && a.top === b2.top && a.width === b2.width && a.height === b2.height && a.dialogW === b2.dialogW && a.dialogH === b2.dialogH;
+function sameSpot(a, b3) {
+  if (a === b3) return true;
+  if (!a || !b3) return false;
+  return a.left === b3.left && a.top === b3.top && a.width === b3.width && a.height === b3.height && a.dialogW === b3.dialogW && a.dialogH === b3.dialogH;
 }
 function findTourTarget(dialogEl, targetKey) {
   if (!dialogEl || !targetKey || typeof dialogEl.querySelector !== "function") return null;
@@ -92105,7 +92105,7 @@ function GroupPermission({ room: room2, catalog, update, disabled = false }) {
   );
 }
 function GroupTodos({ room: room2, actions }) {
-  const todos = [...room2.todos ?? []].sort((a, b2) => Number(a.done === true) - Number(b2.done === true) || (a.createdAt ?? 0) - (b2.createdAt ?? 0));
+  const todos = [...room2.todos ?? []].sort((a, b3) => Number(a.done === true) - Number(b3.done === true) || (a.createdAt ?? 0) - (b3.createdAt ?? 0));
   const open = todos.filter((item) => item.done !== true).length;
   const done = todos.length - open;
   return (0, import_react86.createElement)(
@@ -92960,9 +92960,9 @@ qrcode.createStringToBytes = function(unicodeData, numChars) {
   const unicodeMap = (function() {
     const bin = base64DecodeInputStream(unicodeData);
     const read = function() {
-      const b2 = bin.read();
-      if (b2 == -1) throw "eof";
-      return b2;
+      const b3 = bin.read();
+      if (b3 == -1) throw "eof";
+      return b3;
     };
     let count = 0;
     const unicodeMap2 = {};
@@ -92970,10 +92970,10 @@ qrcode.createStringToBytes = function(unicodeData, numChars) {
       const b0 = bin.read();
       if (b0 == -1) break;
       const b1 = read();
-      const b2 = read();
+      const b22 = read();
       const b3 = read();
       const k = String.fromCharCode(b0 << 8 | b1);
-      const v = b2 << 8 | b3;
+      const v = b22 << 8 | b3;
       unicodeMap2[k] = v;
       count += 1;
     }
@@ -92990,13 +92990,13 @@ qrcode.createStringToBytes = function(unicodeData, numChars) {
       if (c < 128) {
         bytes.push(c);
       } else {
-        const b2 = unicodeMap[s.charAt(i)];
-        if (typeof b2 == "number") {
-          if ((b2 & 255) == b2) {
-            bytes.push(b2);
+        const b3 = unicodeMap[s.charAt(i)];
+        if (typeof b3 == "number") {
+          if ((b3 & 255) == b3) {
+            bytes.push(b3);
           } else {
-            bytes.push(b2 >>> 8);
-            bytes.push(b2 & 255);
+            bytes.push(b3 >>> 8);
+            bytes.push(b3 & 255);
           }
         } else {
           bytes.push(unknownChar);
@@ -93770,18 +93770,18 @@ var qrKanji = function(data) {
 var byteArrayOutputStream = function() {
   const _bytes = [];
   const _this = {};
-  _this.writeByte = function(b2) {
-    _bytes.push(b2 & 255);
+  _this.writeByte = function(b3) {
+    _bytes.push(b3 & 255);
   };
   _this.writeShort = function(i) {
     _this.writeByte(i);
     _this.writeByte(i >>> 8);
   };
-  _this.writeBytes = function(b2, off, len2) {
+  _this.writeBytes = function(b3, off, len2) {
     off = off || 0;
-    len2 = len2 || b2.length;
+    len2 = len2 || b3.length;
     for (let i = 0; i < len2; i += 1) {
-      _this.writeByte(b2[i + off]);
+      _this.writeByte(b3[i + off]);
     }
   };
   _this.writeString = function(s) {
@@ -93812,8 +93812,8 @@ var base64EncodeOutputStream = function() {
   let _length = 0;
   let _base64 = "";
   const _this = {};
-  const writeEncoded = function(b2) {
-    _base64 += String.fromCharCode(encode(b2 & 63));
+  const writeEncoded = function(b3) {
+    _base64 += String.fromCharCode(encode(b3 & 63));
   };
   const encode = function(n) {
     if (n < 0) {
@@ -94040,10 +94040,10 @@ var createDataURL = function(width, height, getPixel) {
       gif.setPixel(x, y, getPixel(x, y));
     }
   }
-  const b2 = byteArrayOutputStream();
-  gif.write(b2);
+  const b3 = byteArrayOutputStream();
+  gif.write(b3);
   const base64 = base64EncodeOutputStream();
-  const bytes = b2.toByteArray();
+  const bytes = b3.toByteArray();
   for (let i = 0; i < bytes.length; i += 1) {
     base64.writeByte(bytes[i]);
   }
@@ -102067,20 +102067,20 @@ var matchesRegion = (option, filter) => {
   return option?.region !== "cn";
 };
 var tileDisplayName = (option) => option?.tileName || providerLabel2(option.id, option.name);
-var compareByRegionOrder = (a, b2) => {
+var compareByRegionOrder = (a, b3) => {
   const rank = (option) => {
     if (option.region === "cn") return 2;
     if (option.regionDetail === "ams") return 1;
     return 0;
   };
-  return rank(a) - rank(b2);
+  return rank(a) - rank(b3);
 };
-var compareOptions = (a, b2) => {
-  const byTile = tileDisplayName(a).localeCompare(tileDisplayName(b2));
+var compareOptions = (a, b3) => {
+  const byTile = tileDisplayName(a).localeCompare(tileDisplayName(b3));
   if (byTile !== 0) return byTile;
-  const byRegion = compareByRegionOrder(a, b2);
+  const byRegion = compareByRegionOrder(a, b3);
   if (byRegion !== 0) return byRegion;
-  return providerLabel2(a.id, a.name).localeCompare(providerLabel2(b2.id, b2.name));
+  return providerLabel2(a.id, a.name).localeCompare(providerLabel2(b3.id, b3.name));
 };
 var ENDPOINT_HINTS = {
   "anthropic-messages": "https://gateway.example",
@@ -102318,11 +102318,11 @@ function AddChooser({ actions }) {
   const tokens = needle === "" ? [] : needle.split(/\s+/).filter(Boolean);
   const addable = view.addable ?? [];
   const hasFilters = addable.some((option) => option.billing !== void 0 || option.region !== void 0);
-  const byPopularThenName = (a, b2) => {
+  const byPopularThenName = (a, b3) => {
     const ra = typeof a.popular === "number" ? a.popular : Infinity;
-    const rb = typeof b2.popular === "number" ? b2.popular : Infinity;
+    const rb = typeof b3.popular === "number" ? b3.popular : Infinity;
     if (ra !== rb) return ra - rb;
-    return compareOptions(a, b2);
+    return compareOptions(a, b3);
   };
   const matchesQuery = (option) => {
     if (tokens.length === 0) return true;
@@ -102409,7 +102409,7 @@ function AddChooser({ actions }) {
       customTile
     );
   }
-  const popular = addable.filter((option) => typeof option.popular === "number").sort((a, b2) => a.popular - b2.popular);
+  const popular = addable.filter((option) => typeof option.popular === "number").sort((a, b3) => a.popular - b3.popular);
   const rest = addable.filter((option) => typeof option.popular !== "number").sort(compareOptions);
   return (0, import_react101.createElement)(
     "div",
@@ -102445,7 +102445,7 @@ function initialDraft(detail, kind) {
     retry: detail.retry?.value ?? void 0
   };
 }
-var same = (a, b2) => JSON.stringify(a ?? null) === JSON.stringify(b2 ?? null);
+var same = (a, b3) => JSON.stringify(a ?? null) === JSON.stringify(b3 ?? null);
 function patchOf(detail, base, draft) {
   const patch = {};
   const fields = detail.fields ?? [];
@@ -103888,7 +103888,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const capabilities = roster.capabilities ?? [];
   const secrets = roster.secrets ?? [];
   const tasks = (schedules?.tasks ?? []).filter((task) => task.status === "active");
-  const soonest = [...tasks].sort((a, b2) => Date.parse(a.scheduledAt) - Date.parse(b2.scheduledAt))[0];
+  const soonest = [...tasks].sort((a, b3) => Date.parse(a.scheduledAt) - Date.parse(b3.scheduledAt))[0];
   const themes = themesOf(prefs);
   const theme = themes[prefs.theme] ?? themes.deepseek;
   const peak = week ? Math.max(1, ...week.days) : 1;
@@ -104248,10 +104248,10 @@ function bindingKey(binding, mac = isMacPlatform()) {
     binding.code
   ].filter(Boolean).join("+");
 }
-function bindingsEqual(a, b2, mac = isMacPlatform()) {
-  if (a === b2) return true;
-  if (!a || !b2) return false;
-  return bindingKey(a, mac) === bindingKey(b2, mac);
+function bindingsEqual(a, b3, mac = isMacPlatform()) {
+  if (a === b3) return true;
+  if (!a || !b3) return false;
+  return bindingKey(a, mac) === bindingKey(b3, mac);
 }
 function codeLabel(code) {
   if (!code) return "";
@@ -104707,15 +104707,39 @@ function visibleClassicSessions(roster, sessionsById = {}) {
     agentId: agent.id,
     order,
     updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
-  })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
+  })).sort((a, b3) => b3.updatedAt - a.updatedAt || b3.order - a.order);
 }
+
+// src/client/global-shortcuts-model.js
+var DESKTOP_ONLY2 = ["desktop"];
+var FUNCTION_CODE2 = /^F(?:[1-9]|1[0-2])$/;
+var MODIFIER_CODES2 = /* @__PURE__ */ new Set([
+  "ShiftLeft",
+  "ShiftRight",
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+  "OSLeft",
+  "OSRight",
+  "CapsLock"
+]);
+var b2 = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
+  code,
+  mod,
+  ctrl,
+  alt,
+  shift
+});
 var GLOBAL_SHORTCUT_DEFS = [
   {
     id: "quick-assistant",
     group: "global",
-    hosts: DESKTOP_ONLY,
+    hosts: DESKTOP_ONLY2,
     label: "Quick Assistant",
-    defaultBinding: b("Space", { alt: true, shift: true })
+    defaultBinding: b2("Space", { alt: true, shift: true })
   }
 ];
 var GLOBAL_SHORTCUT_BY_ID = Object.fromEntries(GLOBAL_SHORTCUT_DEFS.map((def) => [def.id, def]));
@@ -104753,13 +104777,13 @@ var ELECTRON_CODE_MAP = {
 };
 function bindingToElectronAccelerator(binding, mac = isMacPlatform()) {
   if (!binding || typeof binding.code !== "string" || !binding.code) return null;
-  if (isMouseBindingCode(binding.code) || MODIFIER_CODES.has(binding.code)) return null;
+  if (isMouseBindingCode(binding.code) || MODIFIER_CODES2.has(binding.code)) return null;
   let key = null;
   if (binding.code.startsWith("Key") && binding.code.length === 4) {
     key = binding.code.slice(3).toUpperCase();
   } else if (binding.code.startsWith("Digit") && binding.code.length === 6) {
     key = binding.code.slice(5);
-  } else if (FUNCTION_CODE.test(binding.code)) {
+  } else if (FUNCTION_CODE2.test(binding.code)) {
     key = binding.code;
   } else if (/^Numpad[0-9]$/.test(binding.code)) {
     key = `num${binding.code.slice(6)}`;
@@ -104777,7 +104801,7 @@ function bindingToElectronAccelerator(binding, mac = isMacPlatform()) {
   return parts.join("+");
 }
 function validateGlobalBinding(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || MODIFIER_CODES.has(binding.code)) {
+  if (!binding || !binding.code || MODIFIER_CODES2.has(binding.code)) {
     return { ok: false, reason: "modifier-only" };
   }
   if (isMouseBindingCode(binding.code)) {
@@ -105543,7 +105567,7 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
   const tipOf = new Map(tipSeries.map((entry) => [entry.key, entry]));
   const activeSeries = hoverKey && series.some((entry) => entry.key === hoverKey) ? hoverKey : null;
   const tip = hover === null ? null : columns2[hover];
-  const tipRows = tip ? tip.tip.filter(([, value]) => value > 0).sort((a, b2) => b2[1] - a[1]) : [];
+  const tipRows = tip ? tip.tip.filter(([, value]) => value > 0).sort((a, b3) => b3[1] - a[1]) : [];
   const showShare = tipRows.length > 1 && (tip?.total ?? 0) > 0;
   const tipSide = hover !== null && hover >= count / 2 ? { right: `calc(${(count - hover) / count * 100}% + 8px)` } : { left: `calc(${(hover + 1) / count * 100}% + 8px)` };
   return (0, import_react105.createElement)(
@@ -106133,7 +106157,7 @@ function UsagePage({ roster, actions, focusId }) {
     const faces2 = view.owners.map((owner) => ownerFace(owner, roster));
     const lifetime = /* @__PURE__ */ new Map();
     for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
-    const autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    const autoInk = new Map([...lifetime].sort((a, b3) => b3[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
     const models3 = view.models.map((model, at3) => {
       const name = model.name || model.model || t("Unknown model");
       const defaultInk = autoInk.get(at3) ?? MODEL_INKS[at3 % MODEL_INKS.length];
@@ -106164,7 +106188,7 @@ function UsagePage({ roster, actions, focusId }) {
       if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
-    const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0).sort((a, b2) => b2[1].total - a[1].total);
+    const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0).sort((a, b3) => b3[1].total - a[1].total);
     let series2;
     if (face3) {
       series2 = [{ key: "all", name: face3.name, fill: soften(face3.paint) }];
@@ -108780,7 +108804,7 @@ function botRecentOrderKey(roster, sessionsById) {
     }
     return { id: bot?.id ?? "", lastAt, main: isMainBot(roster, bot?.id), index };
   });
-  entries3.sort((a, b2) => b2.lastAt - a.lastAt || Number(b2.main) - Number(a.main) || a.index - b2.index);
+  entries3.sort((a, b3) => b3.lastAt - a.lastAt || Number(b3.main) - Number(a.main) || a.index - b3.index);
   return entries3.map((entry) => entry.id).join(",");
 }
 function workSummaryKey(work) {
@@ -108879,16 +108903,16 @@ function selectTrayBots({
       look: lookOf(bot)
     });
   }
-  ranked.sort((a, b2) => {
-    const byState = STATE_PRIORITY[b2.state] - STATE_PRIORITY[a.state];
+  ranked.sort((a, b3) => {
+    const byState = STATE_PRIORITY[b3.state] - STATE_PRIORITY[a.state];
     if (byState !== 0) return byState;
-    if (a.rank !== null && b2.rank !== null) {
-      const byRank = a.rank - b2.rank;
+    if (a.rank !== null && b3.rank !== null) {
+      const byRank = a.rank - b3.rank;
       if (byRank !== 0) return byRank;
     }
-    const byTime = b2.lastAt - a.lastAt;
+    const byTime = b3.lastAt - a.lastAt;
     if (byTime !== 0) return byTime;
-    return Number(b2.main) - Number(a.main) || a.index - b2.index;
+    return Number(b3.main) - Number(a.main) || a.index - b3.index;
   });
   let activeCount = 0;
   for (const item of ranked) {
@@ -109695,7 +109719,7 @@ function searchHits(query, context) {
   const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
   const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
   const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b3) => b3.score - a.score || a.order - b3.order).slice(0, MAX_SETTING_HITS);
   const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
@@ -111694,9 +111718,9 @@ function parseSemver(value) {
 function cleanSemver(value) {
   return parseSemver(value)?.clean ?? null;
 }
-function compareSemver(a, b2) {
+function compareSemver(a, b3) {
   const left = parseSemver(a);
-  const right = parseSemver(b2);
+  const right = parseSemver(b3);
   if (left === null || right === null) return 0;
   if (left.major !== right.major) return left.major > right.major ? 1 : -1;
   if (left.minor !== right.minor) return left.minor > right.minor ? 1 : -1;
@@ -112591,7 +112615,7 @@ function ledgerSource(slots, localeOf, name, project) {
     }
   };
 }
-var byOrder = (a, b2) => a.order - b2.order;
+var byOrder = (a, b3) => a.order - b3.order;
 var sectionRows = (entries3) => entries3.map((entry) => ({ id: entry.options.id ?? "", order: entry.options.order ?? 0, label: labelOf(entry.options.label) })).sort(byOrder);
 var itemRows = (entries3) => entries3.map((entry) => ({ id: entry.options.id ?? "", order: entry.options.order ?? 0 })).sort(byOrder);
 var stepRows = (entries3) => itemRows(entries3).filter((step) => !SKIPPED_STEPS.has(step.id));
@@ -113929,14 +113953,14 @@ function agentEditRows(edit) {
 var DIFF_CELLS = 25e4;
 function lineDiff(before, after) {
   const a = fileLines(before);
-  const b2 = fileLines(after);
+  const b3 = fileLines(after);
   let start = 0;
-  while (start < a.length && start < b2.length && a[start] === b2[start]) start++;
+  while (start < a.length && start < b3.length && a[start] === b3[start]) start++;
   let tail = 0;
-  while (tail < a.length - start && tail < b2.length - start && a[a.length - 1 - tail] === b2[b2.length - 1 - tail]) tail++;
+  while (tail < a.length - start && tail < b3.length - start && a[a.length - 1 - tail] === b3[b3.length - 1 - tail]) tail++;
   const midA = a.slice(start, a.length - tail);
-  const midB = b2.slice(start, b2.length - tail);
-  const rows2 = b2.slice(0, start).map((line, index) => ({ kind: "same", line, number: index + 1 }));
+  const midB = b3.slice(start, b3.length - tail);
+  const rows2 = b3.slice(0, start).map((line, index) => ({ kind: "same", line, number: index + 1 }));
   const added = (j) => ({ kind: "added", line: midB[j], number: start + j + 1 });
   if (midA.length * midB.length > DIFF_CELLS) {
     rows2.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
@@ -113963,8 +113987,8 @@ function lineDiff(before, after) {
       }
     }
   }
-  const offset = b2.length - tail;
-  rows2.push(...b2.slice(offset).map((line, index) => ({ kind: "same", line, number: offset + index + 1 })));
+  const offset = b3.length - tail;
+  rows2.push(...b3.slice(offset).map((line, index) => ({ kind: "same", line, number: offset + index + 1 })));
   return rows2;
 }
 var answerKeepsCard = (failure) => failure?.code !== "bot/stale";
@@ -113983,7 +114007,7 @@ function proposalCards({ proposals = [], settled = [], failures = {} }) {
   for (const entry of Object.values(failures)) {
     if (!proposals.some((proposal) => proposal.id === entry.proposal.id) && !visible.some((proposal) => proposal.id === entry.proposal.id)) visible.push(entry.proposal);
   }
-  return visible.sort((a, b2) => (a.at ?? 0) - (b2.at ?? 0));
+  return visible.sort((a, b3) => (a.at ?? 0) - (b3.at ?? 0));
 }
 
 // src/client/learning-state.js
@@ -114341,7 +114365,7 @@ function TaskRow3({ task, bot, room: room2, actions }) {
 }
 function TaskBoard({ room: room2, roster, actions }) {
   const [historyOpen, setHistoryOpen] = (0, import_react120.useState)(false);
-  const all = Object.values(room2.tasks ?? {}).sort((a, b2) => a.startedAt - b2.startedAt);
+  const all = Object.values(room2.tasks ?? {}).sort((a, b3) => a.startedAt - b3.startedAt);
   const open = all.filter((task) => OPEN2.includes(task.status));
   const past = all.filter((task) => !OPEN2.includes(task.status)).reverse();
   const row = (task) => (0, import_react120.createElement)(TaskRow3, { key: task.id, task, bot: roster.byId?.[task.botId], room: room2, actions });
@@ -114408,7 +114432,7 @@ function roomApprovals(room2, work = NO_WORK2, computer = NO_COMPUTER, roster = 
   const members = new Set(room2.members ?? []);
   const tools = (work?.approvals ?? []).filter((entry) => entry.roomId === room2.id && entry.answerable && byId[entry.botId] && members.has(entry.botId)).map((entry) => ({ kind: "tool", id: entry.id, botId: entry.botId, bot: byId[entry.botId], at: entry.at ?? 0, approval: entry }));
   const apps = Object.values(computer?.asks ?? {}).filter((ask) => ask.roomId === room2.id && byId[ask.botId] && members.has(ask.botId)).map((ask) => ({ kind: "computer-app", id: ask.id, botId: ask.botId, bot: byId[ask.botId], at: ask.at ?? 0, ask }));
-  return [...tools, ...apps].sort((a, b2) => a.at - b2.at);
+  return [...tools, ...apps].sort((a, b3) => a.at - b3.at);
 }
 function memberWorkCount({ room: room2, bot, roomWork = [], roomApprovalsRaw = [], roomComputerAsksRaw = [], botAwayWork = [], roster = { byId: {} } }) {
   if (room2) {
@@ -114716,7 +114740,7 @@ function ComputerAppApprovalCard({ ask, bot, actions, showBot = false, readOnly 
 }
 var taskSince = (task) => task.status === "blocked" && typeof task.blocked?.at === "number" ? task.blocked.at : task.startedAt;
 function memberTasks(room2, botId) {
-  const open = Object.values(room2?.tasks ?? {}).filter((task) => task.botId === botId && OPEN2.includes(task.status)).sort((a, b2) => taskUrgency(a.status) - taskUrgency(b2.status) || a.startedAt - b2.startedAt);
+  const open = Object.values(room2?.tasks ?? {}).filter((task) => task.botId === botId && OPEN2.includes(task.status)).sort((a, b3) => taskUrgency(a.status) - taskUrgency(b3.status) || a.startedAt - b3.startedAt);
   if (open.length === 0) return null;
   return { top: open[0], more: open.length - 1 };
 }
@@ -116748,7 +116772,7 @@ function chatRows(roster, list, sessionId) {
     ...roster.bots.flatMap((bot) => [bot.id, currentPart(bot), ...bot.parts ?? []]),
     ...roster.rooms.flatMap((room2) => [room2.id, room2.sessionId, ...room2.ownParts ?? [], ...room2.parts ?? []].filter((id) => id !== void 0))
   ]);
-  const others = (list?.ids ?? []).map((id) => byId[id]).filter((row) => row !== void 0 && row.id !== sessionId && !team.has(row.id) && row.origin !== "subagent" && row.blank !== true).sort((a, b2) => (b2.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, OTHER_CHATS_MAX).map((row) => ({ sessionId: row.id, label: row.displayTitle || row.title || row.id, updatedAt: row.updatedAt }));
+  const others = (list?.ids ?? []).map((id) => byId[id]).filter((row) => row !== void 0 && row.id !== sessionId && !team.has(row.id) && row.origin !== "subagent" && row.blank !== true).sort((a, b3) => (b3.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, OTHER_CHATS_MAX).map((row) => ({ sessionId: row.id, label: row.displayTitle || row.title || row.id, updatedAt: row.updatedAt }));
   return [...bots, ...others];
 }
 function sessionMention(sessionId, label) {
@@ -117328,7 +117352,7 @@ function defineRequestKinds(entries3) {
       render
     });
   });
-  normalized2.sort((a, b2) => a.order - b2.order);
+  normalized2.sort((a, b3) => a.order - b3.order);
   return Object.freeze(normalized2);
 }
 function visibleKinds(entries3, ctx) {
@@ -117340,7 +117364,7 @@ function visibleKinds(entries3, ctx) {
     if (entry.scope === "room") return isRoom;
     return !isRoom;
   });
-  return filtered.sort((a, b2) => a.order - b2.order);
+  return filtered.sort((a, b3) => a.order - b3.order);
 }
 function makeTailContext({
   sessionId = "",
@@ -118283,7 +118307,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
         out.push({ id: sid, agentId: agent.id, title, at: activityTime(row?.updatedAt), order });
       }
     }
-    out.sort((a, b2) => b2.at - a.at || b2.order - a.order);
+    out.sort((a, b3) => b3.at - a.at || b3.order - a.order);
     return JSON.stringify(out);
   });
   const classicItems = JSON.parse(classicSessionRows);
@@ -119834,9 +119858,9 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
       const meta = roomMeta.get(room2.id);
       return { id: room2.id, room: room2, at: room2.lastAt || meta?.at || 0, preview: room2.preview || meta?.preview || "" };
     })
-  ].sort((a, b2) => b2.at - a.at);
+  ].sort((a, b3) => b3.at - a.at);
   const sections = INBOX_SECTIONS.map(([group, title]) => {
-    const rows2 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
+    const rows2 = shown.filter((item) => item.group === group).sort((a, b3) => a.at - b3.at || (a.id < b3.id ? -1 : 1));
     return { group, title, rows: rows2 };
   }).filter((section) => section.rows.length > 0);
   const orderedRows = sections.flatMap((section) => section.rows);
@@ -122793,21 +122817,21 @@ function greedyMatches(midA, midB) {
 function computeDiffLines(before, after) {
   if (String(before ?? "").length > DIFF_CHARS_MAX || String(after ?? "").length > DIFF_CHARS_MAX) return { tooLarge: true };
   const a = linesOf(before);
-  const b2 = linesOf(after);
-  if (a.length > DIFF_LINES_MAX || b2.length > DIFF_LINES_MAX) return { tooLarge: true };
+  const b3 = linesOf(after);
+  if (a.length > DIFF_LINES_MAX || b3.length > DIFF_LINES_MAX) return { tooLarge: true };
   let head = 0;
-  while (head < a.length && head < b2.length && a[head] === b2[head]) head += 1;
+  while (head < a.length && head < b3.length && a[head] === b3[head]) head += 1;
   let tail = 0;
-  while (tail < a.length - head && tail < b2.length - head && a[a.length - 1 - tail] === b2[b2.length - 1 - tail]) tail += 1;
+  while (tail < a.length - head && tail < b3.length - head && a[a.length - 1 - tail] === b3[b3.length - 1 - tail]) tail += 1;
   const midA = a.slice(head, a.length - tail);
-  const midB = b2.slice(head, b2.length - tail);
+  const midB = b3.slice(head, b3.length - tail);
   const n = midA.length;
   const m = midB.length;
   const rows2 = [];
   for (let i = 0; i < head; i += 1) emitSame(rows2, a[i], i + 1, i + 1);
   const matches = n * m > DIFF_MATRIX_MAX ? greedyMatches(midA, midB) : lcsMatches(midA, midB);
   const { added, removed } = walkMatches(midA, midB, head, matches, rows2);
-  for (let k = 0; k < tail; k += 1) emitSame(rows2, a[a.length - tail + k], a.length - tail + k + 1, b2.length - tail + k + 1);
+  for (let k = 0; k < tail; k += 1) emitSame(rows2, a[a.length - tail + k], a.length - tail + k + 1, b3.length - tail + k + 1);
   return { rows: rows2, added, removed };
 }
 var cachedBefore;
@@ -123676,8 +123700,8 @@ function ReaderView({ tab, mode, onMode, visible, actions, openFile }) {
 }
 
 // src/client/browser-overlap.js
-function rectsOverlap(a, b2) {
-  return a.width > 0 && a.height > 0 && b2.width > 0 && b2.height > 0 && a.left < b2.right && a.right > b2.left && a.top < b2.bottom && a.bottom > b2.top;
+function rectsOverlap(a, b3) {
+  return a.width > 0 && a.height > 0 && b3.width > 0 && b3.height > 0 && a.left < b3.right && a.right > b3.left && a.top < b3.bottom && a.bottom > b3.top;
 }
 
 // src/client/browser-preview.js
@@ -123725,11 +123749,11 @@ function isLoopbackIpv4(host) {
 function isPrivateLanIpv4(host) {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!match) return false;
-  const [a, b2, c, d] = match.slice(1).map(Number);
-  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
+  const [a, b3, c, d] = match.slice(1).map(Number);
+  if (a > 255 || b3 > 255 || c > 255 || d > 255) return false;
   if (a === 10) return true;
-  if (a === 192 && b2 === 168) return true;
-  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+  if (a === 192 && b3 === 168) return true;
+  if (a === 172 && b3 >= 16 && b3 <= 31) return true;
   return false;
 }
 function isLocalPreviewUrl(rawUrl) {
@@ -126993,11 +127017,11 @@ function attachMouseNavigation({
 
 // src/client/session-history.js
 var DEFAULT_MAX_HISTORY = 100;
-function sameNavigationTarget(a, b2) {
-  if (a === b2) return true;
-  if (!a || !b2 || a.kind !== b2.kind) return false;
+function sameNavigationTarget(a, b3) {
+  if (a === b3) return true;
+  if (!a || !b3 || a.kind !== b3.kind) return false;
   if (a.kind === "inbox") return true;
-  return a.kind === "session" && a.id === b2.id && a.surface === b2.surface;
+  return a.kind === "session" && a.id === b3.id && a.surface === b3.surface;
 }
 function canonicalNavigationTarget({
   shownId = null,
@@ -127427,17 +127451,17 @@ var BOT_MENTION_ID = "bot-mention";
 var ORDER2 = 5;
 var EMPTY_REFERENCES = Object.freeze([]);
 var DEFAULT_MAX_CACHE = 64;
-function sameReferences(a, b2) {
-  if (a === b2) return true;
-  if (a.length !== b2.length) return false;
-  for (let i = 0; i < a.length; i += 1) if (a[i] !== b2[i]) return false;
+function sameReferences(a, b3) {
+  if (a === b3) return true;
+  if (a.length !== b3.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b3[i]) return false;
   return true;
 }
-function sameRefs(a, b2) {
-  if (a === b2) return true;
-  if (a === void 0 || b2 === void 0 || a.length !== b2.length) return false;
+function sameRefs(a, b3) {
+  if (a === b3) return true;
+  if (a === void 0 || b3 === void 0 || a.length !== b3.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i]?.start !== b2[i]?.start || a[i]?.end !== b2[i]?.end || a[i]?.botId !== b2[i]?.botId) return false;
+    if (a[i]?.start !== b3[i]?.start || a[i]?.end !== b3[i]?.end || a[i]?.botId !== b3[i]?.botId) return false;
   }
   return true;
 }
@@ -128915,12 +128939,12 @@ function apply(ctx) {
     const render = () => {
       const reg = registry2.getSnapshot();
       const bots = roster.getSnapshot().bots;
-      if (lastSig !== null && reg === lastReg && bots.length === lastSig.length && bots.every((b2, i) => {
+      if (lastSig !== null && reg === lastReg && bots.length === lastSig.length && bots.every((b3, i) => {
         const prev = lastSig[i];
-        return prev[0] === b2.id && prev[1] === b2.name && prev[2] === b2.color && prev[3] === b2.avatar?.shape && prev[4] === b2.avatar?.color && prev[5] === b2.avatar?.image;
+        return prev[0] === b3.id && prev[1] === b3.name && prev[2] === b3.color && prev[3] === b3.avatar?.shape && prev[4] === b3.avatar?.color && prev[5] === b3.avatar?.image;
       })) return;
       lastReg = reg;
-      lastSig = bots.map((b2) => [b2.id, b2.name, b2.color, b2.avatar?.shape, b2.avatar?.color, b2.avatar?.image]);
+      lastSig = bots.map((b3) => [b3.id, b3.name, b3.color, b3.avatar?.shape, b3.avatar?.color, b3.avatar?.image]);
       const maskVars = /* @__PURE__ */ new Map();
       const maskRef = (uri) => {
         let name = maskVars.get(uri);
@@ -129153,7 +129177,7 @@ ${rules.join("\n")}` : rules.join("\n");
     for (const [id, owner] of pendingAdopt) if (owner === agentId && !ids.includes(id)) ids.push(id);
     return ids;
   };
-  const latestAgentSession = (agentId, list) => agentSessions(agentId).sort((a, b2) => (list.byId[b2]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0];
+  const latestAgentSession = (agentId, list) => agentSessions(agentId).sort((a, b3) => (list.byId[b3]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0];
   const mainView = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
   const ownerOfSession2 = (sessionId) => ownerOfSession(roster.getSnapshot(), sessionId);
   const openingWait = bindOpeningWait(ui, {

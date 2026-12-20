@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   GLOBAL_SHORTCUT_DEFS,
+  bindingToElectronAccelerator,
+  validateGlobalBinding,
+} from '../src/client/global-shortcuts-model.js'
+import {
   MOUSE_BACK_CODE,
   MOUSE_FORWARD_CODE,
   SHORTCUT_DEFS,
   bindingKey,
   bindingToDshModifiers,
-  bindingToElectronAccelerator,
   createShortcutStore,
   effectiveBinding,
   eventToBinding,
@@ -26,7 +29,6 @@ import {
   setShortcutRecording,
   shortcutsForHost,
   validateBinding,
-  validateGlobalBinding,
   visibleClassicSessions,
   visibleSidebarTargets,
 } from '../src/client/shortcuts-model.js'

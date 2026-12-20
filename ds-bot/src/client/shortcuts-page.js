@@ -3,6 +3,9 @@ import { t } from './i18n.js'
 import { CloseIcon, SearchIcon } from './icons.js'
 import {
   GLOBAL_SHORTCUT_DEFS,
+  validateGlobalBinding,
+} from './global-shortcuts-model.js'
+import {
   SHORTCUT_GROUPS,
   bindingsEqual,
   effectiveBinding,
@@ -17,7 +20,6 @@ import {
   setShortcutRecording,
   shortcutsForHost,
   shortcutsStore,
-  validateGlobalBinding,
 } from './shortcuts-model.js'
 import { isImeComposing, sendsOnEnter } from './enter-key.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'

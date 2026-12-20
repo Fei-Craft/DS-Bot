@@ -21,7 +21,7 @@ const MODIFIER_CODES = new Set([
   'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock',
 ])
 // Keep `ELECTRON_CODE_MAP` and `bindingToAccelerator` in sync with
-// `ds-bot/src/client/shortcuts-model.js` (`bindingToElectronAccelerator`).
+// `ds-bot/src/client/global-shortcuts-model.js` (`bindingToElectronAccelerator`).
 // Maintained separately to respect the `app/src/` -> `ds-bot/src/client/` package boundary.
 const ELECTRON_CODE_MAP = {
   Backquote: '`',
