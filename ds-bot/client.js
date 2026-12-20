@@ -3480,7 +3480,13 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Items": "项目",
+      "Previous": "上一项",
+      "The interface could not be shown": "无法显示界面",
+      "Preparing card…": "正在准备卡片…",
+      "Loading card…": "正在加载卡片…",
+      "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
@@ -7584,6 +7590,12 @@ var init_zh_tw = __esm({
       "Context usage": "上下文佔用",
       "Context": "上下文",
       "Free": "剩餘",
+      "Items": "項目",
+      "Previous": "上一項",
+      "The interface could not be shown": "無法顯示介面",
+      "Preparing card…": "正在準備卡片…",
+      "Loading card…": "正在載入卡片…",
+      "Search plugins": "搜尋外掛",
       "The Server address must start with ws:// or wss://": "伺服器地址必須以 ws:// 或 wss:// 開頭",
       "This phone is not paired": "這臺手機沒有配對",
       "Another dsh has this Bot team open, so phones connect to that one": "另一個 dsh 打開了這個 Bot 團隊，手機會連到那一個",
@@ -8260,7 +8272,7 @@ var init_zh_tw = __esm({
       [/^(.+?) previous turn start timed out\.?$/, "$1 上一輪啟動超時"],
       [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "無法恢復已儲存的本地 Agent 會話"]
     ];
-    RUNTIME_OVERRIDES = { "Revoke": "撤銷", "Preview after": "預覽門檻", "View quota": "查看額度", "Hide quota": "收合額度", "Checking quota…": "正在查詢額度…", "Quotas": "額度", "5h": "5 小時", "Weekly": "每週", "Monthly": "每月", "Monthly spend": "月度消費", "Now": "現在", "{m}m": "{m}分", "{h}h": "{h}小時", "{h}h {m}m": "{h}小時 {m}分", "{d}d": "{d}天", "{d}d {h}h": "{d}天 {h}小時", "Cached": "快取", "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料", "Update CLI to view quota": "升級 CLI 後可查看額度", "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。", "Quota is unavailable.": "額度暫時無法使用。", "Quota is not supported.": "不支援查詢額度。", "Last checked: {time}": "上次查詢：{time}", "Refresh quota": "重新整理額度", "Could not check quota.": "無法查詢額度。", "No quota data reported.": "未回傳額度資料。", "Unnamed model": "未命名模型", "Weekly quota": "每週額度", "5-hour quota": "5 小時額度", "Quota disabled": "額度已停用", "Remaining quota unknown": "剩餘額度未知", "Quota exhausted": "額度已用盡", "{percent} remaining": "剩餘 {percent}", "Resets: {time}": "重設時間：{time}" };
+    RUNTIME_OVERRIDES = { "Revoke": "撤銷", "Items": "項目", "Preview after": "預覽門檻", "View quota": "查看額度", "Hide quota": "收合額度", "Checking quota…": "正在查詢額度…", "Quotas": "額度", "5h": "5 小時", "Weekly": "每週", "Monthly": "每月", "Monthly spend": "月度消費", "Now": "現在", "{m}m": "{m}分", "{h}h": "{h}小時", "{h}h {m}m": "{h}小時 {m}分", "{d}d": "{d}天", "{d}d {h}h": "{d}天 {h}小時", "Cached": "快取", "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料", "Update CLI to view quota": "升級 CLI 後可查看額度", "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。", "Quota is unavailable.": "額度暫時無法使用。", "Quota is not supported.": "不支援查詢額度。", "Last checked: {time}": "上次查詢：{time}", "Refresh quota": "重新整理額度", "Could not check quota.": "無法查詢額度。", "No quota data reported.": "未回傳額度資料。", "Unnamed model": "未命名模型", "Weekly quota": "每週額度", "5-hour quota": "5 小時額度", "Quota disabled": "額度已停用", "Remaining quota unknown": "剩餘額度未知", "Quota exhausted": "額度已用盡", "{percent} remaining": "剩餘 {percent}", "Resets: {time}": "重設時間：{time}" };
     RUNTIME_PHRASES = [["默认 Agent 预设", "預設的 Agent 預設集"], ["默认预设", "預設的預設集"], ["配置文件", "設定檔"], ["服务商", "供應商"], ["联系人", "聯絡人"], ["剪贴板", "剪貼簿"], ["文件夹", "資料夾"], ["快捷键", "快捷鍵"], ["终端机", "終端機"], ["全屏", "全螢幕"], ["屏幕", "螢幕"], ["窗口", "視窗"], ["界面", "介面"], ["菜单", "選單"], ["消息", "訊息"], ["鼠标", "滑鼠"], ["光标", "游標"], ["默认", "預設"], ["设置", "設定"], ["搜索", "搜尋"], ["链接", "連結"], ["粘贴", "貼上"], ["代码", "程式碼"], ["网络", "網路"], ["登录", "登入"], ["账号", "帳號"], ["账户", "帳戶"], ["刷新", "重新整理"], ["视频", "影片"], ["音频", "音訊"], ["发送", "傳送"], ["撤销", "復原"], ["字符", "字元"], ["插件", "外掛"], ["软件", "軟體"], ["硬盘", "硬碟"], ["磁盘", "磁碟"], ["内存", "記憶體"], ["终端", "終端機"], ["激活", "啟用"], ["归档", "封存"], ["只读", "唯讀"], ["密钥", "金鑰"], ["缓存", "快取"], ["调用", "呼叫"], ["信息", "資訊"], ["复制", "複製"], ["恢复", "恢復"], ["修复", "修復"], ["复原", "復原"], ["重复", "重複"], ["回复", "回覆"], ["答复", "答覆"], ["反复", "反覆"], ["录制", "錄製"], ["制作", "製作"], ["定制", "自訂"], ["自定义", "自訂"], ["准备", "準備"], ["标准", "標準"], ["为准", "為準"], ["关系", "關係"], ["折叠", "摺疊"]];
     RUNTIME_HANS = "与专业东丢两个临为么义习书于云产仅从仓们会传体余侧储儿关内册写决净减凑几凭击划则刚创删别办务动势区协单占历压参双发变叠号后吗听启员响唤团围国图圆场坏块墙声处备复够头夹学宝实审宽对导将尝尽层属岚带帮干并库应开异弃张弹强归当录征径忆态总悬户执扩扫护报拥拦择挂损换据数断无旧时显暂术机权条来极构标栏树样档检槛横欢欧气汇没泼浅测浏渐溃滚满灯点热状独猫环现电画监盖盘码础确离种积称稳筛签简类紧红约级纯纸线组细终经绑结绕给络绝统继绪续维绿缀缓编缩网联肤脑脚节范荐获蓝补装见观规视览触计订认让议记讲许论设访证评识诉诊词试话询该详语误说请读谁调负责败账质贴费资赖赞赠跃踪车轨转轮软载较辅辑输边达过运还这进远连迹适选递遥邮释里针钉钟钥钴铁铺链销锁错锦键长门闭问闲间阅队阶际险随隐静页顶项顺须预频题颜额风飞饰馈驻验骤鱼鲸麦黄齐";
     RUNTIME_HANT = "與專業東丟兩個臨爲麼義習書於雲產僅從倉們會傳體餘側儲兒關內冊寫決淨減湊幾憑擊劃則剛創刪別辦務動勢區協單佔歷壓參雙發變疊號後嗎聽啓員響喚團圍國圖圓場壞塊牆聲處備復夠頭夾學寶實審寬對導將嘗盡層屬嵐帶幫幹並庫應開異棄張彈強歸當錄徵徑憶態總懸戶執擴掃護報擁攔擇掛損換據數斷無舊時顯暫術機權條來極構標欄樹樣檔檢檻橫歡歐氣匯沒潑淺測瀏漸潰滾滿燈點熱狀獨貓環現電畫監蓋盤碼礎確離種積稱穩篩籤簡類緊紅約級純紙線組細終經綁結繞給絡絕統繼緒續維綠綴緩編縮網聯膚腦腳節範薦獲藍補裝見觀規視覽觸計訂認讓議記講許論設訪證評識訴診詞試話詢該詳語誤說請讀誰調負責敗賬質貼費資賴贊贈躍蹤車軌轉輪軟載較輔輯輸邊達過運還這進遠連跡適選遞遙郵釋裏針釘鍾鑰鈷鐵鋪鏈銷鎖錯錦鍵長門閉問閒間閱隊階際險隨隱靜頁頂項順須預頻題顏額風飛飾饋駐驗驟魚鯨麥黃齊";
@@ -12201,7 +12213,13 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Items": "項目",
+      "Previous": "前へ",
+      "The interface could not be shown": "インターフェースを表示できませんでした",
+      "Preparing card…": "カードを準備中…",
+      "Loading card…": "カードを読み込み中…",
+      "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
@@ -16971,7 +16989,13 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Items": "항목",
+      "Previous": "이전",
+      "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
+      "Preparing card…": "카드 준비 중…",
+      "Loading card…": "카드 불러오는 중…",
+      "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
@@ -21742,7 +21766,13 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Elementos",
+      "Previous": "Anterior",
+      "The interface could not be shown": "No se pudo mostrar la interfaz",
+      "Preparing card…": "Preparando tarjeta…",
+      "Loading card…": "Cargando tarjeta…",
+      "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
@@ -26469,7 +26499,13 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Éléments",
+      "Previous": "Précédent",
+      "The interface could not be shown": "Impossible d’afficher l’interface",
+      "Preparing card…": "Préparation de la carte…",
+      "Loading card…": "Chargement de la carte…",
+      "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
@@ -31239,7 +31275,13 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Items": "Einträge",
+      "Previous": "Zurück",
+      "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+      "Preparing card…": "Karte wird vorbereitet…",
+      "Loading card…": "Karte wird geladen…",
+      "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
@@ -52242,6 +52284,7 @@ var ESCAPE_PRIORITY = {
   MODAL_CHILD: 30,
   SELECT_MENU: 35,
   LIGHTBOX: 40,
+  ALERT: 40,
   RECORDING: 100
 };
 var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
@@ -53744,6 +53787,7 @@ var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mas
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
+  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", trap: true, size: "sm" },
   console: mask("CONSOLE", "blur", ESCAPE_PRIORITY.DIALOG),
   palette: mask("PALETTE", "dim", ESCAPE_PRIORITY.PALETTE),
   sheet: bare2(null, ESCAPE_PRIORITY.DIALOG, "none"),
@@ -53776,8 +53820,9 @@ function Dialog({
   as = "div",
   label = void 0,
   ariaLabelledBy = void 0,
+  ariaDescribedBy = void 0,
   title = null,
-  size = "md",
+  size = void 0,
   onClose = null,
   onSubmit = void 0,
   closeOnBackdrop = true,
@@ -53798,7 +53843,7 @@ function Dialog({
   footer = null,
   dataAttrs = null,
   variant = "modal",
-  role = "dialog",
+  role = void 0,
   layer = void 0,
   local = false,
   anchor = null,
@@ -53816,6 +53861,8 @@ function Dialog({
   children = null
 }) {
   const cfg = DIALOG_VARIANTS[variant] ?? DIALOG_VARIANTS.modal;
+  const effectiveRole = role ?? cfg.role ?? "dialog";
+  const effectiveSize = size ?? cfg.size ?? "md";
   const effectiveLayer = layer === void 0 ? cfg.layer : layer;
   const effectiveScrim = scrim ?? cfg.scrim;
   const effectiveFrame = frame3 ?? cfg.frame;
@@ -53883,7 +53930,7 @@ function Dialog({
     };
   }, [open, leaving, outsideEnabled, ref]);
   if (!open && !leaving) return null;
-  const sizeClass = size === "sm" ? "bt-ui-dialog-sm" : size === "lg" ? "bt-ui-dialog-lg" : size === "xl" ? "bt-ui-dialog-xl" : "";
+  const sizeClass = effectiveSize === "sm" ? "bt-ui-dialog-sm" : effectiveSize === "lg" ? "bt-ui-dialog-lg" : effectiveSize === "xl" ? "bt-ui-dialog-xl" : "";
   const dialogClasses = ["bt-ui-dialog", sizeClass, className].filter(Boolean).join(" ");
   const maskClasses = ["bt-ui-dialog-mask", maskClassName].filter(Boolean).join(" ");
   const handleBackdrop = () => {
@@ -53901,7 +53948,7 @@ function Dialog({
       ref: layerRef ? setBareRef : ref,
       tabIndex: -1,
       className: dialogClasses,
-      role,
+      role: effectiveRole,
       "aria-modal": ariaModalEffective ? true : void 0,
       "aria-label": label,
       "aria-labelledby": ariaLabelledBy,
@@ -53912,6 +53959,7 @@ function Dialog({
       "aria-busy": busy || void 0,
       "data-busy": busy ? "" : void 0,
       ...dataAttrs,
+      "aria-describedby": ariaDescribedBy ?? dataAttrs?.["aria-describedby"],
       onSubmit,
       onMouseDown: (event) => {
         downInside.current = true;
@@ -54881,6 +54929,8 @@ function useHoverIntent({
       }
     };
     const openNow = (reason = "hover") => {
+      if (s.opts.disabled) return;
+      if (reason !== "pin" && typeof window !== "undefined" && noHover()) return;
       clearOpen();
       clearClose();
       if (s.open) return;
@@ -115687,7 +115737,7 @@ function ReleaseNotesDialog({
       dialogRef,
       initialFocusRef: dialogRef,
       ariaLabelledBy: titleId,
-      escapePriority: 20,
+      escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
       focusTrap: true,
       variant: "modal",
       scrim: "blur",

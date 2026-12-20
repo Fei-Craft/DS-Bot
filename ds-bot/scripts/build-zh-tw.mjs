@@ -103,6 +103,8 @@ const POST_PHRASES = [
 export const DICT_OVERRIDES = {
   // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
   Revoke: '撤銷',
+  // "项目" means Project (專案) in general, but Items (項目) for list items.
+  Items: '項目',
   'Preview after': '預覽門檻',
   'View quota': '查看額度',
   'Hide quota': '收合額度',

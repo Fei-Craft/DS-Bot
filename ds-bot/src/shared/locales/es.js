@@ -3948,6 +3948,12 @@ export const ES = {
   "Title": "Título",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Items": "Elementos",
+  "Previous": "Anterior",
+  "The interface could not be shown": "No se pudo mostrar la interfaz",
+  "Preparing card…": "Preparando tarjeta…",
+  "Loading card…": "Cargando tarjeta…",
+  "Search plugins": "Buscar plugins",
 }
 
 export const HOST_ERRORS_ES = [
