@@ -54,10 +54,8 @@ export function hasExplicitCorruptSessionCode(error) {
  */
 export function isExplicitCorruptSessionError(error) {
   if (error === undefined || error === null || typeof error !== 'object') return false
-  if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
-  return error.code === 'session/log_unreadable'
-    || error.code === 'SESSION_DATA_CORRUPT'
-    || error.code === 'bot/session-corrupt'
+  if (hasExplicitCorruptSessionCode(error)) return true
+  return error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError'
 }
 
 /**

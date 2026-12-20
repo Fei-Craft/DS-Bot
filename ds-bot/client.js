@@ -116934,8 +116934,8 @@ function hasExplicitCorruptSessionCode(error) {
 }
 function isExplicitCorruptSessionError(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
-  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
-  return error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt";
+  if (hasExplicitCorruptSessionCode(error)) return true;
+  return error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError";
 }
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;

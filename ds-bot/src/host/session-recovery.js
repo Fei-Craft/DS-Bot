@@ -100,6 +100,25 @@ export function install(rt) {
     generations.clear()
   }, 'ds-bot: session recovery')
 
+  function closeQuietly(resource, method) {
+    try {
+      const result = resource?.[method]?.()
+      if (typeof result?.then === 'function') result.catch(() => {})
+    } catch {}
+  }
+
+  function isForeignRawLogPath(sessionId, rawPath) {
+    const normalized = rawPath.replaceAll('\\', '/')
+    const parts = normalized.split('/').filter(Boolean)
+    const file = parts.at(-1) ?? ''
+    const parent = parts.at(-2) ?? ''
+    const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, '')
+    if (file === sessionId || stem === sessionId || (stem === 'session' && parent === sessionId) || normalized.includes(`/${sessionId}/`)) {
+      return false
+    }
+    return stem !== '' && stem !== 'session' && SESSION_ID_RE.test(stem)
+  }
+
   async function resolveLogPath(sessionId, error) {
     const persistence = serviceOf(ctx, 'sessionPersistence')
     if (typeof persistence?.stat === 'function') {
@@ -112,7 +131,13 @@ export function install(rt) {
         // Fall back to the path reported in DSH's own host-side corruption error.
       }
     }
-    return error === undefined ? undefined : extractRawLogPath(error)
+    if (error === undefined) return undefined
+    if (typeof error?.sessionId === 'string' && error.sessionId !== '' && error.sessionId !== sessionId) {
+      return undefined
+    }
+    const rawPath = extractRawLogPath(error)
+    if (rawPath === undefined || isForeignRawLogPath(sessionId, rawPath)) return undefined
+    return rawPath
   }
 
   async function inspectAndRecord(sessionId, error, { publish = true, preInspected } = {}) {
@@ -231,22 +256,54 @@ export function install(rt) {
 
     const gen = generationOf(sessionId)
     const controller = serviceOf(ctx, 'sessionController')
+    const handleProbeCorrupt = async (probeError) => {
+      if (disposed || generationOf(sessionId) !== gen) return undefined
+      const explicitDshCorrupt = isExplicitCorruptSessionError(probeError)
+      if (!explicitDshCorrupt && !isCorruptSessionError(probeError)) return undefined
+      const record = await inspectAndRecord(sessionId, probeError, { publish: true })
+      // Keep live DSH corruption confirmation separate from cached structural status
+      // so callers never trust a cached `unknown` or `unverified` quarantine record on its own.
+      return record !== undefined && explicitDshCorrupt
+        ? { ...record, confirmedByDsh: true }
+        : record
+    }
     if (typeof controller?.events === 'function') {
       try {
         await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(RECOVERY_PROBE_TIMEOUT_MS))
         if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
         return undefined
       } catch (probeError) {
-        if (disposed || generationOf(sessionId) !== gen) return undefined
-        const explicitDshCorrupt = probeError?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-          || isExplicitCorruptSessionError(probeError)
-        if (!explicitDshCorrupt && !isCorruptSessionError(probeError)) return undefined
-        const record = await inspectAndRecord(sessionId, probeError, { publish: true })
-        // Keep live DSH corruption confirmation separate from cached structural status
-        // so callers never trust a cached `unknown` quarantine record on its own.
-        return record !== undefined && explicitDshCorrupt
-          ? { ...record, confirmedByDsh: true }
-          : record
+        return handleProbeCorrupt(probeError)
+      }
+    }
+
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.open === 'function') {
+      let handle
+      try {
+        const signal = AbortSignal.timeout(RECOVERY_PROBE_TIMEOUT_MS)
+        handle = await persistence.open(sessionId, 'read', { signal })
+        await handle.read(0, undefined, { signal })
+        if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
+        return undefined
+      } catch (probeError) {
+        return handleProbeCorrupt(probeError)
+      } finally {
+        closeQuietly(handle, 'close')
+      }
+    }
+
+    const query = serviceOf(ctx, 'sessionQuery')
+    if (typeof query?.observeSession === 'function') {
+      let obs
+      try {
+        obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: AbortSignal.timeout(RECOVERY_PROBE_TIMEOUT_MS) })
+        if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
+        return undefined
+      } catch (probeError) {
+        return handleProbeCorrupt(probeError)
+      } finally {
+        closeQuietly(obs, 'dispose')
       }
     }
 

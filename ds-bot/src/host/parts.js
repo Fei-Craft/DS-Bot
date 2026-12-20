@@ -9561,9 +9561,13 @@ export function install(rt) {
       await groupNewPartLocks.get(lockKey)
     }
   }
-  const isExplicitMissingError = error => error?.code === 'session/not-found'
+  const isExplicitMissingCode = error => error?.code === 'session/not-found'
     || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+  const isExplicitMissingError = error => isExplicitMissingCode(error)
     || error?.name === 'SessionPersistenceNotFoundError'
+  const hasForeignSessionId = (error, sessionId) => typeof error?.sessionId === 'string'
+    && error.sessionId !== ''
+    && error.sessionId !== sessionId
   const isInspectionFailure = rec => rec.status === 'unrepairable'
     && Array.isArray(rec.violations)
     && rec.violations.length > 0
@@ -9576,15 +9580,22 @@ export function install(rt) {
     || isCorruptSessionError(error)
     || rt.isCorruptSessionError?.(error) === true
 
-  // Verify that `sessionId` itself is actually missing or corrupt via passive read-only
-  // inspection before retiring or replacing it. Never trust bare `error.name`, loose message
-  // matches, synthetic `inspection-error` records, or explicit corruption codes thrown for
-  // a different session during startup/preset mount.
+  // Verify that `sessionId` itself is actually missing or corrupt via live passive
+  // read-only inspection before retiring or replacing it. Never short-circuit on cached
+  // quarantine records, bare `error.name`, loose message matches, synthetic
+  // `inspection-error` records, or errors thrown for a different session during startup.
   async function verifyLostOrCorruptSession(sessionId, resolveError) {
-    let missing = isExplicitMissingError(resolveError)
     const controller = serviceOf(ctx, 'sessionController')
     const persistence = serviceOf(ctx, 'sessionPersistence')
-    if (!missing && isMissingSessionError(resolveError)) {
+    const query = serviceOf(ctx, 'sessionQuery')
+    const hasExistenceVerifier = typeof controller?.events === 'function'
+      || typeof persistence?.stat === 'function'
+    const hasCorruptionVerifier = typeof controller?.events === 'function'
+      || typeof persistence?.open === 'function'
+      || typeof query?.observeSession === 'function'
+
+    let missing = false
+    if (isMissingSessionError(resolveError)) {
       if (typeof controller?.events === 'function') {
         try {
           await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
@@ -9601,8 +9612,8 @@ export function install(rt) {
         } catch (statError) {
           missing = statError?.code === 'ENOENT' || isExplicitMissingError(statError)
         }
-      } else {
-        missing = false
+      } else if (!hasExistenceVerifier && isExplicitMissingCode(resolveError) && !hasForeignSessionId(resolveError, sessionId)) {
+        missing = true
       }
     }
     if (missing) return { missing: true, corrupt: false }
@@ -9612,24 +9623,13 @@ export function install(rt) {
     if (hasExplicitCode
       || isCorruptSessionError(resolveError)
       || rt.isCorruptSessionError?.(resolveError) === true) {
-      const existing = rt.corruptSessionOf?.(sessionId)
-      if (isStructuralCorrupt(existing)) {
+      const confirmed = await rt.inspectCorruptSession?.(sessionId, { bypassCache: true })
+      corrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
+      // Only fall back to trusting an explicit corruption code when the host provides
+      // no parse-capable verifier (`events`, `persistence.open`, or `query.observeSession`)
+      // and the error does not identify a different sessionId.
+      if (!corrupt && !hasCorruptionVerifier && hasExplicitCode && !hasForeignSessionId(resolveError, sessionId)) {
         corrupt = true
-      } else {
-        const confirmed = await rt.inspectCorruptSession?.(sessionId, { bypassCache: true })
-        corrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
-        // Only fall back to trusting an explicit corruption code when the host provides
-        // neither passive `events` nor `sessionPersistence.stat` to verify `sessionId`
-        // directly, and the error does not identify a different sessionId.
-        if (!corrupt && hasExplicitCode) {
-          const hasVerifier = typeof controller?.events === 'function' || typeof persistence?.stat === 'function'
-          const errorSid = typeof resolveError?.sessionId === 'string' && resolveError.sessionId !== ''
-            ? resolveError.sessionId
-            : undefined
-          if (!hasVerifier && (errorSid === undefined || errorSid === sessionId)) {
-            corrupt = true
-          }
-        }
       }
     }
     return { missing: false, corrupt }

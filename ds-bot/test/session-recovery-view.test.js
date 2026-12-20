@@ -676,7 +676,7 @@ test('recover-session refuses to replace a usable foreground session on unrelate
     assert.equal(check(Object.assign(new Error('plugin state is corrupt'), { code: 'bot/custom' })), false)
     assert.equal(check({ code: 'gateway/internal', message: 'stored log is corrupt: SessionFormatError: bad frame' }), true)
     assert.equal(check({ code: 'SESSION_QUERY_CORRUPT_SESSION', message: 'stored session "s1" is corrupt: SessionFormatError: bad frame' }), true)
-    assert.equal(check({ code: 'SESSION_QUERY_CORRUPT_SESSION' }), false)
+    assert.equal(check({ code: 'SESSION_QUERY_CORRUPT_SESSION' }), true)
   }
 
   const home = mkdtempSync(join(tmpdir(), 'dsb-4148-recover-guard-'))
@@ -987,6 +987,71 @@ test('recover-session refuses to replace a usable foreground session on unrelate
     rt.clearCorruptSession('s-healthy-bot')
   }
 
+  // 3i) Cross-session explicit missing error and bare name-only SessionPersistenceNotFoundError
+  //     must still verify passively via events() and refuse to replace a readable session.
+  const crossMissingErr = Object.assign(
+    new Error('session "s-other-missing" not found'),
+    { code: 'session/not-found', sessionId: 's-other-missing' },
+  )
+  const bareMissingNameErr = Object.assign(new Error('unrelated missing lookup'), { name: 'SessionPersistenceNotFoundError' })
+  for (const injected of [crossMissingErr, bareMissingNameErr]) {
+    eventsMode = 'ok'
+    const beforeMissingSignals = seenSignals.length
+    rt.resolveAgent = async (id) => {
+      if (id === 's-healthy-bot') throw injected
+      return origResolveAgent(id)
+    }
+    try {
+      await assert.rejects(() => rt.recoverMissingSession('m1'), err => err === injected)
+      assert.equal(seenSignals.length, beforeMissingSignals + 1, `must passively verify missing error: ${injected.message}`)
+      assert.equal(createdSeq, 0)
+      assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+    } finally {
+      rt.resolveAgent = origResolveAgent
+    }
+  }
+
+  // 3j) Stale cached `repairable` quarantine record (or foreign raw log path error) must NOT
+  //     short-circuit live `bypassCache: true` verification when a verifier is available.
+  const foreignLogPath = join(home, 's-other-foreign.v4.jsonl.zstd')
+  writeV4ZstdLog(foreignLogPath, { ...validHeader, id: 's-other-foreign' }, makeRepairableOutOfTurnRows())
+  const origStatForForeign = ctx.sessionPersistence.stat
+  ctx.sessionPersistence.stat = async () => undefined
+  try {
+    const ignoredForeign = await rt.noteCorruptSession(
+      's-healthy-bot',
+      new Error(`stored log is corrupt (raw log: ${foreignLogPath})`),
+    )
+    assert.equal(ignoredForeign?.logPath, undefined, 'resolveLogPath must ignore foreign session raw log path')
+  } finally {
+    ctx.sessionPersistence.stat = origStatForForeign
+  }
+  // Even if a stale `repairable` entry is already cached in quarantine, live events() clears it.
+  const repairableLogPath = join(home, 's-healthy-bot.v4.jsonl.zstd')
+  const origBytesHealthy = readFileSync(repairableLogPath)
+  writeV4ZstdLog(repairableLogPath, validHeader, makeRepairableOutOfTurnRows())
+  await rt.noteCorruptSession('s-healthy-bot', new Error(`stored log is corrupt (raw log: ${repairableLogPath})`))
+  assert.equal(rt.corruptSessionOf('s-healthy-bot')?.status, 'repairable', 'precondition: stale repairable cache seeded')
+  writeFileSync(repairableLogPath, origBytesHealthy)
+  resolveMode = 'startup-format-text'
+  eventsMode = 'ok'
+  inspectCalls = 0
+  rt.inspectCorruptSession = async (_id, opts) => {
+    assert.equal(opts?.bypassCache, true)
+    inspectCalls += 1
+    return origInspect(_id, opts)
+  }
+  try {
+    const staleRes = await rt.channelCall('recover-session', { botId: 'm1' })
+    assert.equal(staleRes.ok, false)
+    assert.equal(inspectCalls, 1, 'stale cached repairable record must NOT skip bypassCache live verification')
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+    assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'healthy passive probe must clear stale repairable cache')
+  } finally {
+    rt.inspectCorruptSession = origInspect
+  }
+
   // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
   eventsMode = 'ok'
@@ -1214,6 +1279,120 @@ test('recover-session stat fallback without events does not treat stat failures 
   statMode = 'not-found-err'
   const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
   assert.equal(recovered.ok, true)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+})
+
+test('recover-session without events recovers uncached DSH-strict-corrupt session via persistence.open and observeSession', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-strict-fallback-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const strictLogPath = join(home, 's-strict-corrupt.v4.jsonl.zstd')
+  const validHeader = { version: 4, id: 's-strict-corrupt', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }
+  writeV4ZstdLog(strictLogPath, validHeader, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 's-strict-corrupt', name: 'Chief', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let createdSeq = 0
+  let openCalls = 0
+  let closedCount = 0
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    // Intentionally omit `events` to exercise persistence.open / observeSession verifier.
+    resolveAgent: async (id) => {
+      if (id === 's-strict-corrupt') {
+        return { error: Object.assign(new Error('stored session "s-strict-corrupt" is corrupt'), { code: 'gateway/internal' }) }
+      }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+  ctx.sessionPersistence = {
+    stat: async id => (id === 's-strict-corrupt' ? { header: validHeader, location: { kind: 'jsonl', path: strictLogPath } } : undefined),
+    open: async (id) => {
+      openCalls += 1
+      assert.equal(id, 's-strict-corrupt')
+      return {
+        read: async () => {
+          const err = new Error('stored log is corrupt: unrecognized turn/end reason')
+          err.name = 'SessionFormatError'
+          throw err
+        },
+        close: async () => { closedCount += 1 },
+      }
+    },
+  }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+  // No pre-seeded noteCorruptSession: must detect via persistence.open even though structural scan is ok.
+  assert.equal(rt.corruptSessionOf('s-strict-corrupt'), undefined)
+  const res = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(res.ok, true, res.error?.message)
+  assert.equal(openCalls, 1)
+  assert.equal(closedCount, 1)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+  assert.equal(rt.corruptSessionOf('s-strict-corrupt'), undefined)
+
+  // Also verify sessionQuery.observeSession fallback when both events and persistence.open are absent.
+  let observeCalls = 0
+  let disposedCount = 0
+  ctx.sessionPersistence.open = undefined
+  ctx.sessionQuery = {
+    observeSession: async (id) => {
+      observeCalls += 1
+      assert.equal(id, 's-fresh-1')
+      return { dispose: () => { disposedCount += 1 } }
+    },
+  }
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 's-fresh-1') return { error: Object.assign(new Error('stored log is corrupt'), { code: 'gateway/internal' }) }
+    return origResolve(id)
+  }
+  const healthyObserveRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(healthyObserveRes.ok, false)
+  assert.equal(observeCalls, 1)
+  assert.equal(disposedCount, 1)
   assert.equal(createdSeq, 1)
   assert.equal(rt.chatOf('m1'), 's-fresh-1')
 })
