@@ -436,7 +436,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const [referenceTrigger, setReferenceTrigger] = useState(null)
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
   const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
-  const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
+  const [classicFilesState, setClassicFilesState] = useState({ sessionId: null, query: null, files: EMPTY_LIST })
 
   const field = useRef(null)
   const caretRef = useRef((textRef.current ?? initialText).length)
@@ -536,19 +536,17 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     fileQuerySeq.current += 1
     setClassicCommands(EMPTY_LIST)
     setClassicSkills(EMPTY_LIST)
-    setClassicFiles(EMPTY_LIST)
+    setClassicFilesState({ sessionId: null, query: null, files: EMPTY_LIST })
   }, [sessionId])
 
   useEffect(() => { setDeepViewDraftSnapshot(text, 'plain') }, [text, chatKey])
   useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
   useEffect(() => { saveDraftNow() }, [text, saveDraftNow])
 
-  useLayoutEffect(() => {
-    const node = field.current
-    if (!node) return
-    if (supportsFieldSizing()) return
+  const measureTextareaHeight = useCallback((node, value, forceShrink = false) => {
+    if (!node || supportsFieldSizing()) return
     const prev = resizeStateRef.current
-    if (!text) {
+    if (!value) {
       if (node.style.height !== '') node.style.height = ''
       prev.height = null
       prev.newlineCount = 0
@@ -556,9 +554,10 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       prev.wrapped = false
       return
     }
-    const newlines = countNewlines(text)
-    const length = text.length
-    const mightShrink = newlines < prev.newlineCount
+    const newlines = countNewlines(value)
+    const length = value.length
+    const mightShrink = forceShrink
+      || newlines < prev.newlineCount
       || (prev.wrapped && length <= prev.length)
       || (prev.newlineCount > 0 && length < prev.length)
       || (prev.baseHeight === null && prev.height !== null && length < prev.length)
@@ -609,7 +608,48 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     }
     prev.newlineCount = newlines
     prev.length = length
-  }, [text])
+  }, [])
+
+  useLayoutEffect(() => {
+    measureTextareaHeight(field.current, text, false)
+  }, [text, measureTextareaHeight])
+
+  // In the JS resize fallback (!supportsFieldSizing), recalculate textarea height whenever
+  // the composer width changes (window resize, sidebar/panel toggle) so wrapped lines grow
+  // or unwrap cleanly without waiting for another keystroke.
+  useEffect(() => {
+    const node = field.current
+    if (!node || supportsFieldSizing()) return undefined
+    let lastWidth = node.clientWidth || 0
+    const checkWidth = (observedWidth) => {
+      const nextWidth = typeof observedWidth === 'number' && observedWidth > 0
+        ? Math.round(observedWidth)
+        : (node.clientWidth || 0)
+      if (nextWidth <= 0) return
+      if (lastWidth <= 0) {
+        lastWidth = nextWidth
+        return
+      }
+      if (nextWidth === lastWidth) return
+      lastWidth = nextWidth
+      const currentText = textRef.current ?? ''
+      if (currentText) measureTextareaHeight(node, currentText, true)
+    }
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver((entries) => {
+        const entryWidth = entries?.[0]?.contentRect?.width
+        checkWidth(entryWidth)
+      })
+      ro.observe(node)
+      return () => { ro.disconnect() }
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onWinResize = () => checkWidth(node.clientWidth)
+      window.addEventListener('resize', onWinResize)
+      return () => { window.removeEventListener('resize', onWinResize) }
+    }
+    return undefined
+  }, [measureTextareaHeight, textRef])
 
   const mountedFocusRef = useRef(false)
   useEffect(() => {
@@ -657,23 +697,33 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     if (!trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
     if (typeof actions?.sessionFiles !== 'function') return undefined
     const targetSessionId = sessionId
+    const targetQuery = trigger.query ?? ''
     const seq = ++fileQuerySeq.current
-    void Promise.resolve(actions.sessionFiles(targetSessionId, trigger.query ?? ''))
+    void Promise.resolve(actions.sessionFiles(targetSessionId, targetQuery))
       .then((res) => {
         if (mountedRef.current && fileQuerySeq.current === seq && sessionIdRef.current === targetSessionId && Array.isArray(res?.files)) {
-          setClassicFiles(res.files)
+          setClassicFilesState({ sessionId: targetSessionId, query: targetQuery, files: res.files })
         }
       })
       .catch(() => {})
     return () => { fileQuerySeq.current += 1 }
   }, [isAgentChat, sessionId, trigger?.kind, trigger?.query, actions])
 
+  const activeFileQuery = trigger && (trigger.kind === 'mention' || (isAgentChat && trigger.kind === 'command'))
+    ? (trigger.query ?? '')
+    : null
+  const currentClassicFiles = activeFileQuery !== null
+    && classicFilesState.sessionId === sessionId
+    && classicFilesState.query === activeFileQuery
+    ? classicFilesState.files
+    : EMPTY_LIST
+
   const classicCatalog = useMemo(() => ({
     commands: isAgentChat ? classicCommands : EMPTY_LIST,
     skills: classicSkills,
-    files: classicFiles,
+    files: currentClassicFiles,
     planActive,
-  }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
+  }), [isAgentChat, classicCommands, classicSkills, currentClassicFiles, planActive])
 
   const composerMenus = useComposerMenusModule(Boolean(trigger))
   const menuItems = useMemo(() => (trigger && composerMenus
@@ -2407,6 +2457,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   }
 
   const runningCommandForRef = useRef(null)
+  const bareSlashSubmitForRef = useRef(null)
   const hasUploadingAttachment = attachments.some(item => item.status === 'uploading')
   const hasErrorAttachment = attachments.some(item => item.status === 'error')
   const attachmentSendBlocked = hasUploadingAttachment || hasErrorAttachment
@@ -2491,25 +2542,37 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     // `/new-part`, `/scheduled-task`, `/details`, `/shortcuts`) executes its action directly
     // instead of sending the literal slash text to the Bot.
     if (!isAgentChat && stagedQuotes.length === 0 && items.length === 0 && /^\/[^\s]+$/u.test(rawValue)) {
+      if (bareSlashSubmitForRef.current === originChatKey) return
+      bareSlashSubmitForRef.current = originChatKey
       const bare = rawValue.toLowerCase()
-      const menusMod = await loadComposerMenus().catch(() => null)
-      const matched = menusMod
-        ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
-          .find(cmd => cmd.kind !== 'insert'
-            && typeof cmd.run === 'function'
-            && (cmd.name.toLowerCase() === bare
-              || (Array.isArray(cmd.aliases) && cmd.aliases.some(alias => `/${alias}`.toLowerCase() === bare))))
-        : null
-      if (matched) {
-        setComposerText('', { caret: 0 })
-        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-        try {
-          await matched.run()
-        } catch (failure) {
-          if (mountedRef.current && chatKeyRef.current === originChatKey) {
-            setError(hostText(failure?.message ?? String(failure)))
-          }
+      const submitEditSeq = draftEditSeqRef.current
+      try {
+        const menusMod = await loadComposerMenus().catch(() => null)
+        if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
+          return
         }
+        const matched = menusMod
+          ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
+            .find(cmd => cmd.kind !== 'insert'
+              && typeof cmd.run === 'function'
+              && (cmd.name.toLowerCase() === bare
+                || (Array.isArray(cmd.aliases) && cmd.aliases.some(alias => `/${alias}`.toLowerCase() === bare))))
+          : null
+        if (matched) {
+          setComposerText('', { caret: 0 })
+          if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+          await matched.run()
+          return
+        }
+      } catch (failure) {
+        if (mountedRef.current && chatKeyRef.current === originChatKey) {
+          setError(hostText(failure?.message ?? String(failure)))
+        }
+        return
+      } finally {
+        if (bareSlashSubmitForRef.current === originChatKey) bareSlashSubmitForRef.current = null
+      }
+      if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
         return
       }
     }

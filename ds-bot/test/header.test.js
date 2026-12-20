@@ -1145,6 +1145,146 @@ test('useTranscriptView skips pinned streaming layout reads, caches --bt-compose
   assert.equal(latestView?.unpinned, false)
 })
 
+test('useTranscriptView recovers when [data-bt-scroll] mounts late, detects removal from parent, and re-attaches on remount', async (t) => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <div id="sidebar"><div id="sidebar-item">Nav</div></div>
+    <div id="head"></div>
+    <div id="stage"></div>
+  </body></html>`, { url: 'http://127.0.0.1/' })
+  const win = dom.window
+  const document = win.document
+  Object.defineProperty(win, 'innerHeight', { configurable: true, value: 800 })
+  const head = document.getElementById('head')
+  head.getBoundingClientRect = () => ({ top: 0, bottom: 50, left: 0, right: 1000, width: 1000, height: 50 })
+
+  const roObserved = new Set()
+  win.ResizeObserver = class MockResizeObserver {
+    observe(target) { roObserved.add(target) }
+    unobserve(target) { roObserved.delete(target) }
+    disconnect() { roObserved.clear() }
+  }
+  let rafId = 0
+  const rafQueue = new Map()
+  win.requestAnimationFrame = (cb) => {
+    const id = ++rafId
+    rafQueue.set(id, cb)
+    return id
+  }
+  win.cancelAnimationFrame = (id) => { rafQueue.delete(id) }
+  const flushRafs = async () => {
+    await act(async () => {
+      const pending = [...rafQueue.values()]
+      rafQueue.clear()
+      for (const cb of pending) cb(performance.now())
+    })
+  }
+
+  const globalKeys = [
+    'window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node',
+    'MutationObserver', 'ResizeObserver', 'Event', 'getComputedStyle', 'requestAnimationFrame',
+    'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT',
+  ]
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const installed = {
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, MutationObserver: win.MutationObserver,
+    ResizeObserver: win.ResizeObserver, Event: win.Event, getComputedStyle: win.getComputedStyle.bind(win),
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [k, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+
+  const bundle = await build({
+    stdin: { contents: "export { useTranscriptView } from './src/client/header.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame, URL, URLSearchParams, setTimeout, clearTimeout,
+    queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { useTranscriptView: RealUseTranscriptView } = localMod.exports
+
+  let latestView = 'unset'
+  const headRef = { current: head }
+  function Harness() {
+    latestView = RealUseTranscriptView(headRef)
+    return null
+  }
+  const mountNode = document.createElement('div')
+  document.body.appendChild(mountNode)
+  root = createRoot(mountNode)
+
+  // 1. Initial mount with NO [data-bt-scroll] in DOM -> view is null, fallback observer active.
+  await act(async () => { root.render(h(Harness)) })
+  await flushRafs()
+  assert.equal(latestView, null, 'view starts null when scroller is absent')
+
+  // Unrelated sidebar mutation while absent does not break anything.
+  document.getElementById('sidebar-item').textContent = 'Nav Updated'
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView, null)
+
+  // 2. Late mount of [data-bt-scroll] inside #stage (without any scroll/resize event) -> recovers automatically!
+  const stage = document.getElementById('stage')
+  const wrap1 = document.createElement('div')
+  const scroll1 = document.createElement('div')
+  scroll1.setAttribute('data-bt-scroll', '')
+  scroll1.setAttribute('data-bt-following-tail', 'false')
+  scroll1.style.setProperty('--bt-composer-inset', '110px')
+  scroll1.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 100, right: 900, width: 800, height: 800 })
+  wrap1.appendChild(scroll1)
+  stage.appendChild(wrap1)
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.unpinned, true, 'late-mounted scroller is detected automatically without scroll events')
+  assert.equal(latestView?.bottom, 118)
+  assert.equal(roObserved.has(scroll1), true)
+
+  // 3. Removing an ancestor of scroller (e.g. away === true unmounting transcript container) clears view back to null!
+  wrap1.remove()
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView, null, 'removing scroller ancestor clears view to null and restores fallback observer')
+  assert.equal(roObserved.has(scroll1), false)
+
+  // 4. Re-mounting a fresh [data-bt-scroll] later recovers automatically again!
+  const scroll2 = document.createElement('div')
+  scroll2.setAttribute('data-bt-scroll', '')
+  scroll2.setAttribute('data-bt-following-tail', 'true')
+  scroll2.style.setProperty('--bt-composer-inset', '72px')
+  scroll2.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 100, right: 900, width: 800, height: 800 })
+  stage.appendChild(scroll2)
+  await delay(5)
+  await flushRafs()
+  assert.equal(latestView?.unpinned, false, 're-mounted scroller is detected automatically')
+  assert.equal(latestView?.bottom, 80)
+  assert.equal(roObserved.has(scroll2), true)
+})
+
 test('InlineCleanHistory observes [data-bt-center] when connected, ignores deep streaming mutations, falls back when host disconnects, and re-syncs on foreign .bt-earlier', async (t) => {
   const dom = new JSDOM(`<!doctype html><html><body>
     <div id="sidebar"><div id="sidebar-item">Nav</div></div>

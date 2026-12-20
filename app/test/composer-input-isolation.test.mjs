@@ -47,6 +47,7 @@ const resetCounts = () => renderCounts.clear()
 const countOf = name => renderCounts.get(name) ?? 0
 
 const realComposerArea = join(appDir, 'ui/src/composer-area.js')
+const realComposerMenus = join(appDir, 'ui/src/composer-menus.js')
 const realFailedSendBar = join(appDir, 'ui/src/failed-send-bar.js')
 const realComposerRails = join(appDir, 'ui/src/composer-rails.js')
 const realClassicControls = join(appDir, 'ui/src/classic-controls.js')
@@ -112,6 +113,16 @@ const shims = {
     export const ComposerPlus = __spyMemo('ComposerPlus', __OrigPlus)
     export const ComposerVoice = __spyMemo('ComposerVoice', __OrigVoice)
   `,
+  'shim-composer-menus': `
+    export * from ${JSON.stringify(realComposerMenus)}
+    import * as __OrigMenus from ${JSON.stringify(realComposerMenus)}
+    export function loadComposerMenus() {
+      if (typeof globalThis.__mockLoadComposerMenus === 'function') {
+        return globalThis.__mockLoadComposerMenus(__OrigMenus)
+      }
+      return __OrigMenus.loadComposerMenus()
+    }
+  `,
 }
 
 const entryCode = `
@@ -147,6 +158,7 @@ const { outputFiles } = await build({
         })
       }
       intercept(realFailedSendBar, 'shim-failed-send-bar')
+      intercept(realComposerMenus, 'shim-composer-menus')
       intercept(realComposerRails, 'shim-composer-rails')
       intercept(realClassicControls, 'shim-classic-controls')
       intercept(realSlots, 'shim-slots')
@@ -292,6 +304,7 @@ function mountComposer(extraProps = {}, { agent = false } = {}) {
   const sent = []
   const actions = {
     speech: () => ({}),
+    canReferenceChat: () => false,
     sessionControls: async () => ({ contextPressure: { used: 100, limit: 1000 } }),
     sessionCommands: async () => ({ commands: [{ name: 'compact', description: 'Compact context' }] }),
     sessionSkills: async () => ({ skills: [] }),
@@ -305,9 +318,9 @@ function mountComposer(extraProps = {}, { agent = false } = {}) {
     running: false,
     onSend: async (text) => { sent.push(text) },
     onStop: async () => {},
-    actions,
     ...stores,
     ...extraProps,
+    actions,
   }
   act(() => {
     root.render(h(Composer, baseProps))
@@ -469,7 +482,7 @@ test('CSS field-sizing: content fast path triggers 0 style.height writes and 0 s
   globalThis.CSS = { supports: (prop, val) => prop === 'field-sizing' && val === 'content' }
   assert.equal(supportsFieldSizing(), true)
 
-  const mounted = mountComposer({}, { agent: false })
+  const mounted = mountComposer({ sessionId: 'bot-1', chatId: 'bot-1', chatKey: 'bot:bot-1' }, { agent: false })
   try {
     const ta = mounted.getTextarea()
     let heightWrites = 0
@@ -501,7 +514,7 @@ test('guarded JS resize fallback skips auto reset on single-line edits and resiz
   globalThis.CSS = { supports: () => false }
   assert.equal(supportsFieldSizing(), false)
 
-  const mounted = mountComposer({}, { agent: false })
+  const mounted = mountComposer({ sessionId: 'bot-1', chatId: 'bot-1', chatKey: 'bot:bot-1' }, { agent: false })
   try {
     const ta = mounted.getTextarea()
     const writes = []
@@ -601,6 +614,205 @@ test('imperative bridge (insertTextRef) and submit read/clear ComposerInput text
     assert.deepEqual(mounted.sent, ['hello world'])
     assert.equal(ta.value, '', 'submit must clear ComposerInput text')
     assert.equal(mounted.getSendBtn().disabled, true, 'send button must disable after submit clears draft')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('bare-slash submit guards against double-Enter concurrency and draft/chat staleness across await loadComposerMenus()', async () => {
+  globalThis.CSS = { supports: () => true }
+
+  // (a) Double-Enter while loadComposerMenus is pending executes matched command once
+  //     and sends unmatched bare slash once (never duplicate matched.run or onSend).
+  let pendingResolve = null
+  let commandRuns = 0
+  let loadCalls = 0
+  globalThis.__mockLoadComposerMenus = (orig) => {
+    loadCalls += 1
+    return new Promise((resolve) => {
+      pendingResolve = () => resolve({
+        ...orig,
+        buildSlashCommands: () => [{
+          name: '/details',
+          kind: 'action',
+          run: () => { commandRuns += 1 },
+        }],
+      })
+    })
+  }
+  const mounted = mountComposer({ sessionId: 'bot-1', chatId: 'bot-1', chatKey: 'bot:bot-1' }, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    act(() => { setReactInputValue(ta, '/details', 8) })
+
+    // Fire two rapid Enter presses (after dismissing any open slash menu) while loadComposerMenus is pending.
+    act(() => { fireReactEvent(ta, 'onBlur') })
+    act(() => {
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })
+    })
+    assert.equal(loadCalls, 1, 'second Enter must be ignored while bare-slash load is in flight')
+    await act(async () => {
+      pendingResolve?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(commandRuns, 1, 'matched bare-slash command must run exactly once')
+    assert.equal(mounted.sent.length, 0, 'matched bare-slash command must not fall through to onSend')
+    assert.equal(ta.value, '', 'matched bare-slash command clears draft')
+
+    // Unmatched bare slash `/unknown` with rapid double-Enter falls through to onSend exactly once.
+    loadCalls = 0
+    act(() => { setReactInputValue(ta, '/unknown', 8) })
+    act(() => { fireReactEvent(ta, 'onBlur') })
+    act(() => {
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })
+    })
+    assert.equal(loadCalls, 1, 'second Enter on unmatched bare slash must be gated while loadComposerMenus is pending')
+    await act(async () => {
+      pendingResolve?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.deepEqual(mounted.sent, ['/unknown'], 'unmatched bare slash must send exactly once')
+
+    // (b) Editing the draft while loadComposerMenus is pending cancels stale submit and preserves new draft.
+    commandRuns = 0
+    mounted.sent.length = 0
+    act(() => { setReactInputValue(ta, '/details', 8) })
+    act(() => { fireReactEvent(ta, 'onBlur') })
+    act(() => {
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })
+    })
+    act(() => { setReactInputValue(ta, 'actually keep typing this', 25) })
+    await act(async () => {
+      pendingResolve?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(commandRuns, 0, 'stale matched bare-slash must cancel after draft edit')
+    assert.equal(mounted.sent.length, 0, 'stale bare-slash must not send after draft edit')
+    assert.equal(ta.value, 'actually keep typing this', 'edited draft must not be wiped')
+
+    // (c) Switching chat while loadComposerMenus is pending cancels stale submit and preserves new chat draft.
+    act(() => { setReactInputValue(ta, '/details', 8) })
+    act(() => { fireReactEvent(ta, 'onBlur') })
+    act(() => {
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })
+    })
+    act(() => { mounted.rerender({ sessionId: 'b2', chatId: 'b2', chatKey: 'bot:b2' }) })
+    const ta2 = mounted.getTextarea()
+    act(() => { setReactInputValue(ta2, 'draft in b2', 11) })
+    await act(async () => {
+      pendingResolve?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(commandRuns, 0, 'stale bare-slash must cancel after chat switch')
+    assert.equal(ta2.value, 'draft in b2', 'new chat draft must not be wiped by stale bare-slash completion')
+  } finally {
+    delete globalThis.__mockLoadComposerMenus
+    mounted.unmount()
+  }
+})
+
+test('JS textarea resize fallback recalculates height when composer width changes', () => {
+  globalThis.CSS = { supports: () => false }
+  const origRO = globalThis.ResizeObserver
+  let roCallback = null
+  let roDisconnected = false
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(cb) { roCallback = cb }
+    observe() {}
+    disconnect() { roDisconnected = true }
+  }
+  const mounted = mountComposer({ sessionId: 'bot-1', chatId: 'bot-1', chatKey: 'bot:bot-1' }, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    let simulatedWidth = 600
+    let simulatedScrollHeight = 24
+    const writes = []
+    let rawHeight = ''
+    Object.defineProperty(ta.style, 'height', {
+      configurable: true,
+      get() { return rawHeight },
+      set(val) { writes.push(val); rawHeight = val },
+    })
+    Object.defineProperty(ta, 'clientWidth', { configurable: true, get() { return simulatedWidth } })
+    Object.defineProperty(ta, 'clientHeight', { configurable: true, get() { return 24 } })
+    Object.defineProperty(ta, 'scrollHeight', { configurable: true, get() { return simulatedScrollHeight } })
+
+    // Initial seed width measurement should not write height for empty draft.
+    act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
+    act(() => { setReactInputValue(ta, 'a long sentence that wraps when narrowed', 40) })
+    assert.equal(writes.filter(w => w === 'auto').length, 0)
+
+    // Narrowing composer causes soft-wrap (24 -> 48) and triggers recalculation.
+    writes.length = 0
+    simulatedWidth = 280
+    simulatedScrollHeight = 48
+    act(() => { roCallback?.([{ contentRect: { width: 280 } }]) })
+    assert.ok(writes.includes('auto'), 'width change must reset height to auto to re-measure')
+    assert.equal(ta.style.height, '48px', 'narrowed composer must grow to wrapped height')
+
+    // Widening composer unwraps text (48 -> 24) and shrinks back down.
+    writes.length = 0
+    simulatedWidth = 600
+    simulatedScrollHeight = 24
+    act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
+    assert.ok(writes.includes('auto'), 'widening composer must reset height to auto to shrink')
+    assert.equal(ta.style.height, '24px', 'widened composer must shrink back to single-line height')
+  } finally {
+    mounted.unmount()
+    globalThis.ResizeObserver = origRO
+  }
+  assert.equal(roDisconnected, true, 'ResizeObserver must disconnect on unmount')
+})
+
+test('stale @file mention results from previous query are cleared while next query is in flight', async () => {
+  globalThis.CSS = { supports: () => true }
+  const resolvers = new Map()
+  const mounted = mountComposer({
+    actions: {
+      sessionFiles: (_sid, query) => new Promise((resolve) => {
+        resolvers.set(query, resolve)
+      }),
+    },
+  }, { agent: true })
+  try {
+    const ta = mounted.getTextarea()
+    act(() => { setReactInputValue(ta, '@foo', 4) })
+    await act(async () => {
+      resolvers.get('foo')?.({ files: [{ path: 'src/foo-alpha.js', isDir: false }] })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const optsFoo = Array.from(document.body.querySelectorAll('[role="option"]'))
+    assert.ok(optsFoo.some(el => el.textContent.includes('foo-alpha.js')), '@foo result renders when resolved')
+
+    // Change query to @bar while @bar request is still pending: stale @foo candidate must vanish immediately.
+    act(() => { setReactInputValue(ta, '@bar', 4) })
+    const optsPending = Array.from(document.body.querySelectorAll('[role="option"]'))
+    assert.equal(
+      optsPending.some(el => el.textContent.includes('foo-alpha.js')),
+      false,
+      'stale @foo file candidate must not remain selectable while @bar is in flight',
+    )
+
+    // Resolving @bar renders only @bar candidates.
+    await act(async () => {
+      resolvers.get('bar')?.({ files: [{ path: 'src/bar-beta.js', isDir: false }] })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const optsBar = Array.from(document.body.querySelectorAll('[role="option"]'))
+    assert.ok(optsBar.some(el => el.textContent.includes('bar-beta.js')), '@bar result renders once resolved')
+    assert.equal(optsBar.some(el => el.textContent.includes('foo-alpha.js')), false)
   } finally {
     mounted.unmount()
   }

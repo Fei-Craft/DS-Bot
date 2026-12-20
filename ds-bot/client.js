@@ -115459,9 +115459,70 @@ function useTranscriptView(headRef) {
     };
     const styleObserver = new MutationObserver(onResize2);
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onResize2) : null;
+    const root = document.body ?? document.documentElement;
+    let lifecycleMode = null;
+    let observedAncestors = [];
+    const ancestorSet = /* @__PURE__ */ new Set();
+    const collectAncestors = (node) => {
+      const list = [];
+      let cur = node?.parentNode ?? null;
+      while (cur && cur !== root) {
+        list.push(cur);
+        cur = cur.parentNode ?? null;
+      }
+      if (root && cur === root) list.push(root);
+      return list;
+    };
+    const sameList = (a, b2) => a.length === b2.length && a.every((item, idx) => item === b2[idx]);
+    const hasScrollNode = (nodes) => {
+      if (!nodes || nodes.length === 0) return false;
+      for (let index = 0; index < nodes.length; index += 1) {
+        const node = nodes[index];
+        if (!node || node.nodeType !== 1) continue;
+        if (node.matches?.("[data-bt-scroll]") || node.querySelector?.("[data-bt-scroll]")) return true;
+      }
+      return false;
+    };
+    const lifecycleObserver = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
+      if (watched) {
+        if (!watched.isConnected) {
+          schedule();
+          return;
+        }
+        for (const record of records) {
+          if (!ancestorSet.has(record.target)) continue;
+          for (let index = 0; index < record.removedNodes.length; index += 1) {
+            const removed = record.removedNodes[index];
+            if (removed === watched || removed?.contains?.(watched)) {
+              schedule();
+              return;
+            }
+          }
+        }
+        return;
+      }
+      const relevant = records.some((record) => record.type === "attributes" || hasScrollNode(record.addedNodes));
+      if (relevant) schedule();
+    }) : null;
+    const bindLifecycle = (scroller) => {
+      if (!lifecycleObserver || !root) return;
+      const nextMode = scroller?.isConnected ? "scroller" : "fallback";
+      const nextAncestors = nextMode === "scroller" ? collectAncestors(scroller) : [];
+      if (nextMode === lifecycleMode && sameList(nextAncestors, observedAncestors)) return;
+      lifecycleObserver.disconnect();
+      lifecycleMode = nextMode;
+      observedAncestors = nextAncestors;
+      ancestorSet.clear();
+      for (const anc of nextAncestors) ancestorSet.add(anc);
+      if (nextMode === "scroller") {
+        for (const anc of nextAncestors) lifecycleObserver.observe(anc, { childList: true });
+      } else {
+        lifecycleObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-scroll"] });
+      }
+    };
     const measure = () => {
       frame3 = 0;
-      const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
+      const scroller = watched?.isConnected && watched.hasAttribute?.("data-bt-scroll") ? watched : document.querySelector("[data-bt-scroll]");
       if (scroller !== watched) {
         observer2.disconnect();
         styleObserver.disconnect();
@@ -115472,7 +115533,7 @@ function useTranscriptView(headRef) {
         hadDivider = false;
         lastUnpinned = null;
         if (scroller) {
-          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
+          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail", "data-bt-scroll"] });
           styleObserver.observe(scroller, { attributes: true, attributeFilter: ["style"] });
           ro?.observe(scroller);
           syncComposer(scroller);
@@ -115480,6 +115541,7 @@ function useTranscriptView(headRef) {
       } else if (scroller && !watchedComposer?.isConnected) {
         syncComposer(scroller);
       }
+      bindLifecycle(scroller);
       if (!scroller) {
         setView(null);
         return;
@@ -115525,6 +115587,7 @@ function useTranscriptView(headRef) {
       cancelAnimationFrame(frame3);
       observer2.disconnect();
       styleObserver.disconnect();
+      lifecycleObserver?.disconnect();
       ro?.disconnect();
       document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize2);
