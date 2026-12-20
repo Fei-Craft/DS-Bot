@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn as nodeSpawn } from 'node:child_process'
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { after, before, test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { repoAnalysisInternalsOf } from '../src/host/repo-analysis.js'
+import { repoAnalysisInternalsOf, repoAnalysisRoutes } from '../src/host/repo-analysis.js'
 import { fakeContext } from './fake-ctx.js'
 
 // The repository x-ray endpoints through the real POST /api/bot channel, against a small
@@ -633,4 +633,169 @@ test('objects/info/alternates pointing outside scope or to a private bot is reje
   const report = await value(call, 'repo-analysis-report', { sessionId: 's1', tag: sharedTag })
   assert.equal(report.vitals.commits, 1)
   assert.equal(report.hotspots[0].path, 'base.js')
+})
+
+test('git config [include] and [includeIf] pointing outside scope are rejected before spawning git', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-incwork-')))
+  const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-incext-')))
+  t.after(() => {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(external, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const extConfig = join(external, 'ext.gitconfig')
+  writeFileSync(extConfig, '[user]\n\tname = External\n')
+
+  const makeRepo = (name) => {
+    const dir = join(work, name)
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    commit(dir, ADA, `${name} commit`, { 'index.js': 'export const ok = 1\n' })
+    return dir
+  }
+
+  // Control clean repo + valid in-scope include + valid in-scope linked worktree.
+  const ok = makeRepo('ok')
+  const incInScope = makeRepo('inc-in-scope')
+  writeFileSync(join(incInScope, '.git', 'local-ok.inc'), '[user]\n\tname = Local\n')
+  appendFileSync(join(incInScope, '.git', 'config'), '\n[include]\n\tpath = ./local-ok.inc\n')
+  git(ok, ['worktree', 'add', '-q', '-b', 'wt-in-scope', join(work, 'wt-in-scope')])
+
+  // 1. Absolute external [include] -> rejected.
+  const incAbs = makeRepo('inc-abs')
+  appendFileSync(join(incAbs, '.git', 'config'), `\n[include]\n\tpath = ${extConfig.split(sep).join('/')}\n`)
+
+  // 2. Relative external [include] -> rejected.
+  const incRel = makeRepo('inc-rel')
+  const relExt = relative(join(incRel, '.git'), extConfig).split(sep).join('/')
+  appendFileSync(join(incRel, '.git', 'config'), `\n[include]\n\tpath = ${relExt}\n`)
+
+  // 3. Conditional [includeIf] pointing outside -> rejected.
+  const incIf = makeRepo('inc-if')
+  appendFileSync(join(incIf, '.git', 'config'), `\n[includeIf "gitdir:/"]\n\tpath = ${extConfig.split(sep).join('/')}\n`)
+
+  // 4. Transitive chained include: config -> ./local-bad.inc -> external -> rejected.
+  const incChain = makeRepo('inc-chain')
+  writeFileSync(join(incChain, '.git', 'local-bad.inc'), `[include]\n\tpath = ${extConfig.split(sep).join('/')}\n`)
+  appendFileSync(join(incChain, '.git', 'config'), '\n[include]\n\tpath = ./local-bad.inc\n')
+
+  // 5. config.worktree with external [include] -> rejected.
+  const incWt = makeRepo('inc-worktree')
+  writeFileSync(join(incWt, '.git', 'config.worktree'), `[include]\n\tpath = ${extConfig.split(sep).join('/')}\n`)
+
+  // 6. Malformed [include] quoting -> rejected fail-closed.
+  const incMalformed = makeRepo('inc-malformed')
+  appendFileSync(join(incMalformed, '.git', 'config'), '\n[include]\n\tpath = "unclosed\n')
+
+  const { call } = start(t, work)
+  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  const names = listed.repos.map(repo => repo.name).sort()
+  assert.deepEqual(names, ['inc-in-scope', 'ok', 'wt-in-scope'])
+
+  // Also prove zero git binaries are ever spawned for a repository rejected by config include pre-fencing.
+  const spawnedArgs = []
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: incAbs } } }),
+    sessionFolder: () => incAbs,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      spawnedArgs.push(args)
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+  const res = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  assert.deepEqual(res.repos, [])
+  assert.equal(spawnedArgs.length, 0, `expected 0 git spawns for rejected include repo, got ${spawnedArgs.length}`)
+})
+
+test('world-writable repo root or .git directories are refused fail-closed on POSIX', {
+  skip: skip || (typeof process.getuid !== 'function' ? 'POSIX uid/mode check only' : false),
+}, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-ww-')))
+  t.after(() => {
+    // Restore permissions before recursive removal.
+    for (const rel of ['ww-root', 'ww-dotgit/.git', 'ww-objects/.git/objects']) {
+      try { chmodSync(join(work, rel), 0o755) } catch {}
+    }
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const makeRepo = (name) => {
+    const dir = join(work, name)
+    mkdirSync(dir, { recursive: true })
+    git(dir, ['init', '-q', '-b', 'main'])
+    commit(dir, ADA, `${name} commit`, { 'a.js': 'export const a = 1\n' })
+    return dir
+  }
+
+  makeRepo('ok')
+  const wwRoot = makeRepo('ww-root')
+  const wwDotGit = makeRepo('ww-dotgit')
+  const wwObjects = makeRepo('ww-objects')
+  chmodSync(wwRoot, 0o777)
+  chmodSync(join(wwDotGit, '.git'), 0o777)
+  chmodSync(join(wwObjects, '.git', 'objects'), 0o777)
+
+  const { call } = start(t, work)
+  const listed = await value(call, 'repo-analysis-repos', { sessionId: 's1' })
+  assert.deepEqual(listed.repos.map(repo => repo.name), ['ok'])
+})
+
+test('swapping .git during git execution is detected via (dev, ino) verification and refused without caching', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-toctou-work-')))
+  const external = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-toctou-ext-')))
+  t.after(() => {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(external, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  git(external, ['init', '-q', '-b', 'main'])
+  commit(external, ADA, 'external secret', { 'secret.js': 'export const secret = 1\n' })
+
+  const victim = join(work, 'victim')
+  mkdirSync(victim, { recursive: true })
+  git(victim, ['init', '-q', '-b', 'main'])
+  commit(victim, ADA, 'victim local', { 'local.js': 'export const local = 1\n' })
+
+  let armSwap = false
+  let swapped = false
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      // Simulate an atomic `.git` swap right as `buildModel`'s `git log` runs, after pre-fencing passed.
+      if (armSwap && !swapped && args.includes('log') && args.includes('--name-status')) {
+        swapped = true
+        const dotGit = join(victim, '.git')
+        const backup = join(victim, '.git.orig')
+        renameSync(dotGit, backup)
+        try {
+          symlinkSync(join(external, '.git'), dotGit, 'junction')
+        } catch {
+          // If symlinks are unavailable (unprivileged Windows), create a fresh directory with a new inode.
+          mkdirSync(dotGit, { recursive: true })
+        }
+      }
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+
+  const listed = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const tag = listed.repos.find(repo => repo.name === 'victim')?.tag
+  assert.ok(tag, 'victim repo should be discovered before swap')
+
+  armSwap = true
+  await assert.rejects(
+    () => routes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag } }),
+    error => error?.code === 'bot/refused',
+  )
+  assert.equal(swapped, true)
+  assert.equal(repoAnalysisInternalsOf(fakeRt).models(), 0, 'swapped repo model must never be cached')
 })

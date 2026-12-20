@@ -2,7 +2,7 @@
 
 const IGNORE_DIR = /(^|\/)(node_modules|vendor|third_party|3rdparty|dist|build|out|target|\.next|\.nuxt|coverage|__pycache__|Pods|\.yarn|bower_components|\.venv|venv)\//;
 
-const LANG = {
+const LANG = Object.freeze(Object.assign(Object.create(null), {
   ts: 'TypeScript', tsx: 'TypeScript', mts: 'TypeScript', cts: 'TypeScript',
   js: 'JavaScript', jsx: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
   py: 'Python', pyi: 'Python', ipynb: 'Jupyter Notebook',
@@ -18,7 +18,8 @@ const LANG = {
   tf: 'HCL', hcl: 'HCL', nix: 'Nix', dockerfile: 'Dockerfile', cmake: 'CMake', gradle: 'Gradle',
   md: 'Markdown', mdx: 'MDX', rst: 'reStructuredText',
   json: 'JSON', yaml: 'YAML', yml: 'YAML', toml: 'TOML', xml: 'XML',
-};
+}));
+const PM_NAMES = Object.freeze(Object.assign(Object.create(null), { pnpm: 'pnpm', yarn: 'Yarn', npm: 'npm', bun: 'Bun' }));
 const DATA_LANGS = new Set(['Markdown', 'MDX', 'reStructuredText', 'JSON', 'YAML', 'TOML', 'XML']);
 
 /** [regex on path, name, category] */
@@ -101,7 +102,7 @@ const LOCKFILES = [
 ];
 
 /** Known dependency → [display name, category]. Keys are exact names or prefixes ending with '*'. */
-const DEPS = {
+const DEPS = Object.freeze(Object.assign(Object.create(null), {
   react: ['React', 'Frontend'], 'react-dom': ['React', 'Frontend'], vue: ['Vue', 'Frontend'], svelte: ['Svelte', 'Frontend'], 'solid-js': ['Solid', 'Frontend'], preact: ['Preact', 'Frontend'], '@angular/core': ['Angular', 'Frontend'],
   next: ['Next.js', 'Frontend'], nuxt: ['Nuxt', 'Frontend'], '@remix-run/react': ['Remix', 'Frontend'], astro: ['Astro', 'Frontend'], gatsby: ['Gatsby', 'Frontend'],
   'react-native': ['React Native', 'Mobile'], expo: ['Expo', 'Mobile'],
@@ -134,18 +135,18 @@ const DEPS = {
   rails: ['Ruby on Rails', 'Backend'], sinatra: ['Sinatra', 'Backend'], rspec: ['RSpec', 'Testing'], 'laravel/framework': ['Laravel', 'Backend'], 'symfony/*': ['Symfony', 'Backend'],
   // Flutter
   flutter: ['Flutter', 'Mobile'], provider: ['provider', 'Frontend'], riverpod: ['Riverpod', 'Frontend'],
-};
+}));
 const DEP_PREFIX = Object.entries(DEPS)
   .filter(([k]) => k.endsWith('*'))
   .map(([k, v]) => [k.slice(0, -1), v]);
 function knownDep(name) {
-  if (DEPS[name] && !name.endsWith('*')) return DEPS[name];
+  if (Object.hasOwn(DEPS, name) && !name.endsWith('*')) return DEPS[name];
   for (const [p, v] of DEP_PREFIX) if (name.startsWith(p)) return v;
   return null;
 }
 
 const MANIFEST_RE = /(^|\/)(package\.json|go\.mod|Cargo\.toml|pyproject\.toml|requirements[^/]*\.txt|Pipfile|setup\.cfg|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|pubspec\.yaml)$/;
-const MANIFEST_CAP = { 'package.json': 60, default: 15 };
+const MANIFEST_CAP = Object.freeze(Object.assign(Object.create(null), { 'package.json': 60, default: 15 }));
 
 /** Pick manifest blobs to read (shallow first, bounded). */
 export function pickManifests(tree) {
@@ -286,7 +287,7 @@ export function buildTechStack(tree, blobs, manifests) {
     if (IGNORE_DIR.test(t.path)) continue;
     const base = t.path.split('/').pop() || '';
     const ext = /^Dockerfile/i.test(base) ? 'dockerfile' : base.includes('.') ? base.split('.').pop().toLowerCase() : '';
-    const l = LANG[ext];
+    const l = Object.hasOwn(LANG, ext) ? LANG[ext] : undefined;
     if (!l) continue;
     if (/\.min\.(js|css)$/.test(base) || /(^|\/)(package-lock|pnpm-lock)\./.test(t.path)) continue;
     lang.set(l, (lang.get(l) || 0) + 1);
@@ -332,7 +333,7 @@ export function buildTechStack(tree, blobs, manifests) {
       if (meta.engines) engines.add(`Node ${meta.engines}`);
       if (meta.pm) {
         // The display name the lock files use, so a packageManager field adds to that count.
-        const pmName = { pnpm: 'pnpm', yarn: 'Yarn', npm: 'npm', bun: 'Bun' }[meta.pm] ?? meta.pm;
+        const pmName = Object.hasOwn(PM_NAMES, meta.pm) ? PM_NAMES[meta.pm] : meta.pm;
         pms.set(pmName, (pms.get(pmName) || 0) + 1);
       }
     }

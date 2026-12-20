@@ -4,7 +4,8 @@
 // The analysis code under ./repo-analysis/ is adapted from repo-xray (MIT, see NOTICE).
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { within } from './folders.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { buildModel, buildReport, fileDetail, personDetail, search } from './repo-analysis/analyze.js'
@@ -35,9 +36,179 @@ const GIT_FANOUT_DIR = /^[0-9a-f]{2}$/i
 const GIT_ALTERNATES_BYTES_MAX = 256 * 1024
 const GIT_ALTERNATES_DEPTH_MAX = 8
 const GIT_ALTERNATES_COUNT_MAX = 64
+const GIT_POINTER_BYTES_MAX = 64 * 1024
+const GIT_CONFIG_BYTES_MAX = 256 * 1024
+const GIT_CONFIG_INCLUDE_DEPTH_MAX = 10
+const GIT_CONFIG_INCLUDE_COUNT_MAX = 64
+const IDENTITY_META_ENTRIES = ['HEAD', 'refs', 'objects', 'config', 'config.worktree', 'packed-refs', 'commondir', 'reftable', 'info']
+const SELF_UID = typeof process.getuid === 'function' ? process.getuid() : null
 const GIT_C_ESCAPES = Object.freeze({
   a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, '\\': 0x5c, '"': 0x22,
 })
+
+// On POSIX, fail closed on directories/files owned by another OS user or world-writable
+// (0o002), preventing another user in a shared workspace from racing a `.git` rename.
+// Symlinks themselves always report mode 0o777 on Linux, so mode is checked on non-symlinks.
+function isTrustedPosixStat(st) {
+  if (SELF_UID === null) return true
+  if (st === undefined) return false
+  if (Number(st.uid) !== SELF_UID) return false
+  if (!st.isSymbolicLink() && (Number(st.mode) & 0o002) !== 0) return false
+  return true
+}
+
+// Parse Git config text and extract all `include.path` and `includeIf.*.path` values.
+// Returns an array of path strings, or null on malformed syntax (fail closed).
+export function parseGitConfigIncludes(text) {
+  const includes = []
+  let inInclude = false
+  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const n = text.length
+
+  const skipSpaces = () => {
+    while (i < n && (text[i] === ' ' || text[i] === '\t' || text[i] === '\r')) i++
+  }
+  const skipComment = () => {
+    while (i < n && text[i] !== '\n') i++
+  }
+
+  while (i < n) {
+    skipSpaces()
+    if (i >= n) break
+    const ch = text[i]
+    if (ch === '\n') { i++; continue }
+    if (ch === '#' || ch === ';') { skipComment(); continue }
+
+    if (ch === '[') {
+      i++
+      let sec = ''
+      while (i < n && text[i] !== ']' && text[i] !== '\n' && text[i] !== '"' && text[i] !== ' ' && text[i] !== '\t' && text[i] !== '.') {
+        sec += text[i++]
+      }
+      if (i < n && text[i] === '.') {
+        while (i < n && text[i] !== ']' && text[i] !== '\n') i++
+      } else {
+        skipSpaces()
+        if (i < n && text[i] === '"') {
+          i++
+          let closed = false
+          while (i < n && text[i] !== '\n') {
+            if (text[i] === '\\') {
+              i += 2
+              if (i > n) return null
+              continue
+            }
+            if (text[i] === '"') { i++; closed = true; break }
+            i++
+          }
+          if (!closed) return null
+          skipSpaces()
+        }
+      }
+      if (i >= n || text[i] !== ']') return null
+      i++
+      const lower = sec.toLowerCase()
+      inInclude = lower === 'include' || lower === 'includeif'
+      continue
+    }
+
+    let key = ''
+    while (i < n && text[i] !== '=' && text[i] !== '\n' && text[i] !== '#' && text[i] !== ';' && text[i] !== ' ' && text[i] !== '\t' && text[i] !== '\r') {
+      key += text[i++]
+    }
+    skipSpaces()
+    const isIncludePath = inInclude && key.toLowerCase() === 'path'
+    if (i >= n || text[i] === '\n' || text[i] === '#' || text[i] === ';') {
+      if (isIncludePath) return null
+      if (i < n && (text[i] === '#' || text[i] === ';')) skipComment()
+      if (i < n && text[i] === '\n') i++
+      continue
+    }
+    if (text[i] !== '=') {
+      if (inInclude) return null
+      skipComment()
+      continue
+    }
+    i++
+    skipSpaces()
+
+    let val = ''
+    let pendingWs = ''
+    let inQuote = false
+    while (i < n) {
+      const c = text[i]
+      if (!inQuote) {
+        if (c === '\n') { i++; break }
+        if (c === '\r') { i++; continue }
+        if (c === '#' || c === ';') { skipComment(); break }
+        if (c === '"') {
+          if (pendingWs !== '') { val += pendingWs; pendingWs = '' }
+          inQuote = true
+          i++
+          continue
+        }
+        if (c === '\\') {
+          if (i + 1 < n && text[i + 1] === '\n') { i += 2; continue }
+          if (i + 2 < n && text[i + 1] === '\r' && text[i + 2] === '\n') { i += 3; continue }
+          if (i + 1 >= n) return null
+          if (pendingWs !== '') { val += pendingWs; pendingWs = '' }
+          const esc = text[i + 1]
+          i += 2
+          if (esc === 'n') val += '\n'
+          else if (esc === 't') val += '\t'
+          else if (esc === 'b') val += '\b'
+          else if (esc === '\\' || esc === '"') val += esc
+          else if (isIncludePath) return null
+          else val += esc
+          continue
+        }
+        if (c === ' ' || c === '\t') {
+          if (val !== '' || pendingWs !== '') pendingWs += c
+          i++
+          continue
+        }
+        if (pendingWs !== '') { val += pendingWs; pendingWs = '' }
+        val += c
+        i++
+      } else {
+        if (c === '\n' || (c === '\r' && i + 1 < n && text[i + 1] === '\n')) return null
+        if (c === '"') { inQuote = false; i++; continue }
+        if (c === '\\') {
+          if (i + 1 < n && text[i + 1] === '\n') { i += 2; continue }
+          if (i + 2 < n && text[i + 1] === '\r' && text[i + 2] === '\n') { i += 3; continue }
+          if (i + 1 >= n) return null
+          const esc = text[i + 1]
+          i += 2
+          if (esc === 'n') val += '\n'
+          else if (esc === 't') val += '\t'
+          else if (esc === 'b') val += '\b'
+          else if (esc === '\\' || esc === '"') val += esc
+          else if (isIncludePath) return null
+          else val += esc
+          continue
+        }
+        val += c
+        i++
+      }
+    }
+    if (inQuote) return null
+    if (isIncludePath) {
+      if (val === '' || val.includes('\0')) return null
+      includes.push(val)
+    }
+  }
+  return includes
+}
+
+async function realBeyondLocal(path) {
+  const rest = []
+  for (let at = path; ; at = dirname(at)) {
+    const found = await realpath(at).catch(() => undefined)
+    if (found !== undefined) return { resolved: join(found, ...rest), existing: found }
+    if (dirname(at) === at) return { resolved: path, existing: undefined }
+    rest.unshift(basename(at))
+  }
+}
 
 // Unquote a Git C-quoted path line (used in `objects/info/alternates` when a line starts with `"`).
 // Returns undefined if the quoting is malformed or contains a NUL byte.
@@ -106,8 +277,8 @@ const tagOf = root => `ra-${createHash('sha256').update(foldKey(root)).digest('h
 const internals = new WeakMap()
 export const repoAnalysisInternalsOf = rt => internals.get(rt)
 
-export function repoAnalysisRoutes(rt) {
-  const runner = createGitRunner()
+export function repoAnalysisRoutes(rt, { spawn } = {}) {
+  const runner = createGitRunner(spawn ? { spawn } : undefined)
   // The runner owns the git processes it starts; the runtime takes them down with it.
   rt.ctx?.effect?.(() => () => runner.dispose(), 'ds-bot: repo analysis git')
   const models = new Map()
@@ -200,10 +371,35 @@ export function repoAnalysisRoutes(rt) {
     return true
   }
 
+  // Verify `real` and every ancestor directory inside the matching authorized root pass
+  // POSIX ownership/non-world-writable checks (stopping at the authorized root so shared
+  // system parents like `/tmp` with sticky bit are not rejected).
+  async function trustedAncestorsInScope(real, scope) {
+    const matchingRoots = scope.roots.filter(root => within(real, root))
+    if (matchingRoots.length === 0) return false
+    const stopRoot = matchingRoots.sort((a, b) => b.length - a.length)[0]
+    let cur = real
+    for (let steps = 0; steps < 256; steps++) {
+      const st = await lstat(cur).catch(() => undefined)
+      if (!isTrustedPosixStat(st)) return false
+      if (foldKey(cur) === foldKey(stopRoot)) return true
+      const parent = dirname(cur)
+      if (parent === cur || !within(parent, stopRoot)) return true
+      cur = parent
+    }
+    return false
+  }
+
   async function entryReadable(path, scope) {
+    const lst = await lstat(path).catch(() => undefined)
+    if (!isTrustedPosixStat(lst)) return undefined
     const real = await realpath(path).catch(() => undefined)
     if (real === undefined) return undefined
-    return (await readable(real, scope)) ? real : undefined
+    const st = await stat(real).catch(() => undefined)
+    if (!isTrustedPosixStat(st)) return undefined
+    if (!(await readable(real, scope))) return undefined
+    if (!(await trustedAncestorsInScope(real, scope))) return undefined
+    return real
   }
 
   // Recursively verify every symlink (and subdirectory) inside a `.git` metadata tree
@@ -215,6 +411,8 @@ export function repoAnalysisRoutes(rt) {
     while (stack.length > 0) {
       if (signal?.aborted) throw abortedError()
       const { dir, depth } = stack.pop()
+      const dirStat = await lstat(dir).catch(() => undefined)
+      if (!isTrustedPosixStat(dirStat)) return false
       let entries
       try {
         entries = await readdir(dir, { withFileTypes: true })
@@ -239,7 +437,7 @@ export function repoAnalysisRoutes(rt) {
           const targetReal = await entryReadable(full, scope)
           if (targetReal === undefined) return false
           const targetStat = await stat(targetReal).catch(() => undefined)
-          if (targetStat === undefined) return false
+          if (!isTrustedPosixStat(targetStat)) return false
           if (targetStat.isDirectory()) {
             const key = foldKey(targetReal)
             if (!visited.has(key)) {
@@ -261,8 +459,57 @@ export function repoAnalysisRoutes(rt) {
     return true
   }
 
+  // Verify `.git/config` and `config.worktree` `[include]` / `[includeIf]` targets transitively
+  // BEFORE spawning any git process. Every include target (including conditional includes) must
+  // resolve strictly inside `scope` and pass POSIX trust checks; malformed config fails closed.
+  async function configIncludesInside(configReal, scope, signal, cfgState) {
+    if (signal?.aborted) throw abortedError()
+    const key = foldKey(configReal)
+    if (cfgState.visited.has(key)) return true
+    if (cfgState.depth > GIT_CONFIG_INCLUDE_DEPTH_MAX || cfgState.count >= GIT_CONFIG_INCLUDE_COUNT_MAX) return false
+    const st = await stat(configReal).catch(() => undefined)
+    if (!isTrustedPosixStat(st) || !st.isFile() || st.size > GIT_CONFIG_BYTES_MAX) return false
+    if (!(await readable(configReal, scope))) return false
+    cfgState.visited.add(key)
+    cfgState.count++
+
+    let text
+    try {
+      text = await readFile(configReal, 'utf8')
+    } catch {
+      return false
+    }
+    const includes = parseGitConfigIncludes(text)
+    if (includes === null) return false
+    const baseDir = dirname(configReal)
+    for (const rawTarget of includes) {
+      if (signal?.aborted) throw abortedError()
+      let expanded = rawTarget
+      if (rawTarget.startsWith('~')) {
+        if (rawTarget !== '~' && !rawTarget.startsWith('~/') && !rawTarget.startsWith('~\\')) return false
+        expanded = rawTarget === '~' ? homedir() : join(homedir(), rawTarget.slice(2))
+      }
+      const resolvedPath = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded)
+      cfgState.extraPaths?.push({ path: resolvedPath, required: false })
+      const check = await lstatIfPresent(resolvedPath)
+      if (!check.present) {
+        const { resolved, existing } = await realBeyondLocal(resolvedPath)
+        if (existing === undefined || !(await readable(resolved, scope))) return false
+        if (!(await trustedAncestorsInScope(existing, scope))) return false
+        continue
+      }
+      if (!isTrustedPosixStat(check.info)) return false
+      const targetReal = await entryReadable(resolvedPath, scope)
+      if (targetReal === undefined) return false
+      const nextState = { visited: cfgState.visited, depth: cfgState.depth + 1, count: cfgState.count }
+      if (!(await configIncludesInside(targetReal, scope, signal, nextState))) return false
+      cfgState.count = nextState.count
+    }
+    return true
+  }
+
   // Verify an object directory (the repo's own `objects/` or a transitive alternate):
-  // - the directory itself is readable inside `scope`
+  // - the directory itself is readable inside `scope` and passes POSIX trust checks
   // - top-level entries (`pack`, `info`, fan-out `00`-`ff`, etc.) have no escaping symlinks
   // - loose-object fan-out dirs (`[0-9a-f]{2}`) contain only regular files within the entry cap
   // - `info/` and `pack/` subtrees have no escaping symlinks
@@ -273,8 +520,9 @@ export function repoAnalysisRoutes(rt) {
     if (altState.visited.has(key)) return true
     if (altState.depth > GIT_ALTERNATES_DEPTH_MAX || altState.count >= GIT_ALTERNATES_COUNT_MAX) return false
     const info = await stat(objectsReal).catch(() => undefined)
-    if (info === undefined || !info.isDirectory()) return false
+    if (!isTrustedPosixStat(info) || !info.isDirectory()) return false
     if (!(await readable(objectsReal, scope))) return false
+    if (!(await trustedAncestorsInScope(objectsReal, scope))) return false
     altState.visited.add(key)
     altState.count++
 
@@ -303,10 +551,12 @@ export function repoAnalysisRoutes(rt) {
         if (targetReal === undefined) return false
         if (GIT_FANOUT_DIR.test(entry.name)) {
           const targetStat = await stat(targetReal).catch(() => undefined)
-          if (targetStat === undefined) return false
+          if (!isTrustedPosixStat(targetStat)) return false
           if (targetStat.isDirectory()) fanoutDir = targetReal
         }
       } else if (isDir && GIT_FANOUT_DIR.test(entry.name)) {
+        const fanoutStat = await lstat(full).catch(() => undefined)
+        if (!isTrustedPosixStat(fanoutStat)) return false
         fanoutDir = full
       }
       if (fanoutDir !== undefined) {
@@ -334,11 +584,11 @@ export function repoAnalysisRoutes(rt) {
       const subPath = join(objectsReal, sub)
       const subCheck = await lstatIfPresent(subPath)
       if (!subCheck.present) continue
-      if (subCheck.info === undefined) return false
+      if (!isTrustedPosixStat(subCheck.info)) return false
       const subReal = await entryReadable(subPath, scope)
       if (subReal === undefined) return false
       const subStat = await stat(subReal).catch(() => undefined)
-      if (subStat === undefined) return false
+      if (!isTrustedPosixStat(subStat)) return false
       if (subStat.isDirectory() && !(await walkGitMetaDir(subReal, scope, signal, { maxDepth: 8, maxEntries: GIT_OBJECTS_SUB_ENTRIES_MAX }))) {
         return false
       }
@@ -347,11 +597,11 @@ export function repoAnalysisRoutes(rt) {
     const altPath = join(objectsReal, 'info', 'alternates')
     const altCheck = await lstatIfPresent(altPath)
     if (!altCheck.present) return true
-    if (altCheck.info === undefined) return false
+    if (!isTrustedPosixStat(altCheck.info)) return false
     const altFileReal = await entryReadable(altPath, scope)
     if (altFileReal === undefined) return false
     const altFileStat = await stat(altFileReal).catch(() => undefined)
-    if (altFileStat === undefined || !altFileStat.isFile() || altFileStat.size > GIT_ALTERNATES_BYTES_MAX) return false
+    if (!isTrustedPosixStat(altFileStat) || !altFileStat.isFile() || altFileStat.size > GIT_ALTERNATES_BYTES_MAX) return false
     let altText
     try {
       altText = await readFile(altFileReal, 'utf8')
@@ -365,17 +615,21 @@ export function repoAnalysisRoutes(rt) {
       const resolvedAlt = isAbsolute(rawAlt) ? rawAlt : resolve(objectsReal, rawAlt)
       const altDirReal = await entryReadable(resolvedAlt, scope)
       if (altDirReal === undefined) return false
-      const nextState = { visited: altState.visited, depth: altState.depth + 1, count: altState.count }
+      altState.extraPaths?.push({ path: altDirReal, required: true })
+      const nextState = { visited: altState.visited, depth: altState.depth + 1, count: altState.count, extraPaths: altState.extraPaths }
       if (!(await objectsDirInside(altDirReal, scope, signal, nextState))) return false
       altState.count = nextState.count
     }
     return true
   }
 
-  async function gitDirInside(dirReal, scope, signal, checkedDirs) {
+  async function gitDirInside(dirReal, scope, signal, checkedDirs, extraPaths) {
     const key = foldKey(dirReal)
     if (checkedDirs.has(key)) return true
+    const dirStat = await stat(dirReal).catch(() => undefined)
+    if (!isTrustedPosixStat(dirStat) || !dirStat.isDirectory()) return false
     if (!(await readable(dirReal, scope))) return false
+    if (!(await trustedAncestorsInScope(dirReal, scope))) return false
     checkedDirs.add(key)
 
     const resolved = new Map()
@@ -384,54 +638,203 @@ export function repoAnalysisRoutes(rt) {
       const entryPath = join(dirReal, name)
       const check = await lstatIfPresent(entryPath)
       if (!check.present) continue
-      if (check.info === undefined) return false
+      if (!isTrustedPosixStat(check.info)) return false
       const targetReal = await entryReadable(entryPath, scope)
       if (targetReal === undefined) return false
       resolved.set(name, targetReal)
+    }
+
+    for (const cfgName of ['config', 'config.worktree']) {
+      const cfgReal = resolved.get(cfgName)
+      if (cfgReal === undefined) continue
+      const cfgState = { visited: new Set(), depth: 0, count: 0, extraPaths }
+      if (!(await configIncludesInside(cfgReal, scope, signal, cfgState))) return false
     }
 
     for (const dirName of ['refs', 'reftable', 'info']) {
       const subReal = resolved.get(dirName)
       if (subReal === undefined) continue
       const subStat = await stat(subReal).catch(() => undefined)
-      if (subStat === undefined) return false
+      if (!isTrustedPosixStat(subStat)) return false
       if (subStat.isDirectory() && !(await walkGitMetaDir(subReal, scope, signal))) return false
     }
 
     const objectsReal = resolved.get('objects')
     if (objectsReal !== undefined) {
-      const altState = { visited: new Set(), depth: 0, count: 0 }
+      const altState = { visited: new Set(), depth: 0, count: 0, extraPaths }
       if (!(await objectsDirInside(objectsReal, scope, signal, altState))) return false
     }
     return true
   }
 
-  // The directories git would really read: the `.git` entry itself, the git dir and common
-  // dir git resolves from it, all internal git entries/symlinks (`HEAD`, `refs`, `packed-refs`,
-  // `objects`, `config`, `info/grafts`, etc.), and any transitive `objects/info/alternates`.
-  // Everything must stay inside the authorized scope, so neither a symlinked entry nor an
-  // internal `.git` symlink or alternates file can lead outside it.
-  async function repoDirsInside(real, scope, signal) {
-    const entryReal = await realpath(join(real, '.git')).catch(() => undefined)
-    if (entryReal === undefined || !(await readable(entryReal, scope))) return false
-    const checkedDirs = new Set()
+  // Resolve `.git` (directory or `gitdir:` file) and `commondir` purely in JS before any
+  // git binary is ever spawned, rejecting untrusted owners, world-writable directories,
+  // and out-of-scope targets up front.
+  async function resolveGitDirsInJs(real, scope) {
+    if (!(await trustedAncestorsInScope(real, scope))) return null
+    const dotGitPath = join(real, '.git')
+    const dotGitCheck = await lstatIfPresent(dotGitPath)
+    if (!dotGitCheck.present || !isTrustedPosixStat(dotGitCheck.info)) return null
+    const entryReal = await entryReadable(dotGitPath, scope)
+    if (entryReal === undefined) return null
     const entryStat = await stat(entryReal).catch(() => undefined)
-    if (entryStat === undefined) return false
-    if (entryStat.isDirectory() && !(await gitDirInside(entryReal, scope, signal, checkedDirs))) return false
-    let out
-    try {
-      out = await runner.git(['-C', real, 'rev-parse', '--git-dir', '--git-common-dir'], { signal, timeout: 20_000 })
-    } catch (error) {
-      if (error?.code === 'aborted') throw error
-      return false
+    if (!isTrustedPosixStat(entryStat)) return null
+
+    let gitDirReal
+    if (entryStat.isDirectory()) {
+      gitDirReal = entryReal
+    } else if (entryStat.isFile()) {
+      if (entryStat.size > GIT_POINTER_BYTES_MAX) return null
+      let raw
+      try {
+        raw = await readFile(entryReal, 'utf8')
+      } catch {
+        return null
+      }
+      const firstLine = raw.split('\n')[0].replace(/\r$/, '')
+      const match = /^gitdir:[ \t]+(.+)$/.exec(firstLine)
+      if (!match) return null
+      const rawTarget = match[1]
+      if (rawTarget === '' || rawTarget.includes('\0')) return null
+      const resolvedGitDir = isAbsolute(rawTarget) ? rawTarget : resolve(real, rawTarget)
+      gitDirReal = await entryReadable(resolvedGitDir, scope)
+      if (gitDirReal === undefined) return null
+      const gdStat = await stat(gitDirReal).catch(() => undefined)
+      if (!isTrustedPosixStat(gdStat) || !gdStat.isDirectory()) return null
+    } else {
+      return null
     }
-    const dirs = out.split('\n').map(line => line.trim()).filter(Boolean)
-    if (dirs.length < 2) return false
-    for (const dir of dirs) {
-      const dirReal = await realpath(isAbsolute(dir) ? dir : resolve(real, dir)).catch(() => undefined)
-      if (dirReal === undefined || !(await gitDirInside(dirReal, scope, signal, checkedDirs))) return false
+
+    let commonDirReal = gitDirReal
+    const commondirPath = join(gitDirReal, 'commondir')
+    const cdCheck = await lstatIfPresent(commondirPath)
+    if (cdCheck.present) {
+      if (!isTrustedPosixStat(cdCheck.info)) return null
+      const cdFileReal = await entryReadable(commondirPath, scope)
+      if (cdFileReal === undefined) return null
+      const cdFileStat = await stat(cdFileReal).catch(() => undefined)
+      if (!isTrustedPosixStat(cdFileStat) || !cdFileStat.isFile() || cdFileStat.size > GIT_POINTER_BYTES_MAX) return null
+      let rawCommon
+      try {
+        rawCommon = (await readFile(cdFileReal, 'utf8')).replace(/[\r\n]+$/, '')
+      } catch {
+        return null
+      }
+      if (rawCommon === '' || rawCommon.includes('\0')) return null
+      const resolvedCommon = isAbsolute(rawCommon) ? rawCommon : resolve(gitDirReal, rawCommon)
+      commonDirReal = await entryReadable(resolvedCommon, scope)
+      if (commonDirReal === undefined) return null
+      const cStat = await stat(commonDirReal).catch(() => undefined)
+      if (!isTrustedPosixStat(cStat) || !cStat.isDirectory()) return null
+    }
+    return { entryReal, gitDirReal, commonDirReal }
+  }
+
+  // Capture `(dev, ino)` identity (or verified absence) for every critical path in a
+  // repository so a concurrent rename/swap between validation and git completion is detected.
+  async function capturePathIdentity(path, { required = false } = {}) {
+    let lst
+    try {
+      lst = await lstat(path, { bigint: true })
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        return required ? undefined : { path, absent: true }
+      }
+      return undefined
+    }
+    if (!isTrustedPosixStat(lst)) return undefined
+    const real = await realpath(path).catch(() => undefined)
+    if (real === undefined) return undefined
+    const st = await stat(real, { bigint: true }).catch(() => undefined)
+    if (!isTrustedPosixStat(st)) return undefined
+    if (lst.ino === 0n || st.ino === 0n) return undefined
+    return {
+      path,
+      absent: false,
+      real,
+      ldev: lst.dev,
+      lino: lst.ino,
+      rdev: st.dev,
+      rino: st.ino,
+    }
+  }
+
+  async function captureRepoIdentity(real, gitDirReal, commonDirReal, extraPaths = []) {
+    const items = [
+      { path: real, required: true },
+      { path: join(real, '.git'), required: true },
+      { path: gitDirReal, required: true },
+    ]
+    const dirs = foldKey(commonDirReal) === foldKey(gitDirReal) ? [gitDirReal] : [gitDirReal, commonDirReal]
+    if (dirs.length > 1) items.push({ path: commonDirReal, required: true })
+    for (const d of dirs) {
+      for (const name of IDENTITY_META_ENTRIES) items.push({ path: join(d, name), required: false })
+      items.push({ path: join(d, 'objects', 'info', 'alternates'), required: false })
+    }
+    for (const extra of extraPaths) items.push(extra)
+    const entries = []
+    const seen = new Set()
+    for (const item of items) {
+      const key = foldKey(item.path)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const id = await capturePathIdentity(item.path, { required: item.required })
+      if (id === undefined) return null
+      entries.push(id)
+    }
+    return { real, entries }
+  }
+
+  async function verifyRepoIdentity(snapshot, scope) {
+    if (!(await trustedAncestorsInScope(snapshot.real, scope))) return false
+    for (const expected of snapshot.entries) {
+      if (expected.absent) {
+        const check = await lstatIfPresent(expected.path)
+        if (check.present) return false
+        continue
+      }
+      const current = await capturePathIdentity(expected.path, { required: true })
+      if (current === undefined || current.absent) return false
+      if (
+        current.ldev !== expected.ldev
+        || current.lino !== expected.lino
+        || current.rdev !== expected.rdev
+        || current.rino !== expected.rino
+        || foldKey(current.real) !== foldKey(expected.real)
+      ) return false
+      if (!(await readable(current.real, scope))) return false
     }
     return true
+  }
+
+  // Pre-fence every directory, metadata entry, config include, and alternate object store in
+  // JS before spawning git, capture `(dev, ino)` identity, verify git agrees on `--git-dir`
+  // and `--git-common-dir`, and re-verify identity before accepting the repository.
+  async function inspectRepo(real, scope, signal) {
+    const pre = await resolveGitDirsInJs(real, scope)
+    if (pre === null) return null
+    const checkedDirs = new Set()
+    const extraPaths = []
+    if (!(await gitDirInside(pre.gitDirReal, scope, signal, checkedDirs, extraPaths))) return null
+    if (!(await gitDirInside(pre.commonDirReal, scope, signal, checkedDirs, extraPaths))) return null
+    const snapshot = await captureRepoIdentity(real, pre.gitDirReal, pre.commonDirReal, extraPaths)
+    if (snapshot === null) return null
+
+    let out
+    try {
+      out = await runner.git(['--git-dir', pre.gitDirReal, 'rev-parse', '--git-dir', '--git-common-dir'], { cwd: real, signal, timeout: 20_000 })
+    } catch (error) {
+      if (error?.code === 'aborted') throw error
+      return null
+    }
+    const dirs = out.split('\n').map(line => line.trim()).filter(Boolean)
+    if (dirs.length < 2) return null
+    const resolvedGit = await realpath(isAbsolute(dirs[0]) ? dirs[0] : resolve(real, dirs[0])).catch(() => undefined)
+    const resolvedCommon = await realpath(isAbsolute(dirs[1]) ? dirs[1] : resolve(real, dirs[1])).catch(() => undefined)
+    if (resolvedGit === undefined || resolvedCommon === undefined) return null
+    if (foldKey(resolvedGit) !== foldKey(pre.gitDirReal) || foldKey(resolvedCommon) !== foldKey(pre.commonDirReal)) return null
+    if (!(await verifyRepoIdentity(snapshot, scope))) return null
+    return { root: real, gitDir: pre.gitDirReal, commonDir: pre.commonDirReal, snapshot }
   }
 
   // A root that is itself a repository, plus one level of subdirectories that hold one.
@@ -447,9 +850,10 @@ export function repoAnalysisRoutes(rt) {
       const key = foldKey(real)
       if (seen.has(key)) return
       if (!(await readable(real, scope))) return
-      if (!(await repoDirsInside(real, scope, signal))) return
+      const repo = await inspectRepo(real, scope, signal)
+      if (repo === null) return
       seen.add(key)
-      found.push(real)
+      found.push(repo)
     }
     for (const root of scope.roots) {
       if (signal?.aborted) throw abortedError()
@@ -473,58 +877,76 @@ export function repoAnalysisRoutes(rt) {
     return found
   }
 
-  async function rootOfTag(tag, scope, signal) {
+  async function repoOfTag(tag, scope, signal) {
     if (typeof tag !== 'string' || tag === '') throw invalid('A repository id is needed')
     const repos = await discover(scope, signal)
-    const root = repos.find(dir => tagOf(dir) === tag)
-    if (root === undefined) throw notFound('That repository is not available in this conversation')
-    return root
+    const repo = repos.find(entry => tagOf(entry.root) === tag)
+    if (repo === undefined) throw notFound('That repository is not available in this conversation')
+    return repo
   }
 
   // ---- the model cache -------------------------------------------------------
 
-  async function modelOf(root, signal) {
-    const head = (await runner.git(['-C', root, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
+  async function modelOf(repo, scope, signal) {
+    const head = (await runner.git(['--git-dir', repo.gitDir, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
     if (head === '') throw refused('This repository has no commits yet')
+    if (!(await verifyRepoIdentity(repo.snapshot, scope))) {
+      models.delete(repo.root)
+      throw refused('The repository changed while it was being analyzed; try again')
+    }
     const now = Date.now()
-    const cached = models.get(root)
-    if (cached !== undefined && cached.head === head && now - cached.at < MODEL_TTL_MS) {
-      models.delete(root)
-      models.set(root, cached)
+    const cached = models.get(repo.root)
+    if (cached !== undefined && cached.head === head && cached.gitDir === repo.gitDir && now - cached.at < MODEL_TTL_MS) {
+      models.delete(repo.root)
+      models.set(repo.root, cached)
       return cached.model
     }
     // Cold cache: every view that asks for this root at this head shares one build.
-    const key = `${foldKey(root)}\0${head}`
+    const key = `${foldKey(repo.root)}\0${foldKey(repo.gitDir)}\0${head}`
     let flight = modelFlights.get(key)
     if (flight === undefined) {
       flight = modelFlights.start(key, async (flightSignal) => {
         builds += 1
-        const model = await buildModel(root, { signal: flightSignal, run: runner.git, head })
+        const model = await buildModel(repo.root, { signal: flightSignal, run: runner.git, head, gitDir: repo.gitDir })
+        // Re-verify the repository identity before caching or returning any data.
+        if (!(await verifyRepoIdentity(repo.snapshot, scope))) {
+          throw refused('The repository changed while it was being analyzed; try again')
+        }
         // Cached with the head the model was built from, and with the time it finished.
-        models.delete(root)
-        models.set(root, { head: model.head, at: Date.now(), model })
+        models.delete(repo.root)
+        models.set(repo.root, { head: model.head, gitDir: repo.gitDir, at: Date.now(), model })
         while (models.size > MAX_MODELS) models.delete(models.keys().next().value)
         return model
       })
     }
-    return modelFlights.join(flight, signal)
+    const model = await modelFlights.join(flight, signal)
+    if (!(await verifyRepoIdentity(repo.snapshot, scope))) {
+      models.delete(repo.root)
+      throw refused('The repository changed while it was being analyzed; try again')
+    }
+    return model
   }
 
-  async function blobsOf(root, files, signal) {
+  async function blobsOf(repo, scope, files, signal) {
     const oids = [...new Set(files.map(file => file.oid))].slice(0, BLOB_FILES_MAX)
-    return runner.readBlobs(root, oids, { signal })
+    const blobs = await runner.readBlobs(repo.root, oids, { signal, gitDir: repo.gitDir })
+    if (!(await verifyRepoIdentity(repo.snapshot, scope))) {
+      models.delete(repo.root)
+      throw refused('The repository changed while it was being analyzed; try again')
+    }
+    return blobs
   }
 
-  function descsOf(root, model, signal) {
-    if (model.descs !== undefined) return Promise.resolve(model.descs)
+  async function descsOf(repo, scope, model, signal) {
+    if (model.descs !== undefined) return model.descs
     // Descriptions are read once per model; a cancelled caller leaves, and a failed read
     // leaves nothing behind, so the next view tries again.
-    const key = `${foldKey(root)}\0${model.head}\0descs`
+    const key = `${foldKey(repo.root)}\0${foldKey(repo.gitDir)}\0${model.head}\0descs`
     let flight = descsFlights.get(key)
     if (flight === undefined) {
       flight = descsFlights.start(key, async (flightSignal) => {
         const files = pickDescFiles(model.tree, { limit: 200 })
-        const descs = buildDescs(files, await blobsOf(root, files, flightSignal))
+        const descs = buildDescs(files, await blobsOf(repo, scope, files, flightSignal))
         model.descs = descs
         return descs
       })
@@ -559,26 +981,27 @@ export function repoAnalysisRoutes(rt) {
     if (!gitProbe.ok) return { gitAvailable: false, repos: [] }
     const found = await discover(scope, signal)
     const list = []
-    for (const root of found) {
+    for (const repo of found) {
       if (signal?.aborted) throw abortedError()
       try {
         let head = ''
         try {
-          head = (await runner.git(['-C', root, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
+          head = (await runner.git(['--git-dir', repo.gitDir, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
         } catch (error) {
           // A repository without commits is still a repository: list it, so the panel can say so.
           if (error?.code !== 'empty') throw error
         }
         let branch = ''
         try {
-          branch = (await runner.git(['-C', root, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim()
+          branch = (await runner.git(['--git-dir', repo.gitDir, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim()
         } catch (error) {
           if (error?.code === 'aborted') throw error
         }
-        const refs = await runner.git(['-C', root, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })
+        const refs = await runner.git(['--git-dir', repo.gitDir, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })
         const branches = refs.split('\n').filter(ref => ref && !ref.endsWith('/HEAD')).length
-        const commits = head === '' ? 0 : Number((await runner.git(['-C', root, 'rev-list', '--count', head], { signal, timeout: 30_000 })).trim())
-        list.push({ tag: tagOf(root), name: basename(root), head, branch, branches, commits: Number.isFinite(commits) ? commits : 0 })
+        const commits = head === '' ? 0 : Number((await runner.git(['--git-dir', repo.gitDir, 'rev-list', '--count', head], { signal, timeout: 30_000 })).trim())
+        if (!(await verifyRepoIdentity(repo.snapshot, scope))) continue
+        list.push({ tag: tagOf(repo.root), name: basename(repo.root), head, branch, branches, commits: Number.isFinite(commits) ? commits : 0 })
       } catch (error) {
         // A cancelled request stops here. Anything else is a repository git refuses to read
         // (another user's directory, for one), which is left out of the list.
@@ -591,8 +1014,8 @@ export function repoAnalysisRoutes(rt) {
 
   async function withModel(body, signal, read) {
     const scope = await authorizeSession(body.sessionId)
-    const root = await rootOfTag(body.tag, scope, signal)
-    return read(root, await modelOf(root, signal))
+    const repo = await repoOfTag(body.tag, scope, signal)
+    return read(repo, scope, await modelOf(repo, scope, signal))
   }
 
   // A git failure carries its own code inside the analysis; the channel answers with the
@@ -611,22 +1034,22 @@ export function repoAnalysisRoutes(rt) {
 
   return {
     'repo-analysis-repos': route((body, signal) => repos(body, signal)),
-    'repo-analysis-report': route((body, signal) => withModel(body, signal, (root, model) => buildReport(model))),
+    'repo-analysis-report': route((body, signal) => withModel(body, signal, (repo, scope, model) => buildReport(model))),
     'repo-analysis-map': route(async (body, signal) => {
       // Checked before any git work: a bad request never costs a repository read.
       const focus = repoRelative(body.focus, { empty: true })
       const size = body.size === 'churn' ? 'churn' : 'files'
       const range = ['all', '3', '6', '12'].includes(String(body.range)) ? String(body.range) : 'all'
       const maxBlocks = Number.isInteger(body.maxBlocks) ? Math.max(4, Math.min(80, body.maxBlocks)) : undefined
-      return withModel(body, signal, async (root, model) => {
-        const view = mapView(model, { focus, size, range, maxBlocks, descs: await descsOf(root, model, signal) })
+      return withModel(body, signal, async (repo, scope, model) => {
+        const view = mapView(model, { focus, size, range, maxBlocks, descs: await descsOf(repo, scope, model, signal) })
         if (view === null) throw notFound('That folder is not in this repository')
         return view
       })
     }),
     'repo-analysis-file': route((body, signal) => {
       const path = repoRelative(body.path)
-      return withModel(body, signal, (root, model) => {
+      return withModel(body, signal, (repo, scope, model) => {
         const detail = fileDetail(model, path)
         if (detail === null) throw notFound('That file is not in this repository\'s history')
         return detail
@@ -635,7 +1058,7 @@ export function repoAnalysisRoutes(rt) {
     'repo-analysis-person': route((body, signal) => {
       const name = typeof body.name === 'string' ? body.name : ''
       if (name === '') throw invalid('A contributor name is needed')
-      return withModel(body, signal, (root, model) => {
+      return withModel(body, signal, (repo, scope, model) => {
         const detail = personDetail(model, name)
         if (detail === null) throw notFound('That contributor is not in this repository')
         return detail
@@ -644,11 +1067,11 @@ export function repoAnalysisRoutes(rt) {
     'repo-analysis-search': route((body, signal) => {
       const q = typeof body.q === 'string' ? body.q.slice(0, 200) : ''
       const limit = Number.isInteger(body.limit) ? Math.max(1, Math.min(SEARCH_LIMIT_MAX, body.limit)) : 12
-      return withModel(body, signal, (root, model) => search(model, q, { limit }))
+      return withModel(body, signal, (repo, scope, model) => search(model, q, { limit }))
     }),
-    'repo-analysis-tech': route((body, signal) => withModel(body, signal, async (root, model) => {
+    'repo-analysis-tech': route((body, signal) => withModel(body, signal, async (repo, scope, model) => {
       const manifests = pickManifests(model.tree)
-      return buildTechStack(model.tree, await blobsOf(root, manifests, signal), manifests)
+      return buildTechStack(model.tree, await blobsOf(repo, scope, manifests, signal), manifests)
     })),
   }
 }

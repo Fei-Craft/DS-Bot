@@ -10,7 +10,7 @@
 
 /** code-maat defaults: --max-changeset-size 30, --min-revs 5, --min-shared-revs 5, --min-coupling 30 */
 export const COUPLE = Object.freeze({ maxChangeset: 30, minRevs: 5, minShared: 5, minDegree: 0.3 });
-const RANGE_MONTHS = { 3: 3, 6: 6, 12: 12 };
+const RANGE_MONTHS = Object.freeze(Object.assign(Object.create(null), { 3: 3, 6: 6, 12: 12 }));
 
 /** Hard cap on monthly buckets (50 years) so skewed commit timestamps cannot OOM the host. */
 export const MAX_MONTH_BUCKETS = 600;
@@ -114,19 +114,26 @@ function headIndex(model) {
     const j = t.path.lastIndexOf('/');
     if (MANIFEST.test(t.path.slice(j + 1))) pkgRoots.push(j < 0 ? '' : t.path.slice(0, j));
   }
-  const post = (n) => {
+  // Iterative post-order aggregation so deeply nested trees never overflow the call stack.
+  const order = [];
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    order.push(n);
+    if (!n.file) for (const k of n.kids.values()) stack.push(k);
+  }
+  for (let i = order.length - 1; i >= 0; i--) {
+    const n = order[i];
     if (n.file) {
       n.files = 1;
       n.code = CODE_TYPES.has(n.type) ? 1 : 0;
-      return;
+    } else {
+      for (const k of n.kids.values()) {
+        n.files += k.files;
+        n.code += k.code;
+      }
     }
-    for (const k of n.kids.values()) {
-      post(k);
-      n.files += k.files;
-      n.code += k.code;
-    }
-  };
-  post(root);
+  }
   // Every historical path gets a "home": its HEAD file node, or the deepest directory that still exists.
   const P = model.paths.length;
   const home = new Array(P);
@@ -241,9 +248,17 @@ function layoutBlocks(fnode, weightOf, maxBlocks) {
   return leaves;
 }
 
-const walkFiles = (n, fn) => {
-  if (n.file) return fn(n);
-  for (const k of n.kids.values()) walkFiles(k, fn);
+const walkFiles = (root, fn) => {
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    if (n.file) {
+      fn(n);
+      continue;
+    }
+    const kids = [...n.kids.values()];
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+  }
 };
 const topN = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
 const sumOf = (map) => {
@@ -284,7 +299,7 @@ export function mapView(model, o = {}) {
   if (o.since !== undefined) {
     since = o.since ?? -Infinity;
     range = 'custom';
-  } else if (RANGE_MONTHS[o.range]) {
+  } else if (Object.hasOwn(RANGE_MONTHS, o.range)) {
     range = String(o.range);
     since = minusMonths(now, RANGE_MONTHS[o.range]);
     if (hasCommits && maxCt < since) since = minusMonths(maxCt, RANGE_MONTHS[o.range]);
@@ -468,7 +483,8 @@ export function mapView(model, o = {}) {
 
   // Per-block static facts from the HEAD tree.
   const risk = o.risk || new Set();
-  const descs = o.descs || {};
+  const descs = o.descs || Object.create(null);
+  const descOf = (key) => (Object.hasOwn(descs, key) ? descs[key] : null);
   const facts = raw.map((l) => {
     const roots = l.other ? l.rest : [l];
     const types = new Map();
@@ -660,7 +676,7 @@ export function mapView(model, o = {}) {
   blocks.forEach((b, i) => {
     Object.assign(b, regionOut(i, facts[i].types));
     b.code = facts[i].files ? Math.round((facts[i].code / facts[i].files) * 100) / 100 : 0;
-    b.desc = b.kind === 'dir' ? descs[b.path] || null : null;
+    b.desc = b.kind === 'dir' ? descOf(b.path) || null : null;
   });
   const focusTypes = new Map();
   for (const f of facts) for (const [k, n] of f.types) focusTypes.set(k, (focusTypes.get(k) || 0) + n);
@@ -673,7 +689,7 @@ export function mapView(model, o = {}) {
     bug: bug[F],
     risk: facts.reduce((s, f) => s + f.risk, 0),
     code: fnode.files ? Math.round((fnode.code / fnode.files) * 100) / 100 : 0,
-    desc: descs[focus] || null,
+    desc: descOf(focus) || null,
     ...regionOut(F, focusTypes),
   };
 
@@ -835,5 +851,7 @@ export function buildDescs(files, blobs) {
     if (prev && prev.rank <= rank) continue;
     best.set(f.dir, { text: d, source: f.path.slice(f.path.lastIndexOf('/') + 1), rank });
   }
-  return Object.fromEntries([...best].map(([k, v]) => [k, { text: v.text, source: v.source }]));
+  const out = Object.create(null);
+  for (const [k, v] of best) out[k] = { text: v.text, source: v.source };
+  return out;
 }

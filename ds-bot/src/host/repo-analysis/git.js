@@ -298,14 +298,15 @@ export function createGitRunner({ spawn: spawnImpl = spawn } = {}) {
    * Read blobs with `cat-file --batch`, never lazily fetching.
    * @returns {Promise<Map<string, string>>} oid -> text (only blobs < 512KB)
    */
-  async function readBlobs(dir, oids, { signal } = {}) {
+  async function readBlobs(dir, oids, { signal, gitDir } = {}) {
     if (!oids.length) return new Map();
+    const repoArgs = typeof gitDir === 'string' && gitDir !== '' ? ['--git-dir', gitDir] : ['-C', dir];
     // Sizes first, so a huge blob is never read into memory and the read can be planned.
-    const sizes = await git(['-C', dir, 'cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], { input: oids.join('\n') + '\n', signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+    const sizes = await git([...repoArgs, 'cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], { input: oids.join('\n') + '\n', signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
     const small = selectBlobs(sizes.split('\n').map((line) => line.split(' ')));
     if (!small.length) return new Map();
     const chunks = [];
-    await git(['-C', dir, 'cat-file', '--batch'], {
+    await git([...repoArgs, 'cat-file', '--batch'], {
       input: small.join('\n') + '\n',
       signal,
       timeout: 120_000,

@@ -20,15 +20,16 @@ const SEP = '\x1f';
  * A repository that is being committed to while the model is built therefore cannot tear the
  * history, the fix list and the tree across two commits.
  * @param {string} dir
- * @param {{ signal?: AbortSignal, onProgress?: (n: number) => void, run: Function, head?: string, streamLimit?: number, maxFileEntries?: number }} opts
+ * @param {{ signal?: AbortSignal, onProgress?: (n: number) => void, run: Function, head?: string, gitDir?: string, streamLimit?: number, maxFileEntries?: number }} opts
  */
-export async function buildModel(dir, { signal, onProgress, run, head: pinned, streamLimit = MAX_STREAM_BYTES, maxFileEntries = MAX_FILE_ENTRIES } = {}) {
+export async function buildModel(dir, { signal, onProgress, run, head: pinned, gitDir, streamLimit = MAX_STREAM_BYTES, maxFileEntries = MAX_FILE_ENTRIES } = {}) {
   if (typeof run !== 'function') throw new TypeError('buildModel needs the git function of a runner');
   const maxStreamBytes = Number.isFinite(streamLimit) && streamLimit > 0 ? streamLimit : MAX_STREAM_BYTES;
   const maxEntries = Number.isFinite(maxFileEntries) && maxFileEntries > 0 ? maxFileEntries : MAX_FILE_ENTRIES;
-  const head = pinned ?? (await run(['-C', dir, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim();
-  if (!/^[0-9a-f]{40}$/.test(head)) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
-  const commitCount = Number((await run(['-C', dir, 'rev-list', '--count', head], { signal, timeout: 60_000 })).trim());
+  const repoArgs = typeof gitDir === 'string' && gitDir !== '' ? ['--git-dir', gitDir] : ['-C', dir];
+  const head = pinned ?? (await run([...repoArgs, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim();
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
+  const commitCount = Number((await run([...repoArgs, 'rev-list', '--count', head], { signal, timeout: 60_000 })).trim());
   if (Number.isFinite(commitCount) && commitCount > MAX_COMMITS) {
     throw tooLarge(`This repository has ${commitCount} commits; the analysis reads at most ${MAX_COMMITS}.`);
   }
@@ -39,9 +40,9 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, s
   let overflow = false;
   let branch = '';
   try {
-    branch = (await run(['-C', dir, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim();
+    branch = (await run([...repoArgs, 'symbolic-ref', '--short', '-q', 'HEAD'], { signal, timeout: 20_000 })).trim();
   } catch {}
-  const branches = (await run(['-C', dir, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 60_000 }))
+  const branches = (await run([...repoArgs, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], { signal, timeout: 60_000 }))
     .split('\n')
     .filter((r) => r && !r.endsWith('/HEAD')).length;
 
@@ -108,7 +109,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, s
   };
   try {
     await run(
-      ['-C', dir, '-c', 'core.quotePath=false', 'log', '--no-show-signature', '--no-color', '--no-use-mailmap', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%an${SEP}%ae${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', head],
+      [...repoArgs, '-c', 'core.quotePath=false', 'log', '--no-show-signature', '--no-color', '--no-use-mailmap', '-M100%', '--date=format:%Y-%m-%d', `--format=%x1e%H${SEP}%an${SEP}%ae${SEP}%ad${SEP}%at${SEP}%ct${SEP}%P${SEP}%s`, '--name-status', head],
       {
         signal: pass.signal,
         timeout: 180_000,
@@ -142,7 +143,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, s
   if (overflow) throw tooLargeError();
   if (!commits.length) throw Object.assign(new Error('This repository has no commits yet'), { code: 'bot/refused' });
 
-  const fixOut = await run(['-C', dir, 'log', '--no-show-signature', '--no-color', '-i', '-E', `--grep=${FIX_RE}`, '--format=%H', head], { signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
+  const fixOut = await run([...repoArgs, 'log', '--no-show-signature', '--no-color', '-i', '-E', `--grep=${FIX_RE}`, '--format=%H', head], { signal, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
   const fix = new Set(fixOut.split('\n').filter(Boolean));
   for (const c of commits) {
     c.fix = fix.has(c.sha);
@@ -152,7 +153,7 @@ export async function buildModel(dir, { signal, onProgress, run, head: pinned, s
 
   // Tree at HEAD (for "still exists" and tech stack).
   const tree = [];
-  const treeOut = await run(['-C', dir, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--full-tree', head], { signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  const treeOut = await run([...repoArgs, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--full-tree', head], { signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
   for (const line of treeOut.split('\n')) {
     const tab = line.indexOf('\t');
     if (tab < 0) continue;
@@ -200,7 +201,13 @@ function rawIdentities(authors) {
 
 function mergedIdentities(authors, commits) {
   const parent = authors.map((_, i) => i);
-  const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
   const union = (a, b) => {
     a = find(a);
     b = find(b);
@@ -585,15 +592,35 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   };
 }
 
+function bucketYmOf(c, minYm, maxYm, refNow) {
+  const p = parseYmd(c.ad);
+  const rawYm = p ? p.ym : ym(clampTs(Number.isFinite(c.at) ? c.at : c.ct, refNow));
+  return Math.max(minYm, Math.min(maxYm, rawYm));
+}
+
+function finalizeBoundedMonths(monthCounts) {
+  if (!monthCounts.size) return [];
+  let maxBucketYm = -Infinity;
+  for (const m of monthCounts.keys()) if (m > maxBucketYm) maxBucketYm = m;
+  const cutoffYm = maxBucketYm - MAX_MONTH_BUCKETS + 1;
+  return [...monthCounts.entries()]
+    .filter(([m]) => m >= cutoffYm)
+    .sort((a, b) => a[0] - b[0])
+    .map(([m, n]) => [ymLabel(m), n]);
+}
+
 function identOf(model, identity) {
-  return model.ids[identity] || model.ids.merged;
+  return Object.hasOwn(model.ids, identity) ? model.ids[identity] : model.ids.merged;
 }
 
 /** Drill-down for one file. */
-export function fileDetail(model, path, { identity = 'merged' } = {}) {
+export function fileDetail(model, path, { identity = 'merged', now = Math.floor(Date.now() / 1000) } = {}) {
   const pi = model.pathIdx.get(path);
   if (pi === undefined) return null;
   const ident = identOf(model, identity);
+  const refNow = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
+  const minYm = ym(MIN_TS);
+  const maxYm = ym(maxTs(refNow));
   const owners = new Map();
   const months = new Map();
   const list = [];
@@ -619,7 +646,8 @@ export function fileDetail(model, path, { identity = 'merged' } = {}) {
     if (c.fix) fixes++;
     const id = ident.idOf[c.a];
     if (!c.merge && !ident.bot[id]) owners.set(id, (owners.get(id) || 0) + 1);
-    months.set(monthOf(c.ad), (months.get(monthOf(c.ad)) || 0) + 1);
+    const bucketYm = bucketYmOf(c, minYm, maxYm, refNow);
+    months.set(bucketYm, (months.get(bucketYm) || 0) + 1);
     if (st === 65) firstAdd = c.ad;
     if (list.length < 40) list.push({ sha: c.sha, subj: c.subj, date: c.ad, author: ident.names[id], bot: ident.bot[id], fix: c.fix, fire: c.fire, status: String.fromCharCode(st) });
   }
@@ -638,16 +666,19 @@ export function fileDetail(model, path, { identity = 'merged' } = {}) {
     firstAdd,
     owners: [...owners.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([a, n]) => ({ name: ident.names[a], commits: n, share: sum ? n / sum : 0 })),
     ownerCount: owners.size,
-    months: [...months.entries()].sort(),
+    months: finalizeBoundedMonths(months),
     commits: list,
   };
 }
 
 /** Drill-down for one contributor (by display name in the chosen identity mode). */
-export function personDetail(model, name, { identity = 'merged' } = {}) {
+export function personDetail(model, name, { identity = 'merged', now = Math.floor(Date.now() / 1000) } = {}) {
   const ident = identOf(model, identity);
   const id = ident.names.indexOf(name);
   if (id < 0) return null;
+  const refNow = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
+  const minYm = ym(MIN_TS);
+  const maxYm = ym(maxTs(refNow));
   const files = new Map();
   const dirs = new Map();
   const months = new Map();
@@ -681,7 +712,8 @@ export function personDetail(model, name, { identity = 'merged' } = {}) {
       if (!last) last = c.ad;
       first = c.ad;
     }
-    months.set(monthOf(c.ad), (months.get(monthOf(c.ad)) || 0) + 1);
+    const bucketYm = bucketYmOf(c, minYm, maxYm, refNow);
+    months.set(bucketYm, (months.get(bucketYm) || 0) + 1);
     const seen = new Set();
     for (let i = 0; i < c.files.length; i += 2) {
       const p = c.files[i];
@@ -703,7 +735,7 @@ export function personDetail(model, name, { identity = 'merged' } = {}) {
     fixes,
     first,
     last,
-    months: [...months.entries()].sort(),
+    months: finalizeBoundedMonths(months),
     files: [...files.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([p, n]) => ({ path: model.paths[p], count: n, exists: model.treeSet.has(model.paths[p]) })),
     dirs: [...dirs.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8),
     recent: list,

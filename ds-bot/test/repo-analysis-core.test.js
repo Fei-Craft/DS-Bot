@@ -5,11 +5,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, personDetail } from '../src/host/repo-analysis/analyze.js'
-import { MAX_MONTH_BUCKETS, mapView, maxTs, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
+import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, fileDetail, personDetail } from '../src/host/repo-analysis/analyze.js'
+import { MAX_MONTH_BUCKETS, buildDescs, mapView, maxTs, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
 import { createFlights } from '../src/host/repo-analysis/flights.js'
 import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
+import { parseGitConfigIncludes } from '../src/host/repo-analysis.js'
 
 // The repository x-ray core without a window: what every git call runs with, what a failure
 // becomes at the route boundary, how a blob read is bounded, that a model is built from one
@@ -609,4 +610,244 @@ test('friendlyGitError scrubs host filesystem paths and credentials from git std
     () => runner.git(['-C', '/repo', 'rev-parse', 'HEAD']),
     error => error instanceof GitError && !error.message.includes('/Users/alice') && error.message.includes('<path>'),
   )
+})
+
+test('buildTechStack and mapView ignore Object.prototype keys like constructor and __proto__', () => {
+  const pkgOid = 'a'.repeat(40)
+  const tree = [
+    { path: 'weird.constructor', oid: '1'.repeat(40), mode: '100644' },
+    { path: 'bad.__proto__', oid: '2'.repeat(40), mode: '100644' },
+    { path: 'constructor/index.js', oid: '3'.repeat(40), mode: '100644' },
+    { path: '__proto__/index.js', oid: '4'.repeat(40), mode: '100644' },
+    { path: 'package.json', oid: pkgOid, mode: '100644' },
+  ]
+  const blobs = new Map([[pkgOid, JSON.stringify({
+    name: 'proto-test',
+    packageManager: 'constructor@1.0.0',
+    dependencies: { constructor: '1.0.0', toString: '1.0.0', valueOf: '1.0.0', react: '^19.0.0' },
+  })]])
+  const tech = buildTechStack(tree, blobs, [{ path: 'package.json', oid: pkgOid }])
+  assert.deepEqual(tech.languages.map(l => l.name), ['JavaScript'])
+  assert.deepEqual(tech.packageManagers, [{ name: 'constructor', n: 1 }])
+  const otherNames = tech.otherDeps.map(d => d.name).sort()
+  assert.deepEqual(otherNames, ['constructor', 'toString', 'valueOf'])
+
+  const paths = tree.map(t => t.path)
+  const pathIdx = new Map(paths.map((p, i) => [p, i]))
+  const model = {
+    head: 'a'.repeat(40),
+    branch: 'main',
+    branches: 1,
+    authors: [{ name: 'Ada', email: 'ada@example.test' }],
+    paths,
+    pathCount: Int32Array.from([1, 1, 1, 1, 1]),
+    pathIdx,
+    commits: [{
+      sha: 'a'.repeat(40),
+      a: 0,
+      ad: '2025-06-01',
+      at: 1_748_736_000,
+      ct: 1_748_736_000,
+      merge: false,
+      subj: 'init',
+      files: Int32Array.from([0, 65, 1, 65, 2, 65, 3, 65, 4, 65]),
+      fix: false,
+      fire: false,
+    }],
+    tree,
+    treeSet: new Set(paths),
+    builtAt: Date.now(),
+    ids: {
+      raw: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], mode: 'raw' },
+      merged: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], aliases: [[]], mode: 'merged' },
+    },
+  }
+  // Test both a plain `{}` descs object (with Object.prototype) and buildDescs output.
+  for (const descs of [{}, buildDescs([], new Map())]) {
+    const view = mapView(model, { descs, now: 1_750_000_000 })
+    for (const block of view.blocks) {
+      assert.equal(block.desc, null, `block ${block.path} desc must be null`)
+    }
+    const protoFocus = mapView(model, { focus: '__proto__', descs, now: 1_750_000_000 })
+    assert.equal(protoFocus.focusInfo.desc, null)
+    const ctorFocus = mapView(model, { focus: 'constructor', descs, now: 1_750_000_000 })
+    assert.equal(ctorFocus.focusInfo.desc, null)
+  }
+})
+
+test('buildModel accepts 64-hex SHA-256 Git object IDs', async (t) => {
+  const head = 'a'.repeat(64)
+  const blobOid = 'b'.repeat(64)
+  const sep = '\x1f'
+  const run = async (args, opts = {}) => {
+    const cmd = args.find(a => ['rev-parse', 'rev-list', 'symbolic-ref', 'for-each-ref', 'log', 'ls-tree'].includes(a))
+    if (cmd === 'rev-parse') return `${head}\n`
+    if (cmd === 'rev-list') return '1\n'
+    if (cmd === 'symbolic-ref') return 'main\n'
+    if (cmd === 'for-each-ref') return 'refs/heads/main\n'
+    if (cmd === 'log' && opts.onStdout) {
+      opts.onStdout(Buffer.from(`\x1e${head}${sep}Ada${sep}ada@example.test${sep}2025-06-01${sep}1748736000${sep}1748736000${sep}${sep}sha256 init\nA\tindex.js\n`, 'utf8'))
+      return ''
+    }
+    if (cmd === 'log') return ''
+    if (cmd === 'ls-tree') return `100644 blob ${blobOid}\tindex.js\n`
+    throw new Error(`unexpected git args: ${args.join(' ')}`)
+  }
+  const model = await buildModel('/virtual-sha256', { run })
+  assert.equal(model.head, head)
+  assert.equal(model.commits[0].sha, head)
+  assert.equal(model.tree[0].oid, blobOid)
+
+  // Also test against a real `--object-format=sha256` repo when the installed git supports it.
+  if (!gitMissing) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-sha256-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+    let sha256Supported = false
+    try {
+      git(dir, ['init', '-q', '--object-format=sha256', '-b', 'main'])
+      sha256Supported = true
+    } catch {}
+    if (sha256Supported) {
+      commit(dir, 'sha256 real commit', { 'main.js': 'export const ok = 1\n' })
+      const runner = createGitRunner()
+      const realModel = await buildModel(dir, { run: runner.git })
+      assert.match(realModel.head, /^[0-9a-f]{64}$/)
+      assert.equal(realModel.commits.length, 1)
+    }
+  }
+})
+
+test('mapView and buildReport handle deeply nested trees without call stack overflow', () => {
+  const deepPath = `${Array.from({ length: 6000 }, () => 'd').join('/')}/leaf.js`
+  const paths = [deepPath, 'index.js']
+  const model = {
+    head: 'a'.repeat(40),
+    branch: 'main',
+    branches: 1,
+    authors: [{ name: 'Ada', email: 'ada@example.test' }],
+    paths,
+    pathCount: Int32Array.from([1, 1]),
+    pathIdx: new Map([[deepPath, 0], ['index.js', 1]]),
+    commits: [{
+      sha: 'a'.repeat(40),
+      a: 0,
+      ad: '2025-06-01',
+      at: 1_748_736_000,
+      ct: 1_748_736_000,
+      merge: false,
+      subj: 'deep tree',
+      files: Int32Array.from([0, 65, 1, 65]),
+      fix: false,
+      fire: false,
+    }],
+    tree: [
+      { path: deepPath, oid: '1'.repeat(40), mode: '100644' },
+      { path: 'index.js', oid: '2'.repeat(40), mode: '100644' },
+    ],
+    treeSet: new Set(paths),
+    builtAt: Date.now(),
+    ids: {
+      raw: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], mode: 'raw' },
+      merged: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], aliases: [[]], mode: 'merged' },
+    },
+  }
+  const now = 1_750_000_000
+  const view = mapView(model, { now })
+  assert.equal(view.totals.files, 2)
+  assert.equal(view.blocks.length > 0, true)
+  const report = buildReport(model, { now })
+  assert.equal(report.vitals.files, 2)
+})
+
+test('fileDetail and personDetail clamp and cap monthly buckets to MAX_MONTH_BUCKETS', () => {
+  const path = 'src/hot.js'
+  const commits = []
+  // Generate 1,200 commits across distinct years from 1950 through 3149, plus year 9999.
+  for (let i = 0; i < 1200; i++) {
+    const year = 1950 + i
+    const month = (i % 12) + 1
+    const ad = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-15`
+    commits.push({
+      sha: String(i).padStart(40, '0'),
+      a: 0,
+      ad,
+      at: 1_748_736_000,
+      ct: 1_748_736_000,
+      merge: false,
+      subj: `change ${i}`,
+      files: Int32Array.from([0, 77]),
+      fix: false,
+      fire: false,
+    })
+  }
+  commits.push({
+    sha: 'f'.repeat(40),
+    a: 0,
+    ad: '9999-12-31',
+    at: 253_402_214_400,
+    ct: 253_402_214_400,
+    merge: false,
+    subj: 'future',
+    files: Int32Array.from([0, 77]),
+    fix: false,
+    fire: false,
+  })
+  const model = {
+    head: 'f'.repeat(40),
+    branch: 'main',
+    branches: 1,
+    authors: [{ name: 'Ada', email: 'ada@example.test' }],
+    paths: [path],
+    pathCount: Int32Array.from([commits.length]),
+    pathIdx: new Map([[path, 0]]),
+    commits,
+    tree: [{ path, oid: '1'.repeat(40), mode: '100644' }],
+    treeSet: new Set([path]),
+    builtAt: Date.now(),
+    ids: {
+      raw: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], mode: 'raw' },
+      merged: { idOf: Int32Array.from([0]), names: ['Ada'], bot: [false], aliases: [[]], mode: 'merged' },
+    },
+  }
+  const now = 1_797_724_800 // 2026-12-20
+  const expectedMaxMonth = ymLabel(ym(maxTs(now)))
+
+  const file = fileDetail(model, path, { now })
+  assert.equal(file.months.length > 0 && file.months.length <= MAX_MONTH_BUCKETS, true, `file months=${file.months.length}`)
+  assert.equal(file.months[file.months.length - 1][0], expectedMaxMonth)
+  assert.equal(file.months.some(([m]) => m.startsWith('9999') || m.startsWith('1950')), false)
+
+  const person = personDetail(model, 'Ada', { now })
+  assert.equal(person.months.length > 0 && person.months.length <= MAX_MONTH_BUCKETS, true, `person months=${person.months.length}`)
+  assert.equal(person.months[person.months.length - 1][0], expectedMaxMonth)
+  assert.equal(person.months.some(([m]) => m.startsWith('9999') || m.startsWith('1950')), false)
+})
+
+test('parseGitConfigIncludes handles include/includeIf syntax variants and fails closed on malformed config', () => {
+  const cfg = '\uFEFF' + [
+    '# top comment',
+    '[core]',
+    '\tpath = /ignored/outside',
+    '[include]',
+    '\tpath = /outside/one',
+    '\tPATH = "/outside/two with space" ; trailing comment',
+    '[INCLUDE] path = /outside/inline',
+    '[includeIf "gitdir:/work/"]',
+    '\tpath = /outside/\\\ncontinued',
+    '[includeIf.onbranch:main]',
+    '\tpath = ~/secret.gitconfig',
+    '[user]',
+    '\tname = Ada',
+  ].join('\n')
+  assert.deepEqual(parseGitConfigIncludes(cfg), [
+    '/outside/one',
+    '/outside/two with space',
+    '/outside/inline',
+    '/outside/continued',
+    '~/secret.gitconfig',
+  ])
+  // Malformed syntax inside include sections must fail closed (null).
+  assert.equal(parseGitConfigIncludes('[include]\n\tpath = "unclosed\n'), null)
+  assert.equal(parseGitConfigIncludes('[include]\n\tpath\n'), null)
+  assert.equal(parseGitConfigIncludes('[include\n\tpath = /outside/x\n'), null)
 })
