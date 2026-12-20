@@ -6,6 +6,8 @@ Design: [docs/plans/2026-10-24-mobile-app.md](../docs/plans/2026-10-24-mobile-ap
 
 Pair by scanning the QR code in DS Bot's **Settings → Connect → Phone**. Install dependencies in [`../link`](../link) (`npm ci --prefix ../link`) before building or testing.
 
+On Android, tap the microphone in a chat to dictate a draft. The app asks for microphone access when you first use it. Android's configured speech service transcribes the audio and may use its own online service; DS Bot does not send the audio to your paired computer. The transcript is appended to the editable draft and is not sent until you tap Send.
+
 ## Run & test
 
 Requires Node `24`. iOS requires Xcode on macOS; Android requires the Android SDK and an emulator or device. Expo Go is not supported because the app uses native modules.

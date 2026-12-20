@@ -205,6 +205,17 @@ test('android-native plugin wires all Live Activity Kotlin files, permissions, a
   }
 })
 
+test('Android dictation declares microphone access and makes speech recognition services visible', () => {
+  const manifest = { manifest: { application: [{}] } }
+  patchManifest(manifest)
+  patchManifest(manifest)
+  assert.equal(manifest.manifest['uses-permission'].filter(entry =>
+    entry.$['android:name'] === 'android.permission.RECORD_AUDIO').length, 1)
+  assert.equal(manifest.manifest.queries.flatMap(query => query.intent ?? []).filter(intent =>
+    intent.action?.some(action => action.$['android:name'] === 'android.speech.RecognitionService')).length, 1)
+  assert.ok(KOTLIN_FILES.includes('DsBotSpeechModule.kt'))
+})
+
 test('ios-live-activity plugin patches Info.plist and Xcode project idempotently with full Widget Extension wiring', () => {
   const iosDir = join(__dirname, 'ios-native')
   for (const file of [...new Set([...APP_NATIVE_FILES, ...WIDGET_SWIFT_FILES, 'WidgetInfo.plist'])]) {

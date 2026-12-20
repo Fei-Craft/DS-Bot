@@ -8,7 +8,7 @@ import { useTeam } from '../../team/context.tsx'
 import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
 import { noteInput } from '../../ui/avatar/host.ts'
 import { isZh, t } from '../../ui/i18n.ts'
-import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, PeopleIcon, PlusIcon, StopIcon } from '../../ui/icons.tsx'
+import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, MicIcon, PeopleIcon, PlusIcon, StopIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import { radius, shadow, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { enterHandler, submitProps } from './composer.enter'
@@ -28,6 +28,7 @@ import {
   type LocalSlashAction,
 } from './composer-picker.ts'
 import { checkDocumentCount } from './documents.ts'
+import { appendTranscript } from './dictation.ts'
 import {
   acquireSideSubmitLock,
   clearDraftTextIfUnchanged,
@@ -38,6 +39,7 @@ import {
   subscribeDraftText,
   type DraftSnapshot,
 } from './draft-text.ts'
+import { useDictation } from './use-dictation.ts'
 
 export interface DraftAttachmentHandle {
   uploadId?: string
@@ -397,6 +399,23 @@ export function Composer({
     setCaret(nextPos)
   }
 
+  const voice = useDictation(transcript => {
+    const next = appendTranscript(textRef.current, transcript)
+    changeText(next, next.length)
+    setPendingSelection({ start: next.length, end: next.length })
+  })
+  const listening = voice.state === 'listening'
+  const voiceBusy = voice.state === 'requesting' || voice.state === 'finishing'
+  const voiceStatus = listening ? t('Listening… Tap the mic to finish.')
+    : voice.state === 'finishing' ? t('Transcribing…')
+    : null
+  const voiceError = voice.state === 'permission-denied' ? t('Microphone permission denied. Tap the mic to try again.')
+    : voice.state === 'permission-blocked' ? t('Allow microphone access in Android Settings to use voice input.')
+    : voice.state === 'unavailable' ? t('Android speech recognition is unavailable.')
+    : voice.state === 'no-speech' ? t('No speech recognized. Tap the mic to try again.')
+    : voice.state === 'failed' ? t('Voice input failed. Tap the mic to try again.')
+    : null
+
   const mentionBots = useMemo(
     () => mentionCandidates({ chatKind, bot, room, bots }),
     [chatKind, bot, room, bots],
@@ -526,6 +545,7 @@ export function Composer({
           return
         }
         if (slash.kind !== 'side') {
+          voice.cancel()
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
           setPickError(null)
           setMenuOpen(false)
@@ -538,6 +558,7 @@ export function Composer({
         // not fire a second side-ask while the first one is still awaiting its reply.
         const sideLock = acquireSideSubmitLock(chatKey)
         if (sideLock === null) return
+        voice.cancel()
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
         setPickError(null)
         setMenuOpen(false)
@@ -568,6 +589,7 @@ export function Composer({
         return
       }
     }
+    voice.cancel()
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
     for (const entry of sending) transferredIdsRef.current.add(entry.item.id)
     pendingQueueRef.current = []
@@ -677,6 +699,18 @@ export function Composer({
             <Pressable accessibilityRole="button" accessibilityLabel={t('Dismiss')} hitSlop={8} onPress={() => setPickError(null)} style={styles.pickErrorClose}>
               <CloseIcon size={12} color={p.ink3} />
             </Pressable>
+          </View>
+        ) : null}
+        {voiceStatus !== null || voiceError !== null ? (
+          <View style={styles.pickErrorRow}>
+            <Text accessibilityLiveRegion="polite" style={[typeScale.small, { color: voiceError === null ? p.accent : p.danger, flex: 1, minWidth: 0 }]}>
+              {voiceError ?? voiceStatus}
+            </Text>
+            {voiceError !== null ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={t('Dismiss')} hitSlop={8} onPress={voice.cancel} style={styles.pickErrorClose}>
+                <CloseIcon size={12} color={p.ink3} />
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
         {menuOpen && canAttachImages && canAttachFiles ? (
@@ -805,6 +839,18 @@ export function Composer({
             style={[styles.input, { color: p.ink, paddingLeft: canAttach ? 2 : 6 }]}
             accessibilityLabel={t('Message {name}', { name })}
           />
+          {Platform.OS === 'android' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={listening ? t('Finish voice input') : t('Start voice input')}
+              accessibilityState={{ busy: voiceBusy, disabled: voiceBusy, selected: listening }}
+              disabled={voiceBusy}
+              onPress={() => void voice.toggle()}
+              style={[styles.attach, listening && { backgroundColor: p.hover, borderRadius: radius.composerLong }]}
+            >
+              {listening ? <StopIcon size={18} color={p.accent} /> : <MicIcon size={19} color={voiceBusy ? p.ink3 : p.ink2} />}
+            </Pressable>
+          ) : null}
           {running && canStop && !ready
             ? <Pressable accessibilityRole="button" accessibilityLabel={t('Stop')} onPress={onStop} hitSlop={6}
                 style={[styles.send, { backgroundColor: p.accent }]}>

@@ -24,6 +24,7 @@ const KOTLIN_FILES = [
   'DsBotNotificationsModule.kt',
   'DsBotNotifyHelper.kt',
   'DsBotRelaySockets.kt',
+  'DsBotSpeechModule.kt',
   'DsBotSyncJobService.kt',
   'DsBotUnifiedPushReceiver.kt',
   'DsBotUpdaterModule.kt',
@@ -32,6 +33,7 @@ const KOTLIN_FILES = [
 ]
 
 const REQUIRED_PERMISSIONS = [
+  'android.permission.RECORD_AUDIO',
   'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',
@@ -106,6 +108,10 @@ function patchManifest(manifest) {
         data: [{ $: { 'android:scheme': scheme } }],
       })
     }
+  }
+  const speechAction = 'android.speech.RecognitionService'
+  if (!queryIntents.some(intent => intent?.action?.some(a => a?.$?.['android:name'] === speechAction))) {
+    queryIntents.push({ action: [{ $: { 'android:name': speechAction } }] })
   }
 
   const app = root.application?.[0]
