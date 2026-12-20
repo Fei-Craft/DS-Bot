@@ -26,6 +26,7 @@ import {
   ScriptOutputLedger,
 } from './code-mode/output.js'
 import { DEFAULT_FOREGROUND_WAIT_MS, ScriptRunManager } from './code-mode/manager.js'
+import { codeModeRegistries } from './code-mode/registry-view.js'
 
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
@@ -163,6 +164,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     this.activeLocalApprovalWaits = new Map()
 
     this.runCodeTool = this.#createRunCodeTool()
+    codeModeRegistries.set(this.runCodeTool, this)
     this.waitForScriptTool = this.#createWaitForScriptTool()
 
     this.stepBindings = new WeakMap()

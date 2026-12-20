@@ -7,6 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
+import { codeModeRegistries } from './code-mode/registry-view.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -86,7 +87,7 @@ export function projectToolSchemaEntry(entry) {
   }
 }
 
-function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
+function rawToolEntriesOf(ctx, agent, { preferDefinitions = false, modelFacing = false } = {}) {
   const tools = ctx?.tools
   // On DSH <= 0.2.2, `tools.schemas(agent)` calls `definitions(agent).map(projectToolSchema)`
   // which deep-clones every parameter schema (`snapshotJsonValue` / `walkJsonValue`). When a
@@ -104,10 +105,19 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   let entries
   try {
     entries = enumerate()
+    if (!Array.isArray(entries)) return undefined
+    if (!modelFacing) {
+      const registry = codeModeRegistries.get(entries.find(entry => entry?.name === 'run_code'))
+      if (registry !== undefined) {
+        const registrations = registry.registrations(agent)
+        const visible = preferDefinitions ? registrations : registry.visibleTools(registrations)
+        const declaredNames = new Set(entries.map(entry => entry.name))
+        return [...entries, ...visible.filter(entry => !declaredNames.has(entry.name))]
+      }
+    }
   } catch {
     return undefined
   }
-  if (!Array.isArray(entries)) return undefined
   // A PTC-rooted host serves `run_code` as its whole model-facing list: the
   // underlying tools never enumerate, so masking and bridging decisions must
   // treat this as non-enumerable (undefined), not as "the Agent serves exactly
@@ -116,18 +126,20 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   return entries
 }
 
-// The model-facing tool schemas an Agent is served, enumerated through whichever
+// The tool schemas an Agent is served, enumerated through whichever
 // API the host's tools service offers: `tools.schemas(scope)` on DSH up to
 // 0.2.2, `tools.getAll(scope)` since 0.2.3-alpha.1 renamed it (the entries of
 // the root the scope selects), `tools.definitions(scope)` as the last resort.
+// For our own Code Mode root, also include visible program bindings unless
+// the caller is assembling the model's direct tool declarations.
 // getAll() entries are full definitions; only the model-facing schema fields
 // are projected, as `projectToolSchema()` does inside DSH. `undefined` means the
 // host offers no enumeration — or it refused this read (e.g. a PTC-rooted host
 // whose root is not selected yet) — not that the Agent serves no tools; callers
 // that mask by enumeration must then decide how to fail, never crash with
 // `ctx.tools.schemas is not a function` (#2553).
-export function toolSchemasOf(ctx, agent) {
-  const entries = rawToolEntriesOf(ctx, agent)
+export function toolSchemasOf(ctx, agent, { modelFacing = false } = {}) {
+  const entries = rawToolEntriesOf(ctx, agent, { modelFacing })
   if (entries === undefined) return undefined
   // Only entries with a string name mean anything to the masking callers, and
   // the projected schema is detached from the host's live definition: callers
@@ -3700,7 +3712,7 @@ export function install(rt) {
       } else {
         const pending = [...held.unlisted]
         held.unlisted.clear()
-        const schemas = toolSchemasOf(ctx, agent)
+        const schemas = toolSchemasOf(ctx, agent, { modelFacing: true })
         if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && schemas !== undefined) {
           try {
             const wanted = new Set(pending)

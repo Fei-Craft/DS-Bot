@@ -8,7 +8,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
+import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { toolNamesOf, toolSchemasOf } from '../src/host/tools.js'
 import { isHiddenBotWorkTurnFor } from '../src/host/turns.js'
 import { createRuntime } from '../index.js'
 
@@ -213,6 +215,37 @@ test('hybrid mode folds mcp__* out of direct JSON schemas into compact TS SDK wh
   assert.match(prompt, /playwright:/)
   assert.match(prompt, /click\(input:/)
   assert.ok(!prompt.includes('Record<string, JsonValue>'))
+})
+
+test('Code Mode scoped discovery includes folded registrations without declaring them directly', async t => {
+  for (const mode of ['code-only', 'script', 'hybrid']) {
+    await t.test(mode, async t => {
+      const { ctx, agent, register } = await bootV2(t, { mode, foldMcpInHybrid: true }, {
+        filterConnectorTools: tools => tools.filter(tool => tool.name !== 'mcp__test__disabled'),
+      })
+      register('mcp__test__folded', { description: 'Global schema' })
+      register('mcp__test__restricted')
+      register('mcp__test__disabled')
+      agent.ctx.tools.register(defineTool({
+        name: 'mcp__test__folded',
+        description: 'Scoped schema',
+        parameters: {},
+        output: { schema: { type: 'string' }, render: () => [] },
+        execute: async () => undefined,
+      }))
+      agent.ctx.tools.restrict({ deny: ['mcp__test__restricted'] })
+
+      const names = toolNamesOf(ctx, agent)
+      assert.ok(names.has('mcp__test__folded'))
+      assert.ok(names.has('mcp__test__disabled'), 'masking can still discover registered names')
+      assert.ok(!names.has('mcp__test__restricted'))
+      const schemas = toolSchemasOf(ctx, agent)
+      assert.equal(schemas.find(tool => tool.name === 'mcp__test__folded')?.description, 'Scoped schema')
+      assert.ok(!schemas.some(tool => ['mcp__test__restricted', 'mcp__test__disabled'].includes(tool.name)))
+      assert.ok(!toolSchemasOf(ctx, agent, { modelFacing: true }).some(tool => tool.name === 'mcp__test__folded'))
+      assert.equal(toolSchemasOf(ctx).find(tool => tool.name === 'mcp__test__folded')?.description, 'Global schema')
+    })
+  }
 })
 
 test('heredoc // @input: blocks, JSON inputs, bare apply_patch sugar, and static preflight work end-to-end', async t => {
@@ -824,11 +857,11 @@ test('installBotCodeMode yields on steer arriving during approval pause even whe
   }))
 
   rt.scopeCodeMode(agent)
-  const executor = ctx.tools.selectExecutor(agent)
-  assert.ok(executor instanceof CodeModeExecutor)
+  const executor = codeModeRegistries.get(currentCodeMode(ctx, agent))
+  assert.ok(executor)
 
   let settled = false
-  const runPromise = executor.execute({
+  const runPromise = ctx.tools.execute({
     calls: [call('run_code', { code: 'const out = await tools.mcp.test.prod_gated({}); text(out)' }, 'prod-steer-app-1')],
     agent,
     log: { turn: 1, step: 1 },
@@ -908,8 +941,8 @@ test('installBotCodeMode canYieldOnSteer returns false while rt.live.pending hol
   t.after(() => fiber.dispose())
 
   rt.scopeCodeMode(agent)
-  const executor = ctx.tools.selectExecutor(agent)
-  assert.ok(executor instanceof CodeModeExecutor)
+  const executor = codeModeRegistries.get(currentCodeMode(ctx, agent))
+  assert.ok(executor)
   assert.equal(executor.canYieldOnSteer('sess-h', agent), false, 'pending hidden peer request must block steer yield')
   rt.live.get('sess-h').pending = { kind: SOURCE_KIND, role: 'room', exchangeId: 'r1' }
   assert.equal(executor.canYieldOnSteer('sess-h', agent), false, 'pending room turn must block steer yield')
