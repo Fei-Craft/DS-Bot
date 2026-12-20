@@ -5,16 +5,30 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, CloseIcon, CopyIcon, PinMarkIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CopyIcon,
+  LockIcon,
+  PinMarkIcon,
+  SendIcon,
+  StopIcon,
+} from '../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
+import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { applyFrame, emptyLog, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import {
   formatBindingCaps,
   isMacPlatform,
 } from '../../../ds-bot/src/client/shortcuts-model.js'
-import { currentPart } from '../../../ds-bot/src/client/text.js'
-import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
+import { currentPart, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
+import { PopoverMenu, useAnchoredMenu, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
+import { contentParts } from '../../../ds-bot/src/client/user-message.js'
+import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { openFeed, openSessionFollow } from './api.js'
+import { paintMode } from './mode.js'
 import './quick-assistant.css'
 
 const LAST_BOT_KEY = 'ds-bot:quick-assistant-bot'
@@ -27,46 +41,14 @@ const DEFAULT_QUICK_ASSISTANT_BINDING = Object.freeze({
   shift: true,
 })
 
-function ChevronDownSvg() {
-  return h('svg', { className: 'bt-qa-chevron', viewBox: '0 0 20 20', fill: 'currentColor', 'aria-hidden': true },
-    h('path', {
-      fillRule: 'evenodd',
-      d: 'M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z',
-      clipRule: 'evenodd',
-    }))
-}
-
-function ExternalLinkSvg() {
-  return h('svg', { width: 12, height: 12, viewBox: '0 0 20 20', fill: 'currentColor', 'aria-hidden': true },
-    h('path', {
-      fillRule: 'evenodd',
-      d: 'M4.25 5.5a.75.75 0 00-.75.75v8.5c0 .414.336.75.75.75h8.5a.75.75 0 00.75-.75v-4a.75.75 0 011.5 0v4A2.25 2.25 0 0112.75 17h-8.5A2.25 2.25 0 012 14.75v-8.5A2.25 2.25 0 014.25 4h5a.75.75 0 010 1.5h-5z',
-      clipRule: 'evenodd',
-    }),
-    h('path', {
-      fillRule: 'evenodd',
-      d: 'M6.194 12.753a.75.75 0 001.06.053L16.5 4.44v2.81a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.553l-9.056 8.194a.75.75 0 00-.053 1.06z',
-      clipRule: 'evenodd',
-    }))
-}
-
-function SendPaperPlaneSvg() {
-  return h('svg', { width: 13, height: 13, viewBox: '0 0 20 20', fill: 'currentColor', 'aria-hidden': true },
-    h('path', {
-      d: 'M3.105 2.289a.75.75 0 00-.826.95l1.414 4.925A1.5 1.5 0 005.135 9.25h6.115a.75.75 0 010 1.5H5.135a1.5 1.5 0 00-1.442 1.086l-1.414 4.926a.75.75 0 00.826.95 28.896 28.896 0 0015.293-7.154.75.75 0 000-1.115A28.897 28.897 0 003.105 2.289z',
-    }))
-}
-
-function textFromContent(content) {
-  if (typeof content === 'string') return content
+function textFromAssistantContent(content) {
+  if (typeof content === 'string') return stripToolCallTags(content).trim()
   if (!Array.isArray(content)) return ''
-  const parts = []
-  for (const part of content) {
-    if (!part || typeof part !== 'object') continue
-    if (part.type === 'text' && typeof part.text === 'string') parts.push(part.text)
-    else if (typeof part.content === 'string') parts.push(part.content)
-  }
-  return parts.join('\n').trim()
+  return content
+    .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
+    .map(block => stripToolCallTags(block.text).trim())
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 function textFromBlocks(blocks) {
@@ -76,29 +58,46 @@ function textFromBlocks(blocks) {
     if (!block || typeof block !== 'object') continue
     if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
   }
-  return parts.join('')
+  return stripToolCallTags(parts.join(''))
+}
+
+function isWritingSettled(log) {
+  const writing = log?.writing
+  if (!writing) return true
+  const events = Array.isArray(log?.events) ? log.events : []
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if ((ev?.seq ?? -1) <= (writing.startedAfterSeq ?? -1)) break
+    if ((ev?.type === 'assistant/message' || ev?.type === 'assistant/attempt')
+      && ev.data?.turn === writing.turn && ev.data?.step === writing.step) return true
+  }
+  return false
 }
 
 /**
- * Extracts compact user + assistant message turns from a DSH SessionLog for quick viewing.
+ * Extracts compact user + assistant message turns from a DSH SessionLog for quick viewing,
+ * matching the real DSH SessionLog event contract (`session-transcript.js`).
  */
 export function extractQuickTurns(log) {
   const turns = []
   const events = Array.isArray(log?.events) ? log.events : []
   for (const ev of events) {
     if (!ev || typeof ev !== 'object') continue
-    const payload = ev.data ?? ev.payload ?? ev
-    const type = ev.type ?? payload?.type
-    if (type === 'user/message' || type === 'user-message' || (type === 'message' && payload?.role === 'user')) {
-      const text = textFromContent(payload.content ?? payload.text ?? '')
+    if (ev.type === 'user/message') {
+      if (ev.data?.source?.kind !== 'user') continue
+      const rawContent = ev.data?.content
+      const text = Array.isArray(rawContent)
+        ? contentParts(rawContent).text.trim()
+        : (typeof rawContent === 'string' ? rawContent.trim() : '')
       if (text) turns.push({ id: `u-${ev.seq ?? turns.length}`, role: 'user', text })
-    } else if (type === 'assistant/message' || type === 'assistant-message' || (type === 'message' && payload?.role === 'assistant')) {
-      const text = textFromContent(payload.content ?? payload.blocks ?? payload.text ?? '')
+    } else if (ev.type === 'assistant/message') {
+      const content = ev.data?.message?.content ?? ev.data?.content
+      const text = textFromAssistantContent(content)
       if (text) turns.push({ id: `a-${ev.seq ?? turns.length}`, role: 'assistant', text })
     }
   }
   const streaming = textFromBlocks(writingBlocks(log))
-  const isStreaming = Boolean(log?.writing)
+  const isStreaming = Boolean(log?.writing) && !isWritingSettled(log)
   const trimmed = turns.slice(-MAX_VISIBLE_TURNS)
   if (isStreaming) {
     trimmed.push({
@@ -133,11 +132,22 @@ function saveBotId(botId) {
   } catch { /* storage unavailable */ }
 }
 
+function resolveDarkForMode(mode) {
+  if (mode === 'dark') return true
+  if (mode === 'light') return false
+  try {
+    return Boolean(globalThis.matchMedia?.('(prefers-color-scheme: dark)')?.matches)
+  } catch {
+    return false
+  }
+}
+
 export function QuickAssistantApp({
   bridge = globalThis.dsBotApp,
   rpc = call,
   followSession = openSessionFollow,
   followFeed = openFeed,
+  applyMode = paintMode,
 } = {}) {
   const mac = isMacPlatform()
   const [roster, setRoster] = useState(null)
@@ -158,6 +168,8 @@ export function QuickAssistantApp({
   const sendSeqRef = useRef(0)
   const copyTimerRef = useRef(null)
   const mountedRef = useRef(true)
+  const pinnedRef = useRef(pinned)
+  pinnedRef.current = pinned
 
   useEffect(() => {
     mountedRef.current = true
@@ -178,7 +190,7 @@ export function QuickAssistantApp({
     })
   }, [])
 
-  // Load initial team roster & listen for roster updates on the shared DSH feed.
+  // Load initial team roster & listen for real DSH feed SSE events (`revision`, `live`, `hello`).
   useEffect(() => {
     let alive = true
     const loadState = () => {
@@ -189,8 +201,10 @@ export function QuickAssistantApp({
     }
     loadState()
     const stopFeed = typeof followFeed === 'function'
-      ? followFeed((event) => {
-        if (event === 'state' || event === 'change' || event === 'hello') loadState()
+      ? followFeed((event, data) => {
+        if (event === 'revision' || event === 'live' || (event === 'hello' && data?.resumed !== true)) {
+          loadState()
+        }
       })
       : undefined
     return () => {
@@ -199,7 +213,27 @@ export function QuickAssistantApp({
     }
   }, [rpc, followFeed])
 
+  // Sync appearance mode with the team's prefs and keep Electron window background in sync.
+  const themeMode = readAppearance(roster?.prefs?.appearance).mode
+  useEffect(() => {
+    if (typeof applyMode === 'function') applyMode(themeMode)
+    const syncBg = () => {
+      const dark = resolveDarkForMode(themeMode)
+      bridge?.quickAssistant?.setTheme?.(dark ? 'dark' : 'light')
+    }
+    syncBg()
+    if (themeMode !== undefined) return undefined
+    const media = typeof globalThis.matchMedia === 'function'
+      ? globalThis.matchMedia('(prefers-color-scheme: dark)')
+      : null
+    if (!media || typeof media.addEventListener !== 'function') return undefined
+    media.addEventListener('change', syncBg)
+    return () => { media.removeEventListener('change', syncBg) }
+  }, [themeMode, applyMode, bridge])
+
   // Sync pin state, global shortcut display hint, and auto-focus on window show.
+  // When re-opened unpinned, reset back to the last non-private / Main Bot so a private Bot
+  // never unexpectedly pops up over a shared screen.
   useEffect(() => {
     const qa = bridge?.quickAssistant
     const gs = bridge?.globalShortcuts
@@ -216,7 +250,9 @@ export function QuickAssistantApp({
       }).catch(() => {})
     }
     const offShown = qa?.onShown?.((s) => {
+      const isPinned = typeof s?.pinned === 'boolean' ? s.pinned : pinnedRef.current
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
+      if (!isPinned) setSelectedBotId(readSavedBotId())
       focusInput()
     })
     const offState = qa?.onState?.((s) => {
@@ -234,7 +270,7 @@ export function QuickAssistantApp({
     }
   }, [bridge, focusInput])
 
-  // Resolve available Bots and active Bot (defaulting to last-used or Main Bot).
+  // Resolve available Bots and active Bot (defaulting to last non-private Bot or Main Bot).
   const bots = useMemo(() => {
     const list = Array.isArray(roster?.bots)
       ? roster.bots
@@ -252,8 +288,15 @@ export function QuickAssistantApp({
     const found = bots.find(b => b.id === selectedBotId)
     if (found) return found
     const main = roster?.mainBotId ? bots.find(b => b.id === roster.mainBotId) : null
-    return main ?? bots[0]
+    return main ?? bots.find(b => b.private !== true) ?? bots[0]
   }, [bots, selectedBotId, roster?.mainBotId])
+
+  const isPrivateBot = activeBot?.private === true
+
+  // Enable OS screen-capture protection while viewing a private Bot in the floating window.
+  useEffect(() => {
+    bridge?.quickAssistant?.setContentProtection?.(isPrivateBot)
+  }, [bridge, isPrivateBot])
 
   const activeSessionId = useMemo(() => (activeBot ? currentPart(activeBot) : ''), [activeBot])
   activeSessionRef.current = activeSessionId
@@ -282,7 +325,9 @@ export function QuickAssistantApp({
   }, [activeSessionId, followSession])
 
   const turns = useMemo(() => extractQuickTurns(sessionLog), [sessionLog])
-  const isGenerating = Boolean(sessionLog?.writing)
+  const isGenerating = Boolean(sessionLog?.writing) && !isWritingSettled(sessionLog)
+
+  useScrollFade(threadRef, { syncKey: activeSessionId })
 
   useEffect(() => {
     const el = threadRef.current
@@ -290,24 +335,18 @@ export function QuickAssistantApp({
     el.scrollTop = el.scrollHeight
   }, [turns.length, turns[turns.length - 1]?.text])
 
-  // Escape dismisses the floating window (unless already handled or the Bot selector menu is open).
-  useEffect(() => {
-    const onKeyDown = (event) => {
-      if (event.defaultPrevented || event.key !== 'Escape' || isImeComposing(event)) return
-      if (botMenu.open) {
-        botMenu.close()
-        return
-      }
-      event.preventDefault()
-      bridge?.quickAssistant?.hide?.()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => { window.removeEventListener('keydown', onKeyDown) }
-  }, [bridge, botMenu])
+  // Escape dismisses the floating window only when no higher-priority layer (such as the
+  // Bot selector PopoverMenu at ESCAPE_PRIORITY.MENU) is open.
+  useEscape(() => {
+    bridge?.quickAssistant?.hide?.()
+  }, true, { priority: ESCAPE_PRIORITY.PANEL })
 
-  const selectBot = (botId) => {
+  const selectBot = (bot) => {
+    const botId = typeof bot === 'string' ? bot : bot?.id
+    if (!botId) return
     setSelectedBotId(botId)
-    saveBotId(botId)
+    // Never persist private Bots to localStorage so global hotkey never auto-exposes them.
+    if (bot?.private !== true) saveBotId(botId)
     botMenu.close()
     focusInput()
   }
@@ -381,20 +420,25 @@ export function QuickAssistantApp({
   const botName = activeBot?.name ?? t('Main Bot')
   const hintCaps = formatHintCaps(shortcutBinding, mac)
 
-  return h('main', { className: 'bt-qa-shell', 'data-quick-assistant': '' },
+  return h('main', { className: 'bt-qa-shell', 'data-quick-assistant': '', 'data-private': isPrivateBot ? 'true' : undefined },
     h('header', { className: 'bt-qa-header' },
       h('button', {
         ref: botMenu.button,
         type: 'button',
         className: 'bt-qa-bot-pill',
         'aria-haspopup': 'menu',
-        'aria-expanded': botMenu.open,
+        'aria-expanded': botMenu.isOpen,
         'aria-label': t('Switch Bot'),
-        onClick: () => botMenu.toggle(),
+        onClick: () => (botMenu.isOpen ? botMenu.close() : botMenu.open()),
       },
       h(BotMark, { bot: activeBot ?? { id: 'main', name: botName }, size: 20 }),
       h('span', { className: 'bt-qa-bot-name' }, botName),
-      h(ChevronDownSvg)),
+      isPrivateBot
+        ? h('span', { className: 'bt-qa-private-badge', title: t('Private') },
+          h(LockIcon),
+          h('span', null, t('Private')))
+        : null,
+      h('span', { className: 'bt-qa-chevron', 'aria-hidden': true }, h(ChevronDownIcon))),
       h('div', { className: 'bt-qa-actions' },
         h('button', {
           type: 'button',
@@ -412,7 +456,7 @@ export function QuickAssistantApp({
           onClick: openInMain,
         },
         h('span', null, t('Open in DS Bot')),
-        h(ExternalLinkSvg)),
+        h(ArrowUpRightIcon)),
         h('button', {
           type: 'button',
           className: 'bt-qa-close',
@@ -424,7 +468,7 @@ export function QuickAssistantApp({
 
     h(PopoverMenu, {
       menuRef: botMenu.menu,
-      place: botMenu.place,
+      place: botMenu.shownPlace,
       leaving: botMenu.leaving,
       label: t('Switch Bot'),
     },
@@ -434,11 +478,14 @@ export function QuickAssistantApp({
       role: 'menuitemradio',
       'aria-checked': bot.id === activeBot?.id,
       className: 'bt-qa-menu-item',
-      onClick: () => selectBot(bot.id),
+      onClick: () => selectBot(bot),
     },
     h('span', { className: 'bt-qa-menu-item-left' },
       h(BotMark, { bot, size: 18 }),
-      h('span', { className: 'bt-qa-menu-item-name' }, bot.name)),
+      h('span', { className: 'bt-qa-menu-item-name' }, bot.name),
+      bot.private === true
+        ? h('span', { className: 'bt-qa-private-badge' }, h(LockIcon), h('span', null, t('Private')))
+        : null),
     bot.id === activeBot?.id ? h(CheckIcon) : null))),
 
     h('section', { ref: threadRef, className: 'bt-qa-thread', 'aria-live': 'polite' },
@@ -493,7 +540,7 @@ export function QuickAssistantApp({
             onClick: () => { void sendPrompt() },
           },
           h('span', null, t('Send')),
-          h(SendPaperPlaneSvg))),
+          h(SendIcon))),
 
       h('div', { className: 'bt-qa-hints' },
         hintCaps.length > 0

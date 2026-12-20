@@ -10,12 +10,55 @@ const { contextBridge, ipcRenderer } = require('electron')
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const startPage = argument('ds-bot-start')
 const host = argument('ds-bot-origin')
+const isQuickAssistant = argument('ds-bot-quick-assistant') === '1'
 if (startPage !== undefined) {
   if (location.href.split(/[?#]/u)[0] === startPage) {
     contextBridge.exposeInMainWorld('dsBotStart', startBridge())
     // The start page's folder pickers (换个位置…, a data move) are the app's own too.
     ipcRenderer.on('ds-bot:app-picker', (_event, request) => { showPicker(request) })
   }
+} else if (host !== undefined && location.origin === host && isQuickAssistant) {
+  // Least-privilege bridge for the floating Quick Assistant window: exposes only window controls,
+  // read-only global shortcut state, clipboard copy, and system language.
+  contextBridge.exposeInMainWorld('dsBotApp', {
+    globalShortcuts: {
+      getState: () => ipcRenderer.invoke('ds-bot:global-shortcuts-state'),
+      onChange: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }
+        ipcRenderer.on('ds-bot:global-shortcuts-changed', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:global-shortcuts-changed', handler) }
+      },
+    },
+    quickAssistant: {
+      isQuickAssistant: true,
+      hide: () => { ipcRenderer.send('ds-bot:quick-assistant-hide') },
+      setPinned: (pinned) => ipcRenderer.invoke('ds-bot:quick-assistant-pin', pinned === true),
+      setContentProtection: (enabled) => { ipcRenderer.send('ds-bot:quick-assistant-content-protection', enabled === true) },
+      setTheme: (mode) => { ipcRenderer.send('ds-bot:quick-assistant-theme', mode === 'dark' || mode === 'light' ? mode : 'system') },
+      getState: () => ipcRenderer.invoke('ds-bot:quick-assistant-state'),
+      openInMain: (sessionId) => { ipcRenderer.send('ds-bot:quick-assistant-open-main', typeof sessionId === 'string' ? sessionId.slice(0, 160) : '') },
+      onShown: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, state) => { run(state && typeof state === 'object' ? state : {}) }
+        ipcRenderer.on('ds-bot:quick-assistant-shown', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:quick-assistant-shown', handler) }
+      },
+      onState: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }
+        ipcRenderer.on('ds-bot:quick-assistant-state', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:quick-assistant-state', handler) }
+      },
+    },
+    systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),
+    onSystemLanguage: (run) => {
+      if (typeof run !== 'function') return () => {}
+      const handler = (_event, tag) => { if (typeof tag === 'string' && tag) run(tag) }
+      ipcRenderer.on('ds-bot:system-language', handler)
+      return () => { ipcRenderer.removeListener('ds-bot:system-language', handler) }
+    },
+  })
 } else if (host !== undefined && location.origin === host) {
   let ready = false
   // The tray's 「Reload team view」 asks the page first. A page that never mounted has nothing
@@ -159,25 +202,6 @@ if (startPage !== undefined) {
         const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }
         ipcRenderer.on('ds-bot:global-shortcuts-changed', handler)
         return () => { ipcRenderer.removeListener('ds-bot:global-shortcuts-changed', handler) }
-      },
-    },
-    quickAssistant: {
-      isQuickAssistant: argument('ds-bot-quick-assistant') === '1',
-      hide: () => { ipcRenderer.send('ds-bot:quick-assistant-hide') },
-      setPinned: (pinned) => ipcRenderer.invoke('ds-bot:quick-assistant-pin', pinned === true),
-      getState: () => ipcRenderer.invoke('ds-bot:quick-assistant-state'),
-      openInMain: (sessionId) => { ipcRenderer.send('ds-bot:quick-assistant-open-main', typeof sessionId === 'string' ? sessionId.slice(0, 160) : '') },
-      onShown: (run) => {
-        if (typeof run !== 'function') return () => {}
-        const handler = (_event, state) => { run(state && typeof state === 'object' ? state : {}) }
-        ipcRenderer.on('ds-bot:quick-assistant-shown', handler)
-        return () => { ipcRenderer.removeListener('ds-bot:quick-assistant-shown', handler) }
-      },
-      onState: (run) => {
-        if (typeof run !== 'function') return () => {}
-        const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }
-        ipcRenderer.on('ds-bot:quick-assistant-state', handler)
-        return () => { ipcRenderer.removeListener('ds-bot:quick-assistant-state', handler) }
       },
     },
     onNavigateHistory: (run) => {

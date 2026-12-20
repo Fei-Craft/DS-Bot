@@ -1038,3 +1038,70 @@ test('ShortcutsPage renders Global shortcuts section, handles OS conflicts inlin
     pageInst.unmount()
   }
 })
+
+test('ShortcutsPage surfaces inline error notices when globalShortcuts.set or reset rejects', async () => {
+  const { exports, mount, all, textOf, winListeners } = loadUi()
+  const store = exports.createShortcutStore({ storage: null, mac: false })
+  const state = {
+    platform: 'win32',
+    wayland: false,
+    items: {
+      'quick-assistant': {
+        id: 'quick-assistant',
+        binding: { code: 'KeyA', mod: false, ctrl: false, alt: true, shift: true },
+        accelerator: 'Alt+Shift+A',
+        registered: true,
+        error: null,
+      },
+    },
+  }
+  const globalShortcuts = {
+    getState: async () => state,
+    set: async () => { throw new Error('IPC channel closed') },
+    reset: async () => { throw new Error('IPC channel closed') },
+    onChange: () => () => {},
+  }
+  const Section = ({ title, children }) => ({ type: 'section', props: { title, children } })
+  const Row = ({ label, hint, children }) => ({ type: 'row', props: { label, hint, children } })
+
+  const pageInst = mount(exports.ShortcutsPage, {
+    roster: { prefs: {} },
+    actions: {},
+    surfaceMode: 'bot',
+    Section,
+    Row,
+    store,
+    globalShortcuts,
+  })
+  try {
+    let tree = pageInst.render()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+
+    // Rejected set() shows an inline error alert instead of swallowing the failure.
+    const row = all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0]
+    const keyBtn = all(row, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    keyBtn.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'k', code: 'KeyK', altKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    const setAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(setAlert)
+    assert.match(textOf(setAlert), /Could not update global shortcut/i)
+
+    // Rejected reset() also shows an inline error alert.
+    const resetBtn = all(all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0], n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-reset'))[0]
+    assert.ok(resetBtn)
+    resetBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    const resetAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(resetAlert)
+    assert.match(textOf(resetAlert), /Could not update global shortcut/i)
+  } finally {
+    pageInst.unmount()
+  }
+})

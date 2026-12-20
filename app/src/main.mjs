@@ -98,6 +98,8 @@ const IPC = {
   globalShortcutsChanged: 'ds-bot:global-shortcuts-changed',
   quickAssistantHide: 'ds-bot:quick-assistant-hide',
   quickAssistantPin: 'ds-bot:quick-assistant-pin',
+  quickAssistantContentProtection: 'ds-bot:quick-assistant-content-protection',
+  quickAssistantTheme: 'ds-bot:quick-assistant-theme',
   quickAssistantOpenMain: 'ds-bot:quick-assistant-open-main',
   quickAssistantState: 'ds-bot:quick-assistant-state',
   quickAssistantShown: 'ds-bot:quick-assistant-shown',
@@ -1468,6 +1470,14 @@ function handleIpc() {
   ipcMain.handle(IPC.quickAssistantPin, (event, pinned) => {
     if (!fromQuickAssistant(event)) return { pinned: false }
     return quickAssistant?.setPinned(pinned === true) ?? { pinned: false }
+  })
+  ipcMain.on(IPC.quickAssistantContentProtection, (event, enabled) => {
+    if (!fromQuickAssistant(event)) return
+    quickAssistant?.setContentProtection(enabled === true)
+  })
+  ipcMain.on(IPC.quickAssistantTheme, (event, mode) => {
+    if (!fromQuickAssistant(event)) return
+    quickAssistant?.setTheme(mode === 'dark' || mode === 'light' ? mode : null)
   })
   ipcMain.handle(IPC.quickAssistantState, (event) => {
     if (!fromAppWindow(event)) return { pinned: false }

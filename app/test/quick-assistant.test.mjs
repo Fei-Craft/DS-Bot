@@ -26,6 +26,8 @@ class FakeQuickWindow extends EventEmitter {
     this.loadedUrls = []
     this.alwaysOnTopCalls = []
     this.workspacesCalls = []
+    this.backgroundColors = [options.backgroundColor]
+    this.contentProtectionCalls = []
     this.sent = []
     this.windowOpenHandler = null
     const wc = new EventEmitter()
@@ -45,6 +47,8 @@ class FakeQuickWindow extends EventEmitter {
   loadURL(url) { this.loadedUrls.push(url); return Promise.resolve() }
   setAlwaysOnTop(flag, level) { this.alwaysOnTopCalls.push({ flag, level }) }
   setVisibleOnAllWorkspaces(flag, opts) { this.workspacesCalls.push({ flag, opts }) }
+  setBackgroundColor(color) { this.backgroundColors.push(color) }
+  setContentProtection(flag) { this.contentProtectionCalls.push(Boolean(flag)) }
 }
 
 function fakeGlobalShortcut({ reject = new Set() } = {}) {
@@ -123,10 +127,12 @@ describe('global shortcut manager', () => {
       assert.equal(resetRes.ok, true)
       assert.equal(resetRes.state.items['quick-assistant'].accelerator, 'Alt+Shift+Space')
 
-      // Dispose unregisters all global shortcuts
+      // Register an unrelated shortcut from another module and verify dispose() only unregisters its own.
+      gs2.register('Control+Alt+Other', () => {})
       mgr2.dispose()
-      assert.equal(gs2.unregisterAllCount, 1)
-      assert.equal(gs2.handlers.size, 0)
+      assert.equal(gs2.unregisterAllCount, 0)
+      assert.equal(gs2.handlers.has('Alt+Shift+Space'), false)
+      assert.equal(gs2.handlers.has('Control+Alt+Other'), true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -349,5 +355,120 @@ describe('floating Quick Assistant window', () => {
     assert.equal(subNavPrevented, true)
 
     qa.destroy()
+  })
+
+  test('syncs window background theme, toggles content protection, and avoids app.hide() when another auxiliary window is visible on macOS', () => {
+    const created = []
+    let appHidden = 0
+    const auxWindow = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+    }
+    const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: false })
+    class TrackedWindow extends FakeQuickWindow {
+      constructor(opts) {
+        super(opts)
+        created.push(this)
+      }
+      static getAllWindows() {
+        return [...created, auxWindow]
+      }
+    }
+    const qa = createQuickAssistant({
+      BrowserWindow: TrackedWindow,
+      screen: {
+        getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+      },
+      app: { hide: () => { appHidden += 1 } },
+      nativeTheme,
+      platform: 'darwin',
+      origin: () => 'http://127.0.0.1:41234',
+      preload: '/app/preload.cjs',
+      isMainVisible: () => false,
+      log: { warn: () => {} },
+    })
+
+    assert.equal(qa.show(), true)
+    const win = created[0]
+    assert.equal(win.backgroundColors[0], '#ffffff')
+
+    // Native theme change updates background when following system
+    nativeTheme.shouldUseDarkColors = true
+    nativeTheme.emit('updated')
+    assert.equal(win.backgroundColors.at(-1), '#18181b')
+
+    // Explicit renderer theme override updates window background
+    qa.setTheme('light')
+    assert.equal(win.backgroundColors.at(-1), '#ffffff')
+    qa.setTheme('dark')
+    assert.equal(win.backgroundColors.at(-1), '#18181b')
+
+    // Content protection toggles for private Bots
+    qa.setContentProtection(true)
+    qa.setContentProtection(false)
+    assert.deepEqual(win.contentProtectionCalls, [true, false])
+
+    // Auxiliary window visible -> hide() must NOT call app.hide()
+    qa.hide()
+    assert.equal(appHidden, 0)
+
+    // When no auxiliary window is visible, macOS hide() returns OS focus via app.hide()
+    auxWindow.isVisible = () => false
+    qa.show()
+    qa.hide()
+    assert.equal(appHidden, 1)
+
+    qa.destroy()
+  })
+
+  test('preload.cjs exposes only least-privilege bridge when --ds-bot-quick-assistant=1 is set', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { runInNewContext } = await import('node:vm')
+    const { fileURLToPath } = await import('node:url')
+    const preloadCode = readFileSync(fileURLToPath(new URL('../src/preload.cjs', import.meta.url)), 'utf8')
+    const exposed = new Map()
+    const listeners = new Map()
+    const fakeElectron = {
+      contextBridge: {
+        exposeInMainWorld(name, api) { exposed.set(name, api) },
+      },
+      ipcRenderer: {
+        invoke: async () => null,
+        send: () => {},
+        on: (ch, fn) => { listeners.set(ch, fn) },
+        removeListener: () => {},
+        removeAllListeners: () => {},
+      },
+    }
+    runInNewContext(preloadCode, {
+      require: (id) => {
+        if (id === 'electron') return fakeElectron
+        throw new Error(`unexpected require(${id})`)
+      },
+      process: {
+        argv: ['electron', '--ds-bot-origin=http://127.0.0.1:41234', '--ds-bot-quick-assistant=1'],
+      },
+      location: { origin: 'http://127.0.0.1:41234', href: 'http://127.0.0.1:41234/?view=quick-assistant' },
+      window: { addEventListener: () => {} },
+      document: { readyState: 'complete', documentElement: {} },
+    })
+    const api = exposed.get('dsBotApp')
+    assert.ok(api)
+    assert.deepEqual(Object.keys(api).sort(), ['globalShortcuts', 'onSystemLanguage', 'quickAssistant', 'systemLanguage'])
+    assert.equal(api.quickAssistant.isQuickAssistant, true)
+    assert.equal(typeof api.globalShortcuts.getState, 'function')
+    assert.equal(typeof api.globalShortcuts.onChange, 'function')
+    assert.equal(api.globalShortcuts.set, undefined)
+    assert.equal(api.globalShortcuts.reset, undefined)
+    // Privileged main-window bridges must not be exposed
+    assert.equal(api.moveData, undefined)
+    assert.equal(api.browser, undefined)
+    assert.equal(api.proxy, undefined)
+    assert.equal(api.updates, undefined)
+    assert.equal(api.setTrayBots, undefined)
+    assert.equal(api.setBadge, undefined)
+    assert.equal(api.openInApp, undefined)
   })
 })

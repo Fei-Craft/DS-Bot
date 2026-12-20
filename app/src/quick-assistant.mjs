@@ -299,8 +299,7 @@ export function createGlobalShortcutManager({
     if (disposed) return
     disposed = true
     try {
-      if (typeof globalShortcut?.unregisterAll === 'function') globalShortcut.unregisterAll()
-      else if (entry.registered && entry.accelerator) tryUnregister(entry.accelerator)
+      if (entry.registered && entry.accelerator) tryUnregister(entry.accelerator)
     } catch (error) {
       log.warn(`DS Bot: failed to unregister global shortcuts: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -343,8 +342,34 @@ export function createQuickAssistant({
 }) {
   let win = null
   let pinned = false
+  let contentProtected = false
+  let themeOverride = null // 'dark' | 'light' | null (follow nativeTheme)
   let destroying = false
   let blurGuardUntil = 0
+  let offNativeTheme = null
+
+  const backgroundColorForTheme = () => {
+    const dark = themeOverride === 'dark'
+      ? true
+      : themeOverride === 'light'
+        ? false
+        : Boolean(nativeTheme?.shouldUseDarkColors)
+    return dark ? '#18181b' : '#ffffff'
+  }
+
+  const applyWindowBackground = (target) => {
+    if (!target || target.isDestroyed?.()) return
+    try { target.setBackgroundColor?.(backgroundColorForTheme()) } catch { /* ignore */ }
+  }
+
+  const hasOtherVisibleWindow = () => {
+    try {
+      const all = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : []
+      return all.some(w => w && w !== win && !w.isDestroyed?.() && w.isVisible?.())
+    } catch {
+      return false
+    }
+  }
 
   const currentOrigin = () => (typeof origin === 'function' ? origin() : origin)
   const targetUrl = () => {
@@ -393,7 +418,6 @@ export function createQuickAssistant({
     if (!baseOrigin || !url) return null
 
     const bounds = computeQuickAssistantBounds(getCursorDisplayWorkArea(), DEFAULT_QUICK_ASSISTANT_SIZE)
-    const dark = Boolean(nativeTheme?.shouldUseDarkColors)
     const created = new BrowserWindow({
       ...bounds,
       minWidth: MIN_QUICK_ASSISTANT_SIZE.width,
@@ -410,7 +434,7 @@ export function createQuickAssistant({
       minimizable: false,
       hasShadow: true,
       show: false,
-      backgroundColor: dark ? '#18181b' : '#ffffff',
+      backgroundColor: backgroundColorForTheme(),
       webPreferences: {
         preload,
         contextIsolation: true,
@@ -467,8 +491,26 @@ export function createQuickAssistant({
       hide()
     })
 
+    if (contentProtected) {
+      try { created.setContentProtection?.(true) } catch { /* ignore */ }
+    }
+
+    if (typeof nativeTheme?.on === 'function') {
+      const onNativeThemeUpdated = () => {
+        if (themeOverride === null) applyWindowBackground(win)
+      }
+      nativeTheme.on('updated', onNativeThemeUpdated)
+      offNativeTheme = () => {
+        try { nativeTheme.removeListener?.('updated', onNativeThemeUpdated) } catch { /* ignore */ }
+      }
+    }
+
     created.on('closed', () => {
-      if (win === created) win = null
+      if (win === created) {
+        win = null
+        offNativeTheme?.()
+        offNativeTheme = null
+      }
     })
 
     win = created
@@ -498,8 +540,9 @@ export function createQuickAssistant({
     if (!win || win.isDestroyed?.()) return false
     if (typeof win.isVisible === 'function' && !win.isVisible()) return false
     win.hide?.()
-    // On macOS, if the main window is hidden, return OS focus cleanly to the previous app.
-    if (platform === 'darwin' && !isMainVisible()) {
+    // On macOS, only hide the app to return OS focus to the previous app when neither the
+    // main window nor any other auxiliary window (e.g. screenshot/indicator overlay) is visible.
+    if (platform === 'darwin' && !isMainVisible() && !hasOtherVisibleWindow()) {
       try { app?.hide?.() } catch { /* ignore */ }
     }
     return true
@@ -523,6 +566,20 @@ export function createQuickAssistant({
     return { pinned }
   }
 
+  const setContentProtection = (enabled) => {
+    contentProtected = Boolean(enabled)
+    if (win && !win.isDestroyed?.()) {
+      try { win.setContentProtection?.(contentProtected) } catch { /* ignore */ }
+    }
+    return { contentProtected }
+  }
+
+  const setTheme = (mode) => {
+    themeOverride = mode === 'dark' || mode === 'light' ? mode : null
+    applyWindowBackground(win)
+    return { theme: themeOverride }
+  }
+
   const openInMain = (sessionId) => {
     if (win && !win.isDestroyed?.() && win.isVisible?.()) {
       win.hide?.()
@@ -532,6 +589,8 @@ export function createQuickAssistant({
 
   const destroy = () => {
     destroying = true
+    offNativeTheme?.()
+    offNativeTheme = null
     const target = win
     win = null
     if (!target || target.isDestroyed?.()) return
@@ -548,9 +607,11 @@ export function createQuickAssistant({
     hide,
     toggle,
     setPinned,
+    setContentProtection,
+    setTheme,
     openInMain,
     destroy,
-    getState: () => ({ pinned }),
+    getState: () => ({ pinned, contentProtected }),
     isPinned: () => pinned,
     isVisible: () => Boolean(win && !win.isDestroyed?.() && win.isVisible?.()),
     window: () => win,

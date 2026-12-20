@@ -35,6 +35,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-height: 28px;
   padding: 4px 10px 4px 6px;
   border-radius: 999px;
   border: 1px solid var(--bt-line);
@@ -45,7 +46,7 @@
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  max-width: 240px;
+  max-width: 260px;
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
@@ -65,10 +66,32 @@
 }
 
 .bt-qa-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 14px;
   height: 14px;
   color: var(--bt-ink-3);
   flex: none;
+}
+
+.bt-qa-private-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bt-warn) 12%, transparent);
+  color: var(--bt-warn);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  flex: none;
+}
+
+.bt-qa-private-badge svg {
+  width: 11px;
+  height: 11px;
 }
 
 .bt-qa-actions {
@@ -81,7 +104,10 @@
 .bt-qa-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
+  min-height: 28px;
+  min-width: 28px;
   padding: 5px 10px;
   border-radius: 8px;
   border: 1px solid var(--bt-line);
@@ -119,7 +145,10 @@
 .bt-qa-close {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
+  min-height: 28px;
+  min-width: 28px;
   padding: 4px 6px;
   border: 0;
   border-radius: 8px;
@@ -163,6 +192,21 @@
   flex-direction: column;
   gap: 16px;
   background: var(--bt-solid-main);
+}
+
+.bt-qa-thread[data-fade='top'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px);
+}
+
+.bt-qa-thread[data-fade='bottom'] {
+  -webkit-mask-image: linear-gradient(to top, transparent, #000 18px);
+  mask-image: linear-gradient(to top, transparent, #000 18px);
+}
+
+.bt-qa-thread[data-fade='both'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent);
 }
 
 .bt-qa-empty {
@@ -213,7 +257,7 @@
 }
 
 .bt-qa-prose {
-  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+  font-family: var(--bt-reply-font, Georgia, 'Times New Roman', serif);
   font-size: 15.5px;
   line-height: 1.6;
   color: var(--bt-ink);
@@ -267,7 +311,10 @@
 .bt-qa-copy-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
+  min-height: 28px;
+  min-width: 28px;
   padding: 4px 8px;
   border: 0;
   border-radius: 6px;

@@ -104920,6 +104920,12 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
               });
             }
           }).catch(() => {
+            const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
+            setNotice({
+              id: currentId,
+              kind: "error",
+              message: globalShortcutErrorMessage("unavailable", shortcutText)
+            });
           });
         }
         return true;
@@ -104981,7 +104987,19 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
           if (typeof globalShortcuts?.set === "function") {
             Promise.resolve(globalShortcuts.set(gid, null)).then((res) => {
               if (res?.state) setGlobalState(res.state);
+              if (res && !res.ok) {
+                setNotice({
+                  id: currentId,
+                  kind: "error",
+                  message: globalShortcutErrorMessage(res.reason, "")
+                });
+              }
             }).catch(() => {
+              setNotice({
+                id: currentId,
+                kind: "error",
+                message: globalShortcutErrorMessage("unavailable", "")
+              });
             });
           }
           return;
@@ -105145,6 +105163,13 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
           });
         }
       }).catch(() => {
+        const def = GLOBAL_SHORTCUT_DEFS.find((d) => d.id === id);
+        const shortcutText = formatBindingCaps(def?.defaultBinding, mac).map(displayCap).join(" + ");
+        setNotice({
+          id: rowId,
+          kind: "error",
+          message: globalShortcutErrorMessage("unavailable", shortcutText)
+        });
       });
     }
   };

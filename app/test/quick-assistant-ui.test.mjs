@@ -1,0 +1,494 @@
+// Real contract tests for the Quick Assistant renderer (`app/ui/src/quick-assistant.js`):
+// - Real `useAnchoredMenu` + `PopoverMenu` + `useEscape` contract (no mocked hook returns)
+// - Real DSH `SessionLog` frames (`applyFrame` -> `extractQuickTurns`)
+// - Real `api/bot/feed` SSE event names (`revision`, `live`, `hello`)
+// - Privacy Bot non-persistence + content protection + badge
+// - Live theme sync (`paintMode` + `setTheme`)
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+
+const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `
+      export { QuickAssistantApp, extractQuickTurns } from './ui/src/quick-assistant.js'
+      export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
+    `,
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    loader: 'js',
+  },
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  write: false,
+  logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  plugins: [{
+    name: 'qa-ui-test-resolve',
+    setup(b) {
+      b.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
+      b.onLoad({ filter: /\.css$/ }, () => ({ contents: '', loader: 'js' }))
+    },
+  }],
+})
+
+function createHarness() {
+  const winListeners = new Map()
+  const docCaptureListeners = new Map()
+  const docBubbleListeners = new Map()
+  const storage = new Map()
+  let active = null
+
+  const createElement = (type, props, ...children) => ({
+    type,
+    props: { ...(props ?? {}), children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) },
+  })
+
+  const reactStub = {
+    createElement,
+    Fragment: ({ children }) => ({ type: 'fragment', props: { children } }),
+    Component: class {},
+    createContext: v => ({ Provider: ({ children }) => children, _v: v }),
+    useContext: c => c?._v,
+    useState: (init) => {
+      const owner = active
+      const slot = owner.cursor++
+      if (!(slot in owner.states)) owner.states[slot] = typeof init === 'function' ? init() : init
+      const set = (next) => {
+        owner.states[slot] = typeof next === 'function' ? next(owner.states[slot]) : next
+      }
+      return [owner.states[slot], set]
+    },
+    useRef: (init) => {
+      const slot = active.cursor++
+      if (!(slot in active.refs)) active.refs[slot] = { current: init }
+      return active.refs[slot]
+    },
+    useMemo: (fn) => fn(),
+    useCallback: fn => fn,
+    useEffect: (fn, deps) => {
+      const slot = active.cursor++
+      const prev = active.effects[slot]
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+      if (changed) {
+        if (typeof prev?.cleanup === 'function') prev.cleanup()
+        const cleanup = fn()
+        active.effects[slot] = { deps, cleanup }
+      }
+    },
+    useLayoutEffect: (fn, deps) => reactStub.useEffect(fn, deps),
+  }
+
+  const reactDomStub = {
+    createPortal: (children) => ({ type: 'portal', props: { children: [children].flat(Infinity) } }),
+  }
+
+  const addMap = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set())
+    map.get(type).add(fn)
+  }
+  const delMap = (map, type, fn) => { map.get(type)?.delete(fn) }
+
+  const makeEl = () => ({
+    getBoundingClientRect: () => ({ left: 16, right: 160, top: 10, bottom: 40, width: 144, height: 30 }),
+    focus: () => {},
+    contains: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    scrollHeight: 200,
+    clientHeight: 200,
+    scrollTop: 0,
+    children: [],
+  })
+
+  const documentStub = {
+    body: {
+      dataset: {},
+      style: { setProperty: () => {} },
+      toggleAttribute: () => {},
+    },
+    documentElement: {
+      dataset: {},
+      clientHeight: 460,
+      clientWidth: 640,
+      style: { setProperty: () => {} },
+    },
+    addEventListener: (type, fn, capture) => addMap(capture ? docCaptureListeners : docBubbleListeners, type, fn),
+    removeEventListener: (type, fn, capture) => delMap(capture ? docCaptureListeners : docBubbleListeners, type, fn),
+    querySelectorAll: () => [],
+  }
+
+  const windowStub = {
+    innerWidth: 640,
+    innerHeight: 460,
+    navigator: { platform: 'MacIntel', userAgent: '' },
+    document: documentStub,
+    addEventListener: (type, fn) => addMap(winListeners, type, fn),
+    removeEventListener: (type, fn) => delMap(winListeners, type, fn),
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    requestAnimationFrame: (fn) => { fn(); return 1 },
+    cancelAnimationFrame: () => {},
+    localStorage: {
+      getItem: k => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => { storage.set(k, String(v)) },
+      removeItem: k => { storage.delete(k) },
+    },
+  }
+
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => {
+      if (id === 'react') return reactStub
+      if (id === 'react-dom') return reactDomStub
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') {
+        return {
+          MarkdownText: ({ text }) => createElement('div', { className: 'bt-md' }, text),
+          writeClipboard: async () => true,
+        }
+      }
+      throw new Error(`unexpected require(${id})`)
+    },
+    window: windowStub,
+    document: documentStub,
+    navigator: windowStub.navigator,
+    localStorage: windowStub.localStorage,
+    matchMedia: windowStub.matchMedia,
+    requestAnimationFrame: windowStub.requestAnimationFrame,
+    cancelAnimationFrame: windowStub.cancelAnimationFrame,
+    HTMLElement: class {},
+    Element: class {},
+    setTimeout,
+    clearTimeout,
+    console,
+  })
+
+  const mount = (Component, props) => {
+    const inst = { states: {}, refs: {}, effects: {}, cursor: 0 }
+    const childInsts = new Map()
+    const expand = (node, path = '0') => {
+      if (node === null || node === undefined || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map((c, i) => expand(c, `${path}.${i}`))
+      if (typeof node.type === 'function') {
+        let sub = childInsts.get(path)
+        if (!sub) {
+          sub = { states: {}, refs: {}, effects: {}, cursor: 0 }
+          childInsts.set(path, sub)
+        }
+        const prev = active
+        active = sub
+        sub.cursor = 0
+        try {
+          const rendered = node.type(node.props ?? {})
+          return expand(rendered, `${path}>`)
+        } finally {
+          active = prev
+        }
+      }
+      if (node.props?.ref && typeof node.props.ref === 'object' && node.props.ref.current === null) {
+        node.props.ref.current = makeEl()
+      }
+      const kids = node.props?.children
+      if (kids !== undefined) {
+        return { ...node, props: { ...node.props, children: expand(kids, `${path}.c`) } }
+      }
+      return node
+    }
+    const render = (nextProps = props) => {
+      props = nextProps
+      const prev = active
+      active = inst
+      inst.cursor = 0
+      try {
+        return expand(Component(props), 'root')
+      } finally {
+        active = prev
+      }
+    }
+    const unmount = () => {
+      for (const rec of [inst, ...childInsts.values()]) {
+        for (const eff of Object.values(rec.effects)) {
+          if (typeof eff?.cleanup === 'function') eff.cleanup()
+        }
+      }
+    }
+    return { render, unmount }
+  }
+
+  const dispatchKey = (key) => {
+    const event = {
+      key,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: key === 'Escape' ? 27 : 0,
+      preventDefault() { this.defaultPrevented = true },
+      stopPropagation() {},
+    }
+    for (const fn of [...(docCaptureListeners.get('keydown') ?? [])]) fn(event)
+    if (!event.defaultPrevented) {
+      for (const fn of [...(docBubbleListeners.get('keydown') ?? [])]) fn(event)
+    }
+    if (!event.defaultPrevented) {
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(event)
+    }
+    return event
+  }
+
+  return { mod: mod.exports, mount, dispatchKey, storage }
+}
+
+function findAll(node, pred, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const item of node) findAll(item, pred, out)
+    return out
+  }
+  if (pred(node)) out.push(node)
+  if (node.props?.children) findAll(node.props.children, pred, out)
+  return out
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return textOf(node.props?.children)
+}
+
+describe('Quick Assistant renderer real contracts', () => {
+  test('extractQuickTurns parses real DSH SessionLog frames without dropping settled replies or leaking non-user/tool-call text', () => {
+    const { mod } = createHarness()
+    let log = mod.emptyLog()
+
+    // 1. Real user message + compaction/system message (must be filtered out)
+    log = mod.applyFrame(log, {
+      type: 'snapshot',
+      header: { id: 'sess-main-1' },
+      cursor: 3,
+      records: [
+        {
+          event: {
+            seq: 1,
+            type: 'user/message',
+            data: {
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'Summarize today\'s release' }],
+            },
+          },
+        },
+        {
+          event: {
+            seq: 2,
+            type: 'user/message',
+            data: {
+              source: { kind: 'compaction' },
+              content: [{ type: 'text', text: 'Compaction checkpoint summary' }],
+            },
+          },
+        },
+        {
+          event: {
+            seq: 3,
+            type: 'assistant/message',
+            data: {
+              turn: 1,
+              message: {
+                role: 'assistant',
+                content: [
+                  { type: 'text', text: 'Release v0.4.15 is ready.</DSML invoke>' },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    }).log
+
+    const settledTurns = mod.extractQuickTurns(log)
+    assert.equal(settledTurns.length, 2)
+    assert.equal(settledTurns[0].role, 'user')
+    assert.equal(settledTurns[0].text, 'Summarize today\'s release')
+    assert.equal(settledTurns[1].role, 'assistant')
+    assert.equal(settledTurns[1].text, 'Release v0.4.15 is ready.')
+
+    // 2. Streaming attempt settles into a real committed assistant/message frame (must NOT disappear)
+    log = mod.applyFrame(log, {
+      type: 'assistant-stream',
+      frame: { type: 'start', attemptId: 'att-1', revision: 1, turn: 2, step: 1, startedAfterSeq: 3 },
+    }).log
+    log = mod.applyFrame(log, {
+      type: 'assistant-stream',
+      frame: { type: 'chunk', attemptId: 'att-1', revision: 2, index: 0, time: 100, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+    }).log
+    log = mod.applyFrame(log, {
+      type: 'assistant-stream',
+      frame: { type: 'chunk', attemptId: 'att-1', revision: 3, index: 1, time: 110, chunk: { type: 'text-delta', index: 0, text: 'Streaming answer...' } },
+    }).log
+    const duringStream = mod.extractQuickTurns(log)
+    assert.equal(duringStream.at(-1).streaming, true)
+    assert.equal(duringStream.at(-1).text, 'Streaming answer...')
+
+    log = mod.applyFrame(log, {
+      type: 'event',
+      event: {
+        seq: 4,
+        type: 'assistant/message',
+        data: {
+          turn: 2,
+          step: 1,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Streaming answer... done!' }],
+          },
+        },
+      },
+    }).log
+    const afterSettle = mod.extractQuickTurns(log)
+    assert.equal(afterSettle.length, 3)
+    assert.equal(afterSettle[2].role, 'assistant')
+    assert.equal(afterSettle[2].text, 'Streaming answer... done!')
+    assert.equal(afterSettle[2].streaming, undefined)
+  })
+
+  test('QuickAssistantApp honours real useAnchoredMenu/useEscape, real openFeed events, privacy Bot protection, and theme sync', async () => {
+    const { mod, mount, dispatchKey, storage } = createHarness()
+
+    let stateCalls = 0
+    let currentRoster = {
+      mainBotId: 'bot-main',
+      prefs: { appearance: { mode: 'dark' } },
+      bots: [
+        { id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main-1' },
+        { id: 'bot-secret', name: 'Vault Bot', sessionId: 'sess-secret-1', private: true },
+      ],
+    }
+    let feedHandler = null
+    let shownHandler = null
+    let hiddenCount = 0
+    const contentProtectionCalls = []
+    const themeCalls = []
+    const modeCalls = []
+
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => { hiddenCount += 1 },
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: (enabled) => { contentProtectionCalls.push(enabled) },
+        setTheme: (mode) => { themeCalls.push(mode) },
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: (fn) => { shownHandler = fn; return () => {} },
+        onState: () => () => {},
+      },
+      globalShortcuts: {
+        getState: async () => ({
+          wayland: false,
+          items: { 'quick-assistant': { binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true } } },
+        }),
+        onChange: () => () => {},
+      },
+    }
+
+    const rpc = async (method) => {
+      if (method === 'state') {
+        stateCalls += 1
+        return currentRoster
+      }
+      return true
+    }
+    const followFeed = (cb) => {
+      feedHandler = cb
+      return () => {}
+    }
+    const followSession = () => ({ close: () => {}, reopen: () => {} })
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc,
+      followFeed,
+      followSession,
+      applyMode: (m) => { modeCalls.push(m) },
+    })
+
+    let tree = app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    assert.equal(stateCalls, 1)
+    assert.equal(modeCalls.at(-1), 'dark')
+    assert.equal(themeCalls.at(-1), 'dark')
+
+    // 1. Real useAnchoredMenu contract: clicking Bot pill opens menu without throwing TypeError
+    const pill = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    assert.ok(pill)
+    assert.equal(pill.props['aria-expanded'], false)
+    pill.props.onClick()
+    tree = app.render()
+    // Second render applies layout effect's setPlace -> isOpen === true
+    tree = app.render()
+
+    const pillOpen = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    assert.equal(pillOpen.props['aria-expanded'], true)
+    const menuItems = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio')
+    assert.equal(menuItems.length, 2)
+
+    // 2. First Escape closes only the Bot menu (does NOT hide the floating window)
+    dispatchKey('Escape')
+    tree = app.render()
+    assert.equal(hiddenCount, 0)
+    const pillAfterEsc = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    assert.equal(pillAfterEsc.props['aria-expanded'], false)
+
+    // 3. Second Escape hides the floating window
+    dispatchKey('Escape')
+    assert.equal(hiddenCount, 1)
+
+    // 4. Selecting a private Bot shows Private badge, enables content protection, and does NOT persist to localStorage
+    pillAfterEsc.props.onClick()
+    tree = app.render()
+    tree = app.render()
+    const secretItem = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault Bot'))[0]
+    assert.ok(secretItem)
+    secretItem.props.onClick()
+    tree = app.render()
+    assert.equal(storage.get('ds-bot:quick-assistant-bot'), undefined)
+    assert.equal(contentProtectionCalls.at(-1), true)
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Private/)
+
+    // Re-opening unpinned resets away from private Bot back to Main Bot
+    shownHandler?.({ pinned: false })
+    tree = app.render()
+    assert.equal(contentProtectionCalls.at(-1), false)
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Main Bot/)
+
+    // 5. Real api/bot/feed SSE events (`revision` and `live`) reload state & sync light theme
+    currentRoster = {
+      ...currentRoster,
+      prefs: { appearance: { mode: 'light' } },
+      bots: [
+        ...currentRoster.bots,
+        { id: 'bot-new', name: 'Fresh Bot', sessionId: 'sess-new-1' },
+      ],
+    }
+    feedHandler?.('revision', { rev: 2 })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(stateCalls, 2)
+    assert.equal(modeCalls.at(-1), 'light')
+    assert.equal(themeCalls.at(-1), 'light')
+
+    feedHandler?.('live', {})
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(stateCalls, 3)
+
+    app.unmount()
+  })
+})
