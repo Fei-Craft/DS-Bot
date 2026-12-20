@@ -1240,6 +1240,8 @@ export const JA = {
   "Settings pages": "設定ページ",
   "Advanced settings": "詳細設定",
   "Back to models": "モデルに戻る",
+  "Back to Connectors": "コネクターに戻る",
+  "Not connected": "未接続",
   "Open Plugins": "プラグインを開く",
   "Open settings": "設定を開く",
   "Open settings file": "設定ファイルを開く",
@@ -1793,6 +1795,7 @@ export const JA = {
   "New browser tab": "新しいブラウザタブ",
   "Terminal": "ターミナル",
   "Files": "ファイル",
+  "Start page": "スタートページ",
   "Close side chat": "サイドチャットを閉じる",
   "Delete side chat": "サイドチャットを削除",
   "Ask without interrupting": "現在の作業を止めずに質問する",
@@ -3959,6 +3962,12 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Items": "項目",
+  "Previous": "前へ",
+  "The interface could not be shown": "インターフェースを表示できませんでした",
+  "Preparing card…": "カードを準備中…",
+  "Loading card…": "カードを読み込み中…",
+  "Search plugins": "プラグインを検索",
 }
 
 export const HOST_ERRORS_JA = [

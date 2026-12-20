@@ -1354,37 +1354,37 @@ export function createTeam({ onPluginsChange } = {}) {
     }
   }
 
-  const use = source => selector => useSelect(source, selector)
+  const bindSelect = source => selector => useSelect(source, selector)
   const hooks = {
-    useRoster: use(roster),
-    useUi: use(ui),
-    useActivity: use(activity),
-    useWork: use(work),
-    useUserQuestions: use(userQuestions),
-    useSessionQueues: use(sessionQueues),
-    useMemoryNews: use(memoryNews),
-    useLive: use(live),
-    useCards: use(cards),
-    useHeldCards: use(heldCards),
-    useRescuedDrafts: use(questionDrafts.rescued),
-    useTurnClock: use(turnClock),
-    useUpdate: use(update),
-    useConnection: use(connection),
-    useRegistry: use(registry),
-    useComputer: use(computer),
-    useBrowserHolds: use(browserHolds),
-    useBrowserPages: use(browserPages),
-    useBrowserTabs: use(browserTabs),
-    useBotCompletions: use(botCompletions),
-    useSessions: use(sessions),
-    useSessionStatus: use(status),
-    usePendingInteractions: use(status),
+    useRoster: bindSelect(roster),
+    useUi: bindSelect(ui),
+    useActivity: bindSelect(activity),
+    useWork: bindSelect(work),
+    useUserQuestions: bindSelect(userQuestions),
+    useSessionQueues: bindSelect(sessionQueues),
+    useMemoryNews: bindSelect(memoryNews),
+    useLive: bindSelect(live),
+    useCards: bindSelect(cards),
+    useHeldCards: bindSelect(heldCards),
+    useRescuedDrafts: bindSelect(questionDrafts.rescued),
+    useTurnClock: bindSelect(turnClock),
+    useUpdate: bindSelect(update),
+    useConnection: bindSelect(connection),
+    useRegistry: bindSelect(registry),
+    useComputer: bindSelect(computer),
+    useBrowserHolds: bindSelect(browserHolds),
+    useBrowserPages: bindSelect(browserPages),
+    useBrowserTabs: bindSelect(browserTabs),
+    useBotCompletions: bindSelect(botCompletions),
+    useSessions: bindSelect(sessions),
+    useSessionStatus: bindSelect(status),
+    usePendingInteractions: bindSelect(status),
     useSessionRetainInfo: (id, selector) => useSelect(sessions, list => selector(list.byId[id])),
-    useFrame: use(withResizeTracking(frame)),
-    useSidebarPref: use(withResizeTracking(effectiveSidebarPref)),
-    useLayout: use(layout),
-    useSurface: use(surface),
-    useShown: use(shown),
+    useFrame: bindSelect(withResizeTracking(frame)),
+    useSidebarPref: bindSelect(withResizeTracking(effectiveSidebarPref)),
+    useLayout: bindSelect(layout),
+    useSurface: bindSelect(surface),
+    useShown: bindSelect(shown),
   }
   // The Session one view shows, as DSH hands it to a view: what was just sent there.
   const sessionHook = (sessionId) => {
@@ -1392,7 +1392,7 @@ export function createTeam({ onPluginsChange } = {}) {
     if (hook === undefined) {
       let lastPending = EMPTY_PENDING
       let lastSlice = { pendingSubmissions: EMPTY_PENDING }
-      hook = selector => useSelect(sent, (state) => {
+      const useSessionSlice = selector => useSelect(sent, (state) => {
         const pending = state[sessionId] ?? EMPTY_PENDING
         if (pending !== lastPending) {
           lastPending = pending
@@ -1400,6 +1400,7 @@ export function createTeam({ onPluginsChange } = {}) {
         }
         return selector(lastSlice)
       })
+      hook = useSessionSlice
       sessionHooks.set(sessionId, hook)
     }
     return hook

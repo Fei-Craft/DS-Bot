@@ -1235,6 +1235,8 @@ export const DE = {
   'Settings pages': 'Einstellungsseiten',
   'Advanced settings': 'Erweiterte Einstellungen',
   'Back to models': 'Zurück zu den Modellen',
+  'Back to Connectors': 'Zurück zu den Konnektoren',
+  'Not connected': 'Nicht verbunden',
   'Open Plugins': 'Plugins öffnen',
   'Open settings': 'Einstellungen öffnen',
   'Open settings file': 'Konfigurationsdatei öffnen',
@@ -1819,6 +1821,7 @@ export const DE = {
   'New browser tab': 'Neuer Browser-Tab',
   Terminal: 'Terminal',
   Files: 'Dateien',
+  'Start page': 'Startseite',
   'Close side chat': 'Nebenchat schließen',
   'Delete side chat': 'Nebenchat löschen',
   'Ask without interrupting': 'Nebenbei fragen, ohne die laufende Arbeit zu unterbrechen',
@@ -3992,6 +3995,12 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Items": "Einträge",
+  "Previous": "Zurück",
+  "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
+  "Preparing card…": "Karte wird vorbereitet…",
+  "Loading card…": "Karte wird geladen…",
+  "Search plugins": "Plugins durchsuchen",
 }
 
 export const HOST_ERRORS_DE = [

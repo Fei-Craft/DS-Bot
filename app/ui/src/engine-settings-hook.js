@@ -161,11 +161,22 @@ function sectionLabel(entry) {
  * Builds the reactive `dsh` prop consumed by `SettingsDialog`.
  * Sets `ownWindow: true` so `AppearancePage` retains desktop-owned theme/font/material controls.
  */
+if (ALL_GENERAL_SLOTS.length !== 6) {
+  throw new Error(`useDshSettingsBridge expects 6 general slots, got ${ALL_GENERAL_SLOTS.length}; update explicit useSlotEntries calls`)
+}
+
 export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
-  // Fixed 6-slot list: call count and order are constant across every render.
-  const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
+  // Fixed 6-slot list: explicit hook calls satisfy static react/rules-of-hooks linting.
+  const groupItemLists = [
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[0]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[1]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[2]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[3]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[4]),
+    useSlotEntries(registry, ALL_GENERAL_SLOTS[5]),
+  ]
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const bundleEntries = useSlotEntries(registry, PLUGINS_BUNDLE_CONFIG_SLOT)
   const settingsVersion = useSyncExternalStore(registry.subscribeSettings, registry.getSettingsVersion, registry.getSettingsVersion)
