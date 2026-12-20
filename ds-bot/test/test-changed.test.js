@@ -70,6 +70,12 @@ describe('test-changed argument parsing', () => {
       assert.throws(() => parseCliArgs(argv), /Unknown option|Missing value|Invalid concurrency|Invalid timeout/u)
     }
   })
+
+  it('rejects --base values that start with a dash', () => {
+    for (const argv of [['--base', '--help'], ['--base=--help'], ['--base', '-foo'], ['--base=-bar']]) {
+      assert.throws(() => parseCliArgs(argv), /Invalid --base/u)
+    }
+  })
 })
 
 describe('test-changed name-status parsing and import scanning', () => {
@@ -306,6 +312,10 @@ describe('test-changed dependency graph and selection', () => {
     const plugin = join(repo, 'ds-bot')
     try {
       writeRepoFile(repo, 'start.ps1', 'param()\n')
+      writeRepoFile(repo, 'start.cmd', '@echo off\n')
+      writeRepoFile(repo, 'start.sh', '#!/bin/sh\n')
+      writeRepoFile(repo, 'start.command', '#!/bin/sh\n')
+      writeRepoFile(repo, 'scripts/start.mjs', 'export const start = 1\n')
       writeRepoFile(repo, 'CHANGELOG.md', '# log\n')
       writeRepoFile(repo, 'scripts/alpha-version.mjs', 'export const alpha = 1\n')
       writeRepoFile(repo, 'scripts/check-pure-base-sync.mjs', 'export const sync = 1\n')
@@ -342,6 +352,10 @@ describe('test-changed dependency graph and selection', () => {
       for (const [path, testFile] of [
         ['scripts/scan.mjs', 'test/scan-script.test.js'],
         ['start.ps1', 'test/start-script.test.js'],
+        ['start.cmd', 'test/start-script.test.js'],
+        ['start.sh', 'test/start-script.test.js'],
+        ['start.command', 'test/start-script.test.js'],
+        ['scripts/start.mjs', 'test/start-script.test.js'],
         ['CHANGELOG.md', 'test/release-notes.test.js'],
         ['link/index.js', 'test/link-bundle.test.js'],
         ['ds-bot/assets/fonts/a.woff2', 'test/reply-fonts.test.js'],

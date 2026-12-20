@@ -36,6 +36,12 @@ function parsePositiveInteger(raw, label) {
   return value
 }
 
+function parseBaseValue(value) {
+  if (value === undefined || value === '') throw new Error('Missing value for --base')
+  if (value.startsWith('-')) throw new Error(`Invalid --base: ${value}`)
+  return value
+}
+
 /**
  * Parse test-changed.mjs command line arguments.
  * @param {string[]} argv
@@ -57,12 +63,9 @@ export function parseCliArgs(argv) {
     if (arg === '--list') {
       listOnly = true
     } else if (arg === '--base') {
-      const value = argv[++i]
-      if (value === undefined || value === '') throw new Error('Missing value for --base')
-      base = value
+      base = parseBaseValue(argv[++i])
     } else if (arg.startsWith('--base=')) {
-      base = arg.slice('--base='.length)
-      if (base === '') throw new Error('Missing value for --base')
+      base = parseBaseValue(arg.slice('--base='.length))
     } else if (arg === '--concurrency') {
       concurrency = parsePositiveInteger(argv[++i], 'concurrency')
     } else if (arg.startsWith('--concurrency=')) {
@@ -126,7 +129,7 @@ export function collectChangedFiles({ cwd = process.cwd(), base = null } = {}) {
   if (base !== null && base !== undefined) {
     let mergeBase
     try {
-      mergeBase = runGit(repoRoot, ['merge-base', base, 'HEAD']).trim()
+      mergeBase = runGit(repoRoot, ['merge-base', '--end-of-options', base, 'HEAD']).trim()
     } catch (err) {
       throw new Error(`Cannot resolve --base "${base}": ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -417,7 +420,13 @@ function explicitTestFiles(repoPath) {
   if (repoPath === 'scripts/check-pure-base-sync.mjs') tests.push('test/pure-base-sync.test.js')
   if (repoPath === 'scripts/check-release-milestone.mjs') tests.push('test/release-milestone.test.js')
   if (repoPath === 'scripts/scan.mjs') tests.push('test/scan-script.test.js')
-  if (repoPath === 'start.ps1') tests.push('test/start-script.test.js')
+  if (
+    repoPath === 'start.ps1'
+    || repoPath === 'start.cmd'
+    || repoPath === 'start.sh'
+    || repoPath === 'start.command'
+    || repoPath === 'scripts/start.mjs'
+  ) tests.push('test/start-script.test.js')
   if (repoPath === 'CHANGELOG.md') tests.push('test/release-notes.test.js')
   if (repoPath.startsWith('link/')) tests.push('test/link-bundle.test.js')
   if (repoPath.startsWith('ds-bot/assets/')) tests.push('test/reply-fonts.test.js')
