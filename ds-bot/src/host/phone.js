@@ -55,6 +55,7 @@ import {
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
+import { sanitizeSessionQueues } from '../shared/queue.js'
 
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
 
@@ -235,19 +236,31 @@ export function remoteAccessError(device, endpoint) {
   return computerOnlyError(endpoint) ?? unclassifiedRemoteError(endpoint)
 }
 
-// A browser may not open DSH Agent chats, so it may not read their media or answer their approvals either.
+// A browser may not open DSH Agent chats, so it may not read their media, mutate their queues, or answer their approvals either.
 const AGENT_MEDIA = new Set(['image', 'file-download', 'markdown-image'])
+const AGENT_QUEUE_ENDPOINTS = new Set(['bot-queue-update', 'bot-steer-queue'])
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
-export function remoteState(state, { browser = false } = {}) {
+export function remoteState(state, { browser = false, isAgentSession } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
-  if (Object.hasOwn(next, 'userQuestions') || Object.hasOwn(next, 'sessionQueues') || Object.hasOwn(next, 'cloudAuth')) {
+  if (Object.hasOwn(next, 'userQuestions') || Object.hasOwn(next, 'cloudAuth')) {
     next = { ...next }
     delete next.userQuestions
-    delete next.sessionQueues
     delete next.cloudAuth
+  }
+  if (Object.hasOwn(next, 'sessionQueues')) {
+    const agentSessions = browser && Array.isArray(next.agents)
+      ? new Set(next.agents.flatMap(agent => (Array.isArray(agent?.sessions) ? agent.sessions : [])))
+      : undefined
+    const checkAgent = browser
+      ? (sid => isAgentSession?.(sid) === true || agentSessions?.has(sid) === true)
+      : undefined
+    next = {
+      ...next,
+      sessionQueues: sanitizeSessionQueues(next.sessionQueues, { browser, isAgentSession: checkAgent }),
+    }
   }
   if (next.phone && typeof next.phone === 'object') {
     const phone = { ...next.phone }
@@ -768,7 +781,7 @@ export function install(rt, {
         : { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
     }
     if (device.kind !== 'phone'
-      && ((AGENT_MEDIA.has(endpoint) && (
+      && (((AGENT_MEDIA.has(endpoint) || AGENT_QUEUE_ENDPOINTS.has(endpoint)) && (
         rt.agentOf?.(String(payload?.sessionId ?? '')) !== undefined
         || rt.agentOf?.(String(payload?.parent ?? '')) !== undefined
       ))
@@ -816,8 +829,9 @@ export function install(rt, {
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
     })
+    const isAgentSession = sid => rt.agentOf?.(sid) !== undefined
     const result = endpoint === 'state' && answer?.ok === true
-      ? { ...answer, value: remoteState(answer.value, { browser }) }
+      ? { ...answer, value: remoteState(answer.value, { browser, isAgentSession }) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : answer
@@ -827,7 +841,7 @@ export function install(rt, {
     const wrap = (payload) => (rawBytes !== undefined ? withBinary(payload, rawBytes) : payload)
     if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return wrap(result)
     const state = await serve('state', wanted, signal, { deviceId: device.deviceId }).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
-    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser }) })
+    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser, isAgentSession }) })
   }
 
   const clearDirectRetry = () => {

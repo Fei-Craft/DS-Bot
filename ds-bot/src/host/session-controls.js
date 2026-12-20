@@ -11,6 +11,9 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { serviceOf } from './services.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
+import { OWN_QUEUE_KINDS, sanitizeSessionQueues, serializeQueueRows } from '../shared/queue.js'
+
+export { OWN_QUEUE_KINDS, sanitizeSessionQueues, serializeQueueRows }
 
 const SESSION_ID = /^[\w-]{1,128}$/
 const LIST_FILES_SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.cache', '__pycache__'])
@@ -173,7 +176,6 @@ async function listSafeWorkspaceFiles(rt, realRoot, query, signal, {
   }
   return matches
 }
-const OWN_QUEUE_KINDS = new Set(['user', 'schedule', 'user-question-reply'])
 const CONTROL_EVENTS = new Set([
   'agent/inbox/spliced',
   'plan/mode',
@@ -305,45 +307,6 @@ function requireSessionId(raw) {
   const id = typeof raw === 'string' ? raw.trim() : ''
   if (!SESSION_ID.test(id)) throw invalid('A Session id is required')
   return id
-}
-
-function serializeContent(content) {
-  if (!Array.isArray(content)) return []
-  const out = []
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue
-    if (block.type === 'text' && typeof block.text === 'string') {
-      out.push({ type: 'text', text: block.text })
-    } else if ((block.type === 'image' || block.type === 'file') && block.attachment !== undefined) {
-      out.push({ type: block.type, attachment: block.attachment })
-    }
-  }
-  return out
-}
-
-function serializeSource(source) {
-  if (!source || typeof source !== 'object') return { kind: 'unknown' }
-  return {
-    kind: typeof source.kind === 'string' ? source.kind : 'unknown',
-    ...(typeof source.rpcId === 'string' ? { rpcId: source.rpcId } : {}),
-    ...(typeof source.callId === 'string' ? { callId: source.callId } : {}),
-  }
-}
-
-function serializeQueueRows(nextTurn, project = message => message) {
-  if (!Array.isArray(nextTurn) || nextTurn.length === 0) return []
-  const out = []
-  for (const queued of nextTurn) {
-    if (!queued || typeof queued !== 'object' || typeof queued.id !== 'string') continue
-    if (!OWN_QUEUE_KINDS.has(queued.source?.kind)) continue
-    const message = project(queued)
-    out.push({
-      id: message.id,
-      content: serializeContent(message.content),
-      source: serializeSource(message.source),
-    })
-  }
-  return out
 }
 
 function normalizeQuestionItem(item) {
@@ -1510,7 +1473,27 @@ export function install(rt) {
       return await steerOne(itemId)
     }
 
+    const findExistingRow = () => {
+      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      return liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
+        ?? (() => {
+          const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
+          const projections = serviceOf(ctx, 'sessionProjections')
+          if (!retained || typeof projections?.snapshot !== 'function') return undefined
+          try {
+            return projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(row => row?.id === itemId)
+          } catch {
+            return undefined
+          }
+        })()
+    }
+
     if (action.kind === 'remove') {
+      const existingRow = findExistingRow()
+      // Never allow queue controls to drop internal peer-Bot relay items (`kind: 'bot'`).
+      if (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind)) {
+        return { accepted: false, code: 'session/queue-item-not-found' }
+      }
       try {
         await controller.updateQueue({ sessionId, itemId, action: { kind: 'remove' } })
         notify()
@@ -1527,19 +1510,11 @@ export function install(rt) {
     if (action.kind === 'edit') {
       const text = typeof action.text === 'string' ? action.text : ''
       if (text.trim() === '') throw invalid('Message text is required')
-      // Defense in depth: reject editing queued rows that contain non-text blocks so attachments are never dropped.
-      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const existingRow = liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
-        ?? (() => {
-          const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
-          const projections = serviceOf(ctx, 'sessionProjections')
-          if (!retained || typeof projections?.snapshot !== 'function') return undefined
-          try {
-            return projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(row => row?.id === itemId)
-          } catch {
-            return undefined
-          }
-        })()
+      // Defense in depth: reject editing internal relay items or queued rows with non-text blocks.
+      const existingRow = findExistingRow()
+      if (existingRow !== undefined && !OWN_QUEUE_KINDS.has(existingRow.source?.kind)) {
+        return { accepted: false, code: 'session/queue-item-not-found' }
+      }
       if (Array.isArray(existingRow?.content) && existingRow.content.some(block => block?.type !== 'text')) {
         throw invalid('Queued messages with non-text content cannot be edited')
       }

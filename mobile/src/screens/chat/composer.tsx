@@ -8,7 +8,7 @@ import { useTeam } from '../../team/context.tsx'
 import { abortStagedAttachment, formatBytes, uploadAttachment, type PickedAttachment, type UploadedStage } from '../../team/upload.ts'
 import { noteInput } from '../../ui/avatar/host.ts'
 import { isZh, t } from '../../ui/i18n.ts'
-import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, PeopleIcon, PlusIcon, StopIcon } from '../../ui/icons.tsx'
+import { ArrowUpIcon, CloseIcon, FileIcon, ImageIcon, PeopleIcon, PlusIcon, SteerIcon, StopIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import { radius, shadow, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { enterHandler, submitProps } from './composer.enter'
@@ -80,6 +80,7 @@ export function Composer({
   name,
   running,
   canStop,
+  canSteer = false,
   canAttachImages,
   canAttachFiles,
   canChunkUpload,
@@ -106,13 +107,14 @@ export function Composer({
   name: string
   running: boolean
   canStop: boolean
+  canSteer?: boolean
   canAttachImages: boolean
   canAttachFiles: boolean
   canChunkUpload: boolean
   maxImageBytes?: number
   maxFileBytes?: number
   sends: boolean
-  onSend: (text: string, attachments: DraftAttachment[]) => Promise<void>
+  onSend: (text: string, attachments: DraftAttachment[], mode?: 'queue' | 'steer') => Promise<void>
   // A command the chat runs itself: 'kept' leaves the draft as typed; a promise clears it once it resolves true.
   onCommand?: (text: string, attachments: number) => 'none' | 'kept' | Promise<boolean>
   onSlashAction?: (action: Exclude<LocalSlashAction, { kind: 'error' }>) => Promise<void> | void
@@ -497,7 +499,7 @@ export function Composer({
   }
 
   // The message shows in the chat at once; the composer is free for the next one.
-  const send = () => {
+  const sendWithMode = (mode: 'queue' | 'steer') => {
     const currentText = textRef.current
     const currentDraft = currentText.trim()
     const sending = attachmentsRef.current
@@ -591,8 +593,9 @@ export function Composer({
     setMenuOpen(false)
     changeText('', 0)
     commitAttachments([])
-    void onSend(currentDraft, sending)
+    void onSend(currentDraft, sending, mode)
   }
+  const send = () => sendWithMode('queue')
 
   const runPick = async (kind: 'images' | 'files') => {
     setMenuOpen(false)
@@ -826,10 +829,24 @@ export function Composer({
                 style={[styles.send, { backgroundColor: p.accent }]}>
                 <StopIcon size={14} />
               </Pressable>
-            : <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={!ready} onPress={send} hitSlop={6}
-                style={[styles.send, { backgroundColor: p.accent, opacity: ready ? 1 : 0.35 }]}>
-                <ArrowUpIcon size={18} />
-              </Pressable>}
+            : (
+              <View style={styles.sendGroup}>
+                {running && ready && canSteer ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('Steer now')}
+                    onPress={() => sendWithMode('steer')}
+                    style={[styles.steerBtn, { borderColor: p.accent, backgroundColor: p.main }]}
+                  >
+                    <SteerIcon size={16} color={p.accent} />
+                  </Pressable>
+                ) : null}
+                <Pressable accessibilityRole="button" accessibilityLabel={running ? t('Queue message') : t('Send')} disabled={!ready} onPress={send} hitSlop={6}
+                    style={[styles.send, { backgroundColor: p.accent, opacity: ready ? 1 : 0.35 }]}>
+                  <ArrowUpIcon size={18} />
+                </Pressable>
+              </View>
+            )}
         </View>
       </View>
     </View>
@@ -866,5 +883,7 @@ const styles = StyleSheet.create({
   pickErrorClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   attach: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   input: { flex: 1, fontSize: 16, lineHeight: 22, paddingTop: 7, paddingBottom: 7, paddingRight: 6, maxHeight: 130 },
+  sendGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  steerBtn: { minWidth: 44, minHeight: 44, borderRadius: 22, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   send: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 })

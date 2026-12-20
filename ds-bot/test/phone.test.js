@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_ALLOWED, DEFAULT_SERVER, install as installPhone, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
+import { BROWSER_ALLOWED, DEFAULT_SERVER, install as installPhone, remoteAccessError, remoteState, resolveRelayCloudIssuer } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -193,7 +193,6 @@ test('remote state and live polls never disclose pairing offers, including attac
       assert.equal(Object.hasOwn(view, 'telemetryPrompt'), false)
       assert.equal(Object.hasOwn(view, 'releaseNotes'), false)
       assert.equal(Object.hasOwn(view, 'userQuestions'), false)
-      assert.equal(Object.hasOwn(view, 'sessionQueues'), false)
       assert.ok(view.phone)
       assert.equal(Object.hasOwn(view.phone, 'pairing'), false)
       for (const uri of [opened.uri, opened.browserUri]) {
@@ -1142,4 +1141,125 @@ test('resolveRelayCloudIssuer caches HTTP 404 responses for /v1/auth-info', asyn
   assert.equal(first, 'https://auth.dsbot.app')
   assert.equal(second, 'https://auth.dsbot.app')
   assert.equal(hits, 1, '404 auth-info response should be cached across reconnects')
+})
+
+test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and strips Classic Agent queues for browsers', () => {
+  const raw = {
+    revision: 3,
+    agents: [{ id: 'a1', sessions: ['classic-1'] }],
+    sessionQueues: {
+      m1: [
+        { id: 'q-user', content: [{ type: 'text', text: 'follow up' }], source: { kind: 'user', rpcId: 'r1' } },
+        { id: 'q-sched', content: [{ type: 'text', text: 'cron tick' }], source: { kind: 'schedule' } },
+        { id: 'q-reply', content: [{ type: 'text', text: 'yes' }], source: { kind: 'user-question-reply', callId: 'c1' } },
+        { id: 'q-bot', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
+      ],
+      'classic-1': [
+        { id: 'c-user', content: [{ type: 'text', text: 'agent follow up' }], source: { kind: 'user' } },
+        { id: 'c-bot', content: [{ type: 'text', text: 'agent internal' }], source: { kind: 'bot' } },
+      ],
+      'only-bot': [
+        { id: 'b1', content: [{ type: 'text', text: 'relay only' }], source: { kind: 'bot' } },
+      ],
+    },
+  }
+
+  const forPhone = remoteState(raw, { browser: false })
+  assert.deepEqual(forPhone.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
+  assert.deepEqual(forPhone.sessionQueues['classic-1'].map(r => r.id), ['c-user'])
+  assert.equal(Object.hasOwn(forPhone.sessionQueues, 'only-bot'), false)
+
+  const forBrowser = remoteState(raw, { browser: true })
+  assert.deepEqual(forBrowser.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
+  assert.equal(Object.hasOwn(forBrowser.sessionQueues, 'classic-1'), false, 'browser must not receive Classic Agent session queues')
+  assert.equal(Object.hasOwn(forBrowser.sessionQueues, 'only-bot'), false)
+
+  // Unchanged-revision live polls omit `agents`; `isAgentSession` must still strip Classic Agent queues for browsers.
+  const unchangedLive = {
+    revision: 3,
+    unchanged: true,
+    sessionQueues: {
+      m1: [{ id: 'q-user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }],
+      'classic-1': [{ id: 'c-user', content: [{ type: 'text', text: 'secret' }], source: { kind: 'user' } }],
+    },
+  }
+  const forBrowserLive = remoteState(unchangedLive, { browser: true, isAgentSession: sid => sid === 'classic-1' })
+  assert.deepEqual(Object.keys(forBrowserLive.sessionQueues), ['m1'])
+})
+
+test('paired phone and browser enforce bot-queue-update remote boundary and Classic Agent browser guard', async (t) => {
+  assert.equal(TEAM_ENDPOINTS.has('bot-queue-update'), true)
+  assert.equal(BROWSER_ALLOWED.has('bot-queue-update'), true)
+  assert.equal(BROWSER_ALLOWED.has('bot-steer-queue'), true)
+  assert.equal(isComputerOnlyEndpoint('session-queue-update'), true)
+  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'session-queue-update')?.code, 'bot/refused')
+  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'bot-queue-update'), undefined)
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-queue-remote-'))
+  const ctx = fakeContext()
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 0 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    agentOf: id => (id === 'classic-1' ? { id: 'a1' } : undefined),
+  }
+  installPhone(rt)
+  const calls = []
+  rt.phoneServe(async (endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    return { ok: true, value: { accepted: true } }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await until(async () => rt.phoneView(), view => view.status === 'online')
+
+  const browserPair = await rt.phoneEndpoint('phone-pair', {})
+  const browserOffer = parsePairingUri(browserPair.pairing.browserUri)
+  const browserPeer = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Web' })
+  await browserPeer.client.connect()
+
+  // Browser may update a Bot session queue, but must be refused on Classic Agent sessions.
+  const botUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } },
+  })
+  assert.equal(botUpdate.ok, true)
+
+  const agentUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'classic-1', itemId: 'c1', action: { kind: 'remove' } },
+  })
+  assert.equal(agentUpdate.ok, false)
+  assert.equal(agentUpdate.error.code, 'bot/refused')
+
+  const agentSteer = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-steer-queue',
+    payload: { sessionId: 'classic-1', ids: ['c1'] },
+  })
+  assert.equal(agentSteer.ok, false)
+  assert.equal(agentSteer.error.code, 'bot/refused')
+
+  // session-queue-update stays computer-only even for paired phones.
+  const phonePair = await rt.phoneEndpoint('phone-pair', {})
+  const phoneOffer = parsePairingUri(phonePair.pairing.uri)
+  const phonePeer = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Android' })
+  await phonePeer.client.connect()
+  const refusedSessionQueue = await phonePeer.client.rpc('bot', {
+    endpoint: 'session-queue-update',
+    payload: { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } },
+  })
+  assert.equal(refusedSessionQueue.ok, false)
+  assert.equal(refusedSessionQueue.error.code, 'bot/refused')
+
+  const phoneAgentQueue = await phonePeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'classic-1', itemId: 'c1', action: { kind: 'remove' } },
+  })
+  assert.equal(phoneAgentQueue.ok, true)
+
+  await browserPeer.client.close()
+  await phonePeer.client.close()
 })
