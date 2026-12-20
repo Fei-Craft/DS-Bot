@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { deflateRawSync, gzipSync } from 'node:zlib'
@@ -257,7 +258,7 @@ test('ZIP64, non-UTF-8 member names, zip-slip defense, and ZIP64 xlsx parsing', 
   const z64 = buildZip({ 'docs/readme.txt': 'hello zip64', 'data/num.json': '{"ok":true}' }, { zip64: true })
   const dir = readZipDirectory(z64)
   assert.equal(dir.size, 2)
-  assert.equal(readZipEntryBuffer(z64, dir.get('docs/readme.txt')).toString('utf8'), 'hello zip64')
+  assert.equal((await readZipEntryBuffer(z64, dir.get('docs/readme.txt'))).toString('utf8'), 'hello zip64')
   const listing = buildArchiveListing(dir, { format: 'ZIP' })
   assert.equal(listing.kind, 'archive')
   assert.equal(listing.fileCount, 2)
@@ -280,7 +281,7 @@ test('ZIP64, non-UTF-8 member names, zip-slip defense, and ZIP64 xlsx parsing', 
   // 4. Encrypted entry refused on extraction
   const encZip = buildZip([{ name: 'secret.txt', data: 'abc', flags: 0x0001 }])
   const encDir = readZipDirectory(encZip)
-  assert.throws(() => readZipEntryBuffer(encZip, encDir.get('secret.txt')), /encrypted/i)
+  await assert.rejects(() => readZipEntryBuffer(encZip, encDir.get('secret.txt')), /encrypted/i)
 
   // 5. ZIP64 .xlsx parses through parseXlsxBuffer
   const z64Xlsx = buildZip({
@@ -404,7 +405,7 @@ test('Native document parsers (DOCX, ODT, RTF, EPUB) and LibreOffice fallback co
       </w:body>
     </w:document>`,
   })
-  const docx = parseDocxBuffer(docxBuf)
+  const docx = await parseDocxBuffer(docxBuf)
   assert.equal(docx.kind, 'document')
   assert.equal(docx.format, 'docx')
   assert.equal(docx.blocks[0].type, 'heading')
@@ -430,7 +431,7 @@ test('Native document parsers (DOCX, ODT, RTF, EPUB) and LibreOffice fallback co
       </office:text></office:body>
     </office:document-content>`,
   })
-  const odt = parseOdtBuffer(odtBuf)
+  const odt = await parseOdtBuffer(odtBuf)
   assert.equal(odt.kind, 'document')
   assert.equal(odt.format, 'odt')
   assert.equal(odt.blocks[0].type, 'heading')
@@ -460,7 +461,7 @@ test('Native document parsers (DOCX, ODT, RTF, EPUB) and LibreOffice fallback co
     'OEBPS/cover.png': TINY_PNG,
     'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1><p>Once upon a time.</p><img src="cover.png" alt="Cover"/></body></html>',
   })
-  const epub = parseEpubBuffer(epubBuf)
+  const epub = await parseEpubBuffer(epubBuf)
   assert.equal(epub.kind, 'document')
   assert.equal(epub.format, 'epub')
   assert.equal(epub.title, 'Sample Book')
@@ -530,7 +531,7 @@ test('Presentation (PPTX/ODP), ODS spreadsheet, Jupyter Notebook, and EML parser
       <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Backup slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
     </p:sld>`,
   })
-  const pptx = parsePptxBuffer(pptxBuf)
+  const pptx = await parsePptxBuffer(pptxBuf)
   assert.equal(pptx.kind, 'presentation')
   assert.equal(pptx.totalSlides, 2)
   assert.equal(pptx.slides[0].title, 'Launch Deck')
@@ -549,7 +550,7 @@ test('Presentation (PPTX/ODP), ODS spreadsheet, Jupyter Notebook, and EML parser
       </office:presentation></office:body>
     </office:document-content>`,
   })
-  const odp = parseOdpBuffer(odpBuf)
+  const odp = await parseOdpBuffer(odpBuf)
   assert.equal(odp.kind, 'presentation')
   assert.equal(odp.format, 'odp')
   assert.equal(odp.slides[0].title, 'ODP Title')
@@ -572,7 +573,7 @@ test('Presentation (PPTX/ODP), ODS spreadsheet, Jupyter Notebook, and EML parser
       </office:spreadsheet></office:body>
     </office:document-content>`,
   })
-  const ods = parseOdsBuffer(odsBuf)
+  const ods = await parseOdsBuffer(odsBuf)
   assert.equal(ods.sheets[0].name, 'Budget')
   assert.equal(ods.sheets[0].merges.length, 1)
   assert.equal(ods.sheets[0].rows[1][1].v, '20')
@@ -908,7 +909,7 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
       </office:spreadsheet></office:body>
     </office:document-content>`,
   })
-  const odsParsed = parseOdsBuffer(odsBomb)
+  const odsParsed = await parseOdsBuffer(odsBomb)
   assert.equal(odsParsed.truncatedText, true, 'ODS repeated rows must enforce workbook text budget')
   assert.ok(odsParsed.sheets[0].rows[0][0].f.length <= 520, 'ODS formula must be capped')
   assert.ok(odsParsed.sheets[0].rows.length < 500, 'ODS repeat expansion must stop once textBudget is exhausted')
@@ -974,7 +975,7 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
   ])
   const dotDir = readZipDirectory(dotZip, undefined, { includeDirs: true })
   assert.equal(dotDir.get('sub')?.isDir, true)
-  assert.equal(readZipEntryBuffer(dotZip, dotDir.get('sub/hello.txt')).toString('utf8'), 'hi')
+  assert.equal((await readZipEntryBuffer(dotZip, dotDir.get('sub/hello.txt'))).toString('utf8'), 'hi')
 
   // 7. P1 #9: Encrypted .xlsx rejects with explicit "encrypted" error
   const encXlsx = buildZip([
@@ -1012,7 +1013,7 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
       <w:p><w:r><w:t>Before </w:t></w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>BoxText</w:t></w:r></w:p></w:txbxContent></w:drawing><w:r><w:t>After</w:t></w:r></w:p>
     </w:body></w:document>`,
   })
-  const parsedNested = parseDocxBuffer(nestedDocx)
+  const parsedNested = await parseDocxBuffer(nestedDocx)
   const allDocText = parsedNested.blocks.map(b => (b.runs ?? []).map(r => r.text).join('')).join(' | ')
   assert.match(allDocText, /Before After/, 'nested drawing w:p must not clobber outer paragraph')
 
@@ -1025,7 +1026,7 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
       </office:text></office:body>
     </office:document-content>`,
   })
-  const parsedSvgOdt = parseOdtBuffer(svgOdt)
+  const parsedSvgOdt = await parseOdtBuffer(svgOdt)
   assert.ok(parsedSvgOdt.blocks.some(b => b.runs?.[0]?.text === 'Survives'), 'closing svg:text must not terminate ODT office:text body')
 
   const encodedEpub = buildZip({
@@ -1037,7 +1038,7 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
     'OEBPS/my pic.png': TINY_PNG,
     'OEBPS/ch 1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><body><p>Hello</p><svg><image xlink:href="my%20pic.png#frag"/></svg></body></html>',
   })
-  const parsedEncodedEpub = parseEpubBuffer(encodedEpub)
+  const parsedEncodedEpub = await parseEpubBuffer(encodedEpub)
   assert.ok(parsedEncodedEpub.blocks.some(b => b.type === 'image' && b.src.startsWith('data:image/png;base64,')))
 
   // 10. Round 2 hardening: SQLite 64-bit BigInt, virtual generated column skip, DOCX hyperlink URL budget,
@@ -1067,7 +1068,7 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
     'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${longUrl}" TargetMode="External"/></Relationships>`,
     'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${manyLinkRuns}</w:body></w:document>`,
   })
-  const linkParsed = parseDocxBuffer(linkBombDocx)
+  const linkParsed = await parseDocxBuffer(linkBombDocx)
   assert.equal(linkParsed.blocks.length, 100, 'all paragraph text must remain intact')
   const withHref = linkParsed.blocks.filter(b => b.runs?.[0]?.href).length
   assert.ok(withHref > 0 && withHref < 100, `expected hyperlink budget to cap emitted hrefs, got ${withHref}`)
@@ -1098,4 +1099,86 @@ test('Security & edge-case hardening: SQLite symlink WAL / infinite CTE view, RT
   writeFileSync(bigFontPath, Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(4 * 1024 * 1024 + 128, 2)]))
   const staleRes = await rtConv.workspaceMediaRequest(new Request(`http://127.0.0.1:4155/${bigFontRes.mediaUrl}`))
   assert.equal(staleRes.status, 409, 'preview media token must reject mutated file with 409')
+})
+
+test('Async ZIP inflate keeps event loop responsive and enforces bounds/error contracts', async () => {
+  // 1. Multi-megabyte DEFLATE entry yields to the event loop while a 5 ms timer runs
+  const payloadSize = 20 * 1024 * 1024
+  const bigPayload = Buffer.alloc(payloadSize)
+  for (let i = 0; i < payloadSize; i += 4096) {
+    bigPayload.writeUInt32LE(i, i)
+  }
+  const bigZip = buildZip({ 'large.bin': bigPayload })
+  const bigDir = readZipDirectory(bigZip)
+  const bigEntry = bigDir.get('large.bin')
+
+  let ticks = 0
+  let maxDelayMs = 0
+  let lastTick = performance.now()
+  const timer = setInterval(() => {
+    const now = performance.now()
+    const delay = now - lastTick - 5
+    if (delay > maxDelayMs) maxDelayMs = delay
+    lastTick = now
+    ticks += 1
+  }, 5)
+  try {
+    const inflated = await readZipEntryBuffer(bigZip, bigEntry)
+    assert.equal(inflated.length, payloadSize)
+    assert.equal(inflated.readUInt32LE(4096), 4096)
+  } finally {
+    clearInterval(timer)
+  }
+  assert.ok(ticks >= 1, `expected 5 ms timer to fire during 20 MiB async inflate, got ${ticks} ticks`)
+  assert.ok(maxDelayMs < 25, `expected low event-loop delay during 20 MiB async inflate, got ${maxDelayMs.toFixed(2)} ms`)
+
+  // 2. Zip bomb inflating past declared uncompSize rejects with exact error
+  const bombZip = buildZip({ 'bomb.txt': Buffer.alloc(256 * 1024, 0x41) })
+  const bombDir = readZipDirectory(bombZip)
+  const bombEntry = { ...bombDir.get('bomb.txt'), uncompSize: 1024 }
+  await assert.rejects(
+    () => readZipEntryBuffer(bombZip, bombEntry),
+    /Archive entry bomb\.txt inflates past its declared size/,
+  )
+
+  // 3. Corrupt DEFLATE payload rejects with exact error
+  const corruptZip = Buffer.from(buildZip({ 'bad.txt': 'hello world'.repeat(50) }))
+  const corruptDir = readZipDirectory(corruptZip)
+  const corruptEntry = corruptDir.get('bad.txt')
+  corruptZip.fill(0xff, corruptEntry.dataStart, corruptEntry.dataEnd)
+  await assert.rejects(
+    () => readZipEntryBuffer(corruptZip, corruptEntry),
+    /Corrupt compressed data in bad\.txt/,
+  )
+
+  // 4. Shared total budget overflow rejects cleanly
+  const smallZip = buildZip({ 'a.txt': 'hello world', 'b.txt': 'goodbye world' })
+  const smallDir = readZipDirectory(smallZip)
+  const tightBudget = { inflated: 0, maxTotalBytes: 15 }
+  await readZipEntryBuffer(smallZip, smallDir.get('a.txt'), tightBudget)
+  await assert.rejects(
+    () => readZipEntryBuffer(smallZip, smallDir.get('b.txt'), tightBudget),
+    /Archive decompressed size exceeds preview limit/,
+  )
+
+  // 5. Deferred DOCX image resolution omits corrupt embedded image without leaving null/empty blocks
+  const corruptImgDocx = Buffer.from(buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/broken.png"/>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/ok.png"/>
+    </Relationships>`,
+    'word/media/broken.png': Buffer.alloc(512, 0x42),
+    'word/media/ok.png': TINY_PNG,
+    'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>
+        <w:p><w:r><w:t>Before</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>
+        <w:p><w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:r><w:r><w:t>After</w:t></w:r></w:p>
+      </w:body>
+    </w:document>`,
+  }))
+  const brokenEntry = readZipDirectory(corruptImgDocx).get('word/media/broken.png')
+  corruptImgDocx.fill(0xff, brokenEntry.dataStart, brokenEntry.dataEnd)
+  const parsedDocx = await parseDocxBuffer(corruptImgDocx)
+  assert.ok(parsedDocx.blocks.every(b => b !== null && (b.type !== 'image' || b.src.startsWith('data:image/png;base64,'))))
+  assert.equal(parsedDocx.blocks.filter(b => b.type === 'image').length, 1)
 })

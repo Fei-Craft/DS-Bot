@@ -252,7 +252,14 @@ function relsPathFor(partPath) {
   return dir === '.' ? `_rels/${base}.rels` : `${dir}/_rels/${base}.rels`
 }
 
-function extractRasterDataUrl(buf, entries, memberPath, zipBudget, imageBudget) {
+function canExtractRaster(entries, memberPath) {
+  if (!memberPath) return false
+  const entry = entries.get(memberPath)
+  if (!entry || entry.isDir || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return false
+  return RASTER_MIMES.has(extname(memberPath).toLowerCase())
+}
+
+async function extractRasterDataUrl(buf, entries, memberPath, zipBudget, imageBudget) {
   if (!memberPath || imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) {
     return null
   }
@@ -262,7 +269,7 @@ function extractRasterDataUrl(buf, entries, memberPath, zipBudget, imageBudget) 
   const mime = RASTER_MIMES.get(extname(memberPath).toLowerCase())
   if (!mime) return null
   try {
-    const raw = readZipEntryBuffer(buf, entry, zipBudget, MAX_DOC_SINGLE_IMAGE_BYTES)
+    const raw = await readZipEntryBuffer(buf, entry, zipBudget, MAX_DOC_SINGLE_IMAGE_BYTES)
     imageBudget.bytes += raw.length
     imageBudget.count += 1
     return `data:${mime};base64,${raw.toString('base64')}`
@@ -479,7 +486,7 @@ function parseDocxNotesOrComments(xmlText, itemTag, textBudget) {
 /**
  * Pure-JS streaming parser for `.docx` files producing structured DocumentPreview blocks.
  */
-export function parseDocxBuffer(buf) {
+export async function parseDocxBuffer(buf) {
   const entries = readZipDirectory(buf, MAX_ENTRY_BYTES)
   const docEntry = entries.get('word/document.xml')
   if (!docEntry) throw new Error('Word document (word/document.xml) is missing')
@@ -489,17 +496,18 @@ export function parseDocxBuffer(buf) {
   const linkBudget = { usedChars: 0, maxChars: MAX_DOC_LINK_CHARS }
   const imageBudget = { count: 0, maxCount: MAX_DOC_IMAGES, bytes: 0, maxBytes: MAX_DOC_IMAGE_BYTES }
 
-  const docXml = readZipEntryText(buf, docEntry, zipBudget)
+  const docXml = await readZipEntryText(buf, docEntry, zipBudget)
   const relsEntry = entries.get('word/_rels/document.xml.rels')
-  const rels = relsEntry ? parseOoxmlRels(readZipEntryText(buf, relsEntry, zipBudget), 'word/document.xml') : new Map()
+  const rels = relsEntry ? parseOoxmlRels(await readZipEntryText(buf, relsEntry, zipBudget), 'word/document.xml') : new Map()
   const stylesEntry = entries.get('word/styles.xml')
-  const styles = stylesEntry ? parseDocxStyles(readZipEntryText(buf, stylesEntry, zipBudget)) : { headingLevels: new Map(), styleNames: new Map() }
+  const styles = stylesEntry ? parseDocxStyles(await readZipEntryText(buf, stylesEntry, zipBudget)) : { headingLevels: new Map(), styleNames: new Map() }
   const numEntry = entries.get('word/numbering.xml')
-  const numbering = numEntry ? parseDocxNumbering(readZipEntryText(buf, numEntry, zipBudget)) : { listTypeOf: () => 'bullet' }
+  const numbering = numEntry ? parseDocxNumbering(await readZipEntryText(buf, numEntry, zipBudget)) : { listTypeOf: () => 'bullet' }
   const coreEntry = entries.get('docProps/core.xml')
-  const meta = coreEntry ? parseDocxCoreMeta(readZipEntryText(buf, coreEntry, zipBudget)) : { title: '', author: '' }
+  const meta = coreEntry ? parseDocxCoreMeta(await readZipEntryText(buf, coreEntry, zipBudget)) : { title: '', author: '' }
 
   const blocks = []
+  const pendingImages = []
   let inBody = false
   let skipDepth = 0
 
@@ -576,7 +584,9 @@ export function parseDocxBuffer(buf) {
         blocks.push({ type: 'hr' })
       }
       for (const img of paraImages) {
-        blocks.push({ type: 'image', src: img.src, alt: img.alt })
+        const block = { type: 'image', src: '', alt: img.alt }
+        blocks.push(block)
+        pendingImages.push({ block, member: img.member })
       }
       if (blocks.length >= MAX_DOC_BLOCKS || textBudget.truncated) {
         textBudget.truncated = true
@@ -710,9 +720,8 @@ export function parseDocxBuffer(buf) {
       if (tag === 'blip' && tblDepth === 0) {
         const rId = relAttrOf(attrs, 'embed')
         const rel = rId ? rels.get(rId) : null
-        if (rel && rel.mode !== 'External' && rel.target) {
-          const src = extractRasterDataUrl(buf, entries, rel.target, zipBudget, imageBudget)
-          if (src) paraImages.push({ src, alt: posix.basename(rel.target) })
+        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target)) {
+          paraImages.push({ member: rel.target, alt: posix.basename(rel.target) })
         }
       }
     },
@@ -785,17 +794,25 @@ export function parseDocxBuffer(buf) {
     },
   })
 
+  for (const slot of pendingImages) {
+    const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
+    if (src) slot.block.src = src
+  }
+  const resolvedBlocks = pendingImages.length > 0
+    ? blocks.filter(b => b.type !== 'image' || b.src !== '')
+    : blocks
+
   const footnotesEntry = entries.get('word/footnotes.xml')
-  const notes = footnotesEntry ? parseDocxNotesOrComments(readZipEntryText(buf, footnotesEntry, zipBudget), 'footnote', textBudget) : []
+  const notes = footnotesEntry ? parseDocxNotesOrComments(await readZipEntryText(buf, footnotesEntry, zipBudget), 'footnote', textBudget) : []
   const commentsEntry = entries.get('word/comments.xml')
-  const comments = commentsEntry ? parseDocxNotesOrComments(readZipEntryText(buf, commentsEntry, zipBudget), 'comment', textBudget) : []
+  const comments = commentsEntry ? parseDocxNotesOrComments(await readZipEntryText(buf, commentsEntry, zipBudget), 'comment', textBudget) : []
 
   return {
     kind: 'document',
     format: 'docx',
     ...(meta.title ? { title: meta.title } : {}),
     ...(meta.author ? { author: meta.author } : {}),
-    blocks,
+    blocks: resolvedBlocks,
     ...(notes.length > 0 ? { notes } : {}),
     ...(comments.length > 0 ? { comments } : {}),
     truncated: textBudget.truncated,
@@ -807,7 +824,7 @@ export function parseDocxBuffer(buf) {
 /**
  * Pure-JS streaming parser for OpenDocument Text (`.odt`) files.
  */
-export function parseOdtBuffer(buf) {
+export async function parseOdtBuffer(buf) {
   const entries = readZipDirectory(buf, MAX_ENTRY_BYTES)
   const contentEntry = entries.get('content.xml')
   if (!contentEntry) throw new Error('OpenDocument content.xml is missing')
@@ -817,11 +834,12 @@ export function parseOdtBuffer(buf) {
   const linkBudget = { usedChars: 0, maxChars: MAX_DOC_LINK_CHARS }
   const imageBudget = { count: 0, maxCount: MAX_DOC_IMAGES, bytes: 0, maxBytes: MAX_DOC_IMAGE_BYTES }
 
-  const contentXml = readZipEntryText(buf, contentEntry, zipBudget)
+  const contentXml = await readZipEntryText(buf, contentEntry, zipBudget)
   const metaEntry = entries.get('meta.xml')
-  const meta = metaEntry ? parseDocxCoreMeta(readZipEntryText(buf, metaEntry, zipBudget)) : { title: '', author: '' }
+  const meta = metaEntry ? parseDocxCoreMeta(await readZipEntryText(buf, metaEntry, zipBudget)) : { title: '', author: '' }
 
   const blocks = []
+  const pendingImages = []
   let inTextBody = false
   let listDepth = 0
   let inPara = false
@@ -897,8 +915,9 @@ export function parseOdtBuffer(buf) {
       if (tag === 'image' && tblDepth === 0) {
         const href = attrLocalOf(attrs, 'href') ?? ''
         const member = resolveZipRelative('content.xml', href)
-        const src = extractRasterDataUrl(buf, entries, member, zipBudget, imageBudget)
-        if (src) paraImages.push({ src, alt: posix.basename(member) })
+        if (canExtractRaster(entries, member)) {
+          paraImages.push({ member, alt: posix.basename(member) })
+        }
       }
     },
     onText(text) {
@@ -920,7 +939,11 @@ export function parseOdtBuffer(buf) {
             else if (paraKind === 'list-item') blocks.push({ type: 'list-item', ordered: false, level: Math.min(4, Math.max(0, listDepth - 1)), runs })
             else blocks.push({ type: 'paragraph', runs })
           }
-          for (const img of paraImages) blocks.push({ type: 'image', src: img.src, alt: img.alt })
+          for (const img of paraImages) {
+            const block = { type: 'image', src: '', alt: img.alt }
+            blocks.push(block)
+            pendingImages.push({ block, member: img.member })
+          }
           if (blocks.length >= MAX_DOC_BLOCKS || textBudget.truncated) {
             textBudget.truncated = true
             abort()
@@ -947,12 +970,20 @@ export function parseOdtBuffer(buf) {
     },
   })
 
+  for (const slot of pendingImages) {
+    const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
+    if (src) slot.block.src = src
+  }
+  const resolvedBlocks = pendingImages.length > 0
+    ? blocks.filter(b => b.type !== 'image' || b.src !== '')
+    : blocks
+
   return {
     kind: 'document',
     format: 'odt',
     ...(meta.title ? { title: meta.title } : {}),
     ...(meta.author ? { author: meta.author } : {}),
-    blocks,
+    blocks: resolvedBlocks,
     truncated: textBudget.truncated,
   }
 }
@@ -1182,7 +1213,7 @@ export function parseRtfBuffer(buf) {
 /**
  * Pure-JS bounded EPUB parser extracting title, author, and chapter blocks.
  */
-export function parseEpubBuffer(buf) {
+export async function parseEpubBuffer(buf) {
   const entries = readZipDirectory(buf, MAX_ENTRY_BYTES)
   const containerEntry = entries.get('META-INF/container.xml')
   if (!containerEntry) throw new Error('EPUB container.xml is missing')
@@ -1193,7 +1224,7 @@ export function parseEpubBuffer(buf) {
   const imageBudget = { count: 0, maxCount: MAX_DOC_IMAGES, bytes: 0, maxBytes: MAX_DOC_IMAGE_BYTES }
 
   let opfPath = ''
-  parseStrictXml(readZipEntryText(buf, containerEntry, zipBudget), {
+  parseStrictXml(await readZipEntryText(buf, containerEntry, zipBudget), {
     onOpen(tag, attrs) {
       if (tag === 'rootfile' && !opfPath) {
         const raw = attrOf(attrs, 'full-path') ?? ''
@@ -1203,7 +1234,7 @@ export function parseEpubBuffer(buf) {
   })
   if (!opfPath || !entries.has(opfPath)) throw new Error('EPUB package OPF file is missing')
 
-  const opfXml = readZipEntryText(buf, entries.get(opfPath), zipBudget)
+  const opfXml = await readZipEntryText(buf, entries.get(opfPath), zipBudget)
   let title = ''
   let author = ''
   let activeMeta = ''
@@ -1251,11 +1282,12 @@ export function parseEpubBuffer(buf) {
     if (!entry || entry.isDir || entry.oversized) continue
     let chapterXml
     try {
-      chapterXml = readZipEntryText(buf, entry, zipBudget)
+      chapterXml = await readZipEntryText(buf, entry, zipBudget)
     } catch {
       continue
     }
     chaptersRead += 1
+    const chapterPendingImages = []
 
     let inBody = false
     let skipDepth = 0
@@ -1320,10 +1352,11 @@ export function parseEpubBuffer(buf) {
             const rawSrc = attrLocalOf(attrs, 'src') ?? attrLocalOf(attrs, 'href') ?? ''
             if (rawSrc !== '') {
               const imgPath = resolveZipRelative(item.path, rawSrc)
-              const dataUrl = extractRasterDataUrl(buf, entries, imgPath, zipBudget, imageBudget)
-              if (dataUrl) {
+              if (canExtractRaster(entries, imgPath)) {
                 flush(abort)
-                blocks.push({ type: 'image', src: dataUrl, alt: attrLocalOf(attrs, 'alt') ?? '' })
+                const imgBlock = { type: 'image', src: '', alt: attrLocalOf(attrs, 'alt') ?? '' }
+                blocks.push(imgBlock)
+                chapterPendingImages.push({ block: imgBlock, member: imgPath })
                 if (blocks.length >= MAX_DOC_BLOCKS) { textBudget.truncated = true; abort() }
               }
             }
@@ -1359,6 +1392,19 @@ export function parseEpubBuffer(buf) {
       }, { htmlEntities: true })
     } catch {
       // Skip malformed HTML chapter without failing the whole book.
+    }
+    if (chapterPendingImages.length > 0) {
+      let dropped = false
+      for (const slot of chapterPendingImages) {
+        const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
+        if (src) slot.block.src = src
+        else dropped = true
+      }
+      if (dropped) {
+        for (let idx = blocks.length - 1; idx >= 0; idx -= 1) {
+          if (blocks[idx].type === 'image' && blocks[idx].src === '') blocks.splice(idx, 1)
+        }
+      }
     }
   }
 
@@ -1413,10 +1459,11 @@ function parsePptxNotes(xmlText, textBudget) {
   return paras.filter(Boolean).join('\n')
 }
 
-function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget, textBudget, imageBudget) {
+async function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget, textBudget, imageBudget) {
   let title = ''
   const items = []
   const images = []
+  const pendingImages = []
   let hidden = false
 
   let inSp = false
@@ -1501,9 +1548,8 @@ function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget, textB
       if (tag === 'blip') {
         const rId = relAttrOf(attrs, 'embed')
         const rel = rId ? rels.get(rId) : null
-        if (rel && rel.mode !== 'External' && rel.target) {
-          const src = extractRasterDataUrl(buf, entries, rel.target, zipBudget, imageBudget)
-          if (src) images.push({ src, alt: posix.basename(rel.target) })
+        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target)) {
+          pendingImages.push({ member: rel.target, alt: posix.basename(rel.target) })
         }
       }
     },
@@ -1549,11 +1595,16 @@ function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget, textB
     },
   })
 
+  for (const slot of pendingImages) {
+    const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
+    if (src) images.push({ src, alt: slot.alt })
+  }
+
   let notes = ''
   for (const rel of rels.values()) {
     if (rel.type.endsWith('/notesSlide') && rel.target && entries.has(rel.target)) {
       try {
-        notes = parsePptxNotes(readZipEntryText(buf, entries.get(rel.target), zipBudget), textBudget)
+        notes = parsePptxNotes(await readZipEntryText(buf, entries.get(rel.target), zipBudget), textBudget)
       } catch { /* ignore broken notes */ }
       break
     }
@@ -1571,7 +1622,7 @@ function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget, textB
 /**
  * Pure-JS streaming parser for PowerPoint (`.pptx`) files producing PresentationPreview slides.
  */
-export function parsePptxBuffer(buf) {
+export async function parsePptxBuffer(buf) {
   const entries = readZipDirectory(buf, MAX_ENTRY_BYTES)
   const presEntry = entries.get('ppt/presentation.xml')
   if (!presEntry) throw new Error('Presentation (ppt/presentation.xml) is missing')
@@ -1580,9 +1631,9 @@ export function parsePptxBuffer(buf) {
   const textBudget = { usedChars: 0, maxChars: MAX_SLIDE_TEXT_CHARS, truncated: false }
   const imageBudget = { count: 0, maxCount: MAX_SLIDE_IMAGES, bytes: 0, maxBytes: MAX_DOC_IMAGE_BYTES }
 
-  const presXml = readZipEntryText(buf, presEntry, zipBudget)
+  const presXml = await readZipEntryText(buf, presEntry, zipBudget)
   const presRelsEntry = entries.get('ppt/_rels/presentation.xml.rels')
-  const presRels = presRelsEntry ? parseOoxmlRels(readZipEntryText(buf, presRelsEntry, zipBudget), 'ppt/presentation.xml') : new Map()
+  const presRels = presRelsEntry ? parseOoxmlRels(await readZipEntryText(buf, presRelsEntry, zipBudget), 'ppt/presentation.xml') : new Map()
 
   let cx = 12192000
   let cy = 6858000
@@ -1609,10 +1660,10 @@ export function parsePptxBuffer(buf) {
     const slidePath = slideParts[i]
     const entry = entries.get(slidePath)
     if (!entry || entry.isDir || entry.oversized) continue
-    const slideXml = readZipEntryText(buf, entry, zipBudget)
+    const slideXml = await readZipEntryText(buf, entry, zipBudget)
     const relsEntry = entries.get(relsPathFor(slidePath))
-    const slideRels = relsEntry ? parseOoxmlRels(readZipEntryText(buf, relsEntry, zipBudget), slidePath) : new Map()
-    const parsed = parsePptxSlide(slideXml, slidePath, slideRels, buf, entries, zipBudget, textBudget, imageBudget)
+    const slideRels = relsEntry ? parseOoxmlRels(await readZipEntryText(buf, relsEntry, zipBudget), slidePath) : new Map()
+    const parsed = await parsePptxSlide(slideXml, slidePath, slideRels, buf, entries, zipBudget, textBudget, imageBudget)
     slides.push({ index: i + 1, ...parsed })
   }
 
@@ -1631,7 +1682,7 @@ export function parsePptxBuffer(buf) {
 /**
  * Pure-JS streaming parser for OpenDocument Presentation (`.odp`) files.
  */
-export function parseOdpBuffer(buf) {
+export async function parseOdpBuffer(buf) {
   const entries = readZipDirectory(buf, MAX_ENTRY_BYTES)
   const contentEntry = entries.get('content.xml')
   if (!contentEntry) throw new Error('OpenDocument content.xml is missing')
@@ -1640,8 +1691,9 @@ export function parseOdpBuffer(buf) {
   const textBudget = { usedChars: 0, maxChars: MAX_SLIDE_TEXT_CHARS, truncated: false }
   const imageBudget = { count: 0, maxCount: MAX_SLIDE_IMAGES, bytes: 0, maxBytes: MAX_DOC_IMAGE_BYTES }
 
-  const contentXml = readZipEntryText(buf, contentEntry, zipBudget)
+  const contentXml = await readZipEntryText(buf, contentEntry, zipBudget)
   const slides = []
+  const pendingImages = []
   let totalSlides = 0
   let curSlide = null
   let inNotes = false
@@ -1682,8 +1734,9 @@ export function parseOdpBuffer(buf) {
       if (tag === 'image' && !inNotes) {
         const href = attrLocalOf(attrs, 'href') ?? ''
         const member = resolveZipRelative('content.xml', href)
-        const src = extractRasterDataUrl(buf, entries, member, zipBudget, imageBudget)
-        if (src) curSlide.images.push({ src, alt: posix.basename(member) })
+        if (canExtractRaster(entries, member)) {
+          pendingImages.push({ slide: curSlide, member, alt: posix.basename(member) })
+        }
       }
     },
     onText(text) {
@@ -1733,6 +1786,11 @@ export function parseOdpBuffer(buf) {
     },
   })
 
+  for (const slot of pendingImages) {
+    const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
+    if (src) slot.slide.images.push({ src, alt: slot.alt })
+  }
+
   return {
     kind: 'presentation',
     format: 'odp',
@@ -1767,14 +1825,14 @@ function clipSheetText(raw, textBudget) {
  * Pure-JS streaming parser for OpenDocument Spreadsheet (`.ods`) files.
  * Returns the exact multi-sheet shape consumed by `SpreadsheetPreview`.
  */
-export function parseOdsBuffer(buf) {
+export async function parseOdsBuffer(buf) {
   const entries = readZipDirectory(buf, MAX_ENTRY_BYTES)
   const contentEntry = entries.get('content.xml')
   if (!contentEntry) throw new Error('OpenDocument content.xml is missing')
 
   const zipBudget = { inflated: 0, maxTotalBytes: MAX_TOTAL_DECOMPRESSED_BYTES }
   const textBudget = { usedChars: 0, maxChars: MAX_WORKBOOK_TEXT_CHARS }
-  const contentXml = readZipEntryText(buf, contentEntry, zipBudget)
+  const contentXml = await readZipEntryText(buf, contentEntry, zipBudget)
 
   const sheets = []
   let totalSheets = 0
