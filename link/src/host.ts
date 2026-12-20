@@ -560,23 +560,10 @@ export class HostLink {
   }
 
   private dropTunnel(tunnel: HostTunnel, code: string | undefined): void {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel
-    if (!wasPending && !wasReady) return
-    if (tunnel.handshakeTimer !== undefined) {
-      clearTimeout(tunnel.handshakeTimer)
-      tunnel.handshakeTimer = undefined
-    }
-    this.tunnels.releaseReadySlot(tunnel)
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId)
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId)
-    if (tunnel.connectionIdHex !== undefined) this.tunnelsByHex.delete(tunnel.connectionIdHex)
-    if (wasReady) this.tunnels.notifyReadyCount()
-    for (const controller of tunnel.calls.values()) controller.abort(new Error('The phone link closed.'))
-    tunnel.calls.clear()
-    tunnel.noise.destroy()
-    tunnel.incoming.reset()
-    tunnel.outgoing.reset()
+    const detached = this.tunnels.detachTunnel(tunnel, () => {
+      if (tunnel.connectionIdHex !== undefined) this.tunnelsByHex.delete(tunnel.connectionIdHex)
+    })
+    if (!detached) return
     if (code !== undefined) {
       try { this.sendControl('connect.rejected', { connectionId: tunnel.connectionId, code, message: code }) } catch {}
     }

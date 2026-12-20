@@ -6537,6 +6537,7 @@ var MAX_CALLS_PER_TUNNEL = 32;
 var MAX_EMIT_PENDING = 256;
 var DEFAULT_MAX_PENDING_TUNNELS = 32;
 var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4;
+var SOCKET_OPEN = 1;
 function positiveLimit(value, fallback) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
@@ -6607,6 +6608,26 @@ var HostTunnelController = class {
     } catch {
     }
   }
+  detachTunnel(tunnel, onDetached) {
+    const wasPending = this.pendingTunnels.get(tunnel.connectionId) === tunnel;
+    const wasReady = this.readyTunnels.get(tunnel.connectionId) === tunnel;
+    if (!wasPending && !wasReady) return false;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    this.releaseReadySlot(tunnel);
+    if (wasPending) this.pendingTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.readyTunnels.delete(tunnel.connectionId);
+    onDetached?.();
+    if (wasReady) this.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    return true;
+  }
   makePendingRoom(deviceId) {
     const perDevice = positiveLimit(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE);
     const sameDevice = [...this.pendingTunnels.values()].filter((tunnel) => tunnel.deviceId === deviceId);
@@ -6670,7 +6691,7 @@ var HostTunnelController = class {
         if (tunnel.binaryRelay && tunnel.connectionIdBytes !== void 0) {
           const frame = encodeBinaryRelayFrame(tunnel.connectionIdBytes, tunnel.counter, ciphertext, limits);
           await waitForRelayCapacity(socket, frame.byteLength);
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== SOCKET_OPEN) {
             throw new Error("The tunnel closed.");
           }
           this.options.sendBinary(socket, frame);
@@ -6682,7 +6703,7 @@ var HostTunnelController = class {
             ciphertext: toBase64Url(ciphertext)
           }), limits);
           await waitForRelayCapacity(socket, utf8ByteLength(frame));
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== SOCKET_OPEN) {
             throw new Error("The tunnel closed.");
           }
           this.options.sendText(socket, frame);
@@ -12365,23 +12386,10 @@ var HostLink = class {
     void this.tunnels.serve(tunnel, message, binary);
   }
   dropTunnel(tunnel, code) {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.tunnels.releaseReadySlot(tunnel);
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
-    if (tunnel.connectionIdHex !== void 0) this.tunnelsByHex.delete(tunnel.connectionIdHex);
-    if (wasReady) this.tunnels.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
+    const detached = this.tunnels.detachTunnel(tunnel, () => {
+      if (tunnel.connectionIdHex !== void 0) this.tunnelsByHex.delete(tunnel.connectionIdHex);
+    });
+    if (!detached) return;
     if (code !== void 0) {
       try {
         this.sendControl("connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
@@ -14892,25 +14900,12 @@ Connection: close\r
     void this.tunnels.serve(tunnel, message, binary);
   }
   dropTunnel(tunnel, code) {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.tunnels.releaseReadySlot(tunnel);
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
-    for (const peer of this.peers) {
-      if (peer.tunnel === tunnel) peer.tunnel = void 0;
-    }
-    if (wasReady) this.tunnels.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
+    const detached = this.tunnels.detachTunnel(tunnel, () => {
+      for (const peer of this.peers) {
+        if (peer.tunnel === tunnel) peer.tunnel = void 0;
+      }
+    });
+    if (!detached) return;
     if (code !== void 0 && tunnel.ws.readyState === import_websocket.default.OPEN) {
       try {
         this.sendControl(tunnel.ws, "connect.rejected", { connectionId: tunnel.connectionId, code, message: code });

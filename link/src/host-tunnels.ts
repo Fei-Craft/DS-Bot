@@ -71,6 +71,8 @@ export const MAX_CALLS_PER_TUNNEL = 32
 export const MAX_EMIT_PENDING = 256
 export const DEFAULT_MAX_PENDING_TUNNELS = 32
 export const DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4
+// WebSocket.OPEN === 1; kept as a numeric constant so this module stays browser-safe without importing `ws`.
+const SOCKET_OPEN = 1
 
 export function positiveLimit(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
@@ -163,6 +165,27 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     try { this.options.onReadyCount?.(this.connectedDevices().length) } catch {}
   }
 
+  detachTunnel(tunnel: T, onDetached?: () => void): boolean {
+    const wasPending = this.pendingTunnels.get(tunnel.connectionId) === tunnel
+    const wasReady = this.readyTunnels.get(tunnel.connectionId) === tunnel
+    if (!wasPending && !wasReady) return false
+    if (tunnel.handshakeTimer !== undefined) {
+      clearTimeout(tunnel.handshakeTimer)
+      tunnel.handshakeTimer = undefined
+    }
+    this.releaseReadySlot(tunnel)
+    if (wasPending) this.pendingTunnels.delete(tunnel.connectionId)
+    if (wasReady) this.readyTunnels.delete(tunnel.connectionId)
+    onDetached?.()
+    if (wasReady) this.notifyReadyCount()
+    for (const controller of tunnel.calls.values()) controller.abort(new Error('The phone link closed.'))
+    tunnel.calls.clear()
+    tunnel.noise.destroy()
+    tunnel.incoming.reset()
+    tunnel.outgoing.reset()
+    return true
+  }
+
   makePendingRoom(deviceId: string): void {
     const perDevice = positiveLimit(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE)
     const sameDevice = [...this.pendingTunnels.values()].filter(tunnel => tunnel.deviceId === deviceId)
@@ -228,7 +251,7 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
         if (tunnel.binaryRelay && tunnel.connectionIdBytes !== undefined) {
           const frame = encodeBinaryRelayFrame(tunnel.connectionIdBytes, tunnel.counter, ciphertext, limits)
           await waitForRelayCapacity(socket, frame.byteLength)
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== SOCKET_OPEN) {
             throw new Error('The tunnel closed.')
           }
           this.options.sendBinary(socket, frame)
@@ -240,7 +263,7 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
             ciphertext: toBase64Url(ciphertext),
           } satisfies RelayPayload), limits)
           await waitForRelayCapacity(socket, utf8ByteLength(frame))
-          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== 1) {
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || this.options.getSocket(tunnel) !== socket || socket.readyState !== SOCKET_OPEN) {
             throw new Error('The tunnel closed.')
           }
           this.options.sendText(socket, frame)

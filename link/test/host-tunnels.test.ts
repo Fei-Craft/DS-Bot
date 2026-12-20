@@ -301,3 +301,75 @@ test('HostTunnelController serve validates requests, enforces MAX_CALLS_PER_TUNN
   assert.equal(boomMsg.type, 'rpc.error')
   assert.equal((boomMsg.payload as { code: string }).code, 'CUSTOM_CODE')
 })
+
+test('HostTunnelController detachTunnel cleans up resources once and invokes onDetached before onReadyCount', () => {
+  const events: string[] = []
+  const controller = new HostTunnelController<HostTunnel>({
+    dropTunnel: () => {},
+    getSocket: () => ({ readyState: 1 }),
+    sendBinary: () => {},
+    sendText: () => {},
+    getLimits: () => ({}),
+    handle: async () => null,
+    onReadyCount: count => events.push(`readyCount:${count}`),
+  })
+
+  // Unknown tunnel is a no-op.
+  const unknown = makeTunnel({ connectionId: 'unknown', deviceId: 'dev-0' })
+  assert.equal(controller.detachTunnel(unknown, () => events.push('detached:unknown')), false)
+  assert.equal(events.length, 0)
+
+  // Pending tunnel clears handshake timer, releases reservation, aborts calls, destroys noise,
+  // and does not fire onReadyCount.
+  let pendingDestroyed = false
+  const pendingCall = new AbortController()
+  const pendingTimer = setTimeout(() => {}, 60_000)
+  pendingTimer.unref()
+  const pending = makeTunnel({
+    connectionId: 'pending-1',
+    deviceId: 'dev-1',
+    stage: 'handshake',
+    handshakeTimer: pendingTimer,
+    readyReserved: true,
+    noise: {
+      encrypt: (p: Uint8Array) => p,
+      decrypt: (c: Uint8Array) => c,
+      destroy: () => { pendingDestroyed = true },
+    } as unknown as NoiseIkSession,
+  })
+  pending.calls.set('c1', pendingCall)
+  controller.pendingTunnels.set(pending.connectionId, pending)
+
+  assert.equal(controller.detachTunnel(pending, () => events.push('detached:pending')), true)
+  assert.equal(controller.pendingTunnels.has('pending-1'), false)
+  assert.equal(pending.handshakeTimer, undefined)
+  assert.equal(pending.readyReserved, undefined)
+  assert.equal(pendingCall.signal.aborted, true)
+  assert.equal(pending.calls.size, 0)
+  assert.equal(pendingDestroyed, true)
+  assert.deepEqual(events, ['detached:pending'])
+
+  // Ready tunnel invokes onDetached before onReadyCount and is idempotent on repeat calls.
+  let readyDestroyed = false
+  const readyCall = new AbortController()
+  const ready = makeTunnel({
+    connectionId: 'ready-1',
+    deviceId: 'dev-2',
+    stage: 'ready',
+    noise: {
+      encrypt: (p: Uint8Array) => p,
+      decrypt: (c: Uint8Array) => c,
+      destroy: () => { readyDestroyed = true },
+    } as unknown as NoiseIkSession,
+  })
+  ready.calls.set('c2', readyCall)
+  controller.readyTunnels.set(ready.connectionId, ready)
+
+  assert.equal(controller.detachTunnel(ready, () => events.push('detached:ready')), true)
+  assert.equal(controller.detachTunnel(ready, () => events.push('detached:ready-again')), false)
+  assert.equal(controller.readyTunnels.has('ready-1'), false)
+  assert.equal(readyCall.signal.aborted, true)
+  assert.equal(ready.calls.size, 0)
+  assert.equal(readyDestroyed, true)
+  assert.deepEqual(events, ['detached:pending', 'detached:ready', 'readyCount:0'])
+})
